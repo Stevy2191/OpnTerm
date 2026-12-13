@@ -16,8 +16,8 @@ use crate::{ShowForwards, ShowNetworks, ShowTunnels};
 
 use crate::theme::Theme;
 
-/// Height of the status bar.
-pub const STATUS_BAR_HEIGHT: f32 = 30.0;
+/// Height of the status bar: one line.
+pub const STATUS_BAR_HEIGHT: f32 = opnterm_core::main_layout::STATUS_BAR;
 
 /// The bar for the active tab; empty when no tab is open. Like the
 /// decorated skins' gauges and heartbeat, it shows the tab's traffic: a
@@ -26,7 +26,7 @@ pub fn status_bar(line: Option<&StatusLine>, traffic: &Throughput, theme: &Theme
     slim_bar(line, theme, || traffic_meter(traffic, theme))
 }
 
-/// The 30 px bar shared by the plain, forge, waveform, lights and current
+/// The 24 px, one-line bar shared by the plain, forge, waveform, lights and current
 /// styles: `meter` (the style's traffic display), the connection, device
 /// profile, forwards and tunnels on the left; size and encoding on the
 /// right.
@@ -36,14 +36,16 @@ fn slim_bar(line: Option<&StatusLine>, theme: &Theme, meter: impl FnOnce() -> Di
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .gap(px(16.0))
+        .gap(px(14.0))
         .h(px(STATUS_BAR_HEIGHT))
         .px(px(14.0))
+        .overflow_hidden()
+        .whitespace_nowrap()
         .border_t_1()
         .border_color(crate::chrome::rule(theme))
         .bg(theme.bg_titlebar)
         .text_color(theme.text_muted)
-        .text_size(px(11.5));
+        .text_size(px(11.0));
     let Some(l) = line else { return bar };
     bar.child(meter())
         .children(host_stats_chip(l))

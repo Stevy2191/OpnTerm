@@ -57,7 +57,6 @@ use opnterm_state::{AppData, TabId, Workbench, connect_plan, now_ms};
 
 use crate::collector_runner::{CollectorRunner, DetailPage, DetailWatch};
 use crate::offload::offload;
-use crate::settings::AppSettings;
 use crate::theme::Theme;
 use crate::widgets::{DropdownItem, caption, dropdown, pill, tooltip};
 
@@ -1607,13 +1606,9 @@ impl Render for MetricsView {
         let width = if measured > 0.0 {
             measured
         } else {
-            let settings = AppSettings::get(cx);
-            let sidebar = if settings.sidebar_collapsed {
-                0.0
-            } else {
-                settings.sidebar_width()
-            };
-            f32::from(window.viewport_size().width) - sidebar - 72.0
+            // The host drawer covers the panes rather than narrowing them.
+            let rail = opnterm_core::main_layout::RAIL;
+            f32::from(window.viewport_size().width) - rail - 72.0
         };
         let measure = {
             let cell = self.width.clone();

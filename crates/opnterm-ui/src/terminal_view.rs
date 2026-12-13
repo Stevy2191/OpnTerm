@@ -117,6 +117,8 @@ pub enum TerminalEvent {
     CommandKept(String),
     /// "History..." from the terminal's menu: show the History panel.
     ShowHistory,
+    /// The terminal took the keyboard focus (the host drawer closes).
+    FocusIn,
 }
 
 /// How often a running capture is checked.
@@ -154,6 +156,9 @@ pub(crate) struct GridGeometry {
 }
 
 pub struct TerminalView {
+    /// Emits [`TerminalEvent::FocusIn`]; made at the first draw, which has
+    /// the window.
+    _focus_in: Option<gpui::Subscription>,
     pub(crate) model: TerminalModel,
     outbox: Option<async_channel::Sender<SessionInput>>,
     _pump: Task<()>,
@@ -387,6 +392,7 @@ impl TerminalView {
             sent_size: None,
             geometry: None,
             focus: cx.focus_handle(),
+            _focus_in: None,
             zoom_steps: 0,
             base_font: None,
             own_term: None,
@@ -2127,6 +2133,11 @@ fn button(
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self._focus_in.is_none() {
+            let focus = self.focus.clone();
+            self._focus_in =
+                Some(cx.on_focus_in(&focus, window, |_, _, cx| cx.emit(TerminalEvent::FocusIn)));
+        }
         let theme = self.theme(cx);
         let focused = self.is_focused(window);
         let view = cx.entity();

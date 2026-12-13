@@ -178,10 +178,7 @@ pub enum WorkspaceMenuItem {
 /// then the other workspaces in their order, then "+ New workspace" and
 /// "Manage...". The local workspace is not listed twice.
 pub fn workspace_menu(views: &[WorkspaceView]) -> Vec<WorkspaceMenuItem> {
-    let local = views
-        .iter()
-        .find(|v| matches!(v.workspace.kind, WorkspaceKind::Local))
-        .map(|v| v.workspace.id);
+    let local = local_workspace(views);
     let mut out = Vec::new();
     if local.is_some() {
         out.push(WorkspaceMenuItem::Local);
@@ -199,6 +196,38 @@ pub fn workspace_menu(views: &[WorkspaceView]) -> Vec<WorkspaceMenuItem> {
     out.push(WorkspaceMenuItem::NewWorkspace);
     out.push(WorkspaceMenuItem::Manage);
     out
+}
+
+/// The local workspace [`WorkspaceMenuItem::Local`] stands for: the first
+/// local one.
+pub fn local_workspace(views: &[WorkspaceView]) -> Option<WorkspaceId> {
+    views
+        .iter()
+        .find(|v| matches!(v.workspace.kind, WorkspaceKind::Local))
+        .map(|v| v.workspace.id)
+}
+
+/// What picking a switcher entry opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuPick {
+    pub workspace: WorkspaceId,
+    /// It is locked: ask to unlock it.
+    pub unlock: bool,
+}
+
+/// The workspace a switcher entry opens; None for "+ New workspace" and
+/// "Manage...", which open dialogs instead.
+pub fn menu_pick(views: &[WorkspaceView], item: &WorkspaceMenuItem) -> Option<MenuPick> {
+    let id = match item {
+        WorkspaceMenuItem::Local => local_workspace(views)?,
+        WorkspaceMenuItem::Workspace { id, .. } => *id,
+        WorkspaceMenuItem::NewWorkspace | WorkspaceMenuItem::Manage => return None,
+    };
+    let v = views.iter().find(|v| v.workspace.id == id)?;
+    Some(MenuPick {
+        workspace: id,
+        unlock: v.locked,
+    })
 }
 
 /// The workspaces the sidebar lists: only `shown`, except while searching,

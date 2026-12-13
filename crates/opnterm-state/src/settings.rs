@@ -210,9 +210,11 @@ pub struct Settings {
     pub close_server_tab: CloseServerTab,
     /// The Server tab's chosen card, shown again next time (#117).
     pub server_page_list: ServerPageList,
-    /// Sidebar width in points (`None`: the default).
+    /// Sidebar width in points (`None`: the default). Unused since the
+    /// host drawer replaced the sidebar column; still read and written so
+    /// settings files keep it.
     pub sidebar_width: Option<f32>,
-    /// The sidebar is hidden.
+    /// The sidebar is hidden. Unused, like `sidebar_width`.
     pub sidebar_collapsed: bool,
     /// What the sidebar shows (the account switcher).
     pub sidebar_scope: SidebarScope,

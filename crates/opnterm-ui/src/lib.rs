@@ -26,6 +26,7 @@ pub mod gauges;
 pub mod highlight_editor;
 pub mod history_panel;
 pub mod host_editor;
+pub mod icons;
 pub mod level2_dialogs;
 pub mod look_sync;
 pub mod metrics_page;
@@ -38,6 +39,7 @@ pub mod offload;
 pub mod palette;
 pub mod panes;
 pub mod profiles;
+pub mod rail;
 pub mod recover_dialog;
 pub mod run_books;
 pub mod run_dialog;
@@ -91,6 +93,7 @@ pub use offload::{AsyncRuntime, Offload, Spawner, offload, spawn_async};
 pub use palette::{Palette, PalettePick, PaletteTarget};
 pub use panes::{PaneContent, PaneView};
 pub use profiles::Profiles;
+pub use rail::{Rail, RailEvent};
 pub use scan::{NetworkScanner, ScanEvents, ScanHandle, ScannerHandle};
 pub use server_dialogs::AddWorkspaceDialog;
 pub use server_sessions::{ServerSessions, resume_sessions};
@@ -170,8 +173,11 @@ gpui::actions!(
         OpenFilesHere,
         /// Show or hide the Snippets panel.
         ToggleSnippets,
-        /// Show or hide the host sidebar.
+        /// Open or close the host drawer.
         ToggleSidebar,
+        /// Open Settings at Workspaces (the workspace switcher's
+        /// "Manage...").
+        ManageWorkspaces,
         /// Open the tmux session browser for the active SSH tab's host.
         OpenTmuxSessions,
         /// Open the Services tool (#107) for the active SSH tab's host.

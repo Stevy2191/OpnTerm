@@ -548,6 +548,47 @@ fn menu_lists_local_workspaces_then_actions() {
 }
 
 #[test]
+fn picking_a_menu_entry_opens_its_workspace() {
+    let mut views = mixed();
+    views[0].locked = true;
+    let (team, home) = (views[0].workspace.id, views[1].workspace.id);
+    // Local has no id of its own: it stands for the local workspace.
+    assert_eq!(local_workspace(&views), Some(home));
+    assert_eq!(
+        menu_pick(&views, &WorkspaceMenuItem::Local),
+        Some(MenuPick {
+            workspace: home,
+            unlock: false
+        })
+    );
+    // A locked workspace asks to unlock (once, by the caller).
+    let menu = workspace_menu(&views);
+    let team_item = menu
+        .iter()
+        .find(|i| matches!(i, WorkspaceMenuItem::Workspace { id, .. } if *id == team))
+        .expect("listed");
+    assert_eq!(
+        menu_pick(&views, team_item),
+        Some(MenuPick {
+            workspace: team,
+            unlock: true
+        })
+    );
+    // The actions open no workspace.
+    assert_eq!(menu_pick(&views, &WorkspaceMenuItem::NewWorkspace), None);
+    assert_eq!(menu_pick(&views, &WorkspaceMenuItem::Manage), None);
+    // A locked local workspace asks too; none at all: Local picks nothing.
+    views[1].locked = true;
+    assert_eq!(
+        menu_pick(&views, &WorkspaceMenuItem::Local).map(|p| p.unlock),
+        Some(true)
+    );
+    let server_only = vec![views[0].clone()];
+    assert_eq!(local_workspace(&server_only), None);
+    assert_eq!(menu_pick(&server_only, &WorkspaceMenuItem::Local), None);
+}
+
+#[test]
 fn missing_saved_workspace_falls_back() {
     let views = mixed();
     let menu = workspace_menu(&views);

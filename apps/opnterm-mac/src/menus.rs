@@ -169,7 +169,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Go to\u{2026}", FocusHostSearch),
                 MenuItem::action("Snippets", ToggleSnippets),
-                MenuItem::action("Sidebar", ToggleSidebar),
+                MenuItem::action("Host List", ToggleSidebar),
             ],
         },
         Menu {

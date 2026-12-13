@@ -10,16 +10,14 @@ use opnterm_skin::{Rgba, Skin, Slot, Strings, TabShape, Variants};
 
 /// Fixed layout metrics taken from `docs/mockups/Main.dc.html`.
 pub mod metrics {
-    /// Height of the title bar (which also holds the tab strip).
-    pub const TITLEBAR_HEIGHT: f32 = 44.0;
-    /// Width of the sidebar and of the title bar section above it.
-    pub const SIDEBAR_WIDTH: f32 = 260.0;
+    /// Height of the title bar.
+    pub const TITLEBAR_HEIGHT: f32 = opnterm_core::main_layout::TITLE_BAR;
     /// Horizontal inset of the traffic lights inside the title bar.
-    pub const TRAFFIC_LIGHT_INSET_X: f32 = 16.0;
+    pub const TRAFFIC_LIGHT_INSET_X: f32 = 12.0;
     /// Width reserved for the three macOS traffic lights (3 x 12 px + 2 x 8 px gaps).
     pub const TRAFFIC_LIGHTS_WIDTH: f32 = 52.0;
-    /// Height of a tab in the strip.
-    pub const TAB_HEIGHT: f32 = 34.0;
+    /// Height of a tab in the strip (in the 36 px tab row).
+    pub const TAB_HEIGHT: f32 = 30.0;
     /// A tab never shrinks below this width.
     pub const TAB_MIN_WIDTH: f32 = 72.0;
     /// Horizontal padding inside a tab.

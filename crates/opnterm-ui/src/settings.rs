@@ -565,6 +565,13 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Shows Settings > Workspaces (the workspace switcher's "Manage...").
+    pub fn show_workspaces(&mut self, cx: &mut Context<Self>) {
+        self.section = Section::Workspaces;
+        self.menu = None;
+        cx.notify();
+    }
+
     fn toggle_menu(&mut self, m: Menu, cx: &mut Context<Self>) {
         self.menu = if self.menu == Some(m) { None } else { Some(m) };
         cx.notify();

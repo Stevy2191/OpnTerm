@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The sidebar (mockup `Main.dc.html`): host search, workspace sections,
+//! The host list, drawn in the host drawer (mockup `DesktopHosts.dc.html`):
+//! "This Mac" pinned above the filter, host cards with their buttons,
 //! folders with a Custom / A–Z toggle, drag and drop, a context menu, and
-//! the "New host" footer. Row building and drop planning live in
-//! `opnterm-state` (`build_rows`, `plan_move`).
+//! the "New host" footer. It also keeps the title bar's workspace picker.
+//! Row building and drop planning live in `opnterm-state` (`build_rows`,
+//! `plan_move`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -14,14 +16,15 @@ use gpui::{
     px,
 };
 use opnterm_core::ids::{AccountId, FolderId, HostId, WorkspaceId};
+use opnterm_core::main_layout::{DRAWER, HostAction, LOCAL_LABEL, MORE_MENU, host_actions};
 use opnterm_core::model::{Folder, Protocol};
 use opnterm_core::order::NodeRef;
 use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_state::{
     AppData, DropError, DropPlace, DropTarget, ForwardMark, Record, Row, TabKind, TabStatus,
-    Workbench, build_rows, drop_place, export_file_name, export_selection, new_folder, plan_move,
-    shown_workspace, sidebar_views, sort_label, subtree, target_workspace, toggled_sort,
-    workspace_groups,
+    Workbench, WorkspaceMenuItem, build_rows, drop_place, export_file_name, export_selection,
+    menu_pick, new_folder, plan_move, shown_workspace, sidebar_views, sort_label, subtree,
+    target_workspace, toggled_sort, workspace_groups, workspace_menu,
 };
 
 use crate::credentials::CredentialsView;
@@ -94,8 +97,11 @@ pub struct DraggedRow {
     label: SharedString,
 }
 
-/// A host row is two lines: the name and, below it, where it points.
-const HOST_ROW_H: f32 = 42.0;
+/// A host card's buttons and the gap between them.
+const CARD_BUTTON: f32 = 24.0;
+const CARD_BUTTON_GAP: f32 = 4.0;
+/// The host list's side padding inside the drawer.
+const LIST_PAD_X: f32 = 8.0;
 
 struct DragPreview(SharedString);
 
@@ -128,6 +134,8 @@ enum MenuTarget {
 struct ContextMenu {
     position: Point<Pixels>,
     target: MenuTarget,
+    /// A host card's More button: only the [`MORE_MENU`] items.
+    more: bool,
 }
 
 pub struct SidebarView {
@@ -149,8 +157,6 @@ pub struct SidebarView {
     /// SSH hosts whose metrics are collected (they get the metrics
     /// button), with the data revision they were worked out at.
     metrics_hosts: (Option<u64>, HashSet<HostId>),
-    /// The host row under the mouse (its buttons show).
-    hovered_host: Option<(WorkspaceId, HostId)>,
     _subs: Vec<Subscription>,
 }
 
@@ -165,6 +171,34 @@ impl Focusable for SidebarView {
 /// Left padding of a row at `depth` (mockup: 8 px, then 18 px per level).
 fn indent(depth: u8) -> Pixels {
     px(8.0 + 18.0 * f32::from(depth))
+}
+
+/// How far a host card at `depth` sits in (lines up with folder rows).
+fn card_indent(depth: u8) -> Pixels {
+    px(18.0 * f32::from(depth))
+}
+
+/// Whether `n` buttons fit on a host card at `depth` in the drawer (card:
+/// 8 px padding and a 1 px border each side).
+fn buttons_fit(n: usize, depth: u8) -> bool {
+    let inner = DRAWER - 2.0 * LIST_PAD_X - f32::from(card_indent(depth)) - 18.0;
+    let n = n as f32;
+    n * CARD_BUTTON + (n - 1.0).max(0.0) * CARD_BUTTON_GAP <= inner
+}
+
+/// A host button's tooltip (the HostButtons board).
+fn action_tip(a: HostAction, tunnel_on: bool) -> &'static str {
+    match a {
+        HostAction::Terminal => "Open a terminal",
+        HostAction::Files => "Open files (SFTP)",
+        HostAction::Tmux => "tmux sessions",
+        HostAction::Metrics => "Open metrics",
+        HostAction::Docker => "Docker",
+        HostAction::Services => "Services",
+        HostAction::Tunnels if tunnel_on => "Stop tunnels",
+        HostAction::Tunnels => "Start tunnels",
+        HostAction::More => "More: edit, duplicate, move, rename, delete, export",
+    }
 }
 
 fn protocol_label(p: Protocol) -> &'static str {
@@ -229,7 +263,6 @@ impl SidebarView {
             notice: None,
             tunnels: HashMap::new(),
             metrics_hosts: (None, HashSet::new()),
-            hovered_host: None,
             _subs: subs,
         };
         this.learn_folders(cx);
@@ -904,6 +937,13 @@ impl SidebarView {
         FolderPanel::show(self.data.clone(), self.modals.clone(), w, f, cx);
     }
 
+    /// Credentials of the current workspace (the rail's Credentials).
+    pub fn credentials_current(&mut self, cx: &mut Context<Self>) {
+        if let Some(w) = self.current_workspace(cx) {
+            self.credentials(w, cx);
+        }
+    }
+
     fn credentials(&mut self, w: WorkspaceId, cx: &mut Context<Self>) {
         let (data, modals) = (self.data.clone(), self.modals.clone());
         let view = cx.new(|cx| CredentialsView::new(data, modals.clone(), w, cx));
@@ -1096,9 +1136,92 @@ impl SidebarView {
         self.menu = Some(ContextMenu {
             position: e.position,
             target,
+            more: false,
         });
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// A host card's More button: Edit, Duplicate, Move to workspace, New
+    /// host, Rename, Delete, Export ([`MORE_MENU`]).
+    fn open_more_menu(
+        &mut self,
+        w: WorkspaceId,
+        h: HostId,
+        e: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_menu(MenuTarget::Node(w, NodeRef::Host(h)), e, cx);
+        if let Some(m) = &mut self.menu {
+            m.more = true;
+        }
+    }
+
+    /// What a host card's button does: the same as the matching menu item.
+    fn host_action(
+        &mut self,
+        w: WorkspaceId,
+        h: HostId,
+        action: HostAction,
+        cx: &mut Context<Self>,
+    ) {
+        self.selected = Some((w, NodeRef::Host(h)));
+        self.menu = None;
+        match action {
+            HostAction::Terminal => self.open_host(w, h, cx),
+            HostAction::Files => cx.emit(SidebarEvent::OpenFiles(w, h)),
+            HostAction::Tmux => cx.emit(SidebarEvent::OpenTmux(w, h)),
+            HostAction::Metrics => cx.emit(SidebarEvent::OpenMetrics(w, h)),
+            HostAction::Docker => cx.emit(SidebarEvent::OpenDocker(w, h)),
+            HostAction::Services => cx.emit(SidebarEvent::OpenServices(w, h)),
+            HostAction::Tunnels => {
+                if self.tunnels.get(&h).is_some_and(|t| t.active) {
+                    cx.emit(SidebarEvent::StopTunnels(h))
+                } else {
+                    cx.emit(SidebarEvent::StartTunnels(w, h))
+                }
+            }
+            // Opened on mouse down, where its position is known.
+            HostAction::More => {}
+        }
+        cx.notify();
+    }
+
+    /// The buttons a host's card shows: those of its protocol
+    /// ([`host_actions`]) that apply to it. Metrics when it collects
+    /// metrics, Docker and Services when the host has them, Tunnels when it
+    /// has port forwards (or a tunnel runs).
+    fn card_actions(
+        &self,
+        w: WorkspaceId,
+        h: HostId,
+        protocol: Protocol,
+        cx: &App,
+    ) -> Vec<HostAction> {
+        let (forwards, services, docker) = self
+            .data
+            .read(cx)
+            .snapshot(w)
+            .and_then(|s| s.hosts.iter().find(|x| x.id == h))
+            .map_or((false, false, false), |x| {
+                let f = &x.settings.about.features;
+                (
+                    !x.settings.forwards.is_empty(),
+                    f.services == Some(true),
+                    f.docker == Some(true),
+                )
+            });
+        let tunnel = self.tunnels.get(&h).is_some_and(|t| t.active);
+        host_actions(protocol)
+            .into_iter()
+            .filter(|a| match a {
+                HostAction::Metrics => self.metrics_hosts.1.contains(&h),
+                HostAction::Docker => docker,
+                HostAction::Services => services,
+                HostAction::Tunnels => forwards || tunnel,
+                _ => true,
+            })
+            .collect()
     }
 
     // ----- rendering -----
@@ -1414,131 +1537,130 @@ impl SidebarView {
                     _ => None,
                 };
                 let status = self.host_status(hid, cx);
-                let metrics = self.metrics_hosts.1.contains(&hid);
-                let hovered = self.hovered_host == Some((w, hid)) && !cx.has_active_drag();
-                let row =
-                    div()
-                        .id(("host", index))
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .justify_center()
-                        .h(px(HOST_ROW_H))
-                        .pl(indent(*depth))
-                        .pr(px(8.0))
-                        .rounded(px(6.0))
-                        .text_color(theme.text)
-                        .cursor(CursorStyle::PointingHand)
-                        .when(selected, |d| d.bg(theme.accent_soft))
-                        .when(!selected, |d| d.hover(|s| s.bg(theme.bg_input)))
-                        // The full name and address when they do not fit.
-                        .tooltip(tooltip(format!("{name}\n{address}")))
-                        // The name, protocol and buttons on top; where the host
-                        // points below, across the row's whole width.
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap(px(10.0))
-                                .children(mark)
-                                // A server-run host gets a small server icon
-                                // before its name, where the row's buttons
-                                // never cover it (#119).
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .when(badge.is_some(), |d| {
-                                            d.child(
+                let actions = self.card_actions(w, hid, *protocol, cx);
+                let tunnel_on = self.tunnels.get(&hid).is_some_and(|t| t.active);
+                // On the left: its icon or colour (#103), else its tabs'
+                // state; the state goes on the right when both show.
+                let (lead, trail) = match (mark, status) {
+                    (Some(m), s) => (m.into_any_element(), s),
+                    (None, s) => (
+                        crate::chrome::status_dot(s.unwrap_or(theme.border), 7.0, theme)
+                            .into_any_element(),
+                        None,
+                    ),
+                };
+                let row = div()
+                    .id(("host", index))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .ml(card_indent(*depth))
+                    .p(px(8.0))
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(if selected { theme.accent } else { theme.border })
+                    .text_color(theme.text)
+                    .cursor(CursorStyle::PointingHand)
+                    .when(selected, |d| d.bg(theme.accent_soft))
+                    .when(!selected, |d| d.hover(|s| s.bg(theme.bg_input)))
+                    // The full name and address when they do not fit.
+                    .tooltip(tooltip(format!("{name}\n{address}")))
+                    // The name on its own line, then where the host points
+                    // and its protocol; the buttons underneath, so long
+                    // names get the card's whole width.
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_start()
+                            .gap(px(8.0))
+                            .child(div().flex_shrink_0().mt(px(4.0)).child(lead))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            // A server-run host gets a small
+                                            // server icon before its name (#119).
+                                            .when(badge.is_some(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .id(("host-server", index))
+                                                        .flex_shrink_0()
+                                                        .child(crate::device_icons::host_icon(
+                                                            opnterm_core::about::Icon::Server,
+                                                            theme.accent,
+                                                            12.0,
+                                                        ))
+                                                        .tooltip(tooltip(
+                                                            "Server sessions: the server runs \
+                                                             this host\u{2019}s sessions when \
+                                                             it can be reached",
+                                                        )),
+                                                )
+                                            })
+                                            .child(div().min_w_0().truncate().child(name.clone())),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .gap(px(8.0))
+                                            .min_w_0()
+                                            .child(
                                                 div()
-                                                    .id(("host-server", index))
-                                                    .flex_shrink_0()
-                                                    .child(crate::device_icons::host_icon(
-                                                        opnterm_core::about::Icon::Server,
-                                                        theme.accent,
-                                                        12.0,
-                                                    ))
-                                                    .tooltip(tooltip(
-                                                        "Server sessions: the server runs this \
-                                                         host\u{2019}s sessions when it can be \
-                                                         reached",
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(11.0))
+                                                    .text_color(theme.text_muted)
+                                                    .child(format!(
+                                                        "{address} \u{b7} {}",
+                                                        protocol_label(*protocol)
                                                     )),
                                             )
-                                        })
-                                        .child(div().min_w_0().truncate().child(name.clone())),
-                                )
-                                .children(
-                                    self.tunnels
-                                        .get(&hid)
-                                        .and_then(|t| tunnel_glyph(t.mark, theme)),
-                                )
-                                // A fixed column, so the buttons line up whatever the
-                                // protocol's name.
-                                .child(
-                                    div()
-                                        .flex()
-                                        .justify_end()
-                                        .w(px(40.0))
-                                        .flex_shrink_0()
-                                        .text_size(px(11.0))
-                                        .text_color(theme.text_muted)
-                                        .child(protocol_label(*protocol)),
-                                )
-                                .children(status.map(|c| crate::chrome::status_dot(c, 7.0, theme))),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_row()
-                                .gap(px(8.0))
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(11.0))
-                                        .text_color(theme.text_muted)
-                                        .child(address.clone()),
-                                )
-                                .child(tags),
-                        )
-                        // The buttons show on hover or when selected, over the
-                        // row's right end, so names get the whole width
-                        // otherwise.
-                        .when(selected || hovered, |d| {
-                            d.child(self.host_buttons(
-                                index, w, hid, *protocol, metrics, selected, theme, cx,
-                            ))
-                        })
-                        .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                            let now = over.then_some((w, hid));
-                            // Leaving another row never clears this one.
-                            if (*over || this.hovered_host == Some((w, hid)))
-                                && this.hovered_host != now
-                            {
-                                this.hovered_host = now;
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                            this.selected = Some((w, node));
-                            this.menu = None;
-                            if e.click_count() >= 2 {
-                                this.open_host(w, hid, cx);
-                            }
-                            cx.notify();
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, e, _, cx| {
-                                this.open_menu(MenuTarget::Node(w, node), e, cx)
-                            }),
-                        );
+                                            .child(tags),
+                                    ),
+                            )
+                            .children(
+                                self.tunnels
+                                    .get(&hid)
+                                    .and_then(|t| tunnel_glyph(t.mark, theme)),
+                            )
+                            .children(
+                                trail.map(|c| crate::chrome::status_dot(c, 7.0, theme).mt(px(4.0))),
+                            ),
+                    )
+                    // Too narrow for every button (deep in folders): none;
+                    // the context menu still has them all.
+                    .when(
+                        !actions.is_empty() && buttons_fit(actions.len(), *depth),
+                        |d| {
+                            d.child(
+                                self.host_buttons(index, w, hid, &actions, tunnel_on, theme, cx),
+                            )
+                        },
+                    )
+                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                        this.selected = Some((w, node));
+                        this.menu = None;
+                        if e.click_count() >= 2 {
+                            this.open_host(w, hid, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e, _, cx| {
+                            this.open_menu(MenuTarget::Node(w, node), e, cx)
+                        }),
+                    );
                 self.with_drop_line(
                     self.draggable(row, w, node, name, drag_enabled, cx),
                     place,
@@ -1549,141 +1671,56 @@ impl SidebarView {
         }
     }
 
-    /// A host row's buttons: terminal, files (SSH) and metrics (SSH hosts
-    /// that collect metrics), right-aligned over the row with its
-    /// background behind them.
+    /// A host card's button row, in [`HostAction::ORDER`]. Tunnels turns
+    /// green while they run.
     #[allow(clippy::too_many_arguments)]
     fn host_buttons(
         &self,
         index: usize,
         w: WorkspaceId,
         hid: HostId,
-        protocol: Protocol,
-        metrics: bool,
-        selected: bool,
+        actions: &[HostAction],
+        tunnel_on: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let node = NodeRef::Host(hid);
-        let mut buttons = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(4.0))
-            .pl(px(6.0))
-            .pr(px(4.0))
-            .h_full()
-            .rounded(px(6.0))
-            .bg(if selected {
-                theme.accent_soft
+        let mut row = div().flex().flex_row().gap(px(CARD_BUTTON_GAP));
+        for (k, &a) in actions.iter().enumerate() {
+            let on = a == HostAction::Tunnels && tunnel_on;
+            let b = div()
+                .id(("host-button", index * HostAction::ORDER.len() + k))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .size(px(CARD_BUTTON))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(if on { theme.success } else { theme.border })
+                .bg(theme.bg)
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(theme.bg_input))
+                .tooltip(tooltip(action_tip(a, on)))
+                .child(crate::icons::icon(
+                    crate::icons::host_action(a),
+                    14.0,
+                    if on { theme.success } else { theme.text },
+                ));
+            // Mouse down here neither selects nor drags the card.
+            row = row.child(if a == HostAction::More {
+                b.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e, _, cx| this.open_more_menu(w, hid, e, cx)),
+                )
             } else {
-                theme.bg_input
-            })
-            .child(
-                row_button(("host-term", index), theme)
-                    .child(
-                        div()
-                            .font_family(theme.mono_font.clone())
-                            .text_size(px(10.5))
-                            .child(">_"),
-                    )
-                    .tooltip(tooltip("Open a terminal"))
+                b.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some((w, node));
-                        this.open_host(w, hid, cx);
-                        cx.notify();
-                    })),
-            );
-        if protocol == Protocol::Ssh {
-            buttons = buttons.child(
-                row_button(("host-files", index), theme)
-                    .child(folder_glyph(theme.text_muted))
-                    .tooltip(tooltip("Open files (SFTP)"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some((w, node));
-                        cx.emit(SidebarEvent::OpenFiles(w, hid));
-                        cx.notify();
-                    })),
-            );
-            buttons = buttons.child(
-                row_button(("host-tmux", index), theme)
-                    .child(tmux_glyph(theme.text_muted))
-                    .tooltip(tooltip("tmux sessions"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some((w, node));
-                        cx.emit(SidebarEvent::OpenTmux(w, hid));
-                        cx.notify();
-                    })),
-            );
-        }
-        if metrics {
-            buttons = buttons.child(
-                row_button(("host-metrics", index), theme)
-                    .child(metrics_glyph(theme.text_muted))
-                    .tooltip(tooltip("Open metrics"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some((w, node));
-                        cx.emit(SidebarEvent::OpenMetrics(w, hid));
-                        cx.notify();
-                    })),
-            );
-        }
-        // Services (#107) and Docker (#106), for SSH hosts with the
-        // feature turned on.
-        let (services, docker) = self
-            .data
-            .read(cx)
-            .snapshot(w)
-            .and_then(|s| s.hosts.iter().find(|h| h.id == hid))
-            .filter(|_| protocol == Protocol::Ssh)
-            .map_or((false, false), |h| {
-                let f = &h.settings.about.features;
-                (f.services == Some(true), f.docker == Some(true))
+                        cx.stop_propagation();
+                        this.host_action(w, hid, a, cx)
+                    }))
             });
-        if docker {
-            buttons = buttons.child(
-                row_button(("host-docker", index), theme)
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .child("\u{25a6}"),
-                    )
-                    .tooltip(tooltip("Docker"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some((w, node));
-                        cx.emit(SidebarEvent::OpenDocker(w, hid));
-                        cx.notify();
-                    })),
-            );
         }
-        if services {
-            buttons = buttons.child(
-                row_button(("host-services", index), theme)
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .child("\u{25ce}"),
-                    )
-                    .tooltip(tooltip("Services"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some((w, node));
-                        cx.emit(SidebarEvent::OpenServices(w, hid));
-                        cx.notify();
-                    })),
-            );
-        }
-        // Opaque under a translucent selection colour, so the row's text
-        // does not show through.
-        div()
-            .absolute()
-            .top(px(4.0))
-            .bottom(px(4.0))
-            .right(px(4.0))
-            .rounded(px(6.0))
-            .bg(theme.bg_sidebar)
-            .child(buttons)
+        row
     }
 
     fn draggable(
@@ -1828,30 +1865,45 @@ impl SidebarView {
             .into_any_element()
     }
 
-    /// The workspace picker at the top of the sidebar (#101, one workspace
-    /// at a time): the shown workspace's name; a click (or ⌘⇧A) lists every
-    /// workspace, under "This computer" and each server account.
-    fn render_workspace_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// The workspace picker on the left of the title bar (#101, one
+    /// workspace at a time): "<name> \u{25be}"; a click (or \u{21e7}\u{2318}A)
+    /// opens the switcher: the workspaces ([`workspace_menu`]), then
+    /// "+ New workspace" and "Manage...". The window draws it; its state
+    /// lives here.
+    pub fn workspace_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let views = self.data.read(cx).views();
         let shown = self.shown(cx);
         let groups = workspace_groups(&views);
-        let label = groups
-            .iter()
-            .flat_map(|g| g.workspaces.iter())
-            .find(|(id, _)| Some(*id) == shown)
-            .map_or_else(|| "No workspace".to_string(), |(_, n)| n.clone());
-        let mut root = div().relative().child(
+        // Where each workspace lives, for the switcher's second line.
+        let place = |id: WorkspaceId| {
+            groups
+                .iter()
+                .find(|g| g.workspaces.iter().any(|(w, _)| *w == id))
+                .map(|g| g.title.clone())
+                .unwrap_or_default()
+        };
+        let name_of = |id: WorkspaceId| {
+            views
+                .iter()
+                .find(|v| v.workspace.id == id)
+                .map(|v| v.workspace.name.clone())
+        };
+        let label = shown
+            .and_then(name_of)
+            .unwrap_or_else(|| "No workspace".to_string());
+        let mut root = div().relative().flex_shrink_0().child(
             div()
                 .id("workspace-picker")
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(6.0))
-                .h(px(26.0))
+                .h(px(28.0))
+                .max_w(px(260.0))
                 .px(px(8.0))
                 .rounded(px(6.0))
-                .text_size(px(12.0))
                 .text_color(theme.text)
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .cursor(CursorStyle::PointingHand)
                 .hover(|s| s.bg(theme.bg_input))
                 .tooltip(tooltip(if cfg!(target_os = "macos") {
@@ -1859,9 +1911,14 @@ impl SidebarView {
                 } else {
                     "Switch workspace (Ctrl+Shift+A)"
                 }))
-                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(div().min_w_0().truncate().child(label))
                 .child(div().text_color(theme.text_muted).child("\u{25be}"))
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_scope_menu(cx))),
+                // Not a drag of the window.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_scope_menu(cx)
+                })),
         );
         if self.scope_menu {
             let mut list = div()
@@ -1869,7 +1926,7 @@ impl SidebarView {
                 .occlude()
                 .flex()
                 .flex_col()
-                .min_w(px(220.0))
+                .w(px(300.0))
                 .max_h(px(420.0))
                 .overflow_y_scroll()
                 .p(px(4.0))
@@ -1881,58 +1938,116 @@ impl SidebarView {
                 .text_color(theme.text)
                 .font_family(theme.ui_font.clone())
                 .text_size(theme.ui_size)
+                .font_weight(gpui::FontWeight::NORMAL)
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.scope_menu = false;
                     cx.notify();
-                }));
-            let mut i = 0usize;
-            for g in groups {
-                list = list.child(
+                }))
+                .child(
                     div()
                         .px(px(10.0))
                         .pt(px(6.0))
-                        .pb(px(2.0))
-                        .text_size(px(11.0))
+                        .pb(px(4.0))
+                        .text_size(px(10.0))
                         .text_color(theme.text_muted)
-                        .truncate()
-                        .child(g.title),
+                        .child("SWITCH WORKSPACE"),
                 );
-                for (id, name) in g.workspaces {
-                    i += 1;
-                    let locked = !self.data.read(cx).is_unlocked(id);
+            let entry = |i: usize| {
+                div()
+                    .id(("workspace-item", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(5.0))
+                    .cursor(CursorStyle::PointingHand)
+                    .hover(|s| s.bg(theme.accent_soft))
+            };
+            let mut divided = false;
+            for (i, item) in workspace_menu(&views).into_iter().enumerate() {
+                let pick = menu_pick(&views, &item);
+                if let Some(p) = pick {
+                    let id = p.workspace;
+                    let open = Some(id) == shown;
+                    let second = match item {
+                        WorkspaceMenuItem::Local => format!("{THIS_COMPUTER_TITLE} only"),
+                        _ => place(id),
+                    };
+                    let state = if p.unlock {
+                        "locked"
+                    } else if open {
+                        "open \u{2713}"
+                    } else {
+                        ""
+                    };
                     list = list.child(
-                        div()
-                            .id(("workspace-item", i))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .h(px(28.0))
-                            .px(px(10.0))
-                            .rounded(px(5.0))
-                            .cursor(CursorStyle::PointingHand)
-                            .hover(|s| s.bg(theme.accent_soft))
-                            .child(div().w(px(12.0)).child(if Some(id) == shown {
-                                "\u{2713}"
-                            } else {
-                                ""
-                            }))
-                            .child(div().flex_1().min_w_0().truncate().child(name))
-                            .when(locked, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(theme.text_muted)
-                                        .child("locked"),
-                                )
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| this.set_shown(id, cx))),
+                        entry(i)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .when(open, |d| {
+                                                d.font_weight(gpui::FontWeight::SEMIBOLD)
+                                            })
+                                            .child(name_of(id).unwrap_or_default()),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(11.0))
+                                            .text_color(theme.text_muted)
+                                            .child(second),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(11.0))
+                                    .text_color(if open { theme.accent } else { theme.text_muted })
+                                    .child(state),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_shown(id, cx);
+                                // Locked: ask to unlock it, once (the window
+                                // keeps a second request from asking again).
+                                if p.unlock {
+                                    cx.emit(SidebarEvent::Unlock(id));
+                                }
+                            })),
                     );
+                    continue;
                 }
+                if !divided {
+                    divided = true;
+                    list = list.child(div().h(px(1.0)).mx(px(6.0)).my(px(4.0)).bg(theme.border));
+                }
+                let (text, manage) = match item {
+                    WorkspaceMenuItem::Manage => ("Manage workspaces and accounts\u{2026}", true),
+                    _ => ("+ New workspace", false),
+                };
+                list = list.child(entry(i).child(text).on_click(cx.listener(
+                    move |this, _, window, cx| {
+                        this.scope_menu = false;
+                        cx.notify();
+                        if manage {
+                            window.dispatch_action(Box::new(crate::ManageWorkspaces), cx);
+                        } else {
+                            cx.emit(SidebarEvent::AddWorkspace);
+                        }
+                    },
+                )));
             }
             root = root.child(
                 div()
                     .absolute()
-                    .top(px(28.0))
+                    .top(px(32.0))
                     .left_0()
                     .child(deferred(anchored().snap_to_window().child(list)).with_priority(1)),
             );
@@ -1943,6 +2058,11 @@ impl SidebarView {
     fn render_menu(&self, menu: &ContextMenu, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let s = &theme.strings;
         let items: Vec<(MenuItem, String)> = match menu.target {
+            MenuTarget::Node(_, NodeRef::Host(_)) if menu.more => {
+                let items = host_menu_rest(s);
+                debug_assert_eq!(items.len(), MORE_MENU.len());
+                items
+            }
             MenuTarget::Workspace(_) => vec![
                 (MenuItem::NewFolder, s.get("new_folder", false).into()),
                 (MenuItem::NewHost, s.get("new_host", false).into()),
@@ -2131,9 +2251,9 @@ impl Render for SidebarView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(px(8.0))
+            .px(px(LIST_PAD_X))
             .py(px(4.0))
-            .gap(px(2.0))
+            .gap(px(4.0))
             .track_focus(&self.focus)
             .key_context("Sidebar")
             .on_key_down(cx.listener(Self::key_down))
@@ -2200,49 +2320,6 @@ impl Render for SidebarView {
             );
         }
 
-        // This Mac: a local shell.
-        list = list
-            .child(
-                div()
-                    .px(px(8.0))
-                    .pt(px(8.0))
-                    .pb(px(4.0))
-                    .child(crate::chrome::section_header("Local", &theme)),
-            )
-            .child(
-                div()
-                    .id("this-mac")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .h(px(30.0))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
-                    .cursor(CursorStyle::PointingHand)
-                    .hover(|s| s.bg(theme.bg_input))
-                    .child(
-                        div()
-                            .font_family(theme.mono_font.clone())
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .child(">_"),
-                    )
-                    .child(THIS_COMPUTER_TITLE)
-                    .child(
-                        div()
-                            .ml_auto()
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .child("shell"),
-                    )
-                    .on_click(cx.listener(|_, e: &ClickEvent, _, cx| {
-                        if e.click_count() >= 2 {
-                            cx.emit(SidebarEvent::OpenLocal);
-                        }
-                    })),
-            );
-
         for (i, (w, row)) in rows.iter().enumerate() {
             list = list.child(self.render_row(i, *w, row, drag_enabled, &theme, cx));
             let empty = self
@@ -2283,16 +2360,7 @@ impl Render for SidebarView {
             );
         }
         let new_host = theme.strings.get("new_host", false).to_string();
-        let creds = theme.strings.get("credentials", false).to_string();
-        let settings_tip = format!(
-            "{} ({})",
-            theme.strings.get("settings", false),
-            if cfg!(target_os = "macos") {
-                "\u{2318},"
-            } else {
-                "Ctrl+Shift+,"
-            }
-        );
+        // Credentials and Settings are on the icon rail.
         let footer = div()
             .flex()
             .flex_col()
@@ -2308,51 +2376,64 @@ impl Render for SidebarView {
                     .child(n)
             }))
             .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
+                div().flex().flex_row().px(px(12.0)).py(px(10.0)).child(
+                    button(
+                        "new-host",
+                        format!("+  {new_host}"),
+                        ButtonKind::Primary,
+                        &theme,
+                    )
+                    .h(px(30.0))
                     .px(px(12.0))
-                    .py(px(10.0))
-                    .child(
-                        button(
-                            "new-host",
-                            format!("+  {new_host}"),
-                            ButtonKind::Primary,
-                            &theme,
-                        )
-                        .h(px(30.0))
-                        .px(px(12.0))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(w) = this.current_workspace(cx) {
-                                let folder = this.current_folder(cx);
-                                this.edit_host(w, None, folder, cx);
-                            }
-                        })),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        button("credentials", creds, ButtonKind::Ghost, &theme).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(w) = this.current_workspace(cx) {
-                                    this.credentials(w, cx);
-                                }
-                            }),
-                        ),
-                    )
-                    .child(
-                        // The menu bar's Settings item is easy to miss, so the
-                        // sidebar offers it too.
-                        button("settings", "\u{2699}", ButtonKind::Ghost, &theme)
-                            .px(px(6.0))
-                            .text_size(px(16.0))
-                            .tooltip(tooltip(settings_tip))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::OpenSettings), cx)
-                            }),
-                    ),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(w) = this.current_workspace(cx) {
+                            let folder = this.current_folder(cx);
+                            this.edit_host(w, None, folder, cx);
+                        }
+                    })),
+                ),
             );
+        // This Mac, the local shell: pinned above the filter, in no
+        // workspace.
+        let this_mac = div()
+            .id("this-mac")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(8.0))
+            .py(px(7.0))
+            .rounded(px(7.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .cursor(CursorStyle::PointingHand)
+            .hover(|s| s.bg(theme.bg_input))
+            .tooltip(tooltip("Open a local shell (double-click)"))
+            .child(
+                div()
+                    .font_family(theme.mono_font.clone())
+                    .text_color(theme.accent)
+                    .child(">_"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(THIS_COMPUTER_TITLE),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(LOCAL_LABEL),
+            )
+            .on_click(cx.listener(|_, e: &ClickEvent, _, cx| {
+                if e.click_count() >= 2 {
+                    cx.emit(SidebarEvent::OpenLocal);
+                }
+            }));
 
         let mut root = div()
             .relative()
@@ -2367,13 +2448,19 @@ impl Render for SidebarView {
             .children(crate::chrome::board(&theme, crate::chrome::SIDEBAR_TRACES))
             .child(
                 div()
-                    .px(px(12.0))
-                    .pt(px(10.0))
+                    .px(px(10.0))
+                    .pt(px(12.0))
                     .pb(px(8.0))
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
-                    .child(self.render_workspace_picker(&theme, cx))
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .px(px(2.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child("Hosts"),
+                    )
+                    .child(this_mac)
                     .child(self.search.clone()),
             )
             .child(list)
@@ -2383,22 +2470,6 @@ impl Render for SidebarView {
         }
         root
     }
-}
-
-/// A small square button on a host row; it does not select or drag the row.
-fn row_button(id: impl Into<gpui::ElementId>, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .size(px(22.0))
-        .rounded(px(5.0))
-        .text_color(theme.text_muted)
-        .cursor(CursorStyle::PointingHand)
-        .hover(|s| s.bg(theme.border).text_color(theme.text))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
 /// A line-drawn folder (13 x 10), for the "Open files" button.
@@ -2431,28 +2502,6 @@ pub(crate) fn folder_glyph(color: Hsla) -> gpui::Div {
                 .border_color(color)
                 .rounded(px(1.5)),
         )
-}
-
-/// Two overlapping panes (12 x 10), for the "tmux sessions" button (the
-/// web's ⧉).
-pub(crate) fn tmux_glyph(color: Hsla) -> gpui::Div {
-    let pane = |top: f32, left: f32| {
-        div()
-            .absolute()
-            .top(px(top))
-            .left(px(left))
-            .w(px(8.0))
-            .h(px(7.0))
-            .border_1()
-            .border_color(color)
-            .rounded(px(1.5))
-    };
-    div()
-        .relative()
-        .w(px(12.0))
-        .h(px(10.0))
-        .child(pane(0.0, 4.0))
-        .child(pane(3.0, 0.0))
 }
 
 /// Three rising bars (11 x 10), for the "Open metrics" button and the
@@ -2541,4 +2590,22 @@ pub fn new_workspace_dialog(
         )
     });
     modals.update(cx, |m, cx| m.show(view, cx));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn card_buttons_fall_back_to_none_when_too_narrow() {
+        let all = HostAction::ORDER.len();
+        // Every button fits at the top level and one folder down.
+        assert!(buttons_fit(all, 0));
+        assert!(buttons_fit(all, 1));
+        // Deeper, the row would overflow the card: no row.
+        assert!(!buttons_fit(all, 2));
+        // A usual SSH host (terminal, files, tmux, more) fits deep down.
+        assert!(buttons_fit(4, 5));
+        assert!(buttons_fit(0, 0));
+    }
 }

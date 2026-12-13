@@ -1775,13 +1775,9 @@ impl Render for DashboardView {
         let width = if measured > 0.0 {
             measured
         } else {
-            let settings = AppSettings::get(cx);
-            let sidebar = if settings.sidebar_collapsed {
-                0.0
-            } else {
-                settings.sidebar_width()
-            };
-            f32::from(window.viewport_size().width) - sidebar - 40.0
+            // The host drawer covers the panes rather than narrowing them.
+            let rail = opnterm_core::main_layout::RAIL;
+            f32::from(window.viewport_size().width) - rail - 40.0
         };
         let cols = Columns {
             indent: p.grouping != Grouping::None,

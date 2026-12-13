@@ -17,6 +17,7 @@ use gpui::{
 use opnterm_connect::{ConnectError, ForwardWatch, Opened};
 use opnterm_core::forward::ForwardStatus;
 use opnterm_core::ids::{HostId, WorkspaceId};
+use opnterm_core::main_layout::{DRAWER, Drawer, RailItem};
 use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{SessionHandle, TermSize};
@@ -46,6 +47,7 @@ use opnterm_ui::{
     TerminalView, TestDone, Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck,
     apply_appearance, skinned_status_bar,
 };
+use opnterm_ui::{Rail, RailEvent};
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
 
 use crate::connect::{
@@ -257,8 +259,8 @@ fn smoke_test_runtime(cx: &mut App) {
 
 #[cfg(target_os = "macos")]
 fn titlebar_options() -> TitlebarOptions {
-    // Transparent title bar: our 44 px title bar is drawn underneath, with the
-    // traffic lights inset 16 px and vertically centred (16 px button frame).
+    // Transparent title bar: our 40 px title bar is drawn underneath, with the
+    // traffic lights inset 12 px and vertically centred (16 px button frame).
     TitlebarOptions {
         title: Some("OpnTerm".into()),
         appears_transparent: true,
@@ -563,11 +565,19 @@ fn forwards_failed(statuses: &[ForwardStatus]) -> Option<String> {
 /// How often the gauge and heartbeat status bars redraw.
 const GAUGE_REFRESH: Duration = Duration::from_millis(250);
 
-/// The main window's root view: title bar, sidebar, panes, modals.
+/// The main window's root view: title bar, icon rail, host drawer, tab
+/// row, panes, status bar, modals.
 struct Shell {
     workbench: Entity<Workbench>,
     data: Entity<AppData>,
+    /// The host list, drawn in the drawer.
     sidebar: Entity<SidebarView>,
+    rail: Entity<Rail>,
+    /// The host drawer: over the panes while open.
+    drawer: Drawer,
+    /// The unlock dialog while it is open, and its workspace: asking again
+    /// for the same workspace does not open a second one.
+    unlocking: Option<(WorkspaceId, WeakEntity<UnlockDialog>)>,
     modals: Entity<ModalLayer>,
     prompts: async_channel::Sender<PromptRequest>,
     host_tabs: HashMap<TabId, HostTab>,
@@ -636,8 +646,6 @@ struct Shell {
     snippets: Entity<SnippetsPanel>,
     /// Redraws the gauge or heartbeat status bar 4 times a second.
     _gauges: Task<()>,
-    /// The sidebar's width while it is being dragged (saved on drop).
-    sidebar_w: f32,
     /// Port forwards by the tab whose connection runs them.
     forward_runs: HashMap<TabId, ForwardRun>,
     /// Tabs to a host whose forwards run in another tab: that tab.
@@ -663,15 +671,6 @@ struct Shell {
     approvals_rev: u64,
     /// Closing tabs that run on the server (#116).
     server_tabs: server_tabs::ServerTabs,
-}
-
-/// Dragged by the sidebar's edge to resize it.
-struct SidebarResize;
-
-impl Render for SidebarResize {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
 }
 
 impl Shell {
@@ -705,6 +704,7 @@ impl Shell {
         let modals = cx.new(|_| ModalLayer::new());
         let sidebar =
             cx.new(|cx| SidebarView::new(data.clone(), modals.clone(), workbench.clone(), cx));
+        let rail = cx.new(|_| Rail::new());
         let (prompts, prompt_rx) = async_channel::unbounded::<PromptRequest>();
         cx.set_global(ScannerHandle(Rc::new(AppScanner)));
         cx.set_global(ConnectorHandle(Rc::new(AppConnector {
@@ -754,6 +754,12 @@ impl Shell {
             }),
             cx.subscribe(&sidebar, |this: &mut Shell, _, ev: &SidebarEvent, cx| {
                 this.sidebar_event(ev, cx)
+            }),
+            // The title bar draws the host list's workspace picker.
+            cx.observe(&sidebar, |_, _, cx| cx.notify()),
+            cx.subscribe(&rail, |this: &mut Shell, _, ev: &RailEvent, cx| {
+                let RailEvent::Picked(item) = *ev;
+                this.rail_picked(item, cx)
             }),
             // The Dashboard's rows open terminals and Files tabs.
             cx.subscribe(&dashboard, |this: &mut Shell, _, ev: &SidebarEvent, cx| {
@@ -876,6 +882,9 @@ impl Shell {
             workbench,
             data,
             sidebar,
+            rail,
+            drawer: Drawer::default(),
+            unlocking: None,
             modals,
             prompts,
             host_tabs: HashMap::new(),
@@ -923,7 +932,6 @@ impl Shell {
             }),
             setup: None,
             add_workspace: None,
-            sidebar_w: AppSettings::get(cx).sidebar_width(),
             forward_runs: HashMap::new(),
             forwards_elsewhere: HashMap::new(),
             forwards_dialog: None,
@@ -997,9 +1005,19 @@ impl Shell {
         if self.data.read(cx).is_unlocked(ws) {
             return;
         }
+        // Already asking for this workspace (the switcher and the host
+        // list can both ask): one dialog.
+        if self
+            .unlocking
+            .as_ref()
+            .is_some_and(|(w, d)| *w == ws && d.upgrade().is_some())
+        {
+            return;
+        }
         let data = self.data.clone();
         let modals = self.modals.clone();
         let view = cx.new(|cx| UnlockDialog::new(data, ws, cx).with_modals(modals));
+        self.unlocking = Some((ws, view.downgrade()));
         // Unlocked (not cancelled): the unlock animation plays over the
         // Dashboard, which is already there; the vault work is done.
         opnterm_ui::unlock_anim::prefetch_reduce_motion();
@@ -2701,11 +2719,50 @@ impl Shell {
                 AppSettings::update(cx, |s| s.snippets_open = true);
                 self.snippets.update(cx, |p, cx| p.show_history(cx));
             }
+            // A terminal took the keyboard: the host drawer closes.
+            TerminalEvent::FocusIn => {
+                if self.drawer.open {
+                    self.drawer.on_terminal_focus();
+                    cx.notify();
+                }
+            }
             TerminalEvent::ConnectHere => {
                 self.server_tabs.direct_once.insert(tab);
                 let size = view.read(cx).size();
                 self.start_remote(tab, size, cx);
             }
+        }
+    }
+
+    /// The icon rail: Hosts opens or closes the drawer; the others open
+    /// their page (and close it).
+    fn rail_picked(&mut self, item: RailItem, cx: &mut Context<Self>) {
+        self.drawer.on_rail(item);
+        match item {
+            RailItem::Hosts => {}
+            RailItem::Dashboard => self.update(cx, |w| {
+                w.open_dashboard();
+            }),
+            RailItem::Discovery => self.open_discovery(None, cx),
+            RailItem::Credentials => self.sidebar.update(cx, |s, cx| s.credentials_current(cx)),
+            RailItem::Settings => {
+                self.open_settings(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The rail's current item: Hosts while the drawer is open, else the
+    /// page in front.
+    fn rail_active(&self, cx: &App) -> Option<RailItem> {
+        if self.drawer.open {
+            return Some(RailItem::Hosts);
+        }
+        let wb = self.workbench.read(cx);
+        match wb.active_tab().and_then(|t| wb.tab(t)).map(|t| t.kind) {
+            Some(TabKind::Dashboard) => Some(RailItem::Dashboard),
+            Some(TabKind::Discovery) => Some(RailItem::Discovery),
+            _ => None,
         }
     }
 
@@ -4250,7 +4307,11 @@ impl Render for Shell {
         let theme = Theme::get(cx).clone();
         let status = self.status(cx);
         let snippets_open = AppSettings::get(cx).snippets_open;
-        let sidebar_collapsed = AppSettings::get(cx).sidebar_collapsed;
+        let rail_active = self.rail_active(cx);
+        self.rail.update(cx, |r, _| r.set_active(rail_active));
+        let picker = self
+            .sidebar
+            .update(cx, |s, cx| s.workspace_picker(&theme, cx));
         let traffic = self
             .workbench
             .read(cx)
@@ -4348,9 +4409,16 @@ impl Render for Shell {
                         }
                     }),
                 )
-                .on_action(cx.listener(|_, _: &opnterm_ui::ToggleSidebar, _, cx| {
-                    AppSettings::update(cx, |s| s.sidebar_collapsed = !s.sidebar_collapsed);
+                .on_action(cx.listener(|this, _: &opnterm_ui::ToggleSidebar, _, cx| {
+                    this.drawer.toggle();
+                    cx.notify();
                 }))
+                .on_action(
+                    cx.listener(|this, _: &opnterm_ui::ManageWorkspaces, _, cx| {
+                        let view = this.open_settings(cx);
+                        view.update(cx, |v, cx| v.show_workspaces(cx));
+                    }),
+                )
                 .on_action(cx.listener(|_, _: &ToggleSnippets, _, cx| {
                     AppSettings::update(cx, |s| s.snippets_open = !s.snippets_open);
                 }))
@@ -4451,63 +4519,47 @@ impl Render for Shell {
                 .text_color(theme.text)
                 .font_family(theme.ui_font.clone())
                 .text_size(theme.ui_size)
-                .child(TitleBar::new(
-                    self.workbench.clone(),
-                    (!sidebar_collapsed).then_some(self.sidebar_w),
-                ))
+                .child(TitleBar::new(picker))
                 .child(
                     div()
                         .flex()
                         .flex_row()
                         .flex_1()
                         .min_h_0()
-                        // Dragging the sidebar's edge resizes it.
-                        .on_drag_move(cx.listener(
-                            |this, e: &gpui::DragMoveEvent<SidebarResize>, _, cx| {
-                                let x = f32::from(e.event.position.x - e.bounds.origin.x);
-                                this.sidebar_w = opnterm_state::clamp_sidebar_width(x);
-                                cx.notify();
-                            },
-                        ))
-                        .on_drop(cx.listener(|this, _: &SidebarResize, _, cx| {
-                            let w = this.sidebar_w;
-                            AppSettings::update(cx, |s| s.sidebar_width = Some(w));
-                        }))
-                        .when(!sidebar_collapsed, |d| {
-                            d.child(
-                                div()
-                                    .relative()
-                                    .flex_shrink_0()
-                                    .w(px(self.sidebar_w))
-                                    .h_full()
-                                    .child(self.sidebar.clone())
-                                    .child(
-                                        div()
-                                            .id("sidebar-resize")
-                                            .absolute()
-                                            .top_0()
-                                            .right(px(-3.0))
-                                            .w(px(6.0))
-                                            .h_full()
-                                            .cursor(gpui::CursorStyle::ResizeLeftRight)
-                                            .on_drag(SidebarResize, |_, _, _, cx| {
-                                                cx.new(|_| SidebarResize)
-                                            }),
-                                    ),
-                            )
-                        })
+                        .child(self.rail.clone())
                         .child(
                             div()
+                                .relative()
                                 .flex()
                                 .flex_col()
                                 .flex_1()
                                 .min_w_0()
+                                .child(opnterm_ui::titlebar::tab_row(
+                                    self.workbench.clone(),
+                                    &theme,
+                                ))
                                 .children(banner)
                                 .child(div().flex().flex_1().min_h_0().child(PaneView::new(
                                     self.workbench.clone(),
                                     self.content.clone(),
                                 )))
-                                .child(skinned_status_bar(status.as_ref(), &traffic, &theme)),
+                                .child(skinned_status_bar(status.as_ref(), &traffic, &theme))
+                                // The host drawer: over the tabs and panes,
+                                // which keep their size.
+                                .when(self.drawer.open, |d| {
+                                    d.child(
+                                        div()
+                                            .id("host-drawer")
+                                            .occlude()
+                                            .absolute()
+                                            .top_0()
+                                            .bottom_0()
+                                            .left_0()
+                                            .w(px(DRAWER))
+                                            .shadow_lg()
+                                            .child(self.sidebar.clone()),
+                                    )
+                                }),
                         )
                         .when(snippets_open, |d| d.child(self.snippets.clone())),
                 )
