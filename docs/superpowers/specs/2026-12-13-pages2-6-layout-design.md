@@ -194,6 +194,50 @@ has the same links.
   - **Run on** takes hosts you tick or a folder, and shows the last result per host.
 - **Phone:** the tools keep the Termix-style layout from page 1.
 
+## Skins
+
+The layout has to work in every skin. The canvas has a "Skins" row with the Blocks
+Dashboard drawn in each skin's real colours and fonts. Signed off 2026-12-13:
+
+- **The 15 skins that remain:**
+  - OpenTerm's own: Default Dark (the default), Default Light, Classic.
+  - Decorated: Cursed, Copper Circuit.
+  - Colour themes: Nord, Dracula, One Dark, Tokyo Night, Catppuccin Mocha and Latte,
+    Gruvbox Dark and Light, Solarized Dark and Light.
+- **New UI uses tokens and variants only.** That covers the tool strip, the settings
+  groups, the Credentials tab, the host editor sections and the Scheduled jobs panel.
+  - Colours come from the skin's tokens and its existing `variants` (tab, button,
+    section_header, card, frame, status_dot).
+  - No hard-coded colours.
+  - Cards and panels draw their edge with `border`, never with `bg.panel`.
+- **New optional token `meter`** for usage rings and bars. It falls back to `accent`, so
+  every existing skin looks the same.
+- **Cursed contrast fix.** The cards vanished into the background, and its red rings
+  read as alerts.
+  - `bg.panel` changes to `#1d0e11` and `border` to `#5a2026`.
+  - It sets `meter = "#d9c7b0"` (bone), so red only means trouble.
+  - `text.muted` becomes a little brighter.
+  - Ring tracks have to stay visible on the card.
+  - Cursed stays (a coworker uses it), with its wording and decorations.
+- **Remove Steampunk** to keep the codebase small.
+  - Delete its skin, strings and its fonts (Crimson Pro, Courier Prime, Cinzel) from
+    the Mac app and the web.
+  - Delete the variants only it uses: tab `tag`, status_bar `instruments`, button
+    `pill`, section_header `plaque`, frame `brass`, title `nameplate`, status_dot
+    `bulb`, terminal_frame `porthole` and card `index_card`. That covers the desktop
+    chrome, the gauges, the web CSS, web-core and Android.
+  - A device set to Steampunk moves to Default Dark.
+  - A custom skin that names a removed variant falls back to the plain one, with no
+    error.
+- **Remove every unlock and sign-in animation except Cursed's Real Blood.** That means
+  Molten Pour (today's default), Torn Open, Pressure Release and Live Wire, on the
+  desktop, the web and the server's sign-in animation choice.
+  - The setting becomes "Match skin" or "Off". Only Cursed has one, so everyone else
+    unlocks straight to the Dashboard.
+  - Copper Circuit keeps its look but has no animation.
+  - A saved choice of a removed animation reads as "Match skin".
+  - Older apps already ignore unknown values, so nothing breaks across versions.
+
 ## Left to the builder
 
 - Exact spacing and type scale, within the page 1 rule: more room, nothing cramped.
