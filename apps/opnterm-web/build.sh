@@ -60,7 +60,7 @@ if command -v wasm-opt >/dev/null; then
   wasm-opt -Oz --enable-bulk-memory --enable-nontrapping-float-to-int \
     -o "$OUT/pkg/opnterm-web_bg.wasm" "$OUT/pkg/opnterm-web_bg.wasm"
 fi
-cp "$HERE"/static/* "$OUT/"
+cp -R "$HERE"/static/. "$OUT/"
 # The app's icons (tab, home screen, installed app), from the Linux packages.
 mkdir -p "$OUT/icons"
 cp "$ROOT"/packaging/linux/icons/opnterm-{32,256,512}.png "$OUT/icons/"

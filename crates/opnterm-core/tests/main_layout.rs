@@ -61,3 +61,29 @@ fn toggle_flips_and_constants_are_locked() {
     assert_eq!(MORE_MENU.len(), 7);
     assert_eq!(LOCAL_LABEL, "local shell · always here");
 }
+
+#[test]
+fn icon_files_exist_for_every_action() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let svg_dirs = [
+        root.join("crates/opnterm-ui/assets/icons/host"),
+        root.join("apps/opnterm-web/static/icons/host"),
+    ];
+    let android = root.join("apps/opnterm-android/app/src/main/res/drawable");
+    for action in HostAction::ORDER {
+        let name = format!("{action:?}").to_lowercase();
+        for dir in &svg_dirs {
+            let path = dir.join(format!("{name}.svg"));
+            let svg = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            assert!(
+                !svg.contains('#'),
+                "{} has a hard-coded colour",
+                path.display()
+            );
+            assert!(svg.contains("currentColor"), "{}", path.display());
+        }
+        let xml = android.join(format!("host_{name}.xml"));
+        assert!(xml.exists(), "{} is missing", xml.display());
+    }
+}
