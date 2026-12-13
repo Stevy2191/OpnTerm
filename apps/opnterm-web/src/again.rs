@@ -120,10 +120,7 @@ fn act(ctx: Ctx, title: String, ws: WorkspaceId, host: HostId, again: Again) {
     let password = ctx
         .with_workspace(ws, |w| {
             w.host(host).and_then(|h| {
-                h.settings
-                    .about
-                    .sudo_password
-                    .as_ref()
+                opnterm_web_core::core::inherit::sudo_password_in(h, &w.folders)
                     .map(|p| p.expose().to_string())
             })
         })

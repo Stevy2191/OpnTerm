@@ -173,6 +173,11 @@ pub fn sudo_password(host: &Host, chain: &[&Folder]) -> Option<crate::secret::Se
         .find_map(|s| s.about.sudo_password.clone())
 }
 
+/// [`sudo_password`] for a host among all of its workspace's `folders`.
+pub fn sudo_password_in(host: &Host, folders: &[Folder]) -> Option<crate::secret::Secret> {
+    sudo_password(host, &folder_chain(folders, host.folder))
+}
+
 pub fn source_label(source: &Source, folders: &[Folder]) -> String {
     match source {
         Source::Host => "Set on this host".into(),

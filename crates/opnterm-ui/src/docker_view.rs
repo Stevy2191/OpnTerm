@@ -208,8 +208,10 @@ impl DockerView {
         self.data
             .read(cx)
             .snapshot(self.workspace)
-            .and_then(|s| s.hosts.iter().find(|h| h.id == self.host))
-            .and_then(|h| h.settings.about.sudo_password.as_ref())
+            .and_then(|s| {
+                let h = s.hosts.iter().find(|h| h.id == self.host)?;
+                opnterm_core::inherit::sudo_password_in(h, &s.folders)
+            })
             .map(|p| p.expose().to_string())
     }
 

@@ -392,10 +392,15 @@ impl Core {
         let data = self.data();
         let ws = Self::host_workspace(&data, uuid)?;
         let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
+        // The sudo password is the host's own, else its folder's.
         snap.hosts
             .iter()
             .find(|h| h.id.0 == uuid)
-            .map(|h| h.settings.about.clone())
+            .map(|h| {
+                let mut about = h.settings.about.clone();
+                about.sudo_password = opnterm_core::inherit::sudo_password_in(h, &snap.folders);
+                about
+            })
             .ok_or_else(|| MobileError::Invalid("That host is gone".into()))
     }
 }

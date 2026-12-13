@@ -136,10 +136,7 @@ impl Sv {
         self.ctx
             .with_workspace(self.workspace, |w| {
                 w.host(self.host).and_then(|h| {
-                    h.settings
-                        .about
-                        .sudo_password
-                        .as_ref()
+                    opnterm_web_core::core::inherit::sudo_password_in(h, &w.folders)
                         .map(|p| p.expose().to_string())
                 })
             })

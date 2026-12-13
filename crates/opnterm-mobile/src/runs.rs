@@ -329,7 +329,8 @@ impl Core {
                         .map(|f| opnterm_state::library::folder_path(snap, "", Some(f)))
                         .map(|p| p.trim_start_matches(" \u{203a} ").to_string())
                         .unwrap_or_default(),
-                    has_sudo_password: h.settings.about.sudo_password.is_some(),
+                    has_sudo_password: opnterm_core::inherit::sudo_password_in(h, &snap.folders)
+                        .is_some(),
                 })
                 .collect();
             v.sort_by_key(|c| (c.folder.to_lowercase(), c.name.to_lowercase()));
@@ -691,8 +692,9 @@ impl Core {
         let host_id = host.0.to_string();
         let (target, hint, _, _) = self.target(&host_id, None).map_err(|e| e.to_string())?;
         let data = self.data();
-        let h = data
-            .snapshot(live.workspace)
+        let snap = data.snapshot(live.workspace);
+        let folders = snap.map(|s| s.folders.clone()).unwrap_or_default();
+        let h = snap
             .and_then(|s| s.hosts.iter().find(|h| h.id == host))
             .ok_or("The host was deleted.")?;
         if !runs_on(live.script.kind.on_host(), h.protocol) {
@@ -703,11 +705,7 @@ impl Core {
             });
         }
         let sudo = if live.sudo {
-            match h
-                .settings
-                .about
-                .sudo_password
-                .as_ref()
+            match opnterm_core::inherit::sudo_password_in(h, &folders)
                 .map(|p| Zeroizing::new(p.expose().to_string()))
                 .or_else(|| live.sudo_password.clone())
             {

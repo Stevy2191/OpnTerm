@@ -186,9 +186,18 @@ impl RunDialog {
 
     /// Checked hosts without a saved sudo password.
     fn need_password(&self, cx: &gpui::App) -> usize {
+        let folders = self
+            .data
+            .read(cx)
+            .snapshot(self.workspace)
+            .map(|s| s.folders.clone())
+            .unwrap_or_default();
         self.hosts(cx)
             .iter()
-            .filter(|h| self.checked.contains(&h.id) && h.settings.about.sudo_password.is_none())
+            .filter(|h| {
+                self.checked.contains(&h.id)
+                    && opnterm_core::inherit::sudo_password_in(h, &folders).is_none()
+            })
             .count()
     }
 

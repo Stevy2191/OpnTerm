@@ -5,7 +5,7 @@
 use opnterm_core::ids::{FolderId, WorkspaceId};
 use opnterm_core::inherit::{
     EffectiveSettings, ResolvedCredential, Source, folder_chain, resolve, source_label,
-    sudo_password,
+    sudo_password_in,
 };
 use opnterm_core::jump::{JumpError, JumpHop, jump_chain};
 use opnterm_core::model::{CredentialChoice, Host, Inheritable, Protocol, Workspace};
@@ -280,8 +280,7 @@ pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> Co
     let settings = effective(host, snap, ws);
     // A folder's sudo password reaches the hosts inside it.
     let mut own = host.clone();
-    own.settings.about.sudo_password =
-        sudo_password(host, &folder_chain(&snap.folders, host.folder));
+    own.settings.about.sudo_password = sudo_password_in(host, &snap.folders);
     ConnectPlan {
         host: own,
         known_hosts: snap.known_hosts.clone(),

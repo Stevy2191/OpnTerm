@@ -268,3 +268,41 @@ fn turning_server_sessions_up_asks_and_turning_down_does_not() {
     assert_eq!(Off.badge(), None);
     assert_eq!(PerSession.badge(), Some("Server"));
 }
+
+fn with_sudo(mut f: Folder, pw: &str) -> Folder {
+    f.defaults.about.sudo_password = Some(opnterm_core::secret::Secret::from(pw));
+    f
+}
+
+fn sudo(h: &Host, folders: &[Folder]) -> Option<String> {
+    sudo_password_in(h, folders).map(|s| s.expose().to_string())
+}
+
+#[test]
+fn sudo_password_nearest_folder_beats_outer() {
+    let w = ws();
+    let outer = with_sudo(folder(&w, "outer", None), "outer");
+    let inner = with_sudo(folder(&w, "inner", Some(outer.id)), "inner");
+    let h = host(&w, Some(inner.id));
+    assert_eq!(sudo(&h, &[outer, inner]).as_deref(), Some("inner"));
+}
+
+#[test]
+fn sudo_password_host_beats_both() {
+    let w = ws();
+    let outer = with_sudo(folder(&w, "outer", None), "outer");
+    let inner = with_sudo(folder(&w, "inner", Some(outer.id)), "inner");
+    let mut h = host(&w, Some(inner.id));
+    h.settings.about.sudo_password = Some(opnterm_core::secret::Secret::from("own"));
+    assert_eq!(sudo(&h, &[outer, inner]).as_deref(), Some("own"));
+}
+
+#[test]
+fn sudo_password_outer_folder_passes_down() {
+    let w = ws();
+    let outer = with_sudo(folder(&w, "outer", None), "outer");
+    let inner = folder(&w, "inner", Some(outer.id));
+    let h = host(&w, Some(inner.id));
+    assert_eq!(sudo(&h, &[outer, inner]).as_deref(), Some("outer"));
+    assert_eq!(sudo(&host(&w, None), &[]), None);
+}

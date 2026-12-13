@@ -364,7 +364,10 @@ fn start_host(ctx: Ctx, id: Uuid, index: usize, live: Rc<Live>) {
         return;
     };
     let job = ctx.with_workspace(live.workspace, |w| {
-        let h = w.host(host).cloned().ok_or("The host was deleted.")?;
+        let mut h = w.host(host).cloned().ok_or("The host was deleted.")?;
+        // The sudo password is the host's own, else its folder's.
+        h.settings.about.sudo_password =
+            opnterm_web_core::core::inherit::sudo_password_in(&h, &w.folders);
         let p = plan(w, host, &[]).map_err(|e| e.to_string())?;
         let mut folder: Vec<String> =
             opnterm_web_core::core::inherit::folder_chain(&w.folders, h.folder)
@@ -679,7 +682,11 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
         ctx.with_ws_tracked(|w| {
             w.hosts
                 .iter()
-                .filter(|h| c.contains(&h.id) && h.settings.about.sudo_password.is_none())
+                .filter(|h| {
+                    c.contains(&h.id)
+                        && opnterm_web_core::core::inherit::sudo_password_in(h, &w.folders)
+                            .is_none()
+                })
                 .count()
         })
         .unwrap_or(0)

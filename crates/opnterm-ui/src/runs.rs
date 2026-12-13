@@ -341,7 +341,7 @@ fn host_job(
     let dialer = crate::networks::dialer(d, &plan);
     let sudo = match req.sudo && req.script.kind.on_host() {
         false => None,
-        true => match &h.settings.about.sudo_password {
+        true => match &opnterm_core::inherit::sudo_password_in(h, &snap.folders) {
             Some(p) => Some(Zeroizing::new(p.expose().to_string())),
             None => match &req.sudo_password {
                 Some(p) => Some(p.clone()),
