@@ -87,3 +87,86 @@ fn icon_files_exist_for_every_action() {
         assert!(xml.exists(), "{} is missing", xml.display());
     }
 }
+
+fn has() -> CardHas {
+    CardHas {
+        forwards: false,
+        tunnel_running: false,
+        metrics: true,
+    }
+}
+
+#[test]
+fn card_buttons_follow_the_feature_switches() {
+    use HostAction::*;
+    use opnterm_core::about::Features;
+    // A plain SSH host: terminal, files, tmux, metrics, more.
+    let plain = Features::default();
+    assert_eq!(
+        card_actions(Protocol::Ssh, &plain, has()),
+        vec![Terminal, Files, Tmux, Metrics, More]
+    );
+    // Switched off by the user: gone.
+    let off = Features {
+        files: Some(false),
+        tmux: Some(false),
+        metrics: Some(false),
+        ..Features::default()
+    };
+    assert_eq!(
+        card_actions(Protocol::Ssh, &off, has()),
+        vec![Terminal, More]
+    );
+    // Docker and Services only when turned on; Tunnels with forwards.
+    let on = Features {
+        docker: Some(true),
+        services: Some(true),
+        ..Features::default()
+    };
+    let fwd = CardHas {
+        forwards: true,
+        ..has()
+    };
+    assert_eq!(
+        card_actions(Protocol::Ssh, &on, fwd),
+        HostAction::ORDER.to_vec()
+    );
+    // Tunnels switched off still shows while one runs (to stop it).
+    let no_tunnels = Features {
+        tunnels: Some(false),
+        ..Features::default()
+    };
+    assert!(!card_actions(Protocol::Ssh, &no_tunnels, fwd).contains(&Tunnels));
+    let running = CardHas {
+        tunnel_running: true,
+        ..fwd
+    };
+    assert!(card_actions(Protocol::Ssh, &no_tunnels, running).contains(&Tunnels));
+    // Metrics only when collected.
+    let none = CardHas {
+        metrics: false,
+        ..has()
+    };
+    assert!(!card_actions(Protocol::Ssh, &plain, none).contains(&Metrics));
+    // Other protocols: never more than host_actions allows.
+    assert_eq!(
+        card_actions(Protocol::Telnet, &on, fwd),
+        vec![Terminal, More]
+    );
+    assert_eq!(card_actions(Protocol::Rdp, &on, fwd), vec![More]);
+}
+
+#[test]
+fn a_narrow_card_keeps_terminal_and_more() {
+    use HostAction::*;
+    let all = HostAction::ORDER.to_vec();
+    assert_eq!(fit_actions(all.clone(), 8), all);
+    assert_eq!(
+        fit_actions(all.clone(), 5),
+        vec![Terminal, Files, Tmux, Metrics, More]
+    );
+    assert_eq!(fit_actions(all.clone(), 2), vec![Terminal, More]);
+    // Never fewer than Terminal and More, even with no room.
+    assert_eq!(fit_actions(all, 0), vec![Terminal, More]);
+    assert_eq!(fit_actions(vec![More], 0), vec![More]);
+}

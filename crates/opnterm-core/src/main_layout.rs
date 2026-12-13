@@ -2,6 +2,7 @@
 //! Main-window layout rules shared by the desktop, web and Android clients:
 //! chrome sizes, the icon rail, the host drawer and which host buttons apply.
 
+use crate::about::{Feature, Features, HostHas};
 use crate::model::Protocol;
 
 pub const TITLE_BAR: f32 = 40.0;
@@ -89,6 +90,68 @@ pub fn host_actions(protocol: Protocol) -> Vec<HostAction> {
         // The card itself opens the session.
         Protocol::Rdp | Protocol::Vnc => vec![HostAction::More],
     }
+}
+
+/// What a host has, for the buttons its card shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CardHas {
+    /// It has port forwards.
+    pub forwards: bool,
+    /// Its tunnel runs (Tunnels then shows, to stop it).
+    pub tunnel_running: bool,
+    /// Its metrics are collected.
+    pub metrics: bool,
+}
+
+/// The buttons a host's card shows (the HostButtons board): those of its
+/// protocol ([`host_actions`]) that its Features switches show. Terminal
+/// and More always; Files and tmux unless switched off; Metrics when
+/// collected and not switched off; Docker and Services when switched on;
+/// Tunnels when it has forwards (unless switched off) or one runs.
+pub fn card_actions(protocol: Protocol, features: &Features, has: CardHas) -> Vec<HostAction> {
+    let host = HostHas {
+        protocol,
+        // tmux sessions can be browsed on any SSH host.
+        tmux: true,
+        forwards: has.forwards,
+    };
+    let shows = |f: Feature| features.shows(f, host);
+    host_actions(protocol)
+        .into_iter()
+        .filter(|a| match a {
+            HostAction::Terminal | HostAction::More => true,
+            HostAction::Files => shows(Feature::Files),
+            HostAction::Tmux => shows(Feature::Tmux),
+            HostAction::Metrics => has.metrics && shows(Feature::Metrics),
+            HostAction::Docker => shows(Feature::Docker),
+            HostAction::Services => shows(Feature::Services),
+            HostAction::Tunnels => has.tunnel_running || shows(Feature::Tunnels),
+        })
+        .collect()
+}
+
+/// The buttons that fit in `room` slots: Terminal and More always stay
+/// (even with less room), the others are dropped from the end of the
+/// middle.
+pub fn fit_actions(actions: Vec<HostAction>, room: usize) -> Vec<HostAction> {
+    if actions.len() <= room {
+        return actions;
+    }
+    let kept = |a: &HostAction| matches!(a, HostAction::Terminal | HostAction::More);
+    let mut middle = room.saturating_sub(actions.iter().filter(|a| kept(a)).count());
+    actions
+        .into_iter()
+        .filter(|a| {
+            if kept(a) {
+                return true;
+            }
+            if middle > 0 {
+                middle -= 1;
+                return true;
+            }
+            false
+        })
+        .collect()
 }
 
 pub const MORE_MENU: [&str; 7] = [

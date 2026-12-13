@@ -2719,13 +2719,6 @@ impl Shell {
                 AppSettings::update(cx, |s| s.snippets_open = true);
                 self.snippets.update(cx, |p, cx| p.show_history(cx));
             }
-            // A terminal took the keyboard: the host drawer closes.
-            TerminalEvent::FocusIn => {
-                if self.drawer.open {
-                    self.drawer.on_terminal_focus();
-                    cx.notify();
-                }
-            }
             TerminalEvent::ConnectHere => {
                 self.server_tabs.direct_once.insert(tab);
                 let size = view.read(cx).size();
@@ -2767,6 +2760,14 @@ impl Shell {
     }
 
     fn sidebar_event(&mut self, ev: &SidebarEvent, cx: &mut Context<Self>) {
+        // Opening a terminal from the host list closes the drawer, so the
+        // terminal shows.
+        if matches!(
+            ev,
+            SidebarEvent::OpenHost(..) | SidebarEvent::OpenLocal | SidebarEvent::QuickConnect(..)
+        ) {
+            self.drawer.on_terminal_focus();
+        }
         match ev {
             SidebarEvent::OpenHost(workspace, host) => self.open_host(*workspace, *host, cx),
             SidebarEvent::OpenFiles(workspace, host) => {
@@ -4326,62 +4327,75 @@ impl Render for Shell {
         let banner = (self.update.clone())
             .filter(|_| !self.banner_closed)
             .map(|u| update_banner(u, &self.update_phase, installable, &theme, cx));
-        let root =
-            div()
-                .track_focus(&self.focus)
-                .capture_key_down(cx.listener(|this, _, _, _| this.touch()))
-                .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
-                .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(false, cx)))
-                .on_action(cx.listener(|this, _: &opnterm_ui::AddWorkspace, _, cx| {
-                    this.show_add_workspace(false, cx)
-                }))
-                .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
-                    this.open_settings(cx);
-                }))
-                .on_action(
-                    cx.listener(|this, _: &opnterm_ui::AttachServerSession, _, cx| {
-                        this.attach_server_session(cx)
-                    }),
-                )
-                .on_action(
-                    cx.listener(|this, _: &CheckForUpdates, _, cx| this.run_update_check(true, cx)),
-                )
-                // Settings > Update now (the banner calls start_update itself).
-                .on_action(cx.listener(|this, _: &InstallUpdate, _, cx| this.start_update(cx)))
-                .on_action(cx.listener(|this, _: &ImportHosts, _, cx| {
-                    this.sidebar.update(cx, |s, cx| s.import_current(cx));
-                }))
-                .on_action(cx.listener(|this, _: &opnterm_ui::ExportWorkspace, _, cx| {
-                    this.sidebar.update(cx, |s, cx| s.export_current(cx));
-                }))
-                .on_action(cx.listener(|this, _: &opnterm_ui::BackUpOpnTerm, _, cx| {
-                    opnterm_ui::open_backup(&this.data, &this.modals, cx);
-                }))
-                .on_action(
-                    cx.listener(|this, _: &opnterm_ui::RestoreFromBackup, _, cx| {
-                        this.show_restore(cx);
-                    }),
-                )
-                .on_action(cx.listener(|this, _: &OpenFilesHere, _, cx| {
-                    if let Some(tab) = this.workbench.read(cx).active_tab() {
-                        this.open_files_here(tab, cx);
+        let root = div()
+            .track_focus(&self.focus)
+            .capture_key_down(cx.listener(|this, _, _, _| this.touch()))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
+            .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(false, cx)))
+            .on_action(cx.listener(|this, _: &opnterm_ui::AddWorkspace, _, cx| {
+                this.show_add_workspace(false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
+                this.open_settings(cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &opnterm_ui::AttachServerSession, _, cx| {
+                    this.attach_server_session(cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &CheckForUpdates, _, cx| this.run_update_check(true, cx)),
+            )
+            // Settings > Update now (the banner calls start_update itself).
+            .on_action(cx.listener(|this, _: &InstallUpdate, _, cx| this.start_update(cx)))
+            .on_action(cx.listener(|this, _: &ImportHosts, _, cx| {
+                this.sidebar.update(cx, |s, cx| s.import_current(cx));
+            }))
+            .on_action(cx.listener(|this, _: &opnterm_ui::ExportWorkspace, _, cx| {
+                this.sidebar.update(cx, |s, cx| s.export_current(cx));
+            }))
+            .on_action(cx.listener(|this, _: &opnterm_ui::BackUpOpnTerm, _, cx| {
+                opnterm_ui::open_backup(&this.data, &this.modals, cx);
+            }))
+            .on_action(
+                cx.listener(|this, _: &opnterm_ui::RestoreFromBackup, _, cx| {
+                    this.show_restore(cx);
+                }),
+            )
+            .on_action(cx.listener(|this, _: &OpenFilesHere, _, cx| {
+                if let Some(tab) = this.workbench.read(cx).active_tab() {
+                    this.open_files_here(tab, cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &opnterm_ui::OpenTmuxSessions, _, cx| {
+                    let tab = this.workbench.read(cx).active_tab();
+                    let host = tab.and_then(|t| {
+                        this.host_tabs
+                            .get(&t)
+                            .map(|h| (h.workspace, h.host))
+                            .or_else(|| this.files_tabs.get(&t).map(|f| (f.workspace, f.host)))
+                    });
+                    if let Some((w, h)) = host {
+                        this.open_tmux(w, h, cx);
                     }
-                }))
-                .on_action(
-                    cx.listener(|this, _: &opnterm_ui::OpenTmuxSessions, _, cx| {
-                        let tab = this.workbench.read(cx).active_tab();
-                        let host = tab.and_then(|t| {
-                            this.host_tabs
-                                .get(&t)
-                                .map(|h| (h.workspace, h.host))
-                                .or_else(|| this.files_tabs.get(&t).map(|f| (f.workspace, f.host)))
-                        });
-                        if let Some((w, h)) = host {
-                            this.open_tmux(w, h, cx);
-                        }
-                    }),
-                )
-                .on_action(cx.listener(|this, _: &opnterm_ui::OpenDockerTool, _, cx| {
+                }),
+            )
+            .on_action(cx.listener(|this, _: &opnterm_ui::OpenDockerTool, _, cx| {
+                let tab = this.workbench.read(cx).active_tab();
+                let host = tab.and_then(|t| {
+                    this.host_tabs
+                        .get(&t)
+                        .map(|h| (h.workspace, h.host))
+                        .or_else(|| this.files_tabs.get(&t).map(|f| (f.workspace, f.host)))
+                        .or_else(|| this.tmux_tabs.get(&t).map(|f| (f.workspace, f.host)))
+                });
+                if let Some((w, h)) = host {
+                    this.open_docker(w, h, cx);
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _: &opnterm_ui::OpenServicesTool, _, cx| {
                     let tab = this.workbench.read(cx).active_tab();
                     let host = tab.and_then(|t| {
                         this.host_tabs
@@ -4391,182 +4405,183 @@ impl Render for Shell {
                             .or_else(|| this.tmux_tabs.get(&t).map(|f| (f.workspace, f.host)))
                     });
                     if let Some((w, h)) = host {
-                        this.open_docker(w, h, cx);
+                        this.open_services(w, h, cx);
                     }
-                }))
-                .on_action(
-                    cx.listener(|this, _: &opnterm_ui::OpenServicesTool, _, cx| {
-                        let tab = this.workbench.read(cx).active_tab();
-                        let host = tab.and_then(|t| {
-                            this.host_tabs
-                                .get(&t)
-                                .map(|h| (h.workspace, h.host))
-                                .or_else(|| this.files_tabs.get(&t).map(|f| (f.workspace, f.host)))
-                                .or_else(|| this.tmux_tabs.get(&t).map(|f| (f.workspace, f.host)))
-                        });
-                        if let Some((w, h)) = host {
-                            this.open_services(w, h, cx);
-                        }
-                    }),
-                )
-                .on_action(cx.listener(|this, _: &opnterm_ui::ToggleSidebar, _, cx| {
-                    this.drawer.toggle();
-                    cx.notify();
-                }))
-                .on_action(
-                    cx.listener(|this, _: &opnterm_ui::ManageWorkspaces, _, cx| {
-                        let view = this.open_settings(cx);
-                        view.update(cx, |v, cx| v.show_workspaces(cx));
-                    }),
-                )
-                .on_action(cx.listener(|_, _: &ToggleSnippets, _, cx| {
-                    AppSettings::update(cx, |s| s.snippets_open = !s.snippets_open);
-                }))
-                .on_action(cx.listener(|this, _: &ScanNetwork, _, cx| {
-                    this.sidebar.update(cx, |s, cx| s.scan_current(cx));
-                }))
-                .on_action(cx.listener(|this, _: &opnterm_ui::ImportSshConfig, _, cx| {
+                }),
+            )
+            .on_action(cx.listener(|this, _: &opnterm_ui::ToggleSidebar, _, cx| {
+                this.drawer.toggle();
+                cx.notify();
+            }))
+            .on_action(
+                cx.listener(|this, _: &opnterm_ui::ManageWorkspaces, _, cx| {
+                    let view = this.open_settings(cx);
+                    view.update(cx, |v, cx| v.show_workspaces(cx));
+                }),
+            )
+            .on_action(cx.listener(|_, _: &ToggleSnippets, _, cx| {
+                AppSettings::update(cx, |s| s.snippets_open = !s.snippets_open);
+            }))
+            .on_action(cx.listener(|this, _: &ScanNetwork, _, cx| {
+                this.sidebar.update(cx, |s, cx| s.scan_current(cx));
+            }))
+            .on_action(cx.listener(|this, _: &opnterm_ui::ImportSshConfig, _, cx| {
+                this.sidebar
+                    .update(cx, |s, cx| s.import_ssh_config_current(cx));
+            }))
+            .on_action(cx.listener(|this, _: &FocusHostSearch, _, cx| {
+                this.show_palette(cx);
+            }))
+            .on_action(cx.listener(|this, _: &opnterm_ui::SwitchAccount, _, cx| {
+                this.sidebar.update(cx, |s, cx| s.toggle_scope_menu(cx));
+            }))
+            .key_context("Workbench")
+            .on_action(cx.listener(|this, _: &opnterm_ui::OpenDiscovery, _, cx| {
+                this.open_discovery(None, cx);
+            }))
+            .on_action(cx.listener(|this, _: &opnterm_ui::OpenServer, _, cx| {
+                this.open_server(cx);
+            }))
+            .on_action(cx.listener(|this, _: &opnterm_ui::OpenScripts, _, cx| {
+                this.open_scripts(cx);
+            }))
+            .on_action(cx.listener(|this, _: &opnterm_ui::OpenRuns, _, cx| {
+                this.open_runs(cx);
+            }))
+            .on_action(cx.listener(|this, _: &opnterm_ui::NewHostHere, _, cx| {
+                this.sidebar.update(cx, |s, cx| s.new_host_current(cx));
+            }))
+            .on_action(
+                cx.listener(|this, _: &opnterm_ui::ImportSshConfigHere, _, cx| {
                     this.sidebar
                         .update(cx, |s, cx| s.import_ssh_config_current(cx));
-                }))
-                .on_action(cx.listener(|this, _: &FocusHostSearch, _, cx| {
-                    this.show_palette(cx);
-                }))
-                .on_action(cx.listener(|this, _: &opnterm_ui::SwitchAccount, _, cx| {
-                    this.sidebar.update(cx, |s, cx| s.toggle_scope_menu(cx));
-                }))
-                .key_context("Workbench")
-                .on_action(cx.listener(|this, _: &opnterm_ui::OpenDiscovery, _, cx| {
-                    this.open_discovery(None, cx);
-                }))
-                .on_action(cx.listener(|this, _: &opnterm_ui::OpenServer, _, cx| {
-                    this.open_server(cx);
-                }))
-                .on_action(cx.listener(|this, _: &opnterm_ui::OpenScripts, _, cx| {
-                    this.open_scripts(cx);
-                }))
-                .on_action(cx.listener(|this, _: &opnterm_ui::OpenRuns, _, cx| {
-                    this.open_runs(cx);
-                }))
-                .on_action(cx.listener(|this, _: &opnterm_ui::NewHostHere, _, cx| {
-                    this.sidebar.update(cx, |s, cx| s.new_host_current(cx));
-                }))
-                .on_action(
-                    cx.listener(|this, _: &opnterm_ui::ImportSshConfigHere, _, cx| {
-                        this.sidebar
-                            .update(cx, |s, cx| s.import_ssh_config_current(cx));
-                    }),
-                )
-                .on_action(cx.listener(|this, _: &opnterm_ui::SaveTabAsHost, _, cx| {
-                    this.save_tab_as_host(cx);
-                }))
-                .on_action(cx.listener(|this, _: &OpenDashboard, _, cx| {
-                    this.update(cx, |w| {
-                        w.open_dashboard();
-                    });
-                }))
-                .on_action(cx.listener(|this, _: &NewLocalTab, _, cx| {
-                    this.update(cx, |w| {
-                        w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
-                    });
-                }))
-                .on_action(
-                    cx.listener(|this, _: &opnterm_ui::CloseTabChoosing, _, cx| {
-                        if let Some((tab, end)) = opnterm_ui::server_close::CloseChoice::take(cx) {
-                            this.close_tab_choosing(tab, end, cx);
-                        }
-                    }),
-                )
-                .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
-                    // A tab with running forwards asks first.
-                    this.update(cx, Workbench::request_close_active);
-                }))
-                .on_action(cx.listener(|this, _: &ShowForwards, _, cx| {
-                    this.show_forwards(cx);
-                }))
-                .on_action(cx.listener(|this, _: &ShowTunnels, _, cx| {
-                    this.show_tunnels(cx);
-                }))
-                .on_action(cx.listener(|this, _: &ShowNetworks, _, cx| {
-                    let view = this.open_settings(cx);
-                    view.update(cx, |v, cx| v.show_networks(cx));
-                }))
-                // Quitting asks first while forwards run.
-                .on_action(cx.listener(|this, _: &Quit, _, cx| {
-                    this.request_quit(cx);
-                }))
-                .on_action(cx.listener(|this, _: &SplitRight, _, cx| {
-                    this.update(cx, |w| {
-                        w.split(w.focused(), SplitDir::Horizontal);
-                    });
-                }))
-                .on_action(cx.listener(|this, _: &SplitDown, _, cx| {
-                    this.update(cx, |w| {
-                        w.split(w.focused(), SplitDir::Vertical);
-                    });
-                }))
-                .on_action(cx.listener(|this, _: &PreviousTab, _, cx| {
-                    this.update(cx, |w| w.cycle(false));
-                }))
-                .on_action(cx.listener(|this, _: &NextTab, _, cx| {
-                    this.update(cx, |w| w.cycle(true));
-                }))
-                .relative()
-                .flex()
-                .flex_col()
-                .size_full()
-                .bg(theme.bg)
-                .text_color(theme.text)
-                .font_family(theme.ui_font.clone())
-                .text_size(theme.ui_size)
-                .child(TitleBar::new(picker))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .flex_1()
-                        .min_h_0()
-                        .child(self.rail.clone())
-                        .child(
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .child(opnterm_ui::titlebar::tab_row(
-                                    self.workbench.clone(),
-                                    &theme,
-                                ))
-                                .children(banner)
-                                .child(div().flex().flex_1().min_h_0().child(PaneView::new(
-                                    self.workbench.clone(),
-                                    self.content.clone(),
-                                )))
-                                .child(skinned_status_bar(status.as_ref(), &traffic, &theme))
-                                // The host drawer: over the tabs and panes,
-                                // which keep their size.
-                                .when(self.drawer.open, |d| {
-                                    d.child(
-                                        div()
-                                            .id("host-drawer")
-                                            .occlude()
-                                            .absolute()
-                                            .top_0()
-                                            .bottom_0()
-                                            .left_0()
-                                            .w(px(DRAWER))
-                                            .shadow_lg()
-                                            .child(self.sidebar.clone()),
-                                    )
-                                }),
-                        )
-                        .when(snippets_open, |d| d.child(self.snippets.clone())),
-                )
-                .children(opnterm_ui::chrome::frame_overlay(&theme))
-                .child(self.toast.clone())
-                .child(self.modals.clone())
-                .children(self.unlock_overlay.clone());
+                }),
+            )
+            .on_action(cx.listener(|this, _: &opnterm_ui::SaveTabAsHost, _, cx| {
+                this.save_tab_as_host(cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenDashboard, _, cx| {
+                this.update(cx, |w| {
+                    w.open_dashboard();
+                });
+            }))
+            .on_action(cx.listener(|this, _: &NewLocalTab, _, cx| {
+                this.update(cx, |w| {
+                    w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
+                });
+            }))
+            .on_action(
+                cx.listener(|this, _: &opnterm_ui::CloseTabChoosing, _, cx| {
+                    if let Some((tab, end)) = opnterm_ui::server_close::CloseChoice::take(cx) {
+                        this.close_tab_choosing(tab, end, cx);
+                    }
+                }),
+            )
+            .on_action(cx.listener(|this, _: &CloseTab, _, cx| {
+                // A tab with running forwards asks first.
+                this.update(cx, Workbench::request_close_active);
+            }))
+            .on_action(cx.listener(|this, _: &ShowForwards, _, cx| {
+                this.show_forwards(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowTunnels, _, cx| {
+                this.show_tunnels(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowNetworks, _, cx| {
+                let view = this.open_settings(cx);
+                view.update(cx, |v, cx| v.show_networks(cx));
+            }))
+            // Quitting asks first while forwards run.
+            .on_action(cx.listener(|this, _: &Quit, _, cx| {
+                this.request_quit(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SplitRight, _, cx| {
+                this.update(cx, |w| {
+                    w.split(w.focused(), SplitDir::Horizontal);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &SplitDown, _, cx| {
+                this.update(cx, |w| {
+                    w.split(w.focused(), SplitDir::Vertical);
+                });
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTab, _, cx| {
+                this.update(cx, |w| w.cycle(false));
+            }))
+            .on_action(cx.listener(|this, _: &NextTab, _, cx| {
+                this.update(cx, |w| w.cycle(true));
+            }))
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme.bg)
+            .text_color(theme.text)
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(TitleBar::new(picker))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.rail.clone())
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .size_full()
+                                    // A click in the tabs, panes or status
+                                    // bar (not under the drawer) closes the
+                                    // drawer; the click still goes through.
+                                    .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                                        if this.drawer.open {
+                                            this.drawer.on_terminal_focus();
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(opnterm_ui::titlebar::tab_row(
+                                        self.workbench.clone(),
+                                        &theme,
+                                    ))
+                                    .children(banner)
+                                    .child(div().flex().flex_1().min_h_0().child(PaneView::new(
+                                        self.workbench.clone(),
+                                        self.content.clone(),
+                                    )))
+                                    .child(skinned_status_bar(status.as_ref(), &traffic, &theme)),
+                            )
+                            // The host drawer: over the tabs and panes,
+                            // which keep their size.
+                            .when(self.drawer.open, |d| {
+                                d.child(
+                                    div()
+                                        .id("host-drawer")
+                                        .occlude()
+                                        .absolute()
+                                        .top_0()
+                                        .bottom_0()
+                                        .left_0()
+                                        .w(px(DRAWER))
+                                        .shadow_lg()
+                                        .child(self.sidebar.clone()),
+                                )
+                            }),
+                    )
+                    .when(snippets_open, |d| d.child(self.snippets.clone())),
+            )
+            .children(opnterm_ui::chrome::frame_overlay(&theme))
+            .child(self.toast.clone())
+            .child(self.modals.clone())
+            .children(self.unlock_overlay.clone());
         opnterm_ui::chrome::window_frame(root, &theme)
     }
 }

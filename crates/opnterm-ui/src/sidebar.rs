@@ -16,7 +16,9 @@ use gpui::{
     px,
 };
 use opnterm_core::ids::{AccountId, FolderId, HostId, WorkspaceId};
-use opnterm_core::main_layout::{DRAWER, HostAction, LOCAL_LABEL, MORE_MENU, host_actions};
+use opnterm_core::main_layout::{
+    CardHas, DRAWER, HostAction, LOCAL_LABEL, MORE_MENU, card_actions, fit_actions,
+};
 use opnterm_core::model::{Folder, Protocol};
 use opnterm_core::order::NodeRef;
 use opnterm_core::words::THIS_COMPUTER_TITLE;
@@ -178,12 +180,11 @@ fn card_indent(depth: u8) -> Pixels {
     px(18.0 * f32::from(depth))
 }
 
-/// Whether `n` buttons fit on a host card at `depth` in the drawer (card:
+/// How many buttons fit on a host card at `depth` in the drawer (card:
 /// 8 px padding and a 1 px border each side).
-fn buttons_fit(n: usize, depth: u8) -> bool {
+fn button_room(depth: u8) -> usize {
     let inner = DRAWER - 2.0 * LIST_PAD_X - f32::from(card_indent(depth)) - 18.0;
-    let n = n as f32;
-    n * CARD_BUTTON + (n - 1.0).max(0.0) * CARD_BUTTON_GAP <= inner
+    ((inner + CARD_BUTTON_GAP) / (CARD_BUTTON + CARD_BUTTON_GAP)).max(0.0) as usize
 }
 
 /// A host button's tooltip (the HostButtons board).
@@ -938,9 +939,12 @@ impl SidebarView {
     }
 
     /// Credentials of the current workspace (the rail's Credentials).
+    /// With none unlocked, asks to unlock the shown one first.
     pub fn credentials_current(&mut self, cx: &mut Context<Self>) {
         if let Some(w) = self.current_workspace(cx) {
             self.credentials(w, cx);
+        } else if let Some(w) = self.shown(cx) {
+            cx.emit(SidebarEvent::Unlock(w));
         }
     }
 
@@ -1187,10 +1191,8 @@ impl SidebarView {
         cx.notify();
     }
 
-    /// The buttons a host's card shows: those of its protocol
-    /// ([`host_actions`]) that apply to it. Metrics when it collects
-    /// metrics, Docker and Services when the host has them, Tunnels when it
-    /// has port forwards (or a tunnel runs).
+    /// The buttons a host's card shows ([`card_actions`]): its protocol's,
+    /// as its Features switches and what it has allow.
     fn card_actions(
         &self,
         w: WorkspaceId,
@@ -1198,30 +1200,19 @@ impl SidebarView {
         protocol: Protocol,
         cx: &App,
     ) -> Vec<HostAction> {
-        let (forwards, services, docker) = self
-            .data
-            .read(cx)
+        let data = self.data.read(cx);
+        let Some(host) = data
             .snapshot(w)
             .and_then(|s| s.hosts.iter().find(|x| x.id == h))
-            .map_or((false, false, false), |x| {
-                let f = &x.settings.about.features;
-                (
-                    !x.settings.forwards.is_empty(),
-                    f.services == Some(true),
-                    f.docker == Some(true),
-                )
-            });
-        let tunnel = self.tunnels.get(&h).is_some_and(|t| t.active);
-        host_actions(protocol)
-            .into_iter()
-            .filter(|a| match a {
-                HostAction::Metrics => self.metrics_hosts.1.contains(&h),
-                HostAction::Docker => docker,
-                HostAction::Services => services,
-                HostAction::Tunnels => forwards || tunnel,
-                _ => true,
-            })
-            .collect()
+        else {
+            return Vec::new();
+        };
+        let has = CardHas {
+            forwards: !host.settings.forwards.is_empty(),
+            tunnel_running: self.tunnels.get(&h).is_some_and(|t| t.active),
+            metrics: self.metrics_hosts.1.contains(&h),
+        };
+        card_actions(protocol, &host.settings.about.features, has)
     }
 
     // ----- rendering -----
@@ -1537,7 +1528,10 @@ impl SidebarView {
                     _ => None,
                 };
                 let status = self.host_status(hid, cx);
-                let actions = self.card_actions(w, hid, *protocol, cx);
+                let actions = fit_actions(
+                    self.card_actions(w, hid, *protocol, cx),
+                    button_room(*depth),
+                );
                 let tunnel_on = self.tunnels.get(&hid).is_some_and(|t| t.active);
                 // On the left: its icon or colour (#103), else its tabs'
                 // state; the state goes on the right when both show.
@@ -1637,16 +1631,11 @@ impl SidebarView {
                                 trail.map(|c| crate::chrome::status_dot(c, 7.0, theme).mt(px(4.0))),
                             ),
                     )
-                    // Too narrow for every button (deep in folders): none;
-                    // the context menu still has them all.
-                    .when(
-                        !actions.is_empty() && buttons_fit(actions.len(), *depth),
-                        |d| {
-                            d.child(
-                                self.host_buttons(index, w, hid, &actions, tunnel_on, theme, cx),
-                            )
-                        },
-                    )
+                    // Too narrow for every button (deep in folders): Terminal
+                    // and More stay; the context menu still has them all.
+                    .when(!actions.is_empty(), |d| {
+                        d.child(self.host_buttons(index, w, hid, &actions, tunnel_on, theme, cx))
+                    })
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                         this.selected = Some((w, node));
                         this.menu = None;
@@ -2597,15 +2586,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn card_buttons_fall_back_to_none_when_too_narrow() {
+    fn narrow_cards_keep_terminal_and_more() {
         let all = HostAction::ORDER.len();
         // Every button fits at the top level and one folder down.
-        assert!(buttons_fit(all, 0));
-        assert!(buttons_fit(all, 1));
-        // Deeper, the row would overflow the card: no row.
-        assert!(!buttons_fit(all, 2));
-        // A usual SSH host (terminal, files, tmux, more) fits deep down.
-        assert!(buttons_fit(4, 5));
-        assert!(buttons_fit(0, 0));
+        assert!(button_room(0) >= all);
+        assert!(button_room(1) >= all);
+        // Deeper, fewer fit, but Terminal and More always stay.
+        assert!(button_room(2) < all);
+        let deep = fit_actions(HostAction::ORDER.to_vec(), button_room(9));
+        assert_eq!(deep.first(), Some(&HostAction::Terminal));
+        assert_eq!(deep.last(), Some(&HostAction::More));
+        assert!(deep.len() <= button_room(9).max(2));
     }
 }
