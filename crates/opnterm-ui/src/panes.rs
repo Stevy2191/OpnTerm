@@ -269,18 +269,9 @@ pub(crate) fn live_terminal(wb: &Workbench) -> impl Fn(TabId) -> bool + 'static 
     move |t| live.contains(&t)
 }
 
-/// How many panes of the shared keyboard group typing reaches.
-pub(crate) fn shared_count(wb: &Workbench) -> usize {
-    let live = live_terminal(wb);
-    wb.shared_panes()
-        .into_iter()
-        .filter(|p| wb.pane(*p).and_then(|(_, a)| a).is_some_and(&live))
-        .count()
-}
-
 /// "Shared keyboard is on · typing goes to n panes", with Turn off.
 fn shared_strip(wb: &Workbench, entity: &Entity<Workbench>, theme: &Theme) -> gpui::Div {
-    let n = shared_count(wb);
+    let n = wb.shared_live_count();
     let entity = entity.clone();
     div()
         .flex()

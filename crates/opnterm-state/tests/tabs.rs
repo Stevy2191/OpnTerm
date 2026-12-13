@@ -558,3 +558,28 @@ fn live_terminal_tabs() {
     wb.set_status(host, TabStatus::Disconnected("gone".into()));
     assert!(!wb.tab(host).unwrap().is_live_terminal());
 }
+
+#[test]
+fn sharing_ends_when_fewer_than_two_live_terminals_remain() {
+    let mut wb = Workbench::new();
+    let t1 = wb.open(TabKind::Local, "1".into());
+    let p1 = wb.pane_of(t1).unwrap();
+    let p2 = wb.split(p1, SplitDir::Horizontal);
+    let t2 = wb.active_tab().unwrap();
+    wb.split(p2, SplitDir::Horizontal);
+    let t3 = wb.active_tab().unwrap();
+    wb.set_shared(true, &is_term);
+    assert_eq!(wb.shared_live_count(), 3);
+    // One session ends: two still live, sharing stays on.
+    wb.set_status(t3, TabStatus::Disconnected("gone".into()));
+    assert_eq!(wb.shared_live_count(), 2);
+    assert!(!wb.end_sharing_if_alone());
+    assert!(wb.shared_on());
+    // Another ends: only one live terminal left, sharing turns off.
+    wb.set_status(t2, TabStatus::Disconnected("gone".into()));
+    assert_eq!(wb.shared_live_count(), 1);
+    assert!(wb.end_sharing_if_alone());
+    assert!(!wb.shared_on());
+    assert_eq!(wb.shared_live_count(), 0);
+    assert_eq!(wb.input_targets(t1), [t1]);
+}

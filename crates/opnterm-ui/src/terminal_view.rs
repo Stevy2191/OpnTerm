@@ -1947,10 +1947,21 @@ impl TerminalView {
         )
     }
 
+    /// Whether keys typed in another pane of the shared keyboard group
+    /// reach this one: not once the session ended, nor while this pane
+    /// has its own search bar, paste confirmation or sudo offer showing
+    /// (those keys are for this pane alone).
+    fn takes_shared_input(&self) -> bool {
+        self.closed.is_none()
+            && self.search.is_none()
+            && self.pending_paste.is_none()
+            && !self.sudo_offer
+    }
+
     /// Types a key from another pane of the shared keyboard group, encoded
-    /// for this terminal's own mode. Ignored once the session ended.
+    /// for this terminal's own mode (see [`Self::takes_shared_input`]).
     pub fn type_shared_key(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) {
-        if self.closed.is_some() {
+        if !self.takes_shared_input() {
             return;
         }
         let Some(bytes) = self.encode_key(k) else {
@@ -1966,7 +1977,7 @@ impl TerminalView {
     /// Pastes text from another pane of the shared keyboard group (no
     /// warning: it was confirmed where it was pasted).
     pub fn paste_shared(&mut self, text: &str, cx: &mut Context<Self>) {
-        if self.closed.is_some() {
+        if !self.takes_shared_input() {
             return;
         }
         self.user_active();

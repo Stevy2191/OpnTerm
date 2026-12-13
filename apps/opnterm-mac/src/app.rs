@@ -696,7 +696,14 @@ impl Shell {
             cx.new(|cx| opnterm_ui::network_watch::NetworkWatch::new(&data, data_dir(), cx));
         cx.set_global(opnterm_ui::network_watch::WatchHandle(watch.clone()));
         let dashboard = cx.new(|cx| DashboardView::new(data.clone(), workbench.clone(), cx));
-        let observe = cx.observe(&workbench, |this: &mut Shell, _, cx| {
+        let observe = cx.observe(&workbench, |this: &mut Shell, wb, cx| {
+            // Below two live terminals in the group, sharing turns off (and
+            // the reminder strip goes).
+            wb.update(cx, |w, cx| {
+                if w.end_sharing_if_alone() {
+                    cx.notify();
+                }
+            });
             this.sync_terminals(cx);
             this.confirm_close(cx);
             cx.notify();
@@ -1209,7 +1216,7 @@ impl Shell {
     fn sync_snippets(&self, cx: &mut Context<Self>) {
         let ws = self.snippet_workspace(cx);
         let wb = self.workbench.read(cx);
-        let shared = wb.shared_panes().len();
+        let shared = wb.shared_live_count();
         let profile = wb
             .active_tab()
             .and_then(|t| self.content.terminals.get(&t))

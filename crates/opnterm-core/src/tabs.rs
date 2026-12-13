@@ -821,6 +821,31 @@ impl Workbench {
         self.shared
     }
 
+    /// How many panes of the shared keyboard group show a live terminal
+    /// ([`Tab::is_live_terminal`]): the panes typing reaches.
+    pub fn shared_live_count(&self) -> usize {
+        self.shared_panes()
+            .into_iter()
+            .filter(|p| {
+                self.pane(*p)
+                    .and_then(|(_, active)| active)
+                    .and_then(|t| self.tab(t))
+                    .is_some_and(Tab::is_live_terminal)
+            })
+            .count()
+    }
+
+    /// Turns sharing off once fewer than two panes of the group show a live
+    /// terminal (sessions ended, or a pane switched to a Files tab). True
+    /// when it did.
+    pub fn end_sharing_if_alone(&mut self) -> bool {
+        if self.shared && self.shared_live_count() < 2 {
+            self.set_shared(false, &|_| false);
+            return true;
+        }
+        false
+    }
+
     /// Adds `pane` to the shared group, or removes it. While sharing is
     /// off, or for an unknown pane, nothing changes. Leaving fewer than two
     /// panes turns sharing off.
