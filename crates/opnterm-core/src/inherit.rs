@@ -164,6 +164,15 @@ pub fn resolve(
     }
 }
 
+/// The sudo password to offer for `host`: its own, else the nearest
+/// folder's in `chain` (nearest first). The password is not an
+/// [`Inheritable`] setting, so [`resolve`] does not carry it.
+pub fn sudo_password(host: &Host, chain: &[&Folder]) -> Option<crate::secret::Secret> {
+    std::iter::once(&host.settings)
+        .chain(chain.iter().map(|f| &f.defaults))
+        .find_map(|s| s.about.sudo_password.clone())
+}
+
 pub fn source_label(source: &Source, folders: &[Folder]) -> String {
     match source {
         Source::Host => "Set on this host".into(),
