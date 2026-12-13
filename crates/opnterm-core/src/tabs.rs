@@ -115,6 +115,90 @@ pub enum Layout {
         b: Box<Layout>,
     },
 }
+
+/// Most panes a window shows at once.
+pub const MAX_PANES: usize = 4;
+
+/// A ready-made arrangement for the open panes (see
+/// [`Workbench::apply_preset`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutPreset {
+    SideBySide,
+    Stacked,
+    Grid,
+    OneBigRest,
+}
+
+impl LayoutPreset {
+    pub const ALL: [LayoutPreset; 4] = [
+        LayoutPreset::SideBySide,
+        LayoutPreset::Stacked,
+        LayoutPreset::Grid,
+        LayoutPreset::OneBigRest,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LayoutPreset::SideBySide => "Side by side",
+            LayoutPreset::Stacked => "Stacked",
+            LayoutPreset::Grid => "Grid",
+            LayoutPreset::OneBigRest => "One big with the rest stacked",
+        }
+    }
+}
+
+type PaneParts = (PaneId, Vec<TabId>, Option<TabId>);
+
+fn leaf(p: PaneParts) -> Layout {
+    Layout::Pane {
+        id: p.0,
+        tabs: p.1,
+        active: p.2,
+    }
+}
+
+/// Panes in reading order, with their tabs.
+fn collect_panes(l: &Layout, out: &mut Vec<PaneParts>) {
+    match l {
+        Layout::Pane { id, tabs, active } => out.push((*id, tabs.clone(), *active)),
+        Layout::Split { a, b, .. } => {
+            collect_panes(a, out);
+            collect_panes(b, out);
+        }
+    }
+}
+
+/// `panes` as a chain of equal splits along `dir`.
+fn chain(dir: SplitDir, mut panes: Vec<PaneParts>) -> Layout {
+    let first = panes.remove(0);
+    if panes.is_empty() {
+        return leaf(first);
+    }
+    let ratio = 1.0 / (panes.len() + 1) as f32;
+    Layout::Split {
+        dir,
+        ratio,
+        a: Box::new(leaf(first)),
+        b: Box::new(chain(dir, panes)),
+    }
+}
+
+fn split_of(dir: SplitDir, ratio: f32, a: Layout, b: Layout) -> Layout {
+    Layout::Split {
+        dir,
+        ratio,
+        a: Box::new(a),
+        b: Box::new(b),
+    }
+}
+
+fn count_leaves(l: &Layout) -> usize {
+    match l {
+        Layout::Pane { .. } => 1,
+        Layout::Split { a, b, .. } => count_leaves(a) + count_leaves(b),
+    }
+}
+
 pub struct Workbench {
     layout: Layout,
     tabs: HashMap<TabId, Tab>,
@@ -447,6 +531,7 @@ impl Workbench {
 
     /// Splits `pane`; the new pane goes after it (right/below), holds a new
     /// Local tab, and is focused. Unknown pane: no-op, returns focused pane.
+    /// At [`MAX_PANES`] it does nothing and returns the focused pane.
     pub fn split(&mut self, pane: PaneId, dir: SplitDir) -> PaneId {
         self.split_with(pane, dir, TabKind::Local, LOCAL_TAB_TITLE.to_string())
             .map_or(self.focused, |(p, _)| p)
@@ -454,7 +539,7 @@ impl Workbench {
 
     /// Splits `pane` like [`split`](Self::split), with a new tab of `kind`
     /// in the new pane (the web client opens the same host again there).
-    /// Unknown pane: `None`, nothing changes.
+    /// Unknown pane, or already [`MAX_PANES`] panes: `None`, nothing changes.
     pub fn split_with(
         &mut self,
         pane: PaneId,
@@ -462,7 +547,7 @@ impl Workbench {
         kind: TabKind,
         title: String,
     ) -> Option<(PaneId, TabId)> {
-        if !find_pane(&self.layout, pane) {
+        if !self.can_split() || !find_pane(&self.layout, pane) {
             return None;
         }
         let new_id = PaneId(self.next_pane);
@@ -476,6 +561,55 @@ impl Workbench {
         split_pane(&mut self.layout, pane, dir, new);
         self.focused = new_id;
         Some((new_id, tab))
+    }
+
+    /// How many panes are open.
+    pub fn pane_count(&self) -> usize {
+        count_leaves(&self.layout)
+    }
+
+    /// Whether another pane fits (fewer than [`MAX_PANES`]).
+    pub fn can_split(&self) -> bool {
+        self.pane_count() < MAX_PANES
+    }
+
+    /// Rearranges the open panes into `preset`. Every pane keeps its tabs and
+    /// id, and focus stays on the same pane. One pane: nothing changes.
+    /// `OneBigRest` puts the focused pane on the left.
+    pub fn apply_preset(&mut self, preset: LayoutPreset) {
+        let mut panes = Vec::new();
+        collect_panes(&self.layout, &mut panes);
+        if panes.len() < 2 {
+            return;
+        }
+        self.layout = match preset {
+            LayoutPreset::SideBySide => chain(SplitDir::Horizontal, panes),
+            LayoutPreset::Stacked => chain(SplitDir::Vertical, panes),
+            LayoutPreset::Grid => {
+                if panes.len() == 2 {
+                    chain(SplitDir::Horizontal, panes)
+                } else {
+                    // Two per row; with three panes the second row has one.
+                    let second = panes.split_off(2);
+                    split_of(
+                        SplitDir::Vertical,
+                        0.5,
+                        chain(SplitDir::Horizontal, panes),
+                        chain(SplitDir::Horizontal, second),
+                    )
+                }
+            }
+            LayoutPreset::OneBigRest => {
+                let at = panes.iter().position(|p| p.0 == self.focused).unwrap_or(0);
+                let big = panes.remove(at);
+                split_of(
+                    SplitDir::Horizontal,
+                    0.6,
+                    leaf(big),
+                    chain(SplitDir::Vertical, panes),
+                )
+            }
+        };
     }
 
     /// The pane holding `tab`.

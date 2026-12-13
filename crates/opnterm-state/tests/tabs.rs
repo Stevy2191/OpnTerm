@@ -289,3 +289,127 @@ fn a_tab_on_the_server_is_marked() {
     w.set_on_server(t, false);
     assert!(!w.tab(t).unwrap().on_server);
 }
+
+fn four_panes() -> Workbench {
+    let mut wb = Workbench::new();
+    for _ in 0..3 {
+        let p = wb.focused();
+        wb.split(p, SplitDir::Horizontal);
+    }
+    wb
+}
+
+#[test]
+fn split_stops_at_four_panes() {
+    let mut wb = four_panes();
+    assert_eq!(wb.pane_count(), 4);
+    assert!(!wb.can_split());
+    let f = wb.focused();
+    assert!(
+        wb.split_with(f, SplitDir::Vertical, TabKind::Local, "x".into())
+            .is_none()
+    );
+    assert_eq!(wb.split(f, SplitDir::Vertical), f);
+    assert_eq!(wb.pane_count(), 4);
+    assert_eq!(wb.tabs().count(), 3);
+}
+
+#[test]
+fn preset_keeps_every_tab_and_the_focus() {
+    let mut wb = four_panes();
+    let sorted = |wb: &Workbench| {
+        let mut v: Vec<_> = wb.tabs().map(|t| t.id).collect();
+        v.sort_by_key(|t| t.0);
+        v
+    };
+    let before = sorted(&wb);
+    let focus = wb.focused();
+    for p in LayoutPreset::ALL {
+        wb.apply_preset(p);
+        assert_eq!(sorted(&wb), before);
+        assert_eq!(wb.focused(), focus);
+        assert_eq!(wb.pane_count(), 4);
+        assert_eq!(count_panes(wb.layout()), 4);
+        for t in &before {
+            assert!(wb.pane_of(*t).is_some());
+        }
+    }
+}
+
+#[test]
+fn grid_of_four_is_two_rows_of_two() {
+    let mut wb = four_panes();
+    wb.apply_preset(LayoutPreset::Grid);
+    let Layout::Split {
+        dir: SplitDir::Vertical,
+        ratio,
+        a,
+        b,
+    } = wb.layout()
+    else {
+        panic!()
+    };
+    assert_eq!(*ratio, 0.5);
+    assert!(matches!(
+        **a,
+        Layout::Split {
+            dir: SplitDir::Horizontal,
+            ..
+        }
+    ));
+    assert!(matches!(
+        **b,
+        Layout::Split {
+            dir: SplitDir::Horizontal,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn one_big_puts_the_focused_pane_left() {
+    let mut wb = four_panes();
+    let f = wb.focused();
+    wb.apply_preset(LayoutPreset::OneBigRest);
+    let Layout::Split {
+        dir: SplitDir::Horizontal,
+        ratio,
+        a,
+        b,
+    } = wb.layout()
+    else {
+        panic!()
+    };
+    assert_eq!(*ratio, 0.6);
+    assert!(matches!(**a, Layout::Pane { id, .. } if id == f));
+    assert!(matches!(
+        **b,
+        Layout::Split {
+            dir: SplitDir::Vertical,
+            ..
+        }
+    ));
+    assert_eq!(count_panes(b), 3);
+}
+
+#[test]
+fn preset_on_one_pane_changes_nothing() {
+    let mut wb = Workbench::new();
+    let before = wb.layout().clone();
+    wb.apply_preset(LayoutPreset::Grid);
+    assert_eq!(wb.layout(), &before);
+}
+
+#[test]
+fn preset_labels() {
+    let l: Vec<_> = LayoutPreset::ALL.iter().map(|p| p.label()).collect();
+    assert_eq!(
+        l,
+        [
+            "Side by side",
+            "Stacked",
+            "Grid",
+            "One big with the rest stacked"
+        ]
+    );
+}
