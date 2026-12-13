@@ -93,7 +93,7 @@ fn plan_this_shared_all() {
             .send_to
             .is_empty()
     );
-    wb.set_shared(true);
+    wb.set_shared(true, &|_| true);
     let shared = plan_send(&wb, SendTarget::Shared, &all_terms).send_to;
     assert_eq!(shared, [a, b]);
     assert!(!shared.contains(&f));
@@ -109,7 +109,7 @@ fn plan_this_shared_all() {
 #[test]
 fn send_to_shared_counts_the_group() {
     let (mut wb, ..) = split_bench();
-    wb.set_shared(true);
+    wb.set_shared(true, &|_| true);
     assert_eq!(
         plan_send(&wb, SendTarget::Shared, &|_| true).send_to.len(),
         wb.shared_panes().len()
@@ -133,7 +133,7 @@ fn confirm_only_for_multiple() {
     let (mut wb, a, ..) = split_bench();
     wb.activate(a);
     assert!(!plan_send(&wb, SendTarget::ThisTab, &|_| true).needs_confirm);
-    wb.set_shared(true);
+    wb.set_shared(true, &|_| true);
     assert!(plan_send(&wb, SendTarget::Shared, &|_| true).needs_confirm);
 }
 

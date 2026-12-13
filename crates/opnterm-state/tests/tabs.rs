@@ -442,7 +442,7 @@ fn typed_keys_reach_every_pane_in_the_group() {
     let p3 = wb.split(p2, SplitDir::Horizontal);
     let t3 = wb.active_tab().unwrap();
     assert_eq!(wb.input_targets(t1), [t1]);
-    wb.set_shared(true);
+    wb.set_shared(true, &is_term);
     assert_eq!(wb.input_targets(t1), [t1, t2, t3]);
     wb.toggle_shared_pane(p3);
     assert_eq!(wb.shared_panes(), [p1, p2]);
@@ -463,7 +463,7 @@ fn closing_a_shared_pane_leaves_the_group() {
     let p1 = wb.pane_of(t1).unwrap();
     wb.split(p1, SplitDir::Horizontal);
     let t2 = wb.active_tab().unwrap();
-    wb.set_shared(true);
+    wb.set_shared(true, &is_term);
     assert!(wb.shared_on());
     wb.close(t2);
     assert!(!wb.shared_on());
@@ -480,7 +480,7 @@ fn closing_one_of_three_shared_panes_keeps_the_rest() {
     let t2 = wb.active_tab().unwrap();
     wb.split(p2, SplitDir::Horizontal);
     let t3 = wb.active_tab().unwrap();
-    wb.set_shared(true);
+    wb.set_shared(true, &is_term);
     wb.close(t3);
     assert!(wb.shared_on());
     assert_eq!(wb.input_targets(t1), [t1, t2]);
@@ -493,9 +493,68 @@ fn moving_the_last_tab_out_of_a_shared_pane_drops_it() {
     let p1 = wb.pane_of(t1).unwrap();
     let p2 = wb.split(p1, SplitDir::Horizontal);
     let t2 = wb.active_tab().unwrap();
-    wb.set_shared(true);
+    wb.set_shared(true, &is_term);
     wb.move_tab(t2, p1, 0);
     assert!(!wb.shared_on());
     assert_eq!(wb.input_targets(t2), [t2]);
     assert!(wb.pane(p2).is_none());
+}
+
+#[test]
+fn sharing_leaves_out_panes_without_a_terminal() {
+    let mut wb = Workbench::new();
+    let t1 = wb.open(TabKind::Local, "1".into());
+    let p1 = wb.pane_of(t1).unwrap();
+    let p2 = wb.split(p1, SplitDir::Horizontal);
+    let t2 = wb.active_tab().unwrap();
+    let p3 = wb.split(p2, SplitDir::Horizontal);
+    let t3 = wb.active_tab().unwrap();
+    // The third pane shows (say) a Files tab.
+    let not_t3 = move |t: TabId| t != t3;
+    wb.set_shared(true, &not_t3);
+    assert_eq!(wb.shared_panes(), [p1, p2]);
+    assert_eq!(wb.input_targets(t1), [t1, t2]);
+    assert_eq!(wb.input_targets(t3), [t3]);
+    assert!(!wb.shared_panes().contains(&p3));
+    // Only one terminal pane: sharing stays off.
+    let only_t1 = move |t: TabId| t == t1;
+    wb.set_shared(true, &only_t1);
+    assert!(!wb.shared_on());
+}
+
+#[test]
+fn current_preset_follows_apply_preset() {
+    let mut wb = Workbench::new();
+    let t1 = wb.open(TabKind::Local, "1".into());
+    let p1 = wb.pane_of(t1).unwrap();
+    assert_eq!(wb.current_preset(), None);
+    let p2 = wb.split(p1, SplitDir::Vertical);
+    assert_eq!(wb.current_preset(), Some(LayoutPreset::Stacked));
+    wb.split(p2, SplitDir::Horizontal);
+    // A split by hand that matches no preset.
+    assert_eq!(wb.current_preset(), None);
+    for p in [
+        LayoutPreset::SideBySide,
+        LayoutPreset::Stacked,
+        LayoutPreset::Grid,
+        LayoutPreset::OneBigRest,
+    ] {
+        wb.apply_preset(p);
+        assert_eq!(wb.current_preset(), Some(p));
+    }
+}
+
+#[test]
+fn live_terminal_tabs() {
+    let mut wb = Workbench::new();
+    let local = wb.open(TabKind::Local, "l".into());
+    let host = wb.open(TabKind::Host(HostId::new()), "h".into());
+    let files = wb.open(TabKind::Files(HostId::new()), "f".into());
+    let dash = wb.open_dashboard();
+    assert!(wb.tab(local).unwrap().is_live_terminal());
+    assert!(wb.tab(host).unwrap().is_live_terminal());
+    assert!(!wb.tab(files).unwrap().is_live_terminal());
+    assert!(!wb.tab(dash).unwrap().is_live_terminal());
+    wb.set_status(host, TabStatus::Disconnected("gone".into()));
+    assert!(!wb.tab(host).unwrap().is_live_terminal());
 }

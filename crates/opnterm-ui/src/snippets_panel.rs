@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Snippets panel on the right of the terminals (mockup `Main.dc.html`):
-//! a "Send to" switch (this tab, the shared keyboard's panes, all tabs) and a card per
+//! a "Send to" switch (this pane, the shared keyboard's panes, all tabs) and a card per
 //! snippet. Sending asks for `{variables}` first; the window then sends the
 //! text to the tabs and reports how many it reached.
 
@@ -438,7 +438,7 @@ impl Render for SnippetsPanel {
 
         let mut targets = segments(&theme);
         let opts = [
-            (SendTarget::ThisTab, "This tab".to_string(), true),
+            (SendTarget::ThisTab, "This pane".to_string(), true),
             (
                 SendTarget::Shared,
                 format!("Shared ({})", self.shared),

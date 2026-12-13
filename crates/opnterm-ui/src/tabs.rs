@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The tab strip: the focused pane's tabs, drawn in the title bar.
+//! The tab strip: the focused pane's tabs, drawn in the tab row under the
+//! title bar, then the layout picker, the Shared keyboard button and the
+//! Snippets button (mockups `DesktopSplit.dc.html`, `SharedKeyboard.dc.html`).
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
@@ -8,7 +10,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 use opnterm_skin::TabShape;
-use opnterm_state::{ForwardMark, Tab, TabKind, TabStatus, Workbench};
+use opnterm_state::{ForwardMark, LayoutPreset, Tab, TabKind, TabStatus, Workbench};
 
 use crate::NewLocalTab;
 use crate::theme::{Theme, metrics as m};
@@ -118,7 +120,7 @@ impl TabStrip {
 }
 
 /// Color of a host tab's status dot.
-fn status_color(status: &TabStatus, theme: &Theme) -> Hsla {
+pub(crate) fn status_color(status: &TabStatus, theme: &Theme) -> Hsla {
     match status {
         TabStatus::Connecting => theme.warning,
         TabStatus::Connected => theme.success,
@@ -431,17 +433,9 @@ impl RenderOnce for TabStrip {
         } else {
             "Ctrl+Alt+S"
         };
-        let snippets = div()
-            .id("snippets-toggle")
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(5.0))
-            .h(px(m::TAB_HEIGHT - 6.0))
-            .mb(px(3.0))
+        let snippets = row_button("snippets-toggle", &theme)
+            .gap(px(6.0))
             .px(px(10.0))
-            .rounded(px(6.0))
-            .text_size(px(12.5))
             .text_color(if open { theme.accent } else { theme.text_muted })
             .when(open, |d| d.bg(theme.bg_panel))
             .hover(|s| s.text_color(theme.text))
@@ -576,6 +570,8 @@ impl RenderOnce for TabStrip {
                 cx.stop_propagation();
                 window.dispatch_action(Box::new(crate::OpenServer), cx);
             });
+        let picker = layout_picker(wb, &self.workbench, &theme);
+        let shared = shared_button(wb, &self.workbench, &theme);
         strip
             .child(
                 div()
@@ -598,6 +594,132 @@ impl RenderOnce for TabStrip {
             .child(dashboard)
             .child(discovery)
             .when(has_server, |d| d.child(server))
+            .when_some(shared, |d, b| d.child(b))
+            .when_some(picker, |d, p| d.child(p))
             .child(snippets)
     }
+}
+
+/// A bordered button of the tab row's right end (28 px, like the
+/// mockup's Snippets button).
+fn row_button(id: &'static str, theme: &Theme) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .h(px(ROW_BUTTON))
+        .mb(px(4.0))
+        .ml(px(4.0))
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(theme.border)
+        .text_size(px(12.0))
+}
+
+/// Height of the tab row's buttons.
+const ROW_BUTTON: f32 = 28.0;
+
+/// The layout picker: Side by side, Stacked, Grid, One big with the rest
+/// stacked. Shown with two or more panes; the arrangement in use is lit.
+fn layout_picker(wb: &Workbench, workbench: &Entity<Workbench>, theme: &Theme) -> Option<Div> {
+    if wb.pane_count() < 2 {
+        return None;
+    }
+    let current = wb.current_preset();
+    let mut group = div()
+        .flex()
+        .flex_shrink_0()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .mb(px(4.0))
+        .ml(px(4.0))
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(theme.border);
+    for (i, preset) in LayoutPreset::ALL.into_iter().enumerate() {
+        let on = current == Some(preset);
+        let color = if on { theme.accent } else { theme.text_muted };
+        let workbench = workbench.clone();
+        group = group.child(
+            div()
+                .id(("layout-preset", i))
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(26.0))
+                .h(px(ROW_BUTTON - 6.0))
+                .rounded(px(5.0))
+                .when(on, |d| d.bg(theme.accent_soft))
+                .hover(|s| s.bg(theme.bg_panel))
+                .child(crate::icons::icon(
+                    crate::icons::layout_preset(preset),
+                    14.0,
+                    color,
+                ))
+                .tooltip(crate::widgets::tooltip(preset.label()))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    workbench.update(cx, |w, cx| {
+                        w.apply_preset(preset);
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    Some(group)
+}
+
+/// The Shared keyboard button (#122): shown while two or more panes show
+/// a terminal (or while it is on); turns typing into every pane of the
+/// group on or off.
+fn shared_button(
+    wb: &Workbench,
+    workbench: &Entity<Workbench>,
+    theme: &Theme,
+) -> Option<gpui::Stateful<Div>> {
+    let live = crate::panes::live_terminal(wb);
+    let on = wb.shared_on();
+    if !on && !wb.shared_available(&live) {
+        return None;
+    }
+    let color = if on { theme.warning } else { theme.text_muted };
+    let label: SharedString = if on {
+        format!("Shared keyboard \u{b7} {}", crate::panes::shared_count(wb)).into()
+    } else {
+        "Shared keyboard".into()
+    };
+    let workbench = workbench.clone();
+    Some(
+        row_button("shared-keyboard", theme)
+            .gap(px(6.0))
+            .px(px(10.0))
+            .text_color(color)
+            .when(on, |d| {
+                d.border_color(theme.warning)
+                    .bg(theme.warning.opacity(0.13))
+            })
+            .when(!on, |d| d.hover(|s| s.text_color(theme.text)))
+            .child(crate::icons::icon(crate::icons::KEYBOARD, 14.0, color))
+            .child(label)
+            .tooltip(crate::widgets::tooltip(if on {
+                "Shared keyboard is on: typing goes to every pane in the group. Click to turn it off"
+            } else {
+                "Shared keyboard: type into every terminal pane at once"
+            }))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                workbench.update(cx, |w, cx| {
+                    if w.shared_on() {
+                        w.set_shared(false, &|_| false);
+                    } else {
+                        let live = crate::panes::live_terminal(w);
+                        if w.shared_available(&live) {
+                            w.set_shared(true, &live);
+                        }
+                    }
+                    cx.notify();
+                });
+            }),
+    )
 }

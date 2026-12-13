@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The monochrome icons of the main window: the host buttons
-//! (`assets/icons/host`), the icon rail (`assets/icons/rail`) and the
-//! connect box's magnifier. They are drawn in the colour given, normally
+//! (`assets/icons/host`), the icon rail (`assets/icons/rail`), the layout
+//! picker (`assets/icons/layout`), the shared keyboard and the connect
+//! box's magnifier. They are drawn in the colour given, normally
 //! the skin's text colour.
 
 use gpui::{Hsla, Styled, Svg, px, svg};
 use opnterm_core::main_layout::{HostAction, RailItem};
+use opnterm_core::tabs::LayoutPreset;
 
 /// The SVG of a host button.
 pub fn host_action(a: HostAction) -> &'static [u8] {
@@ -31,6 +33,19 @@ pub fn rail_item(item: RailItem) -> &'static [u8] {
         RailItem::Settings => include_bytes!("../assets/icons/rail/settings.svg"),
     }
 }
+
+/// The SVG of a layout picker button.
+pub fn layout_preset(p: LayoutPreset) -> &'static [u8] {
+    match p {
+        LayoutPreset::SideBySide => include_bytes!("../assets/icons/layout/side-by-side.svg"),
+        LayoutPreset::Stacked => include_bytes!("../assets/icons/layout/stacked.svg"),
+        LayoutPreset::Grid => include_bytes!("../assets/icons/layout/grid.svg"),
+        LayoutPreset::OneBigRest => include_bytes!("../assets/icons/layout/one-big.svg"),
+    }
+}
+
+/// The shared keyboard (the tab row's button and the pane badges).
+pub const KEYBOARD: &[u8] = include_bytes!("../assets/icons/keyboard.svg");
 
 /// The connect box's magnifier.
 pub const SEARCH: &[u8] = include_bytes!("../assets/icons/search.svg");

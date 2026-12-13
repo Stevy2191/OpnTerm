@@ -117,6 +117,13 @@ pub enum TerminalEvent {
     CommandKept(String),
     /// "History..." from the terminal's menu: show the History panel.
     ShowHistory,
+    /// A key was typed into the session, for the shared keyboard: the
+    /// host types it into the other panes of the group too
+    /// ([`TerminalView::type_shared_key`]).
+    Typed(gpui::Keystroke),
+    /// Text was pasted into the session, for the shared keyboard
+    /// ([`TerminalView::paste_shared`]).
+    Pasted(String),
 }
 
 /// How often a running capture is checked.
@@ -1911,25 +1918,61 @@ impl TerminalView {
                 }
             }
         }
-        let mods = Modifiers {
-            ctrl: m.control,
-            alt: m.alt,
-            shift: m.shift,
-            cmd: m.platform,
-        };
-        let Some(bytes) = encode_keystroke(
-            &k.key,
-            k.key_char.as_deref(),
-            mods,
-            self.model.mode(),
-            self.prefs.option_as_meta,
-        ) else {
+        let Some(bytes) = self.encode_key(k) else {
             return;
         };
         cx.stop_propagation();
         self.selection = None;
         self.model.scroll_to_bottom();
         self.send_typed(bytes);
+        cx.emit(TerminalEvent::Typed(k.clone()));
+        cx.notify();
+    }
+
+    /// The bytes `k` sends in this terminal's current mode.
+    fn encode_key(&self, k: &gpui::Keystroke) -> Option<Vec<u8>> {
+        let m = &k.modifiers;
+        let mods = Modifiers {
+            ctrl: m.control,
+            alt: m.alt,
+            shift: m.shift,
+            cmd: m.platform,
+        };
+        encode_keystroke(
+            &k.key,
+            k.key_char.as_deref(),
+            mods,
+            self.model.mode(),
+            self.prefs.option_as_meta,
+        )
+    }
+
+    /// Types a key from another pane of the shared keyboard group, encoded
+    /// for this terminal's own mode. Ignored once the session ended.
+    pub fn type_shared_key(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) {
+        if self.closed.is_some() {
+            return;
+        }
+        let Some(bytes) = self.encode_key(k) else {
+            return;
+        };
+        self.user_active();
+        self.selection = None;
+        self.model.scroll_to_bottom();
+        self.send_typed(bytes);
+        cx.notify();
+    }
+
+    /// Pastes text from another pane of the shared keyboard group (no
+    /// warning: it was confirmed where it was pasted).
+    pub fn paste_shared(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.closed.is_some() {
+            return;
+        }
+        self.user_active();
+        self.selection = None;
+        self.model.scroll_to_bottom();
+        self.send_typed(paste_bytes(text, self.model.mode()));
         cx.notify();
     }
 
@@ -2052,6 +2095,7 @@ impl TerminalView {
         self.selection = None;
         self.model.scroll_to_bottom();
         self.send_typed(paste_bytes(text, self.model.mode()));
+        cx.emit(TerminalEvent::Pasted(text.to_string()));
         cx.notify();
     }
 

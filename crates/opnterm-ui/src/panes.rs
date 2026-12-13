@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The split-pane area. Each pane shows its active tab's terminal, or a
 //! placeholder (the tab's title, or why it could not start) until one exists.
+//! With several panes each is a card with a header (mockups
+//! `DesktopSplit.dc.html`, `SharedKeyboard.dc.html`), and while the shared
+//! keyboard is on a reminder strip sits above them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     RenderOnce, SharedString, Styled, Window, div, prelude::*, px, relative,
 };
-use opnterm_state::{Layout, SplitDir, TabId, TabKind, Workbench};
+use opnterm_core::main_layout::{PANE_GAP, PANE_HEADER, PANE_RADIUS};
+use opnterm_state::{Layout, PaneId, SplitDir, Tab, TabId, TabKind, Workbench};
 
 use crate::files::FilesView;
 use crate::terminal_view::TerminalView;
-use crate::theme::{Theme, metrics as m};
+use crate::theme::Theme;
 
 /// Terminal and Files views by tab, and messages for tabs that have none.
 #[derive(Clone, Default)]
@@ -40,7 +44,7 @@ pub struct PaneContent {
     pub runs: HashMap<TabId, Entity<crate::runs_view::RunsView>>,
 }
 
-/// Renders a [`Workbench`] layout: splits with 1 px dividers, and panes.
+/// Renders a [`Workbench`] layout: pane cards 6 px apart, or one pane.
 #[derive(IntoElement)]
 pub struct PaneView {
     workbench: Entity<Workbench>,
@@ -59,6 +63,11 @@ struct Ctx<'a> {
     theme: &'a Theme,
     split: bool,
     content: &'a PaneContent,
+    /// The panes in the shared keyboard group.
+    group: Vec<PaneId>,
+    /// Pane headers show the shared keyboard badge (more than two
+    /// terminal panes, sharing on).
+    badges: bool,
 }
 
 fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
@@ -69,19 +78,19 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                 SplitDir::Horizontal => first.h_full().w(relative(*ratio)),
                 SplitDir::Vertical => first.w_full().h(relative(*ratio)),
             };
-            let divider = div().flex_shrink_0().bg(cx.theme.border);
-            let divider = match dir {
-                SplitDir::Horizontal => divider.h_full().w(px(m::DIVIDER)),
-                SplitDir::Vertical => divider.w_full().h(px(m::DIVIDER)),
-            };
-            let container = div().flex().size_full().min_w_0().min_h_0();
+            // Pane cards sit apart on the sidebar colour (no divider).
+            let container = div()
+                .flex()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .gap(px(PANE_GAP));
             let container = match dir {
                 SplitDir::Horizontal => container.flex_row(),
                 SplitDir::Vertical => container.flex_col(),
             };
             container
                 .child(first.child(render_layout(a, cx)))
-                .child(divider)
                 .child(
                     div()
                         .flex()
@@ -93,205 +102,439 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                 .into_any_element()
         }
         Layout::Pane { id, active, .. } => {
-            let pane = *id;
-            let focused = cx.wb.focused() == pane;
-            let terminal = active.and_then(|t| cx.content.terminals.get(&t)).cloned();
-            let files = active.and_then(|t| cx.content.files.get(&t)).cloned();
-            let tmux = active
-                .and_then(|t| cx.content.tmux.get(&t))
-                .cloned()
-                .map(|v| v.into_any_element());
-            let services = active
-                .and_then(|t| cx.content.services.get(&t))
-                .cloned()
-                .map(|v| v.into_any_element());
-            let docker = active
-                .and_then(|t| cx.content.docker.get(&t))
-                .cloned()
-                .map(|v| v.into_any_element());
-            let tmux = tmux.or(services).or(docker);
-            let dashboard = active
-                .filter(|t| cx.wb.tab(*t).is_some_and(|t| t.kind == TabKind::Dashboard))
-                .and(cx.content.dashboard.clone());
-            let title: SharedString = active
-                .and_then(|t| {
-                    cx.content
-                        .messages
-                        .get(&t)
-                        .cloned()
-                        .or_else(|| cx.wb.tab(t).map(|t| t.title.clone()))
-                })
-                .unwrap_or_default()
-                .into();
-            let entity = cx.entity.clone();
-            let theme = cx.theme;
-            let pane_div = div()
-                .id(("pane", pane.0))
-                .flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .bg(theme.bg)
-                .font_family(theme.mono_font.clone())
-                .text_size(theme.mono_size)
-                .text_color(if focused {
-                    theme.text
-                } else {
-                    theme.text_muted
-                })
-                .when(cx.split, |d| {
-                    d.border_1().border_color(if focused {
-                        theme.accent_soft
-                    } else {
-                        gpui::transparent_black()
-                    })
-                })
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    entity.update(cx, |w, cx| {
-                        if w.focused() != pane {
-                            w.focus(pane);
-                            cx.notify();
-                        }
-                    });
-                });
-            let metrics = active.and_then(|t| cx.content.metrics.get(&t)).cloned();
-            if let Some(view) = active.and_then(|t| cx.content.server.get(&t)).cloned() {
-                return pane_div
-                    .min_w_0()
-                    .min_h_0()
-                    .items_stretch()
-                    .justify_start()
-                    .font_family(theme.ui_font.clone())
-                    .text_size(theme.ui_size)
-                    .bg(theme.bg_panel)
-                    .child(
-                        div()
-                            .id("server-page")
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_y_scroll()
-                            .px(px(28.0))
-                            .py(px(20.0))
-                            .child(
-                                div()
-                                    .max_w(px(900.0))
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_size(px(20.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .pb(px(6.0))
-                                            .child("Server"),
-                                    )
-                                    .child(view),
-                            ),
-                    )
-                    .into_any_element();
+            let body = pane_body(*id, *active, cx);
+            if cx.split {
+                pane_card(*id, *active, body, cx)
+            } else {
+                body
             }
-            if let Some(view) = active.and_then(|t| cx.content.scripts.get(&t)).cloned() {
-                return pane_div
-                    .min_w_0()
-                    .min_h_0()
-                    .items_stretch()
-                    .justify_start()
-                    .font_family(theme.ui_font.clone())
-                    .text_size(theme.ui_size)
-                    .child(view)
-                    .into_any_element();
-            }
-            if let Some(view) = active.and_then(|t| cx.content.runs.get(&t)).cloned() {
-                return pane_div
-                    .min_w_0()
-                    .min_h_0()
-                    .items_stretch()
-                    .justify_start()
-                    .font_family(theme.ui_font.clone())
-                    .text_size(theme.ui_size)
-                    .child(view)
-                    .into_any_element();
-            }
-            if let Some(view) = active.and_then(|t| cx.content.discovery.get(&t)).cloned() {
-                return pane_div
-                    .min_w_0()
-                    .min_h_0()
-                    .items_stretch()
-                    .justify_start()
-                    .font_family(theme.ui_font.clone())
-                    .text_size(theme.ui_size)
-                    .child(view)
-                    .into_any_element();
-            }
-            if let Some(view) = metrics {
-                return pane_div
-                    .min_w_0()
-                    .min_h_0()
-                    .items_stretch()
-                    .justify_start()
-                    .font_family(theme.ui_font.clone())
-                    .text_size(theme.ui_size)
-                    .child(view)
-                    .into_any_element();
-            }
-            if let Some(view) = dashboard {
-                return pane_div
-                    .min_w_0()
-                    .min_h_0()
-                    .items_stretch()
-                    .justify_start()
-                    .font_family(theme.ui_font.clone())
-                    .text_size(theme.ui_size)
-                    .child(view)
-                    .into_any_element();
-            }
-            match (terminal, files) {
-                (Some(view), _) => {
-                    pane_div
-                        .min_w_0()
-                        .min_h_0()
-                        .child(crate::chrome::terminal_frame(
-                            view.into_any_element(),
-                            theme,
-                        ))
-                }
-                (None, Some(view)) => pane_div
-                    .min_w_0()
-                    .min_h_0()
-                    .font_family(theme.ui_font.clone())
-                    .text_size(theme.ui_size)
-                    .child(view),
-                (None, None) => match tmux {
-                    Some(view) => pane_div
-                        .min_w_0()
-                        .min_h_0()
-                        .font_family(theme.ui_font.clone())
-                        .text_size(theme.ui_size)
-                        .child(view),
-                    None => pane_div.child(title),
-                },
-            }
-            .into_any_element()
         }
     }
+}
+
+/// A pane among several: a card with 8 px corners and a 24 px header (the
+/// shared keyboard badge, the tab's status and title, and ×). The focused
+/// pane has an accent border and a panel-coloured header; a pane in the
+/// shared keyboard group a warning-coloured border.
+fn pane_card(pane: PaneId, active: Option<TabId>, body: AnyElement, cx: &Ctx) -> AnyElement {
+    let theme = cx.theme;
+    let focused = cx.wb.focused() == pane;
+    let in_group = cx.group.contains(&pane);
+    let tab = active.and_then(|t| cx.wb.tab(t));
+    let border = if focused {
+        theme.accent
+    } else if in_group {
+        theme.warning.opacity(0.55)
+    } else {
+        theme.border
+    };
+    let mut head = div()
+        .id(("pane-head", pane.0))
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(8.0))
+        .h(px(PANE_HEADER))
+        .px(px(12.0))
+        .bg(if focused { theme.bg_panel } else { theme.bg })
+        .font_family(theme.ui_font.clone())
+        .text_size(px(11.0))
+        .text_color(if focused {
+            theme.text
+        } else {
+            theme.text_muted
+        });
+    // The shared keyboard badge: with more than two terminal panes, it
+    // takes this pane in or out of the group.
+    if cx.badges && tab.is_some_and(Tab::is_live_terminal) {
+        let entity = cx.entity.clone();
+        let color = if in_group {
+            theme.warning
+        } else {
+            theme.text_muted.opacity(0.6)
+        };
+        head = head.child(
+            div()
+                .id(("pane-shared", pane.0))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .cursor_pointer()
+                .child(crate::icons::icon(crate::icons::KEYBOARD, 12.0, color))
+                .tooltip(crate::widgets::tooltip(if in_group {
+                    "Receiving shared keyboard (click to leave out)"
+                } else {
+                    "Left out of shared keyboard (click to include)"
+                }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    entity.update(cx, |w, cx| {
+                        w.toggle_shared_pane(pane);
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    if let Some(t) = tab.filter(|t| {
+        matches!(
+            t.kind,
+            TabKind::Local
+                | TabKind::Host(_)
+                | TabKind::Files(_)
+                | TabKind::Tmux(_)
+                | TabKind::Services(_)
+                | TabKind::Docker(_)
+        )
+    }) {
+        head = head.child(crate::chrome::status_dot(
+            crate::tabs::status_color(&t.status, theme),
+            6.0,
+            theme,
+        ));
+    }
+    head = head
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(SharedString::from(
+                    tab.map(|t| t.title.clone()).unwrap_or_default(),
+                )),
+        )
+        .child(div().flex_1());
+    if let Some(id) = active {
+        let entity = cx.entity.clone();
+        head = head.child(
+            div()
+                .id(("pane-close", pane.0))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .size(px(16.0))
+                .rounded(px(3.0))
+                .text_size(px(12.0))
+                .text_color(theme.text_muted)
+                .hover(|s| s.text_color(theme.text))
+                .child("\u{00d7}")
+                .tooltip(crate::widgets::tooltip("Close tab"))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    // A tab with running forwards asks first (see Workbench).
+                    entity.update(cx, |w, cx| {
+                        w.request_close(id);
+                        cx.notify();
+                    });
+                }),
+        );
+    }
+    let entity = cx.entity.clone();
+    div()
+        .id(("pane-card", pane.0))
+        .flex()
+        .flex_col()
+        .size_full()
+        .min_w_0()
+        .min_h_0()
+        .rounded(px(PANE_RADIUS))
+        .overflow_hidden()
+        .border_1()
+        .border_color(border)
+        .bg(theme.bg)
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            entity.update(cx, |w, cx| {
+                if w.focused() != pane {
+                    w.focus(pane);
+                    cx.notify();
+                }
+            });
+        })
+        .child(head)
+        .child(div().flex().flex_1().min_w_0().min_h_0().child(body))
+        .into_any_element()
+}
+
+/// Which tabs the shared keyboard types into: live terminals (a local
+/// shell or a host session that has not ended).
+pub(crate) fn live_terminal(wb: &Workbench) -> impl Fn(TabId) -> bool + 'static {
+    let live: HashSet<TabId> = wb
+        .tabs()
+        .filter(|t| t.is_live_terminal())
+        .map(|t| t.id)
+        .collect();
+    move |t| live.contains(&t)
+}
+
+/// How many panes of the shared keyboard group typing reaches.
+pub(crate) fn shared_count(wb: &Workbench) -> usize {
+    let live = live_terminal(wb);
+    wb.shared_panes()
+        .into_iter()
+        .filter(|p| wb.pane(*p).and_then(|(_, a)| a).is_some_and(&live))
+        .count()
+}
+
+/// "Shared keyboard is on · typing goes to n panes", with Turn off.
+fn shared_strip(wb: &Workbench, entity: &Entity<Workbench>, theme: &Theme) -> gpui::Div {
+    let n = shared_count(wb);
+    let entity = entity.clone();
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(8.0))
+        .h(px(26.0))
+        .px(px(12.0))
+        .bg(theme.warning.opacity(0.09))
+        .border_b_1()
+        .border_color(theme.border)
+        .font_family(theme.ui_font.clone())
+        .text_size(px(12.0))
+        .text_color(theme.warning)
+        .child(crate::icons::icon(
+            crate::icons::KEYBOARD,
+            14.0,
+            theme.warning,
+        ))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(format!(
+                    "Shared keyboard is on \u{b7} typing goes to {n} {}",
+                    if n == 1 { "pane" } else { "panes" }
+                )),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .id("shared-off")
+                .flex_shrink_0()
+                .cursor_pointer()
+                .underline()
+                .child("Turn off")
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    entity.update(cx, |w, cx| {
+                        w.set_shared(false, &|_| false);
+                        cx.notify();
+                    });
+                }),
+        )
+}
+
+/// What a pane shows: its active tab's view, or a placeholder.
+fn pane_body(pane: PaneId, active: Option<TabId>, cx: &Ctx) -> AnyElement {
+    let focused = cx.wb.focused() == pane;
+    let terminal = active.and_then(|t| cx.content.terminals.get(&t)).cloned();
+    let files = active.and_then(|t| cx.content.files.get(&t)).cloned();
+    let tmux = active
+        .and_then(|t| cx.content.tmux.get(&t))
+        .cloned()
+        .map(|v| v.into_any_element());
+    let services = active
+        .and_then(|t| cx.content.services.get(&t))
+        .cloned()
+        .map(|v| v.into_any_element());
+    let docker = active
+        .and_then(|t| cx.content.docker.get(&t))
+        .cloned()
+        .map(|v| v.into_any_element());
+    let tmux = tmux.or(services).or(docker);
+    let dashboard = active
+        .filter(|t| cx.wb.tab(*t).is_some_and(|t| t.kind == TabKind::Dashboard))
+        .and(cx.content.dashboard.clone());
+    let title: SharedString = active
+        .and_then(|t| {
+            cx.content
+                .messages
+                .get(&t)
+                .cloned()
+                .or_else(|| cx.wb.tab(t).map(|t| t.title.clone()))
+        })
+        .unwrap_or_default()
+        .into();
+    let entity = cx.entity.clone();
+    let theme = cx.theme;
+    let pane_div = div()
+        .id(("pane", pane.0))
+        .flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .bg(theme.bg)
+        .font_family(theme.mono_font.clone())
+        .text_size(theme.mono_size)
+        .text_color(if focused {
+            theme.text
+        } else {
+            theme.text_muted
+        })
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            entity.update(cx, |w, cx| {
+                if w.focused() != pane {
+                    w.focus(pane);
+                    cx.notify();
+                }
+            });
+        });
+    let metrics = active.and_then(|t| cx.content.metrics.get(&t)).cloned();
+    if let Some(view) = active.and_then(|t| cx.content.server.get(&t)).cloned() {
+        return pane_div
+            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .justify_start()
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .bg(theme.bg_panel)
+            .child(
+                div()
+                    .id("server-page")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .px(px(28.0))
+                    .py(px(20.0))
+                    .child(
+                        div()
+                            .max_w(px(900.0))
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(20.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .pb(px(6.0))
+                                    .child("Server"),
+                            )
+                            .child(view),
+                    ),
+            )
+            .into_any_element();
+    }
+    if let Some(view) = active.and_then(|t| cx.content.scripts.get(&t)).cloned() {
+        return pane_div
+            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .justify_start()
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(view)
+            .into_any_element();
+    }
+    if let Some(view) = active.and_then(|t| cx.content.runs.get(&t)).cloned() {
+        return pane_div
+            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .justify_start()
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(view)
+            .into_any_element();
+    }
+    if let Some(view) = active.and_then(|t| cx.content.discovery.get(&t)).cloned() {
+        return pane_div
+            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .justify_start()
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(view)
+            .into_any_element();
+    }
+    if let Some(view) = metrics {
+        return pane_div
+            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .justify_start()
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(view)
+            .into_any_element();
+    }
+    if let Some(view) = dashboard {
+        return pane_div
+            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .justify_start()
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(view)
+            .into_any_element();
+    }
+    match (terminal, files) {
+        (Some(view), _) => pane_div
+            .min_w_0()
+            .min_h_0()
+            .child(crate::chrome::terminal_frame(
+                view.into_any_element(),
+                theme,
+            )),
+        (None, Some(view)) => pane_div
+            .min_w_0()
+            .min_h_0()
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(view),
+        (None, None) => match tmux {
+            Some(view) => pane_div
+                .min_w_0()
+                .min_h_0()
+                .font_family(theme.ui_font.clone())
+                .text_size(theme.ui_size)
+                .child(view),
+            None => pane_div.child(title),
+        },
+    }
+    .into_any_element()
 }
 
 impl RenderOnce for PaneView {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::get(cx);
         let wb = self.workbench.read(cx);
+        let split = matches!(wb.layout(), Layout::Split { .. });
+        let live = live_terminal(wb);
         let ctx = Ctx {
             wb,
             entity: &self.workbench,
             theme,
-            split: matches!(wb.layout(), Layout::Split { .. }),
+            split,
             content: &self.content,
+            group: wb.shared_panes(),
+            badges: wb.shared_on() && wb.terminal_panes_shown(&live).len() > 2,
         };
         div()
             .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .bg(theme.bg)
-            .child(render_layout(wb.layout(), &ctx))
+            .bg(if split { theme.bg_sidebar } else { theme.bg })
+            .when(wb.shared_on(), |d| {
+                d.child(shared_strip(wb, &self.workbench, theme))
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .when(split, |d| d.p(px(PANE_GAP)))
+                    .child(render_layout(wb.layout(), &ctx)),
+            )
     }
 }

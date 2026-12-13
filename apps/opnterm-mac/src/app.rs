@@ -2724,7 +2724,31 @@ impl Shell {
                 let size = view.read(cx).size();
                 self.start_remote(tab, size, cx);
             }
+            // The shared keyboard: what is typed or pasted in a pane of
+            // the group goes to the other panes' terminals too.
+            TerminalEvent::Typed(key) => {
+                for v in self.shared_targets(tab, cx) {
+                    v.update(cx, |v, cx| v.type_shared_key(key, cx));
+                }
+            }
+            TerminalEvent::Pasted(text) => {
+                for v in self.shared_targets(tab, cx) {
+                    v.update(cx, |v, cx| v.paste_shared(text, cx));
+                }
+            }
         }
+    }
+
+    /// The other terminals a key typed in `from` reaches (the shared
+    /// keyboard): live terminal tabs only, never Files or Dashboard tabs,
+    /// ended sessions or closed tabs.
+    fn shared_targets(&self, from: TabId, cx: &App) -> Vec<Entity<TerminalView>> {
+        let wb = self.workbench.read(cx);
+        wb.input_targets(from)
+            .into_iter()
+            .filter(|t| *t != from && wb.tab(*t).is_some_and(|t| t.is_live_terminal()))
+            .filter_map(|t| self.content.terminals.get(&t).cloned())
+            .collect()
     }
 
     /// The icon rail: Hosts opens or closes the drawer; the others open
@@ -4318,6 +4342,7 @@ impl Render for Shell {
         let theme = Theme::get(cx).clone();
         let status = self.status(cx);
         let snippets_open = AppSettings::get(cx).snippets_open;
+        let can_split = self.workbench.read(cx).can_split();
         let rail_active = self.rail_active(cx);
         self.rail.update(cx, |r, _| r.set_active(rail_active));
         let picker = self
@@ -4505,16 +4530,20 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Quit, _, cx| {
                 this.request_quit(cx);
             }))
-            .on_action(cx.listener(|this, _: &SplitRight, _, cx| {
-                this.update(cx, |w| {
-                    w.split(w.focused(), SplitDir::Horizontal);
-                });
-            }))
-            .on_action(cx.listener(|this, _: &SplitDown, _, cx| {
-                this.update(cx, |w| {
-                    w.split(w.focused(), SplitDir::Vertical);
-                });
-            }))
+            // At four panes the split commands are not available: the
+            // menu items grey out and the shortcuts do nothing.
+            .when(can_split, |d| {
+                d.on_action(cx.listener(|this, _: &SplitRight, _, cx| {
+                    this.update(cx, |w| {
+                        w.split(w.focused(), SplitDir::Horizontal);
+                    });
+                }))
+                .on_action(cx.listener(|this, _: &SplitDown, _, cx| {
+                    this.update(cx, |w| {
+                        w.split(w.focused(), SplitDir::Vertical);
+                    });
+                }))
+            })
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| {
                 this.update(cx, |w| w.cycle(false));
             }))

@@ -76,6 +76,15 @@ pub struct Tab {
     /// the tab leaves it running there.
     pub on_server: bool,
 }
+impl Tab {
+    /// A terminal (a local shell or a host session) that has not ended:
+    /// what the shared keyboard types into.
+    pub fn is_live_terminal(&self) -> bool {
+        matches!(self.kind, TabKind::Local | TabKind::Host(_))
+            && !matches!(self.status, TabStatus::Disconnected(_))
+    }
+}
+
 /// Title of the Dashboard tab.
 pub const DASHBOARD_TAB_TITLE: &str = "Dashboard";
 /// Title of the Discovery tab.
@@ -585,12 +594,28 @@ impl Workbench {
     /// id, and focus stays on the same pane. One pane: nothing changes.
     /// `OneBigRest` puts the focused pane on the left.
     pub fn apply_preset(&mut self, preset: LayoutPreset) {
+        if let Some(layout) = self.preset_layout(preset) {
+            self.layout = layout;
+        }
+    }
+
+    /// The preset the panes are arranged in, if any (`None` with one pane,
+    /// or after a split made by hand that matches none). Grid with two
+    /// panes looks like Side by side and is reported as that.
+    pub fn current_preset(&self) -> Option<LayoutPreset> {
+        LayoutPreset::ALL
+            .into_iter()
+            .find(|p| self.preset_layout(*p).as_ref() == Some(&self.layout))
+    }
+
+    /// The layout `preset` makes of the open panes; `None` with one pane.
+    fn preset_layout(&self, preset: LayoutPreset) -> Option<Layout> {
         let mut panes = Vec::new();
         collect_panes(&self.layout, &mut panes);
         if panes.len() < 2 {
-            return;
+            return None;
         }
-        self.layout = match preset {
+        Some(match preset {
             LayoutPreset::SideBySide => chain(SplitDir::Horizontal, panes),
             LayoutPreset::Stacked => chain(SplitDir::Vertical, panes),
             LayoutPreset::Grid => {
@@ -617,7 +642,7 @@ impl Workbench {
                     chain(SplitDir::Vertical, panes),
                 )
             }
-        };
+        })
     }
 
     /// The pane holding `tab`.
@@ -776,20 +801,16 @@ impl Workbench {
         self.terminal_panes_shown(is_terminal).len() >= 2
     }
 
-    /// Turns the shared keyboard on with every pane that has an active tab
-    /// in the group (the caller checks [`Self::shared_available`] first), or
-    /// off with an empty group. Fewer than two such panes: stays off.
-    pub fn set_shared(&mut self, on: bool) {
+    /// Turns the shared keyboard on with every pane that shows a terminal
+    /// (per `is_terminal`) in the group, or off with an empty group. Fewer
+    /// than two such panes: stays off.
+    pub fn set_shared(&mut self, on: bool, is_terminal: &dyn Fn(TabId) -> bool) {
         self.shared_group.clear();
         self.shared = false;
         if !on {
             return;
         }
-        self.shared_group = self
-            .pane_ids()
-            .into_iter()
-            .filter(|p| self.pane(*p).is_some_and(|(_, active)| active.is_some()))
-            .collect();
+        self.shared_group = self.terminal_panes_shown(is_terminal);
         self.shared = self.shared_group.len() >= 2;
         if !self.shared {
             self.shared_group.clear();
