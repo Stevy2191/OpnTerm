@@ -121,7 +121,8 @@ pub fn to_wire(text: &str) -> Vec<u8> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SendTarget {
     ThisTab,
-    Selected,
+    /// The active tab of every pane in the shared keyboard group.
+    Shared,
     All,
 }
 
@@ -143,7 +144,11 @@ pub fn plan_send(
 ) -> SendPlan {
     let mut candidates: Vec<TabId> = match target {
         SendTarget::ThisTab => wb.active_tab().into_iter().collect(),
-        SendTarget::Selected => wb.selected(),
+        SendTarget::Shared => wb
+            .shared_panes()
+            .into_iter()
+            .filter_map(|p| wb.pane(p).and_then(|(_, active)| active))
+            .collect(),
         SendTarget::All => {
             let mut v: Vec<TabId> = wb.tabs().map(|t| t.id).collect();
             v.sort_by_key(|t| t.0);

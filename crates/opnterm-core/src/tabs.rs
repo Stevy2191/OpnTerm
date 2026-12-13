@@ -205,8 +205,11 @@ pub struct Workbench {
     focused: PaneId,
     next_tab: u64,
     next_pane: u64,
-    /// Tabs picked with ⌘-click, for sending a snippet to several.
-    selected: Vec<TabId>,
+    /// Whether the shared keyboard is on: keys typed in a pane of the
+    /// group reach every pane of the group.
+    shared: bool,
+    /// The panes in the shared keyboard group (empty while it is off).
+    shared_group: Vec<PaneId>,
     /// Tabs whose alert fired while they were not in front.
     attention: Vec<TabId>,
     /// A tab with running forwards the user asked to close; the window
@@ -312,7 +315,8 @@ impl Workbench {
             focused: pane,
             next_tab: 1,
             next_pane: 2,
-            selected: Vec::new(),
+            shared: false,
+            shared_group: Vec::new(),
             attention: Vec::new(),
             close_request: None,
         }
@@ -473,7 +477,6 @@ impl Workbench {
         if self.close_request == Some(tab) {
             self.close_request = None;
         }
-        self.selected.retain(|t| *t != tab);
         self.attention.retain(|t| *t != tab);
         let (tabs, active) = pane_mut(&mut self.layout, pane).expect("pane exists");
         let idx = tabs.iter().position(|t| *t == tab).expect("tab in pane");
@@ -487,6 +490,11 @@ impl Workbench {
     }
 
     fn drop_pane(&mut self, pane: PaneId) {
+        self.shared_group.retain(|p| *p != pane);
+        if self.shared_group.len() < 2 {
+            self.shared = false;
+            self.shared_group.clear();
+        }
         if let Some(next) = remove_pane(&mut self.layout, pane)
             && self.focused == pane
         {
@@ -742,26 +750,100 @@ impl Workbench {
         self.attention.contains(&tab)
     }
 
-    /// Adds a tab to the selection, or removes it.
-    pub fn toggle_selected(&mut self, tab: TabId) {
-        if let Some(i) = self.selected.iter().position(|t| *t == tab) {
-            self.selected.remove(i);
-        } else if self.tabs.contains_key(&tab) {
-            self.selected.push(tab);
+    /// Every pane id, in layout order.
+    fn pane_ids(&self) -> Vec<PaneId> {
+        let mut parts = Vec::new();
+        collect_panes(&self.layout, &mut parts);
+        parts.into_iter().map(|(id, _, _)| id).collect()
+    }
+
+    /// The panes whose active tab is a terminal (per `is_terminal`), in
+    /// layout order.
+    pub fn terminal_panes_shown(&self, is_terminal: &dyn Fn(TabId) -> bool) -> Vec<PaneId> {
+        self.pane_ids()
+            .into_iter()
+            .filter(|p| {
+                self.pane(*p)
+                    .and_then(|(_, active)| active)
+                    .is_some_and(is_terminal)
+            })
+            .collect()
+    }
+
+    /// Whether the shared keyboard can be used: two or more panes show a
+    /// terminal.
+    pub fn shared_available(&self, is_terminal: &dyn Fn(TabId) -> bool) -> bool {
+        self.terminal_panes_shown(is_terminal).len() >= 2
+    }
+
+    /// Turns the shared keyboard on with every pane that has an active tab
+    /// in the group (the caller checks [`Self::shared_available`] first), or
+    /// off with an empty group. Fewer than two such panes: stays off.
+    pub fn set_shared(&mut self, on: bool) {
+        self.shared_group.clear();
+        self.shared = false;
+        if !on {
+            return;
+        }
+        self.shared_group = self
+            .pane_ids()
+            .into_iter()
+            .filter(|p| self.pane(*p).is_some_and(|(_, active)| active.is_some()))
+            .collect();
+        self.shared = self.shared_group.len() >= 2;
+        if !self.shared {
+            self.shared_group.clear();
         }
     }
 
-    /// The selected tabs, in the order they were picked.
-    pub fn selected(&self) -> Vec<TabId> {
-        self.selected.clone()
+    pub fn shared_on(&self) -> bool {
+        self.shared
     }
 
-    pub fn is_selected(&self, tab: TabId) -> bool {
-        self.selected.contains(&tab)
+    /// Adds `pane` to the shared group, or removes it. While sharing is
+    /// off, or for an unknown pane, nothing changes. Leaving fewer than two
+    /// panes turns sharing off.
+    pub fn toggle_shared_pane(&mut self, pane: PaneId) {
+        if !self.shared || !find_pane(&self.layout, pane) {
+            return;
+        }
+        if let Some(i) = self.shared_group.iter().position(|p| *p == pane) {
+            self.shared_group.remove(i);
+        } else {
+            self.shared_group.push(pane);
+        }
+        if self.shared_group.len() < 2 {
+            self.shared = false;
+            self.shared_group.clear();
+        }
     }
 
-    pub fn clear_selection(&mut self) {
-        self.selected.clear();
+    /// The panes in the shared keyboard group, in layout order. Empty while
+    /// sharing is off.
+    pub fn shared_panes(&self) -> Vec<PaneId> {
+        if !self.shared {
+            return Vec::new();
+        }
+        let mut panes = self.pane_ids();
+        panes.retain(|p| self.shared_group.contains(p));
+        panes
+    }
+
+    /// Where a key typed in `from` goes: just `[from]`, unless sharing is on
+    /// and `from`'s pane is in the group; then the active tab of every pane
+    /// in the group, in layout order.
+    pub fn input_targets(&self, from: TabId) -> Vec<TabId> {
+        let in_group = self.shared
+            && self
+                .pane_of(from)
+                .is_some_and(|p| self.shared_group.contains(&p));
+        if !in_group {
+            return vec![from];
+        }
+        self.shared_panes()
+            .into_iter()
+            .filter_map(|p| self.pane(p).and_then(|(_, active)| active))
+            .collect()
     }
 
     pub fn set_status(&mut self, id: TabId, status: TabStatus) {

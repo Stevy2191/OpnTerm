@@ -570,11 +570,6 @@ impl Terms {
         self.questions.set(Vec::new());
     }
 
-    /// Picks a tab for "Send to: selected tabs", or drops it.
-    pub fn toggle_selected(&self, id: u32) {
-        self.bench.update(|b| b.toggle_selected(tab_id(id)));
-    }
-
     /// Moves a tab into `pane` (dragged onto its tab strip).
     pub fn move_to(&self, id: u32, pane: PaneId) {
         self.bench

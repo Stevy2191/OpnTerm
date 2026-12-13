@@ -692,9 +692,6 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                     split(ctx, id, SplitDir::Vertical)
                 }));
             }
-            out.push(act("Pick for snippets (Ctrl-click)", move || {
-                terms.toggle_selected(id)
-            }));
             // A quick-connect tab whose host is not saved yet.
             let quick = terms
                 .tabs
@@ -1582,14 +1579,13 @@ pub(crate) fn TitleBar() -> impl IntoView {
         let one = terms.phone.get();
         let pane = terms.bench.with(|b| b.focused());
         let (ids, active) = terms.bench.with(|b| panes::pane_tabs(b, pane, one));
-        let selected = terms.bench.with(|b| b.selected());
         let shown = terms.active.get().is_some();
         let all = terms.tabs.get();
         ids.into_iter()
             .filter_map(|t| {
                 all.iter()
                     .find(|x| TabId(u64::from(x.id)) == t)
-                    .map(|x| (x.clone(), shown && active == Some(t), selected.contains(&t)))
+                    .map(|x| (x.clone(), shown && active == Some(t)))
             })
             .collect::<Vec<_>>()
     };
@@ -1645,8 +1641,8 @@ pub(crate) fn TitleBar() -> impl IntoView {
                 </Show>
                 <For
                     each=tabs
-                    key=|(t, a, s)| (t.id, t.title.clone(), t.state.clone(), *a, *s)
-                    children=move |(t, active, picked)| session_tab(ctx, t, active, picked)
+                    key=|(t, a)| (t.id, t.title.clone(), t.state.clone(), *a)
+                    children=move |(t, active)| session_tab(ctx, t, active)
                 />
                 <button
                     type="button"
@@ -1775,7 +1771,7 @@ fn metrics_icon() -> impl IntoView {
     }
 }
 
-fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool, picked: bool) -> impl IntoView {
+fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool) -> impl IntoView {
     let terms = ctx.terms;
     let id = t.id;
     let dot = match t.state {
@@ -1789,7 +1785,6 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool, picked: bool) ->
         <div
             class="tab"
             class:current=active
-            class:picked=picked
             draggable="true"
             on:dragstart=move |ev: web_sys::DragEvent| {
                 if let Some(d) = ev.data_transfer() {
@@ -1803,13 +1798,8 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool, picked: bool) ->
             <button
                 type="button"
                 class="tab-name"
-                title="Ctrl-click (Cmd-click) to pick it for snippets"
                 on:click=move |ev: web_sys::MouseEvent| {
-                    if ev.ctrl_key() || ev.meta_key() {
-                        terms.toggle_selected(id);
-                    } else {
-                        terms.show(Some(id));
-                    }
+                    terms.show(Some(id));
                 }
             >
                 <span class=dot></span>

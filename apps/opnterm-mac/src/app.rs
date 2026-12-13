@@ -1191,7 +1191,7 @@ impl Shell {
     fn sync_snippets(&self, cx: &mut Context<Self>) {
         let ws = self.snippet_workspace(cx);
         let wb = self.workbench.read(cx);
-        let selected = wb.selected().len();
+        let shared = wb.shared_panes().len();
         let profile = wb
             .active_tab()
             .and_then(|t| self.content.terminals.get(&t))
@@ -1209,7 +1209,7 @@ impl Shell {
             .and_then(|t| self.host_tabs.get(&t))
             .map(|h| (h.workspace, h.host));
         self.snippets.update(cx, |p, cx| {
-            p.set_context(ws, profile, host, selected, cx);
+            p.set_context(ws, profile, host, shared, cx);
             p.set_history_host(history, cx);
         });
     }
@@ -1388,7 +1388,7 @@ impl Shell {
         };
         if plan.send_to.is_empty() && plan.skipped_disconnected == 0 {
             let note = match target {
-                SendTarget::Selected => "No tabs are selected. \u{2318}-click tabs to select them.",
+                SendTarget::Shared => "The shared keyboard is off.",
                 _ => "No terminal tab to send to.",
             };
             self.snippets

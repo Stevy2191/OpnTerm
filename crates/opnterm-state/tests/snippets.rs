@@ -69,39 +69,51 @@ fn bench() -> (Workbench, TabId, TabId, TabId, TabId) {
     (wb, a, b, c, f)
 }
 
-#[test]
-fn toggle_and_close_removes_selection() {
-    let (mut wb, a, b, _, _) = bench();
-    wb.toggle_selected(a);
-    wb.toggle_selected(b);
-    assert_eq!(wb.selected(), [a, b]);
-    wb.toggle_selected(a);
-    assert_eq!(wb.selected(), [b]);
-    wb.close(b);
-    assert!(wb.selected().is_empty());
-    wb.toggle_selected(TabId(999));
-    assert!(wb.selected().is_empty());
+/// `bench()` with a second pane showing `b` (after the new pane's own
+/// Local tab); the first pane shows `a`.
+fn split_bench() -> (Workbench, TabId, TabId, TabId, TabId) {
+    let (mut wb, a, b, c, f) = bench();
+    let first = wb.pane_of(a).unwrap();
+    let second = wb.split(first, SplitDir::Horizontal);
+    wb.move_tab(b, second, 1);
+    wb.activate(a);
+    (wb, a, b, c, f)
 }
 
 #[test]
-fn plan_this_selected_all() {
-    let (mut wb, a, b, c, f) = bench();
+fn plan_this_shared_all() {
+    let (mut wb, a, b, c, f) = split_bench();
+    let extra = TabId(f.0 + 1);
     let all_terms = |_| true;
     wb.activate(a);
     assert_eq!(plan_send(&wb, SendTarget::ThisTab, &all_terms).send_to, [a]);
-    wb.toggle_selected(c);
-    wb.toggle_selected(f);
-    assert_eq!(
-        plan_send(&wb, SendTarget::Selected, &all_terms).send_to,
-        [c]
+    // Sharing off: the group is empty.
+    assert!(
+        plan_send(&wb, SendTarget::Shared, &all_terms)
+            .send_to
+            .is_empty()
     );
+    wb.set_shared(true);
+    let shared = plan_send(&wb, SendTarget::Shared, &all_terms).send_to;
+    assert_eq!(shared, [a, b]);
+    assert!(!shared.contains(&f));
     assert_eq!(
         plan_send(&wb, SendTarget::All, &all_terms).send_to,
-        [a, b, c]
+        [a, b, c, extra]
     );
     // A tab without a terminal view yet is left out.
     let only_a = move |t: TabId| t == a;
     assert_eq!(plan_send(&wb, SendTarget::All, &only_a).send_to, [a]);
+}
+
+#[test]
+fn send_to_shared_counts_the_group() {
+    let (mut wb, ..) = split_bench();
+    wb.set_shared(true);
+    assert_eq!(
+        plan_send(&wb, SendTarget::Shared, &|_| true).send_to.len(),
+        wb.shared_panes().len()
+    );
 }
 
 #[test]
@@ -114,24 +126,15 @@ fn disconnected_skipped_and_reported() {
         send_summary(p.send_to.len(), p.skipped_disconnected),
         "Sent to 2 of 3 tabs (1 disconnected)"
     );
-    // Closed tabs in the selection never reach the plan.
-    wb.toggle_selected(b);
-    wb.close(b);
-    assert!(
-        plan_send(&wb, SendTarget::Selected, &|_| true)
-            .send_to
-            .is_empty()
-    );
 }
 
 #[test]
 fn confirm_only_for_multiple() {
-    let (mut wb, a, b, _, _) = bench();
+    let (mut wb, a, ..) = split_bench();
     wb.activate(a);
     assert!(!plan_send(&wb, SendTarget::ThisTab, &|_| true).needs_confirm);
-    wb.toggle_selected(a);
-    wb.toggle_selected(b);
-    assert!(plan_send(&wb, SendTarget::Selected, &|_| true).needs_confirm);
+    wb.set_shared(true);
+    assert!(plan_send(&wb, SendTarget::Shared, &|_| true).needs_confirm);
 }
 
 #[test]

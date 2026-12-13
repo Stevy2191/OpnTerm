@@ -413,3 +413,89 @@ fn preset_labels() {
         ]
     );
 }
+
+fn is_term(_: TabId) -> bool {
+    true
+}
+
+#[test]
+fn shared_needs_two_terminal_panes() {
+    let mut wb = Workbench::new();
+    let a = wb.open(TabKind::Local, "a".into());
+    assert!(!wb.shared_available(&is_term));
+    let pane = wb.pane_of(a).unwrap();
+    wb.split(pane, SplitDir::Horizontal);
+    assert!(wb.shared_available(&is_term));
+    // A pane showing a non-terminal tab does not count.
+    let only_a = move |t: TabId| t == a;
+    assert!(!wb.shared_available(&only_a));
+    assert_eq!(wb.terminal_panes_shown(&only_a), [pane]);
+}
+
+#[test]
+fn typed_keys_reach_every_pane_in_the_group() {
+    let mut wb = Workbench::new();
+    let t1 = wb.open(TabKind::Local, "1".into());
+    let p1 = wb.pane_of(t1).unwrap();
+    let p2 = wb.split(p1, SplitDir::Horizontal);
+    let t2 = wb.active_tab().unwrap();
+    let p3 = wb.split(p2, SplitDir::Horizontal);
+    let t3 = wb.active_tab().unwrap();
+    assert_eq!(wb.input_targets(t1), [t1]);
+    wb.set_shared(true);
+    assert_eq!(wb.input_targets(t1), [t1, t2, t3]);
+    wb.toggle_shared_pane(p3);
+    assert_eq!(wb.shared_panes(), [p1, p2]);
+    assert_eq!(wb.input_targets(t1), [t1, t2]);
+    assert_eq!(wb.input_targets(t2), [t1, t2]);
+    // A pane outside the group types only into itself.
+    assert_eq!(wb.input_targets(t3), [t3]);
+    // Down to one pane turns sharing off.
+    wb.toggle_shared_pane(p2);
+    assert!(!wb.shared_on());
+    assert_eq!(wb.input_targets(t1), [t1]);
+}
+
+#[test]
+fn closing_a_shared_pane_leaves_the_group() {
+    let mut wb = Workbench::new();
+    let t1 = wb.open(TabKind::Local, "1".into());
+    let p1 = wb.pane_of(t1).unwrap();
+    wb.split(p1, SplitDir::Horizontal);
+    let t2 = wb.active_tab().unwrap();
+    wb.set_shared(true);
+    assert!(wb.shared_on());
+    wb.close(t2);
+    assert!(!wb.shared_on());
+    assert!(wb.shared_panes().is_empty());
+    assert_eq!(wb.input_targets(t1), [t1]);
+}
+
+#[test]
+fn closing_one_of_three_shared_panes_keeps_the_rest() {
+    let mut wb = Workbench::new();
+    let t1 = wb.open(TabKind::Local, "1".into());
+    let p1 = wb.pane_of(t1).unwrap();
+    let p2 = wb.split(p1, SplitDir::Horizontal);
+    let t2 = wb.active_tab().unwrap();
+    wb.split(p2, SplitDir::Horizontal);
+    let t3 = wb.active_tab().unwrap();
+    wb.set_shared(true);
+    wb.close(t3);
+    assert!(wb.shared_on());
+    assert_eq!(wb.input_targets(t1), [t1, t2]);
+}
+
+#[test]
+fn moving_the_last_tab_out_of_a_shared_pane_drops_it() {
+    let mut wb = Workbench::new();
+    let t1 = wb.open(TabKind::Local, "1".into());
+    let p1 = wb.pane_of(t1).unwrap();
+    let p2 = wb.split(p1, SplitDir::Horizontal);
+    let t2 = wb.active_tab().unwrap();
+    wb.set_shared(true);
+    wb.move_tab(t2, p1, 0);
+    assert!(!wb.shared_on());
+    assert_eq!(wb.input_targets(t2), [t2]);
+    assert!(wb.pane(p2).is_none());
+}

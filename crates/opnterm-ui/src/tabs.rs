@@ -140,7 +140,6 @@ fn shape(d: Div, shape: TabShape, theme: &Theme) -> Div {
 fn tab_element(
     tab: &Tab,
     active: bool,
-    selected: bool,
     attention: bool,
     workbench: &Entity<Workbench>,
     theme: &Theme,
@@ -193,10 +192,6 @@ fn tab_element(
         el.border_color(gpui::transparent_black())
             .text_color(theme.text_muted)
     };
-    // Picked with ⌘-click for sending a snippet to several tabs.
-    if selected {
-        el = el.border_color(theme.accent).bg(theme.accent_soft);
-    }
 
     el = match tab.kind {
         TabKind::Local => el.child(
@@ -401,7 +396,6 @@ impl RenderOnce for TabStrip {
                 tab_element(
                     tab,
                     active == Some(id),
-                    wb.is_selected(id),
                     wb.needs_attention(id),
                     &self.workbench,
                     &theme,
@@ -412,16 +406,10 @@ impl RenderOnce for TabStrip {
                     cx.set_global(TabMenu(Some((id, e.position))));
                     window.refresh();
                 })
-                .on_click(move |e, _, cx| {
+                .on_click(move |_, _, cx| {
                     cx.stop_propagation();
-                    // ⌘-click (Ctrl-click on Linux) picks tabs for snippets.
-                    let pick = e.modifiers().secondary(cx);
                     workbench.update(cx, |w, cx| {
-                        if pick {
-                            w.toggle_selected(id);
-                        } else {
-                            w.activate(id);
-                        }
+                        w.activate(id);
                         cx.notify();
                     });
                 }),

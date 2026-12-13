@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Snippets panel on the right of the terminals (mockup `Main.dc.html`):
-//! a "Send to" switch (this tab, selected tabs, all tabs) and a card per
+//! a "Send to" switch (this tab, the shared keyboard's panes, all tabs) and a card per
 //! snippet. Sending asks for `{variables}` first; the window then sends the
 //! text to the tabs and reports how many it reached.
 
@@ -56,7 +56,7 @@ pub struct SnippetsPanel {
     profile: Option<(String, String)>,
     /// The active tab's saved host (snippets for other hosts are hidden).
     host: Option<HostId>,
-    selected: usize,
+    shared: usize,
     target: SendTarget,
     show_all: bool,
     menu: Option<(SnippetId, Point<Pixels>)>,
@@ -98,7 +98,7 @@ impl SnippetsPanel {
             workspace: None,
             profile: None,
             host: None,
-            selected: 0,
+            shared: 0,
             target: SendTarget::ThisTab,
             show_all: false,
             menu: None,
@@ -108,23 +108,23 @@ impl SnippetsPanel {
     }
 
     /// What the window shows now: the workspace whose snippets to list, the
-    /// active tab's profile and saved host, and how many tabs are selected.
+    /// active tab's profile and saved host, and how many panes share the keyboard.
     pub fn set_context(
         &mut self,
         workspace: Option<WorkspaceId>,
         profile: Option<(String, String)>,
         host: Option<HostId>,
-        selected: usize,
+        shared: usize,
         cx: &mut Context<Self>,
     ) {
-        if (self.workspace, &self.profile, self.host, self.selected)
-            != (workspace, &profile, host, selected)
+        if (self.workspace, &self.profile, self.host, self.shared)
+            != (workspace, &profile, host, shared)
         {
             self.workspace = workspace;
             self.profile = profile;
             self.host = host;
-            self.selected = selected;
-            if selected == 0 && self.target == SendTarget::Selected {
+            self.shared = shared;
+            if shared == 0 && self.target == SendTarget::Shared {
                 self.target = SendTarget::ThisTab;
             }
             cx.notify();
@@ -440,9 +440,9 @@ impl Render for SnippetsPanel {
         let opts = [
             (SendTarget::ThisTab, "This tab".to_string(), true),
             (
-                SendTarget::Selected,
-                format!("Selected ({})", self.selected),
-                self.selected > 0,
+                SendTarget::Shared,
+                format!("Shared ({})", self.shared),
+                self.shared > 0,
             ),
             (SendTarget::All, "All".to_string(), true),
         ];

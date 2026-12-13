@@ -571,7 +571,7 @@ finds their way in the other:
 - **Panes and snippets:** **Split right** and **Split down** in a tab's menu (or
   Ctrl+Shift+D and E) open the same host (or its files) beside it or below it, and a
   tab can be dragged to another pane. The **Snippets** panel sends a snippet to
-  **This tab**, to the **Selected** tabs (picked with Ctrl-click or Cmd-click), or to
+  **This tab**, to the panes of the **Shared** keyboard group, or to
   **All**, and asks first before reaching more than one.
 - **Highlighting and skins:** terminals are highlighted with the apps' built-in device
   profiles (Cisco IOS, Junos, Linux), picked by the **Device type** setting of a host,

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The snippets panel beside the sessions (phase W6), as in the apps: a
-//! "Send to" switch (this tab, the tabs picked with Ctrl-click or
-//! Cmd-click, all tabs) and a card per snippet of the tab's workspace.
+//! "Send to" switch (this tab, the shared keyboard's panes, all tabs) and a card per snippet of the tab's workspace.
 //! Sending asks for `{variables}` first and before reaching more than one
 //! tab; each line is typed followed by Enter. The + makes a snippet and
 //! each card's menu edits or deletes it, in the snippet dialog.
@@ -384,7 +383,7 @@ pub fn SnippetsPanel() -> impl IntoView {
         }
         out
     };
-    let picked = move || terms.bench.with(|b| b.selected().len());
+    let shared = move || terms.bench.with(|b| b.shared_panes().len());
     // The shown terminal's device type, beside the title (as the app's).
     let profile_label = move || {
         let id = terms.active.get()?;
@@ -392,9 +391,9 @@ pub fn SnippetsPanel() -> impl IntoView {
             .styling
             .with(|s| s.get(&id).and_then(|s| s.label.clone()))
     };
-    // Nothing picked any more: back to this tab.
+    // Sharing is off now: back to this tab.
     Effect::new(move || {
-        if picked() == 0 && target.get_untracked() == SendTarget::Selected {
+        if shared() == 0 && target.get_untracked() == SendTarget::Shared {
             target.set(SendTarget::ThisTab);
         }
     });
@@ -574,7 +573,7 @@ pub fn SnippetsPanel() -> impl IntoView {
     });
     let segment = move |t: SendTarget, label: &'static str| {
         let text = move || match t {
-            SendTarget::Selected => format!("{label} ({})", picked()),
+            SendTarget::Shared => format!("{label} ({})", shared()),
             _ => label.to_string(),
         };
         view! {
@@ -584,7 +583,7 @@ pub fn SnippetsPanel() -> impl IntoView {
                 class:current=move || target.get() == t
                 role="radio"
                 aria-checked=move || (target.get() == t).to_string()
-                disabled=move || t == SendTarget::Selected && picked() == 0
+                disabled=move || t == SendTarget::Shared && shared() == 0
                 on:click=move |_| target.set(t)
             >
                 {text}
@@ -649,7 +648,7 @@ pub fn SnippetsPanel() -> impl IntoView {
                 title="Ctrl-click (Cmd-click) tabs to select them"
             >
                 {segment(SendTarget::ThisTab, "This tab")}
-                {segment(SendTarget::Selected, "Selected")}
+                {segment(SendTarget::Shared, "Shared")}
                 {segment(SendTarget::All, "All")}
             </div>
             {move || {
