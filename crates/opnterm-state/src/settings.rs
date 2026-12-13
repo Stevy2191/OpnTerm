@@ -239,6 +239,10 @@ pub struct Settings {
     /// Folder backup destinations (#21): a path means nothing on another
     /// device, so they are kept here, not in the vault.
     pub folder_destinations: Vec<opnterm_core::destinations::Destination>,
+    /// The phone's extra-key rows as JSON (see
+    /// [`opnterm_core::key_pages`]); `None`: the defaults. Per device,
+    /// never synced.
+    pub key_rows: Option<String>,
 }
 
 impl Default for Settings {
@@ -285,6 +289,7 @@ impl Default for Settings {
             discovery: DiscoveryPrefs::default(),
             snippet_output: Default::default(),
             folder_destinations: Vec::new(),
+            key_rows: None,
             unlock_animation: UnlockAnimation::MatchSkin,
         }
     }
@@ -404,6 +409,7 @@ const KNOWN: &[&str] = &[
     "unlock_animation",
     "snippet_output",
     "folder_destinations",
+    "key_rows",
 ];
 
 /// A light or dark theme for "Match system": never "Match system" itself.
@@ -522,6 +528,10 @@ impl SettingsFile {
                 .map_or(d.unlock_animation, UnlockAnimation::from_key),
             snippet_output: crate::output_save::OutputPrefs::from_json(get("snippet_output")),
             folder_destinations: folder_destinations(get("folder_destinations")),
+            key_rows: get("key_rows")
+                .and_then(Value::as_str)
+                .filter(|r| r.len() <= 16 * 1024)
+                .map(str::to_string),
         };
         let version = get("version")
             .and_then(Value::as_u64)
@@ -598,6 +608,7 @@ impl SettingsFile {
         }
         // Outside `json!`, which has a recursion limit.
         obj.insert("keep_history".into(), json!(s.keep_history));
+        obj.insert("key_rows".into(), json!(s.key_rows));
         obj.insert(
             "sidebar_workspace".into(),
             json!(s.sidebar_workspace.map(|w| w.0.to_string())),

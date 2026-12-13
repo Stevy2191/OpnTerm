@@ -506,3 +506,14 @@ fn old_one_workspace_key_still_loads() {
     let json: serde_json::Value = serde_json::from_str(&f.to_json()).unwrap();
     assert_eq!(json["one_workspace"], true, "the old key is kept");
 }
+
+#[test]
+fn key_rows_are_a_device_setting_that_round_trips() {
+    assert_eq!(Settings::default().key_rows, None);
+    let mut f = SettingsFile::new(Settings::default());
+    f.settings.key_rows = Some(r#"{"pages":{"main":["Esc","Tab"]}}"#.into());
+    let back = SettingsFile::parse(&f.to_json());
+    assert_eq!(back.settings.key_rows, f.settings.key_rows);
+    // Never part of the account's synced look.
+    assert!(!format!("{:?}", f.settings.look()).contains("main"));
+}

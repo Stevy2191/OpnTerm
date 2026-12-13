@@ -180,6 +180,8 @@ struct State {
     bar: opnterm_metrics::BarPoller,
     /// The colours the screen is drawn in (#112).
     colors: Option<crate::look::TermColors>,
+    /// The device's `key_rows` setting (JSON), for [`Session::key_page`].
+    key_rows: Option<String>,
 }
 
 /// A terminal's session on the server, to end it when its tab closes
@@ -351,6 +353,7 @@ impl Session {
                 direct: None,
                 bar: Default::default(),
                 colors: None,
+                key_rows: None,
             }),
             listener,
             on_server: Default::default(),
@@ -470,6 +473,7 @@ impl Session {
                 direct: None,
                 bar: Default::default(),
                 colors: None,
+                key_rows: None,
             }),
             listener,
             on_server: Default::default(),
@@ -835,6 +839,43 @@ impl Session {
             b
         };
         self.send(bytes);
+    }
+
+    /// The keys of one page of the extra-key row. `Fill sudo` leads the
+    /// main page while [`Self::sudo_offer`] is true; the device's own
+    /// choice of keys ([`Self::set_key_rows`]) applies to the rest.
+    pub fn key_page(&self, page: crate::key_row::KeyPage) -> Vec<crate::key_row::KeyDef> {
+        let offer = self.sudo_offer();
+        let rows = self.state().key_rows.clone();
+        page.keys(offer, rows.as_deref())
+    }
+
+    /// The device's `key_rows` setting (JSON; `None`: the default keys),
+    /// which Kotlin keeps with the device's other preferences.
+    pub fn set_key_rows(&self, rows: Option<String>) {
+        self.state().key_rows = rows;
+    }
+
+    /// Presses a key of the extra-key row. `Modifier`, `Paste` and `Find`
+    /// are the screen's (it holds the Ctrl/Alt latch, reads the clipboard
+    /// and draws find), so they send nothing here.
+    pub fn press(&self, action: crate::key_row::KeyAction) {
+        use crate::key_row::{KeyAction, key_code};
+        match action {
+            KeyAction::Text { text } => self.send_text(text),
+            KeyAction::Key { name } => {
+                if let Some(key) = key_code(&name) {
+                    self.send_key(key, false, false, false);
+                }
+            }
+            KeyAction::FillSudo => self.fill_sudo(),
+            KeyAction::TmuxPrefix { then } => {
+                let mut bytes = vec![0x02];
+                bytes.extend_from_slice(then.as_bytes());
+                self.send(bytes);
+            }
+            KeyAction::Modifier { .. } | KeyAction::Paste | KeyAction::Find => {}
+        }
     }
 
     /// Hides the offer for the prompt on screen.

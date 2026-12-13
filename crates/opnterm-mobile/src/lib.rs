@@ -15,6 +15,7 @@ mod error;
 mod files;
 mod host_sections;
 mod hosts_about;
+mod key_row;
 mod keys;
 mod look;
 mod metrics;
@@ -48,6 +49,7 @@ pub use error::MobileError;
 pub use files::{FileItem, Files, TransferListener, parent_path, remote_file_name};
 pub use host_sections::{ForwardInfo, HostSectionsInput};
 pub use hosts_about::{FeatureSetting, HostAboutInput};
+pub use key_row::{KeyAction, KeyDef, KeyPage};
 pub use keys::{NewSshKey, check_ssh_key, generate_ssh_key};
 pub use networks::{
     AddedNetwork, ConfPreview, DeviceSheet, NetworkChoice, NetworkFormInput, NetworkHost,
