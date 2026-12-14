@@ -38,8 +38,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   workspace and switches to the one you open, and tabs from other workspaces keep
   running.
 - **One workspace at a time on a phone** (#99): on Android, Hosts and Snippets have a
-  workspace button in the title that lists **All workspaces** and every workspace,
-  grouped under This phone and each server; picking one shows only it (remembered),
+  workspace button in the title that lists every workspace, grouped under This phone
+  and each server; picking one shows only it (remembered, and the first workspace if
+  nothing was picked),
   and new hosts and snippets go into it. The web page on a phone has the same button at
   the top of its drawer. Filtering or searching still looks across every workspace.
 - **Workspaces on the web page** (#96): **Add workspace...** (under the workspaces in the
@@ -331,7 +332,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 
 **Snippets**
 - A Snippets panel on the right (⌥⌘S, or View > Snippets) with the commands you send
-  often. Send to this tab, to tabs you picked with ⌘-click, or to all tabs; sending to
+  often. Send to this pane, to the panes the **Shared keyboard** button in the tab row is sharing
+  with (**Shared (n)**), or to all tabs; sending to
   several tabs asks first, and disconnected tabs are skipped and reported
   ("Sent to 2 of 3 tabs (1 disconnected)")
 - `{name}` in a snippet asks for a value before sending (`int {port}`). Other braces,
@@ -899,7 +901,7 @@ side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side
 | Open files here (SSH tab) | ⇧⌘O |
 | Snippets panel | ⌥⌘S |
 | Show or hide the sidebar | ⌘B |
-| Pick tabs for a snippet | ⌘-click a tab |
+| Pick panes for a snippet | Shared keyboard button in the tab row |
 | Copy / paste | ⌘C / ⌘V |
 | Dashboard | ⌘0 |
 | Zoom in / out / reset | ⌘= / ⌘- / ⌥⌘0 |

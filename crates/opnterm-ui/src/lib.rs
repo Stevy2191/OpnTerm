@@ -165,7 +165,7 @@ gpui::actions!(
         ScanNetwork,
         /// Add a workspace: local, or a server account.
         AddWorkspace,
-        /// Open the sidebar's account switcher (All, an account, Local).
+        /// Open the workspace picker (the title bar's, to show one workspace).
         SwitchAccount,
         /// Add hosts from `~/.ssh/config`.
         ImportSshConfig,
