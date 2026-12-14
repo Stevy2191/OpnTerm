@@ -562,6 +562,7 @@ impl CollectorRunner {
                     port,
                     protocol: h.protocol,
                     metrics: plan.metrics,
+                    status_check_secs: plan.monitor.status_check_secs,
                 };
                 if copies.contains_key(&h.id) {
                     followers.insert(h.id, p);
@@ -835,7 +836,7 @@ impl CollectorRunner {
         let inputs = DetailInputs {
             available: w.is_some() && p.is_some(),
             ssh: p.is_some_and(|p| p.protocol == Protocol::Ssh),
-            metrics: p.is_some_and(|p| p.metrics),
+            metrics: p.is_some_and(|p| p.metrics && p.status_check_secs.is_some()),
             broken_route: w.is_some_and(|w| w.broken_route),
             parked: self.collector.is_parked(host),
             parked_until: self.collector.parked_until(host),
@@ -2305,6 +2306,7 @@ mod tests {
             port: 22,
             protocol: Protocol::Ssh,
             metrics: true,
+            status_check_secs: Some(60),
         };
         r.collector.set_hosts(vec![polled(first)]);
         r.hosts.insert(first, watched(1));

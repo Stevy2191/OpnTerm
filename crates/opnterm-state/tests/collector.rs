@@ -15,6 +15,7 @@ fn polled(protocol: Protocol, metrics: bool) -> Polled {
         port: protocol.default_port().unwrap_or(22),
         protocol,
         metrics,
+        status_check_secs: Some(60),
     }
 }
 
@@ -367,6 +368,47 @@ fn metrics_off_means_status_only() {
     let log = run_instant(&mut c, 181 * S, 300 * S);
     assert!(!times(&log, Job::Metrics(off_id)).is_empty());
     assert!(times(&log, Job::Metrics(telnet_id)).is_empty());
+}
+
+#[test]
+fn status_checks_off_means_tcp_only() {
+    let mut p = polled(Protocol::Ssh, true);
+    p.status_check_secs = None;
+    let id = p.host;
+    let mut c = collector(vec![p]);
+    let log = run_instant(&mut c, 0, 600 * S);
+    assert!(times(&log, Job::Status(id)).len() >= 15);
+    assert!(
+        times(&log, Job::Metrics(id)).is_empty(),
+        "no sign-in when status checks are off"
+    );
+}
+
+#[test]
+fn status_checks_follow_the_hosts_interval() {
+    let mut p = polled(Protocol::Ssh, true);
+    p.status_check_secs = Some(300);
+    let id = p.host;
+    let mut c = collector(vec![p.clone()]);
+    let log = run_instant(&mut c, 0, 1500 * S);
+    let metrics = times(&log, Job::Metrics(id));
+    assert!(metrics.len() >= 4, "{metrics:?}");
+    assert!(diffs(&metrics).iter().all(|d| *d == 300 * S), "{metrics:?}");
+    // The up/down check keeps the Dashboard's interval.
+    assert!(
+        diffs(&times(&log, Job::Status(id)))
+            .iter()
+            .all(|d| *d == 30 * S)
+    );
+    // Never faster than the Dashboard's own interval.
+    p.status_check_secs = Some(10);
+    let mut c = collector(vec![p]);
+    let log = run_instant(&mut c, 0, 600 * S);
+    assert!(
+        diffs(&times(&log, Job::Metrics(id)))
+            .iter()
+            .all(|d| *d == 60 * S)
+    );
 }
 
 #[test]

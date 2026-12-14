@@ -96,13 +96,31 @@ pub struct Polled {
     pub protocol: Protocol,
     /// "Collect metrics" (resolved through folders and the workspace).
     pub metrics: bool,
+    /// "Status checks" (resolved through folders and the workspace): the
+    /// seconds between sign-ins to the host, or `None` for Off. Off keeps
+    /// only the TCP up/down check (no sign-in, no probe), like the server's
+    /// Off. A host is probed no more often than the Dashboard's metrics
+    /// interval, whatever it asks for.
+    pub status_check_secs: Option<u32>,
 }
 
 impl Polled {
-    /// Metrics are collected for SSH hosts with the setting on only.
+    /// Metrics are collected for SSH hosts with the setting on, and status
+    /// checks not Off.
     pub fn wants_metrics(&self) -> bool {
-        self.metrics && self.protocol == Protocol::Ssh
+        self.metrics && self.protocol == Protocol::Ssh && self.status_check_secs.is_some()
     }
+}
+
+/// The seconds between two jobs of `kind` for `host`.
+fn interval_of(limits: Limits, host: &Polled, kind: Kind) -> i64 {
+    let s = match kind {
+        Kind::Status => limits.status_interval_s,
+        Kind::Metrics => limits
+            .metrics_interval_s
+            .max(host.status_check_secs.unwrap_or(0)),
+    };
+    i64::from(s) * 1000
 }
 
 /// One thing to do now.
@@ -231,9 +249,10 @@ impl Collector {
         let Some(seen) = self.last_seen else {
             return;
         };
+        let limits = self.limits;
         for kind in [Kind::Status, Kind::Metrics] {
-            let interval = self.interval_ms(kind);
             for (id, e) in self.hosts.iter_mut() {
+                let interval = interval_of(limits, &e.polled, kind);
                 let t = e.track(kind);
                 if t.failures == 0 && !t.resting && t.next.is_some_and(|n| n > seen + interval) {
                     t.next = Some(seen + offset(*id, interval));
@@ -346,14 +365,6 @@ impl Collector {
         self.last_seen = Some(now_ms);
     }
 
-    fn interval_ms(&self, kind: Kind) -> i64 {
-        let s = match kind {
-            Kind::Status => self.limits.status_interval_s,
-            Kind::Metrics => self.limits.metrics_interval_s,
-        };
-        i64::from(s) * 1000
-    }
-
     fn cap(&self, kind: Kind) -> usize {
         usize::from(match kind {
             Kind::Status => self.limits.status_parallel,
@@ -373,12 +384,13 @@ impl Collector {
             return;
         };
         let asleep = now_ms - seen;
+        let limits = self.limits;
         for kind in [Kind::Status, Kind::Metrics] {
-            let interval = self.interval_ms(kind);
-            if asleep <= interval {
-                continue;
-            }
             for e in self.hosts.values_mut() {
+                let interval = interval_of(limits, &e.polled, kind);
+                if asleep <= interval {
+                    continue;
+                }
                 let t = e.track(kind);
                 if let Some(n) = t.next
                     && !t.woken
@@ -403,8 +415,8 @@ impl Collector {
         self.wake(now_ms);
         self.last_seen = Some(now_ms);
         let mut jobs = Vec::new();
+        let limits = self.limits;
         for kind in [Kind::Status, Kind::Metrics] {
-            let interval = self.interval_ms(kind);
             let cap = self.cap(kind);
             let running = self.in_flight.iter().filter(|j| j.kind() == kind).count();
             let mut ready: Vec<(i64, HostId)> = Vec::new();
@@ -412,6 +424,7 @@ impl Collector {
                 if kind == Kind::Metrics && (!e.polled.wants_metrics() || e.metrics.parked) {
                     continue;
                 }
+                let interval = interval_of(limits, &e.polled, kind);
                 let t = e.track(kind);
                 let next = *t.next.get_or_insert(now_ms + offset(*id, interval));
                 if next <= now_ms && !self.in_flight.contains(&kind.job(*id)) {
@@ -439,10 +452,11 @@ impl Collector {
             return;
         }
         let kind = job.kind();
-        let interval = self.interval_ms(kind);
+        let limits = self.limits;
         let Some(e) = self.hosts.get_mut(&job.host()) else {
             return;
         };
+        let interval = interval_of(limits, &e.polled, kind);
         let t = e.track(kind);
         t.woken = false;
         t.resting = false;
