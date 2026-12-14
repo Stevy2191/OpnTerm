@@ -105,6 +105,30 @@ impl From<russh::Error> for SshError {
     }
 }
 
+/// Signs in trying `agent`'s identities first (when given), then `auth`
+/// (see [`crate::options::auth_order`]). An agent that cannot be reached
+/// or has no accepted identity does not stop the saved credential.
+pub async fn authenticate_ordered<H: client::Handler>(
+    handle: &mut client::Handle<H>,
+    user: &str,
+    auth: SshAuth,
+    agent: Option<&std::path::Path>,
+    prompter: &dyn Prompter,
+) -> Result<bool, SshError> {
+    let steps = crate::options::auth_order(auth, agent);
+    let several = steps.len() > 1;
+    for step in steps {
+        let extra_agent = several && matches!(step, SshAuth::Agent { .. });
+        match authenticate(handle, user, step, prompter).await {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(_) if extra_agent => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
+}
+
 /// Returns `Ok(false)` for every rejected credential.
 pub async fn authenticate<H: client::Handler>(
     handle: &mut client::Handle<H>,

@@ -489,6 +489,7 @@ async fn keyboard_interactive_prompt_is_cancelled() {
         policy: AlgorithmPolicy::modern(),
         keepalive_secs: 0,
         known_hosts: vec![key],
+        extras: Default::default(),
     };
     let e = SshClient::connect_tcp(opts, counting.clone())
         .await

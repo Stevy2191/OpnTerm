@@ -987,6 +987,12 @@ async fn shell(
 ) -> Result<Session, String> {
     let fail = |e: russh::Error| ssh_error(&hop.name, e.into());
     let mut ch = conn.handle.channel_open_session().await.map_err(fail)?;
+    // Variables first; replies come back in order (see the apps' shell).
+    for (name, value) in &hop.env {
+        ch.set_env(true, name.as_str(), value.as_str())
+            .await
+            .map_err(fail)?;
+    }
     ch.request_pty(
         false,
         TERM,
@@ -1005,10 +1011,18 @@ async fn shell(
     // Wait for the reply; keep output that arrives first.
     let mut early: Vec<Vec<u8>> = Vec::new();
     let no_prompt = AtomicUsize::new(0);
+    let mut env_replies = 0;
     let replied = deadline(
         async {
             loop {
                 match ch.wait().await {
+                    Some(ChannelMsg::Success) if env_replies < hop.env.len() => env_replies += 1,
+                    Some(ChannelMsg::Failure) if env_replies < hop.env.len() => {
+                        early.push(opnterm_ssh::options::notice_line(
+                            &opnterm_ssh::options::env_refused_notice(&hop.env[env_replies].0),
+                        ));
+                        env_replies += 1;
+                    }
                     Some(ChannelMsg::Success) => return Ok(()),
                     Some(ChannelMsg::Failure) => {
                         return Err(format!("{} refused to start a shell.", hop.name));

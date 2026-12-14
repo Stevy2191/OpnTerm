@@ -43,6 +43,10 @@ impl Section {
     }
 }
 
+/// Shown next to the Agent forwarding toggle on a device with no SSH agent
+/// of its own (the phone, the web client): the toggle stays, and says this.
+pub const AGENT_FORWARDING_NEEDS_AGENT: &str = "Needs an SSH agent on this device";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowId {
     Protocol,

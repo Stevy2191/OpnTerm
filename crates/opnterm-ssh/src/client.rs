@@ -17,15 +17,15 @@ use russh::{ChannelMsg, Disconnect};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
-use crate::auth::authenticate;
+use crate::auth::authenticate_ordered;
 pub use crate::auth::{Prompter, SshAuth, SshError};
 use crate::forward::{ChannelOpener, ForwardStream, OpenFailure, RemoteListener, remote_refused};
 use crate::known_hosts::{HostKeyStatus, check, trusted_key_types};
+use crate::options::{SshExtras, env_refused_notice, keepalive, notice_line};
 use crate::policy::{prefer_trusted_key_types, to_preferred};
 
 const EVENT_CAPACITY: usize = 256;
 const INPUT_CAPACITY: usize = 64;
-const KEEPALIVE_MAX: usize = 2;
 /// Most output kept from one `exec_output` stream.
 const EXEC_MAX_BYTES: usize = 4 * 1024 * 1024;
 /// How long `exec_output` waits for a command to finish.
@@ -86,6 +86,8 @@ pub struct SshConnectOptions {
     /// 0 disables keepalives.
     pub keepalive_secs: u32,
     pub known_hosts: Vec<KnownHostEntry>,
+    /// Keepalive misses, agent sign-in and forwarding, environment.
+    pub extras: SshExtras,
 }
 
 /// How [`SshClient::handshake`] treats a host key that is not the saved one.
@@ -129,6 +131,8 @@ struct Shared {
     /// forwards), and where their connections go. The server may only open
     /// channels for these.
     remote: Mutex<std::collections::HashMap<u32, mpsc::Sender<ForwardStream>>>,
+    /// What the shell asks for beyond a PTY: agent forwarding and variables.
+    extras: SshExtras,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -192,6 +196,31 @@ impl client::Handler for ClientHandler {
         );
         *lock(&self.shared.host_key) = Some(decision);
         Ok(accept)
+    }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        // Only when this connection asked for it, and only to the agent
+        // the user chose.
+        let Some(socket) = self.shared.extras.forward_agent.clone() else {
+            return Ok(());
+        };
+        #[cfg(unix)]
+        // Dropping `reply` (no agent there) rejects.
+        if let Ok(mut agent) = tokio::net::UnixStream::connect(&socket).await {
+            reply.accept().await;
+            tokio::spawn(async move {
+                let mut stream = channel.into_stream();
+                let _ = tokio::io::copy_bidirectional(&mut stream, &mut agent).await;
+            });
+        }
+        #[cfg(not(unix))]
+        let _ = (socket, channel, reply);
+        Ok(())
     }
 
     async fn server_channel_open_forwarded_tcpip(
@@ -259,6 +288,7 @@ pub struct Handshake {
     newly_trusted: Option<KnownHostEntry>,
     username: String,
     auth: SshAuth,
+    agent_sign_in: Option<std::path::PathBuf>,
     prompter: Arc<dyn Prompter>,
 }
 
@@ -278,9 +308,17 @@ impl Handshake {
             newly_trusted,
             username,
             auth,
+            agent_sign_in,
             prompter,
         } = self;
-        let authed = authenticate(&mut handle, &username, auth, &*prompter).await;
+        let authed = authenticate_ordered(
+            &mut handle,
+            &username,
+            auth,
+            agent_sign_in.as_deref(),
+            &*prompter,
+        )
+        .await;
         match authed {
             Ok(true) => Ok((
                 SshClient {
@@ -328,15 +366,19 @@ impl SshClient {
             &mut preferred,
             &trusted_key_types(&opts.known_hosts, &opts.host, opts.port),
         );
+        let (keepalive_interval, keepalive_max) =
+            keepalive(opts.keepalive_secs, opts.extras.keepalive_max_misses);
         let config = client::Config {
             preferred,
-            keepalive_interval: (opts.keepalive_secs > 0)
-                .then(|| Duration::from_secs(u64::from(opts.keepalive_secs))),
-            keepalive_max: KEEPALIVE_MAX,
+            keepalive_interval,
+            keepalive_max,
             inactivity_timeout: None,
             ..Default::default()
         };
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            extras: opts.extras.clone(),
+            ..Default::default()
+        });
         let handler = ClientHandler {
             host: opts.host.clone(),
             port: opts.port,
@@ -369,6 +411,7 @@ impl SshClient {
             newly_trusted,
             username: opts.username,
             auth: opts.auth,
+            agent_sign_in: opts.extras.agent_sign_in,
             prompter,
         })
     }
@@ -395,6 +438,17 @@ impl SshClient {
         command: Option<&str>,
     ) -> Result<SessionHandle, SshError> {
         let mut channel = self.handle.channel_open_session().await?;
+        // Variables first (the server reads them when it starts the shell).
+        // Each reply comes back in order; a refusal is a notice, not an
+        // error.
+        let env = &self.shared.extras.env;
+        for (name, value) in env {
+            channel.set_env(true, name.as_str(), value.as_str()).await?;
+        }
+        if self.shared.extras.forward_agent.is_some() {
+            // Best effort: a server that refuses just has no agent.
+            channel.agent_forward(false).await?;
+        }
         channel
             .request_pty(
                 false,
@@ -413,9 +467,17 @@ impl SshClient {
 
         // Wait for the shell reply; keep any output that arrives first.
         let mut early: Vec<Bytes> = Vec::new();
+        let mut env_replies = 0;
         let replied = tokio::time::timeout(SHELL_REPLY_TIMEOUT, async {
             loop {
                 match channel.wait().await {
+                    Some(ChannelMsg::Success) if env_replies < env.len() => env_replies += 1,
+                    Some(ChannelMsg::Failure) if env_replies < env.len() => {
+                        early.push(Bytes::from(notice_line(&env_refused_notice(
+                            &env[env_replies].0,
+                        ))));
+                        env_replies += 1;
+                    }
                     Some(ChannelMsg::Success) => return Ok(()),
                     Some(ChannelMsg::Failure) => {
                         return Err(SshError::Io("shell request rejected".into()));

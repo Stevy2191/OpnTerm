@@ -79,6 +79,7 @@ fn opts(auth: SshAuth) -> SshConnectOptions {
         policy: AlgorithmPolicy::modern(),
         keepalive_secs: 30,
         known_hosts: Vec::new(),
+        extras: Default::default(),
     }
 }
 
@@ -132,6 +133,27 @@ async fn assert_shell_works(client: &SshClient) {
     send(&h, "echo o''k\n").await;
     read_until(&mut h, "ok").await;
     h.input.send(SessionInput::Close).await.unwrap();
+}
+
+/// A variable the server does not accept becomes a notice in the tab; the
+/// shell still opens.
+#[tokio::test]
+#[ignore = "needs docker"]
+async fn env_refused_is_skipped() {
+    let mut o = opts(password());
+    o.extras.env = vec![("OPNTERM_NOT_ACCEPTED".into(), "1".into())];
+    let (client, _) = connect(o, TestPrompter::trusting()).await.unwrap();
+    let mut h = client
+        .open_shell(SIZE, "xterm-256color", None)
+        .await
+        .unwrap();
+    read_until(
+        &mut h,
+        "Server refused environment variable OPNTERM_NOT_ACCEPTED",
+    )
+    .await;
+    send(&h, "echo o''k\n").await;
+    read_until(&mut h, "ok").await;
 }
 
 #[tokio::test]

@@ -25,6 +25,7 @@ use opnterm_ssh::client::{
 pub use opnterm_ssh::client::{ExecOutput, SshClient as Client, StreamEnd};
 use opnterm_ssh::forward::{ForwardStream, Forwards};
 use opnterm_ssh::known_hosts::HostKeyStatus;
+use opnterm_ssh::options::SshExtras;
 pub use opnterm_ssh::sftp::{Sftp, SftpError};
 
 mod away;
@@ -727,6 +728,7 @@ async fn sign_in(
         policy: settings.algorithms.value.clone(),
         keepalive_secs: settings.keepalive_secs.value,
         known_hosts: known_hosts.to_vec(),
+        extras: SshExtras::from_settings(settings, &host.settings.env, local_agent_socket()),
     };
     // Time spent waiting for the user does not count towards the deadline.
     let in_prompt = Arc::new(AtomicUsize::new(0));
@@ -912,7 +914,8 @@ fn saved_auth(c: &Credential) -> Result<SshAuth, ConnectError> {
     })
 }
 
-fn default_agent_socket() -> Result<PathBuf, ConnectError> {
+/// This device's SSH agent, if it has one.
+fn local_agent_socket() -> Option<PathBuf> {
     let env_sock = std::env::var("SSH_AUTH_SOCK").ok();
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -921,7 +924,10 @@ fn default_agent_socket() -> Result<PathBuf, ConnectError> {
         .into_iter()
         .next()
         .map(|s| s.path)
-        .ok_or_else(|| ConnectError::Io("no SSH agent found".into()))
+}
+
+fn default_agent_socket() -> Result<PathBuf, ConnectError> {
+    local_agent_socket().ok_or_else(|| ConnectError::Io("no SSH agent found".into()))
 }
 
 /// The SSH connection must outlive the shell, so a task owns the client

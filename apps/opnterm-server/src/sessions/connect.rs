@@ -162,6 +162,7 @@ async fn ssh(stream: Stream, hop: &Target) -> Result<SshClient, Failure> {
         policy: policy(&hop.algorithms),
         keepalive_secs: KEEPALIVE_SECS,
         known_hosts: known(hop),
+        extras: Default::default(),
     };
     match SshClient::connect(stream, opts, prompter.clone()).await {
         Ok((client, _)) => Ok(client),

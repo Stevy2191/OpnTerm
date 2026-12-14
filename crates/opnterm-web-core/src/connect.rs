@@ -55,6 +55,8 @@ pub struct Hop {
     pub policy: AlgorithmPolicy,
     /// 0: no keepalives.
     pub keepalive_secs: u32,
+    /// Variables to set on the shell (a refusal is a notice in the tab).
+    pub env: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug)]
@@ -266,6 +268,7 @@ fn hop(ws: &WorkspaceView, host: &Host, ssh: bool, direct: bool) -> Result<Hop, 
         },
         policy: eff.algorithms.value.clone(),
         keepalive_secs: eff.keepalive_secs.value,
+        env: host.settings.env.clone(),
     })
 }
 

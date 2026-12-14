@@ -18,6 +18,7 @@ pub mod client;
 pub mod forward;
 pub mod keys;
 pub mod known_hosts;
+pub mod options;
 pub mod policy;
 #[cfg(feature = "sftp")]
 pub mod sftp;
