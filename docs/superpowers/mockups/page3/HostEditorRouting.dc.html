@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Host editor · Routing</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#88c0d0}a:hover{color:#eceff4}
+.rb{width:36px;height:36px;border:0;border-radius:8px;background:transparent;color:#b1bac9;display:flex;align-items:center;justify-content:center;padding:0}
+.lab{font-size:12px;color:#b1bac9;margin-bottom:6px}.inp{width:100%;box-sizing:border-box;height:34px;border-radius:8px;border:1px solid #434c5e;background:#292e39;color:#eceff4;padding:0 10px;font:inherit}.help{font-size:12px;color:#7b8394;margin-top:6px;line-height:17px}.inh{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 10px;border-radius:7px;background:#2e3440;border:1px solid #434c5e;font-size:12px;color:#d8dee9}
+.mono{font-family:'JetBrains Mono',Menlo,monospace}
+</style>
+</helmet>
+<div style="position:relative;width:1280px;height:800px;display:flex;flex-direction:column;background:#2e3440;color:#eceff4;font-family:Inter,system-ui,sans-serif;font-size:13px;overflow:hidden">
+  <div style="height:40px;flex:none;background:#242933;display:flex;align-items:center;padding:0 12px;gap:14px;border-bottom:1px solid #3b4252">
+    <div style="display:flex;gap:8px;width:52px"><span style="width:12px;height:12px;border-radius:6px;background:#bf616a"></span><span style="width:12px;height:12px;border-radius:6px;background:#ebcb8b"></span><span style="width:12px;height:12px;border-radius:6px;background:#a3be8c"></span></div>
+    <button style="border:0;background:transparent;color:#eceff4;font:inherit;font-weight:600;display:flex;gap:6px;align-items:center">Personal Workspace <span style="color:#b1bac9">▾</span></button>
+    <div style="flex:1;display:flex;justify-content:center">
+      <label style="width:420px;height:28px;border-radius:8px;background:#292e39;border:1px solid #434c5e;display:flex;align-items:center;gap:8px;padding:0 10px;color:#b1bac9;box-sizing:border-box">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M21 21l-4-4"></path></svg>
+        <input aria-label="Connect or search hosts" placeholder="Connect to a host or user@host" style="flex:1;border:0;background:transparent;color:#eceff4;font:inherit;outline:none">
+        <span style="font-size:11px;border:1px solid #434c5e;border-radius:4px;padding:1px 5px">⌘K</span>
+      </label>
+    </div>
+    <div style="width:120px;display:flex;justify-content:flex-end;color:#b1bac9;font-size:12px">v0.5.0</div>
+  </div>
+  <div style="flex:1;display:flex;min-height:0">
+    <nav aria-label="Main" style="width:52px;flex:none;background:#292e39;display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:6px;border-right:1px solid #3b4252">
+      <button class="rb" aria-label="Hosts"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"></rect><rect x="3" y="14" width="18" height="6" rx="2"></rect><path d="M7 7h.01M7 17h.01"></path></svg></button>
+      <button class="rb" aria-label="Dashboard"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg></button>
+      <button class="rb" aria-label="Discovery"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3a9 9 0 019 9M12 21a9 9 0 01-9-9"></path></svg></button>
+      <button class="rb" aria-label="Credentials"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9M17 6l3 3"></path></svg></button>
+      <div style="flex:1"></div>
+      <button class="rb" aria-label="Settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"></path></svg></button>
+    </nav>
+    <main style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div style="height:36px;flex:none;display:flex;align-items:flex-end;gap:2px;padding:0 8px;background:#292e39;border-bottom:1px solid #3b4252">
+        <button style="height:30px;border:0;border-radius:8px 8px 0 0;background:transparent;color:#b1bac9;font:inherit;padding:0 12px">Dashboard</button>
+        <button style="height:30px;border:0;border-radius:8px 8px 0 0;background:#2e3440;color:#eceff4;font:inherit;padding:0 12px;display:flex;gap:8px;align-items:center"><span style="width:7px;height:7px;border-radius:4px;background:#a3be8c"></span>zsh — This Mac <span style="color:#b1bac9">×</span></button>
+        <button style="height:30px;border:0;border-radius:8px 8px 0 0;background:transparent;color:#b1bac9;font:inherit;padding:0 12px;display:flex;gap:8px;align-items:center"><span style="width:7px;height:7px;border-radius:4px;background:#a3be8c"></span>web-01</button>
+        <button aria-label="New tab" style="height:30px;width:30px;border:0;background:transparent;color:#b1bac9;font-size:16px">+</button>
+        <div style="flex:1"></div>
+        <button style="height:28px;margin-bottom:4px;border:1px solid #434c5e;border-radius:7px;background:transparent;color:#b1bac9;font:inherit;font-size:12px;padding:0 10px;display:flex;gap:6px;align-items:center"><span class="mono">&lt;/&gt;</span> Snippets</button>
+      </div>
+      <div class="mono" style="flex:1;padding:14px 18px;color:#d8dee9;font-size:13px;line-height:20px;white-space:pre">Last login: Sun Dec 13 08:12:44 on ttys002
+<span style="color:#88c0d0">sstevens@Sean Macbook Pro</span> ~ % ssh web-01
+Welcome to Ubuntu 24.04.1 LTS (GNU/Linux 6.8.0-49-generic x86_64)
+
+  System load:  0.08               Processes:             142
+  Usage of /:   41.7% of 96.73GB   Users logged in:       1
+  Memory usage: 23%                IPv4 address for eth0: 10.0.4.21
+
+<span style="color:#a3be8c">deploy@web-01</span>:<span style="color:#81a1c1">~</span>$ systemctl status nginx
+<span style="color:#a3be8c">●</span> nginx.service - A high performance web server
+     Loaded: loaded (/usr/lib/systemd/system/nginx.service; enabled)
+     Active: <span style="color:#a3be8c">active (running)</span> since Sat 2026-12-12 21:04:10 CST; 11h ago
+   Main PID: 1184 (nginx)
+      Tasks: 5 (limit: 9387)
+     Memory: 8.4M
+<span style="color:#a3be8c">deploy@web-01</span>:<span style="color:#81a1c1">~</span>$ <span style="background:#d8dee9"> </span></div>
+      <div style="height:24px;flex:none;display:flex;align-items:center;gap:14px;padding:0 14px;font-size:11px;color:#b1bac9;border-top:1px solid #3b4252;background:#292e39">
+        <span>SSH · web-01</span><span>Ubuntu · auto-detected</span><div style="flex:1"></div><span>↓ 33 B/s  ↑ 0 B/s</span><span>120×36</span><span>UTF-8</span>
+      </div>
+    </main><div style="position:absolute;inset:0;background:#1d212999;display:flex;align-items:center;justify-content:center;z-index:5">
+<div role="dialog" aria-label="Edit host Sandbox" style="width:900px;height:640px;background:#2e3440;border:1px solid #434c5e;border-radius:14px;box-shadow:0 24px 60px #000a;display:flex;flex-direction:column;overflow:hidden">
+<div style="display:flex;align-items:center;gap:12px;padding:16px 20px;border-bottom:1px solid #3b4252">
+<span style="width:34px;height:34px;border-radius:8px;background:#88c0d022;color:#88c0d0;display:flex;align-items:center;justify-content:center;font-weight:600">SB</span>
+<div style="flex:1;line-height:18px"><div style="font-size:16px;font-weight:600">Sandbox</div><div style="font-size:12px;color:#b1bac9">sysadmin@10.1.80.15 · SSH · Personal Workspace › Servers</div></div>
+<button aria-label="Close" style="width:30px;height:30px;border:0;border-radius:8px;background:transparent;color:#b1bac9;font-size:16px">×</button></div>
+<div style="flex:1;display:flex;min-height:0">
+<nav aria-label="Host settings" style="width:190px;flex:none;padding:12px;border-right:1px solid #3b4252;display:flex;flex-direction:column;gap:2px"><button style="display:flex;align-items:center;gap:8px;width:100%;height:34px;border:0;border-radius:8px;padding:0 12px;text-align:left;font:inherit;background:transparent;color:#d8dee9">Connection</button><button style="display:flex;align-items:center;gap:8px;width:100%;height:34px;border:0;border-radius:8px;padding:0 12px;text-align:left;font:inherit;background:transparent;color:#d8dee9">Look & features</button><button style="display:flex;align-items:center;gap:8px;width:100%;height:34px;border:0;border-radius:8px;padding:0 12px;text-align:left;font:inherit;background:transparent;color:#d8dee9">Terminal</button><button style="display:flex;align-items:center;gap:8px;width:100%;height:34px;border:0;border-radius:8px;padding:0 12px;text-align:left;font:inherit;background:transparent;color:#d8dee9">Monitoring</button><button style="display:flex;align-items:center;gap:8px;width:100%;height:34px;border:0;border-radius:8px;padding:0 12px;text-align:left;font:inherit;background:transparent;color:#d8dee9">Forwarding</button><button style="display:flex;align-items:center;gap:8px;width:100%;height:34px;border:0;border-radius:8px;padding:0 12px;text-align:left;font:inherit;background:#88c0d022;color:#88c0d0">Routing</button><button style="display:flex;align-items:center;gap:8px;width:100%;height:34px;border:0;border-radius:8px;padding:0 12px;text-align:left;font:inherit;background:transparent;color:#d8dee9">Security</button><div style="flex:1"></div><div class="help" style="padding:0 12px">Settings marked "from" are inherited. Change one to override it for this host.</div></nav>
+<div style="flex:1;overflow-y:auto;padding:8px 24px 24px"><div style="display:flex;align-items:flex-start;gap:16px;padding:11px 0;border-bottom:1px solid #3b425288"><div style="width:190px;flex:none;padding-top:5px">Open SSH from<div class=help>Automatic uses this device when it can reach the host, otherwise your OpnTerm server.</div></div><div style="flex:1;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><div style="display:inline-flex;background:#292e39;border:1px solid #434c5e;border-radius:8px;padding:2px"><button style="height:28px;border:0;border-radius:6px;padding:0 12px;font:inherit;font-size:12px;background:#88c0d022;color:#88c0d0">Automatic</button><button style="height:28px;border:0;border-radius:6px;padding:0 12px;font:inherit;font-size:12px;background:transparent;color:#b1bac9">This device</button><button style="height:28px;border:0;border-radius:6px;padding:0 12px;font:inherit;font-size:12px;background:transparent;color:#b1bac9">Through a server</button></div></div></div><div style="display:flex;align-items:flex-start;gap:16px;padding:11px 0;border-bottom:1px solid #3b425288"><div style="width:190px;flex:none;padding-top:5px">Jump hosts<div class=help>Connect through these hosts in order.</div></div><div style="flex:1;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span style="display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 10px;border-radius:8px;background:#3b4252;font-size:13px">bastion <span style="color:#7b8394">10.1.1.5</span> ×</span><span style="color:#7b8394">→ Sandbox</span><button style="height:30px;border:1px dashed #4c566a;border-radius:7px;background:transparent;color:#b1bac9;font:inherit;font-size:12px;padding:0 12px">+ Hop</button></div></div><div style="display:flex;align-items:flex-start;gap:16px;padding:11px 0;border-bottom:1px solid #3b425288"><div style="width:190px;flex:none;padding-top:5px">Network<div class=help>Bring this tunnel up before connecting.</div></div><div style="flex:1;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="inh">WireGuard · Home lab ▾</span></div></div><div style="display:flex;align-items:flex-start;gap:16px;padding:11px 0;border-bottom:1px solid #3b425288"><div style="width:190px;flex:none;padding-top:5px">Proxy command<div class=help>Advanced. Overrides jump hosts.</div></div><div style="flex:1;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><input class="inp mono" style="width:360px" placeholder="e.g. cloudflared access ssh --hostname %h" aria-label="Proxy command"></div></div><div style="display:flex;align-items:flex-start;gap:16px;padding:11px 0;border-bottom:1px solid #3b425288"><div style="width:190px;flex:none;padding-top:5px">Server sessions<div class=help>Keep the shell running on your OpnTerm server so you can pick it up on the phone or web.</div></div><div style="flex:1;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="inh">On <span style="color:#7b8394">▾</span></span><span style="font-size:11px;color:#7b8394">from App default</span></div></div></div></div>
+<div style="display:flex;align-items:center;gap:10px;padding:12px 20px;border-top:1px solid #3b4252">
+<button style="height:32px;border:1px solid #434c5e;border-radius:8px;background:transparent;color:#d8dee9;font:inherit;padding:0 12px">Test connection</button><span style="font-size:12px;color:#a3be8c">● Connected in 180 ms</span>
+<div style="flex:1"></div><button style="height:32px;border:0;border-radius:8px;background:#3b4252;color:#eceff4;font:inherit;padding:0 14px">Cancel</button><button style="height:32px;border:0;border-radius:8px;background:#88c0d0;color:#2e3440;font:inherit;font-weight:600;padding:0 16px">Save</button></div>
+</div></div>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
