@@ -238,10 +238,14 @@ with Browser(1300, 900) as b:
     b.wait("!window.__top()", "the dialog to close")
     b.wait("[...document.querySelectorAll('.ws-head')].some(h => h.innerText.trim().toLowerCase()"
            ".startsWith('lab again'))", "the new workspace in the sidebar")
-    # Its hosts, beside Lab's.
+    # Its hosts, and Lab's: the drawer lists one workspace at a time.
+    b.show_workspace("Lab again")
     b.wait("[...document.querySelectorAll('.host-row .name')].filter(x => x.innerText.trim() == 'cfg-web copy')"
-           ".length == 2", "its hosts")
+           ".length == 1", "its hosts")
     b.shot("w15-4-new-workspace.png")
+    b.show_workspace("Lab")
+    b.wait("[...document.querySelectorAll('.host-row .name')].filter(x => x.innerText.trim() == 'cfg-web copy')"
+           ".length == 1", "Lab's hosts")
     print("6 the sealed file into a new workspace, Lab again, with every host")
 
     # #89: a new host that is a machine already in the other workspace.

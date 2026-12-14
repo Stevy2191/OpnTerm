@@ -191,7 +191,7 @@ pub(crate) struct Ctx {
     /// everything).
     pub(crate) side_open: RwSignal<bool>,
     /// The workspace the drawer shows, as kept in the browser ("all" on a
-    /// phone for every workspace; see `view::drawer_choice`).
+    /// older "all" falls back to the first; see `view::drawer_choice`).
     pub(crate) drawer_ws: RwSignal<Option<String>>,
     /// An open menu (right-click, or the Settings button).
     pub(crate) menu: RwSignal<Option<crate::frame::Menu>>,
@@ -312,7 +312,7 @@ impl Ctx {
             selected: RwSignal::new(None),
             pane: RwSignal::new(Pane::Empty),
             dialogs: RwSignal::new(Vec::new()),
-            side_open: RwSignal::new(true),
+            side_open: RwSignal::new(false),
             drawer_ws: RwSignal::new(crate::frame::kept_drawer_choice()),
             menu: RwSignal::new(None),
             sync_ticket: StoredValue::new(0),
@@ -881,9 +881,12 @@ pub fn App() -> impl IntoView {
     leptos::task::spawn_local(resume(ctx));
     crate::join::watch_server(ctx);
     recheck_server(ctx);
-    // On a phone the drawer is closed until asked for; on a wider screen
-    // it starts open, over the Dashboard.
-    Effect::new(move |_| ctx.side_open.set(!terms.phone.get()));
+    // The drawer is closed until asked for, on a phone and on a wider
+    // screen alike (and again when the screen changes between them).
+    Effect::new(move |_| {
+        terms.phone.track();
+        ctx.side_open.set(false);
+    });
     crate::terminal::watch_sharing(terms);
     let in_vault = move || ctx.screen.get() == Screen::Vault;
     let wide = move || in_vault() && !terms.phone.get();

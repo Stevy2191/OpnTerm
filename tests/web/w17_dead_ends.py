@@ -81,7 +81,7 @@ with Browser(1300, 900) as b:
     edit(b, "cred-gone")
     b.cancel()
     closed(b, "the editor closed")
-    b.js("document.querySelector('.side-foot .ghost').click()")
+    b.credentials()
     b.dialog("Saved credentials")
     b.js("[...document.querySelectorAll('.cred-row')].find(r => r.innerText.includes('Soon gone')).click()")
     b.dialog("Edit credential")

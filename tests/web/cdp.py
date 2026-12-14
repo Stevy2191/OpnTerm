@@ -124,6 +124,12 @@ window.__screen = (i) => [...document.querySelectorAll('.tabview:not(.hidden)')]
 """
 
 VISIBLE = "[...document.querySelectorAll('.tabview:not(.hidden)')]"
+# The Settings and Credentials buttons: on the rail on a wide window, in the
+# drawer's foot on a phone.
+SETTINGS_BUTTON = ("(document.querySelector('.rail-btn[aria-haspopup]')"
+                   " || document.querySelector('.side-foot .settings'))")
+CREDENTIALS_BUTTON = ("(document.querySelector('.rail-btn[aria-label=\"Credentials\"]')"
+                      " || document.querySelector('.side-foot .ghost'))")
 
 
 class Page:
@@ -223,8 +229,48 @@ class Page:
         self.wait("!!document.querySelector('.menu')", "the menu")
         self.js(f"window.__item({json.dumps(item)})")
 
+    def drawer_is_open(self):
+        return self.js("!document.querySelector('.sidebar')?.classList.contains('hidden')")
+
+    def open_drawer(self):
+        """Opens the host drawer if it is closed: the rail's Hosts button on
+        a wide window, the title bar's button on a phone. Opening a tab (or
+        a click in the main area) closes it again on a wide window."""
+        if self.drawer_is_open():
+            return
+        self.js("(document.querySelector('.rail-btn[aria-label^=\"Hosts\"]')"
+                " || document.querySelector('.show-side')).click()")
+        self.wait("!document.querySelector('.sidebar').classList.contains('hidden')", "the host drawer")
+
+    def close_drawer(self):
+        if not self.drawer_is_open():
+            return
+        self.js("(document.querySelector('.rail-btn[aria-label^=\"Hosts\"]')"
+                " || document.querySelector('.side-backdrop')).click()")
+        self.wait("document.querySelector('.sidebar').classList.contains('hidden')", "the host drawer closed")
+
+    def workspaces(self):
+        """The workspace names in the title bar's picker (opened, read, closed)."""
+        self.js("document.querySelector('.ws-switch').click()")
+        self.wait("!!document.querySelector('.menu')", "the workspace picker")
+        names = self.js("[...document.querySelectorAll('.menu .menu-item.pick')].map(x => x.innerText.trim().replace(/^\u2713\\s*/, ''))")
+        self.js("document.querySelector('.menu-backdrop').click()")
+        self.wait("!document.querySelector('.menu')", "the picker closed")
+        return names
+
+    def show_workspace(self, name):
+        """Shows workspace `name` (the drawer lists one at a time) from the
+        title bar's picker."""
+        self.js("document.querySelector('.ws-switch').click()")
+        self.wait("!!document.querySelector('.menu')", "the workspace picker")
+        self.js("[...document.querySelectorAll('.menu .menu-item.pick')].find(x => x.innerText.trim()"
+                ".replace(/^\u2713\\s*/, '') == %s).click()" % json.dumps(name))
+        self.wait("(document.querySelector('.ws-switch-name')?.innerText || '').trim() == %s" % json.dumps(name),
+                  "the workspace " + name)
+
     def row_menu(self, name, item):
         """Right-clicks the sidebar's row `name` and picks `item`."""
+        self.open_drawer()
         self.js(f"window.__context(window.__row({json.dumps(name)}))")
         self.wait("!!document.querySelector('.menu')", "the menu")
         self.js(f"window.__item({json.dumps(item)})")
@@ -245,9 +291,13 @@ class Page:
         self.js("[...window.__top().querySelectorAll('.modal-foot button')]"
                 ".find(b => b.innerText.trim() == 'Cancel').click()")
 
+    def credentials(self):
+        """Opens Saved credentials: the rail's button (a phone has it in the drawer)."""
+        self.js(CREDENTIALS_BUTTON + ".click()")
+
     def settings(self, item):
         """Picks `item` in the Settings button's menu."""
-        self.js("document.querySelector('.side-foot .settings').click()")
+        self.js(SETTINGS_BUTTON + ".click()")
         self.wait("!!document.querySelector('.menu')", "the Settings menu")
         self.js(f"window.__item({json.dumps(item)})")
 

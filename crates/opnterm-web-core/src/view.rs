@@ -652,14 +652,15 @@ pub fn copy_text(ws: &WorkspaceView, id: HostId, what: CopyWhat) -> Option<Zeroi
     (!text.is_empty()).then(|| Zeroizing::new(text))
 }
 
-/// The phone drawer's workspace choice (#99) as kept in the browser:
-/// "all", or a workspace's id.
+/// The drawer's workspace choice (#99) as kept in the browser: a
+/// workspace's id ("all" from an older version).
 pub fn drawer_key(choice: Option<WorkspaceId>) -> String {
     choice.map_or_else(|| "all".into(), |w| w.0.to_string())
 }
 
-/// The phone drawer's workspace from what the browser kept: `None` (All
-/// workspaces) for "all", nothing kept, or a workspace that is gone.
+/// The drawer's workspace from what the browser kept: `None` for nothing
+/// kept, "all" (an older version's choice), or a workspace that is gone;
+/// the caller then falls back to the first workspace.
 pub fn drawer_choice(saved: Option<&str>, workspaces: &[WorkspaceId]) -> Option<WorkspaceId> {
     let id = Uuid::parse_str(saved?.trim()).ok().map(WorkspaceId)?;
     workspaces.contains(&id).then_some(id)

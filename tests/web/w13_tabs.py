@@ -104,10 +104,12 @@ with Browser(1500, 900) as b:
 
     keys(b, "Digit0", ")", vk=48)
     b.wait(PAGE_SHOWN + " && !!document.querySelector('.dashboard-page')", "Ctrl+Shift+0: the Dashboard")
+    # The host drawer starts closed (a terminal opened since closed it too).
+    assert b.js("document.querySelector('.sidebar').classList.contains('hidden')"), "the drawer open"
     keys(b, "KeyB", "B", vk=66)
-    b.wait("document.querySelector('.sidebar').classList.contains('hidden')", "Ctrl+Shift+B: the sidebar hidden")
+    b.wait("!document.querySelector('.sidebar').classList.contains('hidden')", "Ctrl+Shift+B: the drawer open")
     keys(b, "KeyB", "B", vk=66)
-    b.wait("!document.querySelector('.sidebar').classList.contains('hidden')", "the sidebar back")
+    b.wait("document.querySelector('.sidebar').classList.contains('hidden')", "the drawer closed again")
     keys(b, "Comma", "<", vk=188)
     b.wait("!!document.querySelector('.modal.settings')", "Ctrl+Shift+comma: Settings")
     b.close_settings()
@@ -121,11 +123,11 @@ with Browser(1500, 900) as b:
     tabs = b.js("[...document.querySelectorAll('aside.snippets .panel-tabs .segment')].map(s => s.innerText)")
     assert tabs == ["Snippets", "History"], tabs
     segs = b.js("[...document.querySelectorAll('aside.snippets .send-to .segment')].map(s => s.innerText)")
-    assert segs == ["This tab", "Selected (0)", "All"], segs
+    assert segs == ["This pane", "Shared (0)", "All"], segs
     assert b.js("document.querySelector('aside.snippets .section-head').innerText.trim().toLowerCase()") == "snippets"
     b.shot("w13-2-snippets.png")
     keys(b, "KeyS", "s", mods=CTRL | ALT, vk=83)
     b.wait("!document.querySelector('aside.snippets')", "Ctrl+Alt+S again: closed")
-    print("6 the snippets panel: 250 px, This tab / Selected / All; Ctrl+Alt+S")
+    print("6 the snippets panel: 250 px, This pane / Shared / All; Ctrl+Alt+S")
     b.assert_clean("7")
 print("w13_tabs passed")

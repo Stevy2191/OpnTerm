@@ -119,10 +119,13 @@ with Browser(1300, 900) as b:
     b.save()
     b.wait("window.__top()?.classList.contains('settings')", "back to Settings")
     b.close_settings()
+    names = b.workspaces()
+    assert "Lab (restored)" in names, names
+    assert not any(n.lower().startswith("field kit") for n in names), names
+    b.show_workspace("Lab (restored)")
     b.wait("JSON.stringify([...document.querySelectorAll('.ws-head')].map(h => h.innerText.trim()"
            ".split('\\n')[0].toLowerCase()))"
            ".includes('lab (restored)')", "the restored workspace in the sidebar")
-    assert not any(h.lower().startswith("field kit") for h in heads(b)), heads(b)
     print("2 the app's backup: an export refused, the wrong passphrase, Lab (restored) only, notes")
 
     # A host from it connects, with its saved credential.
@@ -148,10 +151,12 @@ with Browser(1300, 900) as b:
     b.wait("window.__top()?.querySelector('p.ok')?.innerText == '1 workspace restored.'", "the restore", 30)
     b.save()
     b.close_settings()
+    assert "Lab (restored 2)" in b.workspaces(), b.workspaces()
+    b.show_workspace("Lab (restored 2)")
     b.wait("JSON.stringify([...document.querySelectorAll('.ws-head')].map(h => h.innerText.trim()"
            ".split('\\n')[0].toLowerCase())).includes('lab (restored 2)')", "the second restore")
     b.wait("[...document.querySelectorAll('.host-row .name')].filter(x => x.innerText.trim() == 'tmux-box')"
-           ".length == 2", "its hosts")
+           ".length == 1", "its hosts")
     print("4 the browser's backup restores as Lab (restored 2), with its 6 hosts")
 
     b.sync_now()

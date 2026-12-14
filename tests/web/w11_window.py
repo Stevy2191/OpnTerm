@@ -2,14 +2,15 @@
 """The window as in the apps (0.4.1): the app's fonts, a sidebar with the
 host tree, the title bar with the tabs, a status bar, right-click menus for
 hosts, the workspace, tabs and Settings, Ctrl+Shift+K and the palette,
-hiding the sidebar, and the sidebar as a drawer on a phone."""
+the host drawer over the window (closed at first, opened from the rail), and
+the drawer on a phone."""
 import json
 import os
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cdp import Browser  # noqa: E402
+from cdp import CREDENTIALS_BUTTON, SETTINGS_BUTTON, Browser  # noqa: E402
 
 TABS = "[...document.querySelectorAll('.tabstrip .tab:not(.page-tab)')]"
 STATUS = "[...document.querySelectorAll('.statusbar .status-item')].map(x => x.innerText)"
@@ -38,15 +39,21 @@ with Browser(1400, 860) as b:
     b.js("document.fonts.ready", await_promise=True)
     assert b.js("document.fonts.check('13px Inter')"), "Inter not loaded"
     assert "Inter" in b.js("getComputedStyle(document.body).fontFamily")
-    assert rect(b, ".sidebar")[0] == 260, rect(b, ".sidebar")
-    assert rect(b, ".titlebar")[1] == 44, rect(b, ".titlebar")
+    # The drawer starts closed; the rail, title bar and tab row have their sizes.
+    assert b.js("document.querySelector('.sidebar').classList.contains('hidden')"), "the drawer open at the start"
+    assert rect(b, ".rail")[0] == 52, rect(b, ".rail")
+    assert rect(b, ".appbar")[1] == 40, rect(b, ".appbar")
+    assert rect(b, ".tabrow")[1] == 36, rect(b, ".tabrow")
+    b.open_drawer()
+    assert rect(b, ".sidebar")[0] == 280, rect(b, ".sidebar")
     assert b.js("document.documentElement.scrollHeight") <= 860, "the page scrolls"
     assert b.js("document.querySelector('.page-tab')?.innerText.includes('Dashboard')")
     assert b.js(STATUS)[0] == "Dashboard", b.js(STATUS)
-    assert b.js("document.querySelector('.ws-head')?.innerText.trim().startsWith('LAB')"), \
+    assert b.js("document.querySelector('.ws-head')?.innerText.trim().toUpperCase().startsWith('LAB')"), \
         b.js("document.querySelector('.ws-head')?.innerText")
-    proto = b.js("window.__row('telnet-direct').querySelector('.proto')?.innerText")
-    assert proto == "Telnet", proto
+    # A card's second line: the address, then the protocol.
+    proto = b.js("window.__row('telnet-direct').querySelector('.addr')?.innerText")
+    assert proto.endswith("Telnet"), proto
     print("1 the app's fonts and sizes; Dashboard in the title bar and the status bar; the host tree")
     b.shot("w11-1-window.png")
 
@@ -59,7 +66,7 @@ with Browser(1400, 860) as b:
                   "Import SSH config…", "Scan network…", "Add workspace…"], ws
     b.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
     b.wait("!document.querySelector('.menu')", "Esc to close the menu")
-    b.js("document.querySelector('.side-foot .settings').click()")
+    b.js(SETTINGS_BUTTON + ".click()")
     settings = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "Settings")
     assert settings == ["Settings…", "Lock", "Sign out"], settings
     b.shot("w11-2-settings-menu.png")
@@ -95,18 +102,27 @@ with Browser(1400, 860) as b:
     b.wait(TABS + ".length == 0", "the tab closed")
     print("4 the page tab and the tab's menu")
 
-    # Hiding the sidebar, and back.
-    b.js("document.querySelector('.sidebar .hide-side').click()")
-    b.wait("document.querySelector('.sidebar').classList.contains('hidden') && !!document.querySelector('.show-side')",
-           "the sidebar hidden")
-    assert rect(b, ".main")[0] == 1400, rect(b, ".main")
-    b.js("document.querySelector('.show-side').click()")
-    b.wait("!document.querySelector('.sidebar').classList.contains('hidden')", "the sidebar back")
-    print("5 the sidebar hides and comes back")
+    # The drawer: the rail's Hosts button opens and closes it (over the
+    # window, so the main area keeps its width); a click in the main area, or
+    # opening a tab, closes it.
+    hosts_btn = "document.querySelector('.rail-btn[aria-label^=\"Hosts\"]')"
+    shown = "!document.querySelector('.sidebar').classList.contains('hidden')"
+    main_w = rect(b, ".main")[0]
+    b.js(hosts_btn + ".click()")
+    b.wait(shown, "the drawer opened from the rail")
+    assert rect(b, ".main")[0] == main_w, (main_w, rect(b, ".main"))
+    b.js(hosts_btn + ".click()")
+    b.wait("!(" + shown + ")", "the drawer closed from the rail")
+    b.open_drawer()
+    b.js("document.querySelector('.tabrow').dispatchEvent(new MouseEvent('mousedown', {bubbles: true}))")
+    b.wait("!(" + shown + ")", "the drawer closed by a click in the main area")
+    b.row_menu("modern", "Open terminal")
+    b.wait("window.__screen(0).includes('$')", "a prompt", 30)
+    assert b.js("document.querySelector('.sidebar').classList.contains('hidden')"), "the drawer open over the new tab"
+    print("5 the drawer opens from the rail and closes on a click in the main area or a new tab")
 
     # A dark skin.
     b.skin("default-dark")
-    b.row_menu("modern", "Open terminal")
     b.wait("window.__screen(0).includes('$')", "a prompt", 30)
     time.sleep(0.5)
     b.shot("w11-4-dark.png")
@@ -123,7 +139,7 @@ with Browser(390, 844, mobile=True, scale=2) as b:
     w = rect(b, ".sidebar")[0]
     assert w < 390, w
     b.shot("w11-6-phone-drawer.png")
-    b.js("document.querySelector('.side-foot .ghost').click()")
+    b.js(CREDENTIALS_BUTTON + ".click()")
     b.wait("!document.querySelector('.side-backdrop') && !!document.querySelector('.modal.credentials')",
            "Credentials, the drawer closed")
     assert b.js("document.documentElement.scrollWidth") <= 390

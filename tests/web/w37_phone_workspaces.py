@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """One workspace at a time in the phone drawer (#99): the workspace button
-shows All workspaces at first; New host goes into the workspace picked;
-picking one lists only its hosts, and the choice outlasts a reload; a
-search still finds hosts in every workspace; a wide window lists them all."""
+shows the first workspace at first (there is no All workspaces); New host
+goes into the workspace picked; picking one lists only its hosts, and the
+choice outlasts a reload (an older "all" falls back to the first); a search
+still finds hosts in every workspace; a wide window lists one workspace too."""
 import os
 import sys
 
@@ -41,9 +42,9 @@ with Browser(390, 844, mobile=True, scale=3) as b:
     b.open()
     b.sign_in()
     drawer(b)
-    assert b.js(LABEL) == "All workspaces", b.js(LABEL)
+    assert b.js(LABEL) == "Lab", b.js(LABEL)
     assert b.js(WS_NAMES) == ["Lab"], b.js(WS_NAMES)
-    print("1 the drawer shows All workspaces")
+    print("1 the drawer shows the first workspace")
 
     # A second workspace, and a host made in it from the drawer's foot.
     b.js("document.querySelector('#add-workspace').click()")
@@ -88,13 +89,22 @@ with Browser(390, 844, mobile=True, scale=3) as b:
     b.wait(LABEL + " == 'Lab'", "Lab still chosen after a reload")
     b.wait(HOSTS + ".some(t => t.includes('modern'))", "Lab's hosts")
     assert b.js(WS_NAMES) == ["Lab"], b.js(WS_NAMES)
-    pick(b, "All workspaces")
-    b.wait(WS_NAMES + ".length == 2", "both workspaces again")
-    print("5 the choice is kept after a reload; All shows both")
+    assert not b.js("[...document.querySelectorAll('.ws-choice')].some(c => c.innerText.includes('All workspaces'))")
+    print("5 the choice is kept after a reload")
     pick(b, "Annex")
+    # A choice kept by an older version ("all") falls back to the first.
+    b.js("localStorage.setItem('opnterm.drawer-workspace', 'all')")
+    b.open()
+    b.sign_in()
+    drawer(b)
+    b.wait(LABEL + " == 'Lab'", "the first workspace after a kept 'all'")
+    assert b.js(WS_NAMES) == ["Lab"], b.js(WS_NAMES)
+    pick(b, "Annex")
+    print("6 a kept 'all' falls back to the first workspace")
 
-    # A wide window lists every workspace and has no workspace button.
+    # A wide window lists one workspace too, and has no workspace button.
     b.call("Emulation.setDeviceMetricsOverride", width=1300, height=900, deviceScaleFactor=1, mobile=False)
-    b.wait("!document.querySelector('.ws-pick') && " + WS_NAMES + ".length == 2", "every workspace on a wide window")
-    print("6 a wide window lists every workspace")
-    b.assert_clean("7")
+    b.wait("!document.querySelector('.ws-pick') && " + WS_NAMES + ".length == 1", "one workspace on a wide window")
+    assert b.js(WS_NAMES) == ["Annex"], b.js(WS_NAMES)
+    print("7 a wide window lists the chosen workspace only")
+    b.assert_clean("8")

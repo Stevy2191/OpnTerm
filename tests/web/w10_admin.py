@@ -12,7 +12,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cdp import PASSWORD, READY, URL, Browser  # noqa: E402
+from cdp import PASSWORD, READY, SETTINGS_BUTTON, URL, Browser  # noqa: E402
 
 H1 = "document.querySelector('h1')?.innerText"
 USER = "invited@example.com"
@@ -82,7 +82,7 @@ with Browser(1200, 900) as b:
     b.wait(f"{H1} == 'Save your recovery key'", "the recovery key", 60)
     b.js("document.querySelector('label.check input').click()")
     b.click("button", "Continue")
-    b.wait("!!document.querySelector('.side-foot .settings')", "the invited account's vault", 30)
+    b.wait("!!" + SETTINGS_BUTTON, "the invited account's vault", 30)
     b.wait("!document.querySelector('.signin-anim')", "the animation to end")
     b.js("document.querySelector('.dialog button.secondary')?.click()")
     b.open_settings("General")

@@ -141,19 +141,25 @@ with Browser(1500, 950) as b:
     send("greet", "all")
     b.wait("[0,1,2].every(i => window.__screen(i).includes('snip-all-2'))", "sent to every tab")
     assert b.js("window.__asked.length") == 1 and note() == "Sent to 3 tabs"
+    # The Shared keyboard button in the tab row (two or more terminal panes)
+    # puts every pane in one group; Send to > Shared (n) sends to it.
     focus_pane(0)
-    b.js("document.querySelector('.tabstrip .tab:not(.page-tab) .tab-name')"
-         ".dispatchEvent(new MouseEvent('click', {bubbles: true, ctrlKey: true}))")
-    b.wait("[...document.querySelectorAll('aside.snippets .segment')].some(s => s.innerText == 'Selected (1)' && !s.disabled)",
-           "one tab picked")
-    b.click("aside.snippets .segment", "Selected (1)")
+    b.wait("!!document.querySelector('.shared-toggle')", "the Shared keyboard button")
+    b.js("document.querySelector('.shared-toggle').click()")
+    b.wait("[...document.querySelectorAll('aside.snippets .segment')].some(s => s.innerText == 'Shared (3)' && !s.disabled)",
+           "the shared keyboard's three panes")
+    assert b.js("!!document.querySelector('.shared-strip')"), "no strip over the panes"
+    b.click("aside.snippets .segment", "Shared (3)")
     send("greet", "pick")
-    b.wait("window.__screen(0).includes('snip-pick-2')", "sent to the picked tab")
+    b.wait("[0,1,2].every(i => window.__screen(i).includes('snip-pick-2'))", "sent to the shared panes")
     time.sleep(0.5)
-    assert in_panes("snip-pick-2") == [True, False, False]
+    assert in_panes("snip-pick-2") == [True, True, True]
+    b.js("document.querySelector('.shared-toggle').click()")
+    b.wait("[...document.querySelectorAll('aside.snippets .segment')].some(s => s.innerText == 'Shared (0)' && s.disabled)",
+           "the shared keyboard off")
     b.js("document.querySelector('aside.snippets .show-all').click()")
     assert cards() == ["greet", "ios version", "key only"], cards()
-    print("6 snippets: this tab, all tabs (after asking), a picked tab; Show all")
+    print("6 snippets: this pane, all tabs (after asking), the shared keyboard's panes; Show all")
 
     # Drag the third pane's tab from the title bar onto the first pane.
     focus_pane(2)

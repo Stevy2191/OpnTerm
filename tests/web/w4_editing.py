@@ -381,15 +381,24 @@ with Browser(1300, 900) as a:
 
     # Add workspace, Rename and Delete workspace (#96), reaching the second tab.
     WS_NAMES = "[...document.querySelectorAll('.ws-name')].map(n => n.textContent)"
+
+    def has_ws(t, name, what, timeout=15, present=True):
+        """Waits for `name` to be (or not be) among the title bar picker's workspaces
+        (the drawer lists only the one shown)."""
+        end = time.time() + timeout
+        while (name in t.workspaces()) != present:
+            assert time.time() < end, "timed out waiting for " + what
+            time.sleep(0.3)
     a.js("document.querySelector('#add-workspace').click()")
     heading(a, "New workspace", "the new workspace dialog")
     a.js("window.__set('Name', 'Lab space')")
     submit(a)
     closed(a, "the workspace made")
-    a.wait(WS_NAMES + ".includes('Lab space')", "the new workspace in the sidebar")
+    has_ws(a, "Lab space", "the new workspace in the picker")
     time.sleep(3)
     b.sync_now()
-    b.wait(WS_NAMES + ".includes('Lab space')", "the new workspace in the second tab", 15)
+    has_ws(b, "Lab space", "the new workspace in the second tab")
+    a.show_workspace("Lab space")
     a.js("window.__context([...document.querySelectorAll('.ws-head')]"
          ".find(h => h.textContent.includes('Lab space')))")
     a.wait("!!document.querySelector('.menu')", "the workspace menu")
@@ -399,19 +408,19 @@ with Browser(1300, 900) as a:
     heading(a, "Rename workspace", "the rename dialog")
     a.js("window.__set('Name', 'Lab renamed')")
     submit(a)
-    a.wait(WS_NAMES + ".includes('Lab renamed')", "renamed")
+    has_ws(a, "Lab renamed", "renamed")
     time.sleep(3)
     b.sync_now()
-    b.wait(WS_NAMES + ".includes('Lab renamed')", "renamed in the second tab", 15)
+    has_ws(b, "Lab renamed", "renamed in the second tab")
     a.js("window.__asked = []")
     a.js("document.querySelector('#delete-workspace').click()")
     asked = a.wait("window.__asked[0]", "the question")
     assert asked.startswith("Delete Lab renamed?"), asked
-    a.wait("!" + WS_NAMES + ".includes('Lab renamed')", "the workspace gone")
+    has_ws(a, "Lab renamed", "the workspace gone", present=False)
     a.close_settings()
     time.sleep(3)
     b.sync_now()
-    b.wait("!" + WS_NAMES + ".includes('Lab renamed')", "the workspace gone in the second tab", 15)
+    has_ws(b, "Lab renamed", "the workspace gone in the second tab", present=False)
     assert a.js(WS_NAMES + ".length") >= 1
     print("12c a workspace added, renamed and deleted, on both tabs")
 

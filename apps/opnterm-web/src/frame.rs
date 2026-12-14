@@ -778,7 +778,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 .map(|(id, name)| Item::Pick {
                     label: name,
                     on: shown == Some(id),
-                    act: Rc::new(move || pick_workspace(ctx, Some(id))),
+                    act: Rc::new(move || pick_workspace(ctx, id)),
                 })
                 .collect();
             v.push(Item::Line);
@@ -940,18 +940,13 @@ pub(crate) fn Sidebar() -> impl IntoView {
     crate::server_page::watch(ctx);
     let terms = ctx.terms;
     // The drawer lists one workspace at a time (#99): the title bar's
-    // picker chooses it; on a phone the drawer's own, which can also show
-    // every workspace.
+    // picker chooses it; on a phone the drawer's own.
     let picking = RwSignal::new(false);
-    let choice = move || drawer_choice(ctx);
+    let choice = move || shown_workspace(ctx);
     let sections = move || {
         let filter = ctx.filter.get();
         let expanded = ctx.expanded.get();
-        let chosen = if terms.phone.get() {
-            choice()
-        } else {
-            shown_workspace(ctx)
-        };
+        let chosen = shown_workspace(ctx);
         ctx.with_vault(|v| {
             v.workspaces
                 .iter()
@@ -1106,11 +1101,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                     class="new-host"
                     on:click=move |_| {
                         // Into the workspace the drawer shows.
-                        let shown = if terms.phone.get_untracked() {
-                            choice()
-                        } else {
-                            untrack(|| shown_workspace(ctx))
-                        };
+                        let shown = untrack(|| shown_workspace(ctx));
                         match shown {
                             Some(ws) if untrack(|| ctx.workspace_id()) != Some(ws) => {
                                 open_in(ctx, ws, Dialog::Host { id: None, folder: None });
@@ -1161,7 +1152,8 @@ pub(crate) fn Sidebar() -> impl IntoView {
 /// Where the drawer's workspace choice is kept between visits.
 const DRAWER_KEY: &str = "opnterm.drawer-workspace";
 
-/// The drawer's workspace as kept (`None`: every workspace, on a phone).
+/// The drawer's workspace as kept (`None`: nothing kept, "all" from an
+/// older version, or a workspace that is gone).
 fn drawer_choice(ctx: Ctx) -> Option<WorkspaceId> {
     let ids = ctx
         .with_vault(|v| v.workspaces.iter().map(|w| w.id()).collect::<Vec<_>>())
@@ -1175,20 +1167,18 @@ pub(crate) fn shown_workspace(ctx: Ctx) -> Option<WorkspaceId> {
     drawer_choice(ctx).or_else(|| ctx.workspace_id())
 }
 
-/// Shows workspace `c` in the drawer (`None`: all, on a phone), kept for
-/// the next visit; new hosts and editors go there.
-fn pick_workspace(ctx: Ctx, c: Option<WorkspaceId>) {
-    let key = view::drawer_key(c);
+/// Shows workspace `ws` in the drawer, kept for the next visit; new hosts
+/// and editors go there.
+fn pick_workspace(ctx: Ctx, ws: WorkspaceId) {
+    let key = view::drawer_key(Some(ws));
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
         let _ = s.set_item(DRAWER_KEY, &key);
     }
     ctx.drawer_ws.set(Some(key));
-    if let Some(ws) = c {
-        if untrack(|| ctx.workspace_id()) != Some(ws) {
-            ctx.selected.set(None);
-        }
-        ctx.workspace.set(Some(ws));
+    if untrack(|| ctx.workspace_id()) != Some(ws) {
+        ctx.selected.set(None);
     }
+    ctx.workspace.set(Some(ws));
 }
 
 pub(crate) fn kept_drawer_choice() -> Option<String> {
@@ -1197,8 +1187,8 @@ pub(crate) fn kept_drawer_choice() -> Option<String> {
         .and_then(|s| s.get_item(DRAWER_KEY).ok().flatten())
 }
 
-/// The phone drawer's workspace button and its list: All workspaces, then
-/// each workspace, the shown one checked (#99).
+/// The phone drawer's workspace button and its list: each workspace, the
+/// shown one checked (#99).
 #[component]
 fn WorkspacePicker(picking: RwSignal<bool>, choice: Signal<Option<WorkspaceId>>) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -1206,7 +1196,7 @@ fn WorkspacePicker(picking: RwSignal<bool>, choice: Signal<Option<WorkspaceId>>)
         ctx.with_vault(|v| {
             v.workspaces
                 .iter()
-                .map(|w| (Some(w.id()), w.name().to_string()))
+                .map(|w| (w.id(), w.name().to_string()))
                 .collect::<Vec<_>>()
         })
         .unwrap_or_default()
@@ -1215,12 +1205,12 @@ fn WorkspacePicker(picking: RwSignal<bool>, choice: Signal<Option<WorkspaceId>>)
         let c = choice.get();
         names()
             .into_iter()
-            .find(|(id, _)| c.is_some() && *id == c)
-            .map_or_else(|| "All workspaces".to_string(), |(_, n)| n)
+            .find(|(id, _)| Some(*id) == c)
+            .map_or_else(String::new, |(_, n)| n)
     };
-    let pick = move |c: Option<WorkspaceId>| {
+    let pick = move |ws: WorkspaceId| {
         picking.set(false);
-        pick_workspace(ctx, c);
+        pick_workspace(ctx, ws);
     };
     view! {
         <div class="ws-picker">
@@ -1229,7 +1219,7 @@ fn WorkspacePicker(picking: RwSignal<bool>, choice: Signal<Option<WorkspaceId>>)
                 class="ws-pick"
                 aria-haspopup="listbox"
                 aria-expanded=move || picking.get().to_string()
-                title="Show one workspace, or all of them"
+                title="Choose the workspace"
                 on:click=move |_| picking.update(|p| *p = !*p)
             >
                 <span class="ws-pick-name">{label}</span>
@@ -1239,10 +1229,10 @@ fn WorkspacePicker(picking: RwSignal<bool>, choice: Signal<Option<WorkspaceId>>)
                 <ul class="ws-choices" role="listbox" aria-label="Workspaces">
                     {move || {
                         let c = choice.get();
-                        std::iter::once((None, "All workspaces".to_string()))
-                            .chain(names())
+                        names()
+                            .into_iter()
                             .map(|(id, name)| {
-                                let current = id == c;
+                                let current = Some(id) == c;
                                 view! {
                                     <li
                                         class="ws-choice"
@@ -1595,20 +1585,21 @@ fn host_row(
 /// A host card's button: its icon in the text colour, its name as the
 /// tooltip (the HostButtons board).
 fn card_button(ctx: Ctx, ws: WorkspaceId, id: HostId, a: HostAction) -> impl IntoView {
-    let (tip, icon) = match a {
-        HostAction::Terminal => ("Open a terminal", "i-terminal"),
-        HostAction::Files => ("Open files (SFTP)", "i-files"),
-        HostAction::Tmux => ("tmux sessions", "i-tmux"),
-        HostAction::Metrics => ("Open metrics", "i-metrics"),
-        HostAction::Docker => ("Docker", "i-docker"),
-        HostAction::Services => ("Services", "i-services"),
-        HostAction::Tunnels => ("Start tunnels", "i-tunnels"),
-        HostAction::More => ("More", "i-more"),
+    // The class names are the browser tests' hooks.
+    let (tip, icon, hook) = match a {
+        HostAction::Terminal => ("Open a terminal", "i-terminal", "term-btn"),
+        HostAction::Files => ("Open files (SFTP)", "i-files", "files-btn"),
+        HostAction::Tmux => ("tmux sessions", "i-tmux", "tmux-btn"),
+        HostAction::Metrics => ("Open metrics", "i-metrics", "metrics-btn"),
+        HostAction::Docker => ("Docker", "i-docker", "docker-btn"),
+        HostAction::Services => ("Services", "i-services", "services-btn"),
+        HostAction::Tunnels => ("Start tunnels", "i-tunnels", "tunnels-btn"),
+        HostAction::More => ("More", "i-more", "more-btn"),
     };
     view! {
         <button
             type="button"
-            class="rb"
+            class=format!("rb {hook}")
             tabindex="-1"
             title=tip
             aria-label=tip

@@ -125,7 +125,7 @@ with Browser(1400, 900) as b:
     print("4 the app's confirm dialog: Cancel keeps, Delete deletes")
 
     # Saved credentials: the table, and the editor over it.
-    b.js("document.querySelector('.side-foot .ghost').click()")
+    b.credentials()
     b.dialog("Saved credentials")
     assert rect(b, ".modal.credentials")[0] == 760, rect(b, ".modal.credentials")
     heads = b.js("[...document.querySelectorAll('.cred-table th')].map(x => x.textContent)")
@@ -196,16 +196,18 @@ with Browser(1400, 900) as b:
         return x.width && y.width && x.left < y.right && y.left < x.right && x.top < y.bottom && y.top < x.bottom; };
       const bad = [];
       for (const r of document.querySelectorAll('.host-row')) {
-        const parts = [...r.querySelectorAll('.name, .tag-server, .proto, .addr, .row-btns')];
+        const parts = [...r.querySelectorAll('.name, .tag-server, .proto, .addr, .card-btns')];
         parts.forEach((a, i) => parts.slice(i + 1).forEach(b => { if (over(a, b)) bad.push(a.className + '/' + b.className); }));
       }
+      // On a phone the drawer's foot has Credentials; a wide window's rail has an icon.
       const g = document.querySelector('.side-foot .ghost');
-      if (g.scrollWidth > g.clientWidth) bad.push('Credentials cut');
+      if (g && g.scrollWidth > g.clientWidth) bad.push('Credentials cut');
       return bad; })()"""
     for ui in ("10", "20"):
         b.js("(() => { const s = document.querySelector('#ui-size'); s.value = '%s';"
              " s.dispatchEvent(new Event('change', {bubbles: true})); })()" % ui)
         b.wait(size + " == " + ui, "the interface size " + ui)
+        b.open_drawer()
         b.js("document.querySelector('.host-row').classList.add('selected')")
         assert b.js(fits) == [], (ui, b.js(fits))
         b.js("document.querySelector('.host-row').classList.remove('selected')")

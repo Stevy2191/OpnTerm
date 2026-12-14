@@ -28,6 +28,16 @@ def style(b, sel, prop, pseudo=None):
                 % (json.dumps(sel), p, json.dumps(prop)))
 
 
+def brand_style(b, prop, pseudo):
+    """The skin's style for the app's name (`.brand`). A wide window has no
+    app name on screen (the drawer's title is phone-only), so this asks for
+    a probe element placed in the window, where the skin's rules reach it."""
+    return b.js("""(() => { const e = document.createElement('span'); e.className = 'brand';
+        document.querySelector('.window').appendChild(e);
+        const v = getComputedStyle(e, %s).getPropertyValue(%s); e.remove(); return v; })()"""
+                % (json.dumps(pseudo), json.dumps(prop)))
+
+
 def font_ready(b, family):
     """Waits for a face of `family` to be loaded: the page asked for it."""
     b.wait("[...document.fonts].some(f => f.family.replace(/\"/g, '') == %s && f.status == 'loaded')"
@@ -78,7 +88,7 @@ with Browser(1300, 860) as b:
     assert style(b, ".ws-name", "font-family").replace('"', '').startswith("Cinzel")
     assert "linear-gradient" in style(b, ".ws-name", "background-image")
     assert style(b, ".tabstrip .tab", "border-top-left-radius") == "9px"
-    assert style(b, ".side-title .brand", "content", "::before") == '"⚙"'
+    assert brand_style(b, "content", "::before") == '"⚙"'
     assert style(b, ".window", "border-top-width") == "3px"
     # The skin's own size (14 pt) is the default.
     z = float(b.js("%s.style.getPropertyValue('--z')" % ROOT))
@@ -119,6 +129,7 @@ with Browser(1300, 860) as b:
     assert style(b, ".tabstrip .tab", "border-top-left-radius") == "16px"
     assert style(b, ".ws-head", "font-family").replace('"', '').startswith("Grenze Gotisch")
     assert style(b, ".tab.current .dot", "height") == "11px"
+    b.open_drawer()
     new_host = "document.querySelector('.side-foot .new-host').innerText.trim()"
     search = "document.querySelector('#host-search').placeholder"
     b.wait(new_host + " == '+ Summon host'", "Cursed's New host")
@@ -153,7 +164,7 @@ with Browser(1300, 860) as b:
     b.skin("copper")
     assert attrs(b)["tab"] == "connector"
     assert "linear-gradient" in style(b, ".tab.current", "background-image")
-    after = style(b, ".side-title .brand", "content", "::after")
+    after = brand_style(b, "content", "::after")
     assert "COPPER" in after, after
     b.shot("w14-6-copper.png")
     print("7 Copper: a gold connector tab, the silkscreened title", after)
