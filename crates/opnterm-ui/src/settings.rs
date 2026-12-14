@@ -1625,6 +1625,65 @@ impl SettingsView {
             ))
     }
 
+    /// Settings > Security > Touch ID (Mac): one switch for each workspace
+    /// that unlocks with a fingerprint. Turning it off deletes the keychain
+    /// item; turning it on is offered in the unlock dialog, which has the
+    /// password.
+    fn touch_id_rows(&self, cx: &mut Context<Self>, theme: &Theme) -> Vec<gpui::AnyElement> {
+        if !cfg!(target_os = "macos") {
+            return Vec::new();
+        }
+        let enrolled: Vec<(WorkspaceId, String)> = self
+            .data
+            .read(cx)
+            .workspaces()
+            .iter()
+            .filter(|w| opnterm_vault::biometric::has(w.id.0))
+            .map(|w| (w.id, w.name.clone()))
+            .collect();
+        if enrolled.is_empty() {
+            return vec![
+                Self::row(
+                    "Unlock with Touch ID",
+                    Some(
+                        "Tick \u{201c}Use Touch ID next time\u{201d} when you unlock with your \
+                         master password. The password always works too.",
+                    ),
+                    switch("touch-id-off", false, false, theme),
+                    theme,
+                )
+                .into_any_element(),
+            ];
+        }
+        let several = self.data.read(cx).workspaces().len() > 1;
+        enrolled
+            .into_iter()
+            .enumerate()
+            .map(|(i, (id, name))| {
+                let label = if several {
+                    format!("Unlock {name} with Touch ID")
+                } else {
+                    "Unlock with Touch ID".to_string()
+                };
+                Self::row(
+                    &label,
+                    Some(
+                        "Turn off to delete it from the keychain. Changing your Touch ID \
+                         fingerprints turns it off too; the password always works.",
+                    ),
+                    switch(("touch-id", i), true, true, theme).on_click(cx.listener(
+                        move |_, _, _, cx| {
+                            opnterm_vault::biometric::forget(id.0);
+                            cx.notify();
+                        },
+                    )),
+                    theme,
+                )
+                .into_any_element()
+            })
+            .collect()
+    }
+
     fn security(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
         let mut opts: Vec<(String, u32)> =
             AUTO_LOCK.iter().map(|m| (minutes_label(*m), *m)).collect();
@@ -1695,6 +1754,7 @@ impl SettingsView {
                 },
                 theme,
             ))
+            .children(self.touch_id_rows(cx, theme))
             .child(Self::row(
                 "Lock now",
                 Some(if cfg!(target_os = "macos") {

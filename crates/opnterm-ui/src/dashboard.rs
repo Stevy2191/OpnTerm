@@ -217,8 +217,9 @@ enum Item {
 /// What the Dashboard tells the window besides [`SidebarEvent`]s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DashboardEvent {
-    /// The locked state's "Use Touch ID" button was pressed.
-    UseTouchId,
+    /// The locked state's "Use Touch ID" button was pressed, for this
+    /// workspace.
+    UseTouchId(WorkspaceId),
 }
 
 /// The menu of a row (right-click) or of a card's more button.
@@ -297,9 +298,11 @@ pub struct DashboardView {
     scroll: UniformListScrollHandle,
     /// The hosts' tunnels, set by the window (the Tunnels card button).
     pub(crate) tunnels: HashMap<HostId, TunnelMark>,
-    /// Touch ID can unlock the workspace (set by the shell; false until
-    /// it is wired).
+    /// Touch ID can unlock the shown locked workspace (a keychain item
+    /// exists; see `refresh_touch_id`).
     pub(crate) touch_id_available: bool,
+    /// The locked workspace `touch_id_available` was last checked for.
+    touch_id_for: Option<WorkspaceId>,
     /// Attention first: the whole "Recent activity" list is open.
     pub(crate) show_all_activity: bool,
     _tasks: Vec<Task<()>>,
@@ -404,6 +407,7 @@ impl DashboardView {
             scroll: UniformListScrollHandle::new(),
             tunnels: HashMap::new(),
             touch_id_available: false,
+            touch_id_for: None,
             show_all_activity: false,
             _tasks: vec![samples, ages],
             _subs: subs,
@@ -428,6 +432,20 @@ impl DashboardView {
         }
     }
 
+    /// Looks for a Touch ID item of the locked workspace shown. Only when
+    /// that workspace changed, unless `force` (an unlock attempt may have
+    /// forgotten the item). Reading the keychain never prompts.
+    pub fn refresh_touch_id(&mut self, force: bool, cx: &mut Context<Self>) {
+        let ws = self.locked_workspace(cx).map(|(w, _, _)| w);
+        if !force && ws == self.touch_id_for {
+            return;
+        }
+        self.touch_id_for = ws;
+        let on =
+            cfg!(target_os = "macos") && ws.is_some_and(|w| opnterm_vault::biometric::has(w.0));
+        self.set_touch_id_available(on, cx);
+    }
+
     /// Focuses the filter field (⌘F on the Dashboard).
     pub fn focus_filter(&self, window: &mut Window, cx: &mut App) {
         self.filter.update(cx, |f, cx| f.focus(window, cx));
@@ -437,6 +455,7 @@ impl DashboardView {
     /// host list, read the stored samples of newly unlocked workspaces and
     /// the recent activity.
     fn data_changed(&mut self, cx: &mut Context<Self>) {
+        self.refresh_touch_id(false, cx);
         let settings = AppSettings::get(cx);
         let d = self.data.read(cx);
         let unlocked: Vec<(WorkspaceId, u64)> = d

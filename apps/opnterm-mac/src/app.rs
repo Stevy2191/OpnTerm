@@ -772,6 +772,14 @@ impl Shell {
             cx.subscribe(&dashboard, |this: &mut Shell, _, ev: &SidebarEvent, cx| {
                 this.sidebar_event(ev, cx)
             }),
+            // The locked Dashboard's "Use Touch ID".
+            cx.subscribe(
+                &dashboard,
+                |this: &mut Shell, _, ev: &opnterm_ui::DashboardEvent, cx| {
+                    let opnterm_ui::DashboardEvent::UseTouchId(ws) = *ev;
+                    this.use_touch_id(ws, cx)
+                },
+            ),
             cx.subscribe(&modals, |this: &mut Shell, _, _: &ModalsClosed, cx| {
                 // Give the keyboard back to the active terminal.
                 this.focused_tab = None;
@@ -1034,10 +1042,28 @@ impl Shell {
                 if this.data.read(cx).is_unlocked(ws) {
                     this.play_unlock_animation(cx);
                 }
+                // An attempt may have forgotten the Touch ID item.
+                if let Some(d) = this.content.dashboard.clone() {
+                    d.update(cx, |d, cx| d.refresh_touch_id(true, cx));
+                }
             },
         )
         .detach();
         self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// "Use Touch ID" on the locked Dashboard: the unlock dialog opens and
+    /// asks for the fingerprint at once; the password stays its fallback.
+    fn use_touch_id(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        self.show_unlock(ws, cx);
+        let dialog = self
+            .unlocking
+            .as_ref()
+            .filter(|(w, _)| *w == ws)
+            .and_then(|(_, d)| d.upgrade());
+        if let Some(d) = dialog {
+            d.update(cx, |d, cx| d.unlock_with_touch_id(cx));
+        }
     }
 
     fn play_unlock_animation(&mut self, cx: &mut Context<Self>) {

@@ -1170,9 +1170,9 @@ impl DashboardView {
                                 ButtonKind::Secondary,
                                 theme,
                             )
-                            .on_click(
-                                cx.listener(|_, _, _, cx| cx.emit(DashboardEvent::UseTouchId)),
-                            ),
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| cx.emit(DashboardEvent::UseTouchId(workspace)),
+                            )),
                         )
                     }),
             )

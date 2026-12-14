@@ -495,6 +495,15 @@ pub struct UnlockDialog {
     /// After "Forgot master password?": closes this dialog once the
     /// workspace is unlocked.
     reset_watch: Option<Subscription>,
+    /// A Touch ID item is kept for this workspace.
+    touch_id_enrolled: bool,
+    /// "Use Touch ID next time" is ticked.
+    touch_id_next_time: bool,
+    /// The typed password, kept only until this unlock ends, to be stored
+    /// behind Touch ID when the box is ticked. Zeroized on drop.
+    enroll_password: Option<Secret>,
+    /// The running unlock got its password from Touch ID.
+    via_touch_id: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -552,6 +561,11 @@ impl UnlockDialog {
             auth: Default::default(),
             modals: None,
             reset_watch: None,
+            touch_id_enrolled: cfg!(target_os = "macos")
+                && opnterm_vault::biometric::has(workspace.0),
+            touch_id_next_time: false,
+            enroll_password: None,
+            via_touch_id: false,
             _subs: subs,
         }
     }
@@ -613,13 +627,70 @@ impl UnlockDialog {
 
     fn unlock_password(&mut self, cx: &mut Context<Self>) {
         let pw = Secret::from(self.password.read(cx).text().to_string());
-        if !self.flow.submit_password(pw.expose()) {
+        self.enroll_password = None;
+        self.via_touch_id = false;
+        if self.start_password_unlock(&pw, cx) && self.touch_id_next_time {
+            self.enroll_password = Some(pw);
+        }
+    }
+
+    /// Unlocks with the password stored behind Touch ID: the system asks
+    /// for the fingerprint, and the password then goes the normal way. A
+    /// cancelled check, a changed fingerprint set or a stale password all
+    /// end quietly at the password field.
+    pub fn unlock_with_touch_id(&mut self, cx: &mut Context<Self>) {
+        if self.flow.busy || self.flow.step != UnlockStep::Password || !self.touch_id_enrolled {
             return;
+        }
+        self.flow.busy = true;
+        self.flow.error = None;
+        cx.notify();
+        let ws = self.workspace.0;
+        let rx = offload(cx, move || {
+            opnterm_vault::biometric::unlock(ws, "Unlock OpnTerm")
+        });
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or(Err(opnterm_vault::biometric::BioError::Cancelled));
+            let _ = this.update(cx, |this, cx| {
+                this.flow.busy = false;
+                match r {
+                    Ok(pw) => {
+                        let pw = Secret::from(String::from(&**pw));
+                        this.enroll_password = None;
+                        this.via_touch_id = true;
+                        this.start_password_unlock(&pw, cx);
+                    }
+                    Err(e) => this.touch_id_failed(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn touch_id_failed(&mut self, e: opnterm_vault::biometric::BioError) {
+        use opnterm_vault::biometric::BioError;
+        match e {
+            BioError::Cancelled => {}
+            // `unlock` forgot the item already for `Invalidated`.
+            BioError::Invalidated | BioError::NotAvailable => self.touch_id_enrolled = false,
+            BioError::Other(e) => eprintln!("OpnTerm: Touch ID unlock failed: {e}"),
+        }
+    }
+
+    /// Starts the Argon2 unlock with `pw`; `false` when it did not start.
+    fn start_password_unlock(&mut self, pw: &Secret, cx: &mut Context<Self>) -> bool {
+        if !self.flow.submit_password(pw.expose()) {
+            return false;
         }
         let Some(header) = self.header(cx) else {
             self.flow.unlock_result(Err(VaultError::Malformed));
-            return;
+            return false;
         };
+        let pw = pw.clone();
         let auth = self.auth.clone();
         let rx = offload(cx, move || {
             if !header.is_server() {
@@ -631,6 +702,7 @@ impl UnlockDialog {
             Ok(vault)
         });
         self.await_unlock(rx, false, cx);
+        true
     }
 
     fn unlock_recovery(&mut self, cx: &mut Context<Self>) {
@@ -645,6 +717,7 @@ impl UnlockDialog {
             self.flow.unlock_result(Err(VaultError::Malformed));
             return;
         };
+        self.via_touch_id = false;
         let rx = offload(cx, move || header.unlock_with_recovery(&key));
         self.await_unlock(rx, true, cx);
     }
@@ -670,6 +743,19 @@ impl UnlockDialog {
         );
     }
 
+    /// Keeps the master password behind Touch ID, after it just unlocked.
+    /// Refused (an unsigned build, no fingerprint enrolled): logged once,
+    /// nothing is kept, and the password keeps working.
+    fn enroll_touch_id(&mut self, pw: &Secret) {
+        match opnterm_vault::biometric::store(self.workspace.0, pw.expose()) {
+            Ok(()) => self.touch_id_enrolled = true,
+            Err(e) => {
+                static LOGGED: std::sync::Once = std::sync::Once::new();
+                LOGGED.call_once(|| eprintln!("OpnTerm: Touch ID unlock is not available: {e}"));
+            }
+        }
+    }
+
     fn await_unlock(
         &mut self,
         rx: async_channel::Receiver<Result<UnlockedVault, VaultError>>,
@@ -690,6 +776,9 @@ impl UnlockDialog {
                     }
                     Ok(vault) => {
                         let ws = this.workspace;
+                        if let Some(pw) = this.enroll_password.take() {
+                            this.enroll_touch_id(&pw);
+                        }
                         // Unlocked here: closes below, not by the watch too.
                         this.reset_watch = None;
                         this.enroll_recovery(&vault, cx);
@@ -718,8 +807,18 @@ impl UnlockDialog {
                             }
                         }
                     }
+                    // The password behind Touch ID is out of date (changed
+                    // elsewhere): forget it and ask for the password.
+                    Err(VaultError::WrongPassword) if this.via_touch_id => {
+                        opnterm_vault::biometric::forget(this.workspace.0);
+                        this.touch_id_enrolled = false;
+                        this.flow.busy = false;
+                        cx.notify();
+                        return;
+                    }
                     Err(e) => Err(e),
                 };
+                this.enroll_password = None;
                 // Never leave a tried password or recovery key in a field.
                 this.password.update(cx, |f, cx| f.set_text("", cx));
                 this.recovery.update(cx, |f, cx| f.set_text("", cx));
@@ -754,6 +853,8 @@ impl UnlockDialog {
                     Ok((_, Err(e))) => Err(server_password_text(&e)),
                     Ok((vault, Ok(header))) => {
                         let ws = this.workspace;
+                        // The password kept behind Touch ID is out of date.
+                        opnterm_vault::biometric::forget(ws.0);
                         let saved = this.data.update(cx, |d, cx| {
                             let r = d
                                 .set_vault_header(ws, header)
@@ -796,6 +897,27 @@ impl Render for UnlockDialog {
                         self.name
                     )))
                     .child(field("Master password", self.password.clone(), &theme));
+                if cfg!(target_os = "macos") && !self.touch_id_enrolled {
+                    body = body.child(
+                        checkbox(
+                            "touch-id-next-time",
+                            self.touch_id_next_time,
+                            !busy,
+                            "Use Touch ID next time",
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.touch_id_next_time = !this.touch_id_next_time;
+                            cx.notify();
+                        })),
+                    );
+                }
+                footer = footer.when(self.touch_id_enrolled, |f| {
+                    f.child(
+                        button("use-touch-id", "Use Touch ID", ButtonKind::Ghost, &theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.unlock_with_touch_id(cx))),
+                    )
+                });
                 footer = footer.when(self.server && self.modals.is_some(), |f| {
                     f.child(
                         button(
@@ -1015,6 +1137,8 @@ impl ChangePasswordDialog {
                 let result = match r {
                     Ok(h) => {
                         let ws = this.workspace;
+                        // The password kept behind Touch ID is out of date.
+                        opnterm_vault::biometric::forget(ws.0);
                         this.data
                             .update(cx, |d, _| d.set_vault_header(ws, h))
                             .map_err(|e| ChangePasswordError::Save(e.to_string()))
