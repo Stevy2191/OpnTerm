@@ -43,6 +43,7 @@ use opnterm_state::dashboard::{
     seed_history, uptime_text,
 };
 use opnterm_state::now_ms;
+use opnterm_state::sidebar::SidebarScope;
 use opnterm_state::{AppData, Layout, Limits, TabKind, Workbench};
 
 use crate::collector_runner::{CollectorRunner, HostUpdate};
@@ -235,8 +236,8 @@ enum RowAction {
     CopyAddress,
 }
 
-/// Data revision, scope key, limits and the unlocked workspaces (by unlock).
-type BuiltFrom = (u64, String, Limits, Vec<(WorkspaceId, u64)>);
+/// Data revision, limits and the unlocked workspaces (by unlock).
+type BuiltFrom = (u64, Limits, Vec<(WorkspaceId, u64)>);
 
 /// Whether a Dashboard tab is the active tab of any pane.
 fn dashboard_shown(wb: &Workbench) -> bool {
@@ -261,7 +262,7 @@ pub struct DashboardView {
     history: HashMap<HostId, Vec<HostSample>>,
     /// Workspaces (by unlock) whose stored samples were read.
     seeded: HashSet<(WorkspaceId, u64)>,
-    /// What the host list was built from: data revision, scope key and the
+    /// What the host list was built from: data revision, limits and the
     /// unlocked workspaces.
     built_from: Option<BuiltFrom>,
     scope: Scope,
@@ -338,7 +339,7 @@ impl DashboardView {
         });
         let mut subs = vec![
             cx.observe(&data, |v: &mut Self, _, cx| v.data_changed(cx)),
-            // Only the scope and the limits matter here (cheap to compare).
+            // Only the limits matter here (cheap to compare).
             cx.observe_global::<AppSettings>(|v: &mut Self, cx| v.data_changed(cx)),
             cx.observe(&workbench, |v: &mut Self, wb, cx| {
                 let shown = dashboard_shown(wb.read(cx));
@@ -398,31 +399,27 @@ impl DashboardView {
         self.filter.update(cx, |f, cx| f.focus(window, cx));
     }
 
-    /// The data, the unlocked workspaces or the scope changed: rebuild the
+    /// The data, the unlocked workspaces or the limits changed: rebuild the
     /// host list, read the stored samples of newly unlocked workspaces and
     /// the recent activity.
     fn data_changed(&mut self, cx: &mut Context<Self>) {
         let settings = AppSettings::get(cx);
-        let scope_key = settings.sidebar_scope.key();
         let d = self.data.read(cx);
         let unlocked: Vec<(WorkspaceId, u64)> = d
             .workspaces()
             .iter()
             .filter_map(|w| d.unlock_generation(w.id).map(|g| (w.id, g)))
             .collect();
-        let key = (
-            d.revision(),
-            scope_key,
-            settings.dashboard.limits,
-            unlocked.clone(),
-        );
+        let key = (d.revision(), settings.dashboard.limits, unlocked.clone());
         if self.built_from.as_ref() == Some(&key) {
             return;
         }
         {
             self.built_from = Some(key);
             self.prefs.limits = settings.dashboard.limits;
-            self.scope = scope_of(d, settings.sidebar_scope);
+            // The account switcher is gone: the Dashboard covers every
+            // workspace (the saved scope stays in the settings file).
+            self.scope = scope_of(d, SidebarScope::All);
             let everything = Scope {
                 name: String::new(),
                 workspaces: unlocked.iter().map(|(w, _)| *w).collect(),
