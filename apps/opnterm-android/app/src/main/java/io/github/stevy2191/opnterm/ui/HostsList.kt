@@ -42,6 +42,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.stevy2191.opnterm.AppState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.res.painterResource
+import io.github.stevy2191.opnterm.R
+import uniffi.opnterm_mobile.HostAction
+import uniffi.opnterm_mobile.fitActions
+import uniffi.opnterm_mobile.hostActions
+import uniffi.opnterm_mobile.hostMoreMenu
 import uniffi.opnterm_mobile.FolderInfo
 import uniffi.opnterm_mobile.HostInfo
 
@@ -277,10 +286,63 @@ private fun FeaturePill(text: String, onClick: (() -> Unit)?) {
     )
 }
 
+/** The icon of a host button (the monochrome set, in the theme's text colour). */
+private fun hostActionIcon(a: HostAction): Int = when (a) {
+    HostAction.TERMINAL -> R.drawable.host_terminal
+    HostAction.FILES -> R.drawable.host_files
+    HostAction.TMUX -> R.drawable.host_tmux
+    HostAction.METRICS -> R.drawable.host_metrics
+    HostAction.DOCKER -> R.drawable.host_docker
+    HostAction.SERVICES -> R.drawable.host_services
+    HostAction.TUNNELS -> R.drawable.host_tunnels
+    HostAction.MORE -> R.drawable.host_more
+}
+
+private fun hostActionLabel(a: HostAction): String = when (a) {
+    HostAction.TERMINAL -> "Open a terminal"
+    HostAction.FILES -> "Open files (SFTP)"
+    HostAction.TMUX -> "tmux sessions"
+    HostAction.METRICS -> "Open metrics"
+    HostAction.DOCKER -> "Docker"
+    HostAction.SERVICES -> "Services"
+    HostAction.TUNNELS -> "Tunnels"
+    HostAction.MORE -> "More: edit, move, new host, rename, delete"
+}
+
+/** The feature key `onFeature` is told for a button. */
+private fun hostActionKey(a: HostAction): String = when (a) {
+    HostAction.TERMINAL -> "terminal"
+    HostAction.FILES -> "files"
+    HostAction.TMUX -> "tmux"
+    HostAction.METRICS -> "metrics"
+    HostAction.DOCKER -> "docker"
+    HostAction.SERVICES -> "services"
+    HostAction.TUNNELS -> "tunnels"
+    HostAction.MORE -> "more"
+}
+
+/** One 40 x 36 button of a host card's row. */
+@Composable
+private fun HostButton(a: HostAction, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(6.dp)
+    Box(
+        Modifier
+            .size(width = 40.dp, height = 36.dp)
+            .background(MaterialTheme.colorScheme.background, shape)
+            .border(1.dp, MaterialTheme.colorScheme.outline, shape)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(painterResource(hostActionIcon(a)), hostActionLabel(a), Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
 /**
- * A host: its icon (or initials), name with a pin mark, `user@address:port`,
- * tags and feature pills (each as Customize list says), the server's
- * status and a connected dot. Long-press for its menu.
+ * A host's card (the HostButtons board): its icon (or initials), name with
+ * a pin mark, `user@address:port` on their own lines, tags, the server's
+ * status and a connected dot, and underneath the buttons that apply to the
+ * host (the core's [HostInfo.about] `actions`, as many as fit). Long-press
+ * for its menu; More has edit, move, new host, rename and delete.
  */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
@@ -304,73 +366,94 @@ internal fun HostRow(
     selected: Boolean = false,
     onSelect: () -> Unit = {},
     reorder: Pair<(() -> Unit)?, (() -> Unit)?>? = null,
+    onMove: (() -> Unit)? = null,
+    onNew: (() -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
-    Box {
-        Row(
+    var more by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(10.dp)
+    Box(Modifier.padding(horizontal = 8.dp, vertical = 3.dp)) {
+        Column(
             Modifier
                 .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceVariant, shape)
                 .combinedClickable(
                     onClick = { if (selecting) onSelect() else if (h.canConnect) onOpen() else onEdit() },
                     onLongClick = { if (selecting) onSelect() else menu = true },
                 )
-                .indent(depth)
-                .padding(end = 12.dp, top = 10.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(start = (4 + 18 * depth).dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
         ) {
-            if (selecting) Checkbox(checked = selected, onCheckedChange = { onSelect() })
-            HostMark(h)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(h.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f, fill = false))
-                    if (pinned) Icon(Icons.Filled.PushPin, "Pinned", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (selecting) Checkbox(checked = selected, onCheckedChange = { onSelect() })
+                HostMark(h)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(h.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f, fill = false))
+                        if (pinned) Icon(Icons.Filled.PushPin, "Pinned", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                    }
+                    val who = h.username?.takeIf { "username" in parts }?.let { "$it@" } ?: ""
+                    val port = if ("port" in parts && h.port.toInt() != defaultPortOf(h.protocol)) ":${h.port}" else ""
+                    val line = if ("address" in parts) "$who${h.address}$port" else who.removeSuffix("@")
+                    if (line.isNotEmpty()) {
+                        Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if ("tags" in parts && h.about.tags.isNotEmpty()) {
+                        Text(
+                            h.about.tags.take(4).joinToString("  ") { "#$it" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if ("pills" in parts) {
+                        // The buttons below are the tools; the pill says what the host speaks.
+                        FlowRow { FeaturePill(h.protocol.uppercase(), null) }
+                    }
                 }
-                val who = h.username?.takeIf { "username" in parts }?.let { "$it@" } ?: ""
-                val port = if ("port" in parts && h.port.toInt() != defaultPortOf(h.protocol)) ":${h.port}" else ""
-                val line = if ("address" in parts) "$who${h.address}$port" else who.removeSuffix("@")
-                if (line.isNotEmpty()) {
-                    Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if ("tags" in parts && h.about.tags.isNotEmpty()) {
-                    Text(
-                        h.about.tags.take(4).joinToString("  ") { "#$it" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                if (connected) StatusDot(Connected)
+                if ("status" in parts && status != null) {
+                    StatusDot(
+                        when (status) {
+                            "down" -> StatusDown
+                            "up" -> StatusUp
+                            else -> StatusAttention
+                        },
                     )
                 }
-                if ("pills" in parts) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FeaturePill(h.protocol.uppercase(), null)
-                        // Metrics (#109) is on for every SSH host, so it gets no pill:
-                        // it is reached from Tools.
-                        h.about.features.filter { it.on && it.possible && it.key != "metrics" }.forEach { f ->
-                            FeaturePill(f.title, onFeature?.let { go -> { go(f.key) } })
-                        }
+                if (reorder != null) {
+                    IconButton(onClick = { reorder.first?.invoke() }, enabled = reorder.first != null) { Icon(Icons.Filled.ArrowUpward, "Move up") }
+                    IconButton(onClick = { reorder.second?.invoke() }, enabled = reorder.second != null) { Icon(Icons.Filled.ArrowDownward, "Move down") }
+                } else if (children > 0) {
+                    IconButton(onClick = onToggle) {
+                        Icon(
+                            if (collapsed) Icons.Filled.ChevronRight else Icons.Filled.ExpandMore,
+                            if (collapsed) "Show the $children hosts under ${h.name}" else "Hide the hosts under ${h.name}",
+                        )
                     }
                 }
             }
-            if (connected) StatusDot(Connected)
-            if ("status" in parts && status != null) {
-                StatusDot(
-                    when (status) {
-                        "down" -> StatusDown
-                        "up" -> StatusUp
-                        else -> StatusAttention
-                    },
-                )
-            }
-            if (reorder != null) {
-                IconButton(onClick = { reorder.first?.invoke() }, enabled = reorder.first != null) { Icon(Icons.Filled.ArrowUpward, "Move up") }
-                IconButton(onClick = { reorder.second?.invoke() }, enabled = reorder.second != null) { Icon(Icons.Filled.ArrowDownward, "Move down") }
-            } else if (children > 0) {
-                IconButton(onClick = onToggle) {
-                    Icon(
-                        if (collapsed) Icons.Filled.ChevronRight else Icons.Filled.ExpandMore,
-                        if (collapsed) "Show the $children hosts under ${h.name}" else "Hide the hosts under ${h.name}",
-                    )
+            // The button row: those that apply to the host, as many as fit.
+            if (onFeature != null && !selecting && reorder == null) {
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp, start = 4.dp)) {
+                    val room = ((maxWidth.value + 6) / (40 + 6)).toInt().coerceAtLeast(2)
+                    val actions = fitActions(h.about.actions.ifEmpty { hostActions(h.protocol) }, room.toUInt())
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        for (a in actions) {
+                            if (a == HostAction.MORE) {
+                                Box {
+                                    HostButton(a) { more = true }
+                                    HostMoreMenu(more, { more = false }, pinned, onPin, onEdit, onDelete, onMove, onNew)
+                                }
+                            } else {
+                                HostButton(a) { onFeature(hostActionKey(a)) }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -387,6 +470,38 @@ internal fun HostRow(
             DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
             DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
         }
+    }
+}
+
+/**
+ * The More button's menu: the core's entries ([hostMoreMenu]) that this app
+ * has (Duplicate and Export are on the desktop and web), then Pin. Rename
+ * is the host's editor.
+ */
+@Composable
+private fun HostMoreMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    pinned: Boolean,
+    onPin: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onMove: (() -> Unit)?,
+    onNew: (() -> Unit)?,
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        for (label in hostMoreMenu()) {
+            val run: (() -> Unit)? = when (label) {
+                "Edit", "Rename" -> onEdit
+                "Move to workspace" -> onMove
+                "New host" -> onNew
+                "Delete" -> onDelete
+                else -> null
+            }
+            if (run != null) DropdownMenuItem(text = { Text(label) }, onClick = { onDismiss(); run() })
+        }
+        HorizontalDivider()
+        DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin to top") }, onClick = { onDismiss(); onPin() })
     }
 }
 

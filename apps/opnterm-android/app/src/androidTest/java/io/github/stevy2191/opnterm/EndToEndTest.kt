@@ -8,6 +8,8 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -168,18 +170,17 @@ class EndToEndTest {
             session.screen().lines.any { line -> line.runs.joinToString("") { it.text }.contains("android-42") }
         }
         shot("2-terminal")
-        // The title bar (Back, Snippets, menu) is on screen and not painted
-        // over by the terminal, which once drew outside its own bounds.
-        rule.onNodeWithContentDescription("Snippets").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Back").assertIsDisplayed()
+        // The session bar (Back, sessions, keyboard, +) is on screen and not
+        // painted over by the terminal, which once drew outside its own bounds.
+        rule.onNodeWithContentDescription("Keys, snippets and history").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Back to hosts").assertIsDisplayed()
+        // The key row stays: its page label shows.
+        rule.onNodeWithText("MAIN").assertIsDisplayed()
 
-        // A snippet with a placeholder, sent from the snippets sheet.
-        rule.onNodeWithContentDescription("Snippets").performClick()
-        waitForText("New")
-        tapUntilField("New", "Name")
-        enter("Name", "Say")
-        enter("Commands", "echo snippet-{word}")
-        rule.onNodeWithText("Save").performClick()
+        // A snippet with a placeholder, sent from the + panel's Snippets tab.
+        app.core.saveSnippet(uniffi.opnterm_mobile.SnippetInput(null, "Say", "echo snippet-{word}", null, null, null))
+        rule.onNodeWithContentDescription("Keys, snippets and history").performClick()
+        rule.onNodeWithText("SNIPPETS").performClick()
         waitForText("Say")
         shot("3-snippets-panel")
         rule.onNodeWithText("Say").performClick()
@@ -188,10 +189,12 @@ class EndToEndTest {
         waitFor {
             session.screen().lines.any { line -> line.runs.joinToString("") { it.text }.contains("snippet-ok") }
         }
+        // Closing the panel brings the key row back.
+        rule.onNodeWithContentDescription("Keys, snippets and history").performClick()
 
-        // Files, from the terminal's menu, lists the home folder.
+        // Files, from the terminal's menu (long-press), lists the home folder.
         session.sendText("mkdir -p ~/phone-files-test\n")
-        rule.onNodeWithContentDescription("More").performClick()
+        rule.onNode(hasTestTag("terminal")).performTouchInput { longClick() }
         rule.onNodeWithText("Files").performClick()
         waitForText("phone-files-test")
         shot("3b-files")

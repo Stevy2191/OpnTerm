@@ -256,128 +256,6 @@ fun SnippetsScreen(state: AppState) {
     deleting?.let { sn -> DeleteSnippetDialog(sn, onDelete = { state.deleteSnippet(sn.id) }) { deleting = null } }
 }
 
-/**
- * The snippet panel that slides in from the right over a terminal: tap a
- * snippet to send it (asking for `{placeholders}` first).
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun BoxScope.SnippetsPanel(state: AppState, current: OpenSession, visible: Boolean, onClose: () -> Unit) {
-    val snippets by state.snippets.collectAsStateWithLifecycle()
-    val open by state.sessions.sessions.collectAsStateWithLifecycle()
-    val error by state.error.collectAsStateWithLifecycle()
-    var query by rememberSaveable { mutableStateOf("") }
-    var sending by remember { mutableStateOf<SnippetInfo?>(null) }
-    // Saveable (the id, not the record), so an open editor survives Android
-    // recreating the activity (a configuration change).
-    var editingId by rememberSaveable { mutableStateOf<String?>(null) }
-    val editing = editingId?.let { id -> snippets.find { it.id == id } }
-    var adding by rememberSaveable { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<SnippetInfo?>(null) }
-    LaunchedEffect(visible) { if (visible) state.reloadSnippets() }
-    if (visible) BackHandler { onClose() }
-    val connected = open.filter { it.status.value == SessionStatus.Connected }
-
-    fun send(sn: SnippetInfo) {
-        if (sn.placeholders.isEmpty() && connected.count { it.id != current.id } == 0) {
-            // Sent now, or once approved when a rule holds it (#110).
-            state.sendSnippet(sn, emptyMap(), listOf(current))
-            onClose()
-        } else {
-            sending = sn
-        }
-    }
-
-    // Dim the terminal behind; a tap outside closes the panel.
-    AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.matchParentSize()) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.4f))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onClose() },
-        )
-    }
-    AnimatedVisibility(
-        visible,
-        enter = slideInHorizontally { it },
-        exit = slideOutHorizontally { it },
-        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
-    ) {
-        Surface(
-            Modifier.fillMaxHeight().widthIn(min = 260.dp, max = 340.dp),
-            tonalElevation = 4.dp,
-            shadowElevation = 12.dp,
-        ) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Snippets", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { adding = true }) {
-                        Icon(Icons.Filled.Add, null)
-                        Text("New")
-                    }
-                    IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Close snippets") }
-                }
-                if (snippets.size > 6) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        leadingIcon = { Icon(Icons.Filled.Search, null) },
-                        placeholder = { Text("Search") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    )
-                }
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (snippets.isEmpty()) {
-                    Text(EMPTY_HINT, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp))
-                }
-                LazyColumn(Modifier.weight(1f)) {
-                    // Only the snippets for every host or for this one (#103).
-                    val forHost = snippets.filter { it.hostIds.isEmpty() || current.host.id in it.hostIds }
-                    val byWorkspace = filtered(forHost, query).groupBy { it.workspaceId }
-                    byWorkspace.forEach { (wsId, inWorkspace) ->
-                        if (byWorkspace.size > 1 || inWorkspace.first().synced) {
-                            item(key = "w$wsId") { WorkspaceHeader(inWorkspace.first(), start = 0.dp) }
-                        }
-                        items(inWorkspace, key = { it.id }) { sn ->
-                            SnippetRow(
-                                sn,
-                                onClick = { send(sn) },
-                                menu = listOf("Send" to { sending = sn }, "Edit" to { editingId = sn.id }, "Delete" to { deleting = sn }),
-                            )
-                            HorizontalDivider()
-                        }
-                    }
-                }
-                TextButton(onClick = { onClose(); state.go(Screen.Snippets) }) { Text("Manage snippets") }
-            }
-        }
-    }
-
-    sending?.let { sn ->
-        SendSnippetDialog(
-            snippet = sn,
-            otherSessions = connected.count { it.id != current.id },
-            onDismiss = { sending = null },
-            onSend = { values, all ->
-                val targets = if (all) connected else listOf(current)
-                state.sendSnippet(sn, values, targets)
-                sending = null
-                onClose()
-            },
-        )
-    }
-    if (adding || editing != null) {
-        SnippetEditor(
-            state = state,
-            snippet = editing,
-            onDismiss = { adding = false; editingId = null },
-            onSave = { input -> state.saveSnippet(input) { adding = false; editingId = null } },
-        )
-    }
-    deleting?.let { sn -> DeleteSnippetDialog(sn, onDelete = { state.deleteSnippet(sn.id) }) { deleting = null } }
-}
-
 private fun filtered(list: List<SnippetInfo>, query: String) = list.filter {
     query.isBlank() || it.name.contains(query.trim(), true) || it.body.contains(query.trim(), true) ||
         it.folder.contains(query.trim(), true)
@@ -444,7 +322,7 @@ private fun DeleteSnippetDialog(sn: SnippetInfo, onDelete: () -> Unit, onDismiss
 }
 
 @Composable
-private fun SendSnippetDialog(
+internal fun SendSnippetDialog(
     snippet: SnippetInfo,
     otherSessions: Int,
     onDismiss: () -> Unit,

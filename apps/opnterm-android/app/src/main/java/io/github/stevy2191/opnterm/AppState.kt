@@ -227,6 +227,19 @@ class AppState(app: Application) : AndroidViewModel(app) {
     }
 
     /** The terminal shows the host's CPU, memory and root disk (#115). */
+    /**
+     * The extra-key rows this phone shows (Settings > Keyboard): the
+     * `key_rows` setting as JSON, or null for the default keys. Kept here,
+     * per device, and handed to each terminal ([Session.setKeyRows]).
+     */
+    private val _keyRows = MutableStateFlow(uiPrefs.getString(KEY_KEY_ROWS, null))
+    val keyRows: StateFlow<String?> = _keyRows.asStateFlow()
+
+    fun setKeyRows(json: String?) {
+        uiPrefs.edit().apply { if (json == null) remove(KEY_KEY_ROWS) else putString(KEY_KEY_ROWS, json) }.apply()
+        _keyRows.value = json
+    }
+
     private val _hostStats = MutableStateFlow(uiPrefs.getBoolean(KEY_HOST_STATS, true))
     val hostStats: StateFlow<Boolean> = _hostStats.asStateFlow()
 
@@ -1433,6 +1446,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         private const val KEY_AUTO_LOCK = "auto_lock_minutes"
         private const val KEY_PASTE_IMAGES = "paste_images"
         private const val KEY_HOST_STATS = "host_stats"
+        private const val KEY_KEY_ROWS = "key_rows"
         private const val KEY_LOOK_THEME = "look_theme"
         private const val KEY_LOOK_LIGHT = "look_light"
         private const val KEY_LOOK_DARK = "look_dark"

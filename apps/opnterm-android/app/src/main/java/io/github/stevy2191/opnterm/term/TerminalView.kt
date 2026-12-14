@@ -75,6 +75,11 @@ class TerminalView(context: Context) : View(context) {
         imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
     }
 
+    fun hideKeyboard() {
+        val imm = context.getSystemService(InputMethodManager::class.java)
+        imm.hideSoftInputFromWindow(windowToken, 0)
+    }
+
     private fun applyFont() {
         paint.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, fontSizeSp, resources.displayMetrics)
         val fm = paint.fontMetrics

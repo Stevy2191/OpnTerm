@@ -53,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -73,7 +74,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import uniffi.opnterm_mobile.KeyCode
+import androidx.compose.foundation.lazy.items
+import uniffi.opnterm_mobile.KeyPage
 import uniffi.opnterm_mobile.Prompt
 
 @Composable
@@ -84,10 +86,15 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
     val revision by open.screenRevision.collectAsStateWithLifecycle()
     var modifiers by remember { mutableStateOf(Modifiers.NONE) }
     var menu by remember { mutableStateOf(false) }
-    var snippetsOpen by remember { mutableStateOf(false) }
+    var keyboardShown by remember { mutableStateOf(true) }
+    var plusOpen by remember { mutableStateOf(false) }
+    var finding by remember { mutableStateOf(false) }
+    var page by remember { mutableStateOf(KeyPage.MAIN) }
+    var grid by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     val view = remember {
         TerminalView(context).apply {
             onModifiersUsed = { modifiers = Modifiers.NONE }
+            onGridSize = { c, r -> grid = c to r }
         }
     }
     view.onLongPress = { menu = true }
@@ -106,7 +113,10 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
         view.refresh()
     }
     LaunchedEffect(modifiers) { view.modifiers = modifiers }
-    LaunchedEffect(status) { if (status == SessionStatus.Connected) view.showKeyboard() }
+    LaunchedEffect(status) { if (status == SessionStatus.Connected) { view.showKeyboard(); keyboardShown = true } }
+    // The device's own choice of keys (Settings > Keyboard).
+    val keyRows by state.keyRows.collectAsStateWithLifecycle()
+    LaunchedEffect(open, keyRows) { open.session?.setKeyRows(keyRows) }
     // Images shared to OpnTerm for this host: pasted once connected (#94).
     val shared by state.shared.collectAsStateWithLifecycle()
     LaunchedEffect(status, shared) {
@@ -146,111 +156,45 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
         }
     }
 
-    BackHandler { state.go(Screen.Home) }
-
-    Column(Modifier.fillMaxSize().background(Color(0xFF15171C)).safeDrawingPadding().imePadding()) {
-        // Title bar
-        Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { state.go(Screen.Home) }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
-            }
-            HostAvatar(open.host.name, 30.dp)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(open.host.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f, fill = false))
-                    StatusDot(
-                        when (status) {
-                            SessionStatus.Connected -> Connected
-                            SessionStatus.Connecting -> Connecting
-                            is SessionStatus.Closed -> ClosedGrey
-                        },
-                        8.dp,
-                    )
-                }
-                val sub = when (val s = status) {
-                    SessionStatus.Connecting -> "Connecting…"
-                    // Runs on the server: it keeps going while the phone sleeps.
-                    SessionStatus.Connected -> listOfNotNull(
-                        if (open.session?.onServer() == true) "On the server" else null,
-                        hostStats,
-                    ).joinToString(" \u00b7 ").ifEmpty { null }
-                    is SessionStatus.Closed -> s.reason
-                }
-                sub?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1) }
-            }
-            IconButton(onClick = { snippetsOpen = true }) { Icon(Icons.Filled.Code, "Snippets") }
-            Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(text = { Text("Paste") }, onClick = {
-                        menu = false
-                        val images = clipboardImages()
-                        if (images.isNotEmpty()) {
-                            state.pasteUris(open, images)
-                        } else {
-                            val cm = context.getSystemService(ClipboardManager::class.java)
-                            cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let { open.session?.paste(it) }
-                        }
-                    })
-                    DropdownMenuItem(text = { Text("Copy all text") }, onClick = {
-                        menu = false
-                        val text = open.session?.allText() ?: ""
-                        context.getSystemService(ClipboardManager::class.java)
-                            .setPrimaryClip(ClipData.newPlainText("Terminal", text))
-                    })
-                    DropdownMenuItem(text = { Text("Share text…") }, onClick = {
-                        menu = false
-                        val text = open.session?.allText() ?: ""
-                        context.startActivity(
-                            Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null),
-                        )
-                    })
-                    if (open.host.protocol.equals("ssh", ignoreCase = true) && status == SessionStatus.Connected) {
-                        DropdownMenuItem(text = { Text("Files") }, onClick = {
-                            menu = false
-                            state.openFilesOf(open, fromTools = false)
-                        })
-                    }
-                    DropdownMenuItem(text = { Text("Bigger text") }, onClick = { menu = false; view.zoom(1) })
-                    DropdownMenuItem(text = { Text("Smaller text") }, onClick = { menu = false; view.zoom(-1) })
-                    if (status is SessionStatus.Closed) {
-                        DropdownMenuItem(text = { Text("Reconnect") }, onClick = {
-                            menu = false
-                            state.sessions.close(open.id)
-                            state.connect(open.host)
-                        })
-                    }
-                    if (open.session?.onServer() == true) {
-                        // As set (#116), or chosen for this one.
-                        DropdownMenuItem(text = { Text("Close") }, onClick = {
-                            menu = false
-                            state.sessions.closeByUser(open.id)
-                            state.go(Screen.Home)
-                        })
-                        DropdownMenuItem(text = { Text("Close and end session") }, onClick = {
-                            menu = false
-                            state.sessions.closeByUser(open.id, end = true)
-                            state.go(Screen.Home)
-                        })
-                        DropdownMenuItem(text = { Text("Close, keep running") }, onClick = {
-                            menu = false
-                            state.sessions.closeByUser(open.id, end = false)
-                            state.go(Screen.Home)
-                        })
-                    } else {
-                        DropdownMenuItem(text = { Text("Disconnect") }, onClick = {
-                            menu = false
-                            state.sessions.closeByUser(open.id)
-                            state.go(Screen.Home)
-                        })
-                    }
-                }
-            }
+    BackHandler {
+        if (plusOpen) {
+            plusOpen = false
+            view.showKeyboard()
+            keyboardShown = true
+        } else {
+            state.go(Screen.Home)
         }
-        // Terminal
+    }
+
+    /** The clipboard's images, else its text, into the terminal. */
+    val pasteClipboard: () -> Unit = {
+        val images = clipboardImages()
+        if (images.isNotEmpty()) {
+            state.pasteUris(open, images)
+        } else {
+            val cm = context.getSystemService(ClipboardManager::class.java)
+            cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let { open.session?.paste(it) }
+        }
+    }
+    val handler = remember(open, view) {
+        KeyHandler(
+            session = { open.session },
+            view = view,
+            modifiers = { modifiers },
+            setModifiers = { modifiers = it },
+            onPaste = pasteClipboard,
+            onFind = { finding = true },
+        )
+    }
+    // The page's keys; Fill sudo appears while a sudo prompt shows.
+    fun keysOf(p: KeyPage) = open.session?.keyPage(p) ?: emptyList()
+    val pageKeys = remember(revision, status, page, keyRows) { keysOf(page) }
+
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
+        // The terminal fills the screen: no title bar.
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            AndroidView(factory = { view }, modifier = Modifier.fillMaxSize().clipToBounds())
+            AndroidView(factory = { view }, modifier = Modifier.fillMaxSize().clipToBounds().testTag("terminal"))
+            Box(Modifier.align(Alignment.TopEnd)) { SessionMenu(state, open, status, view, menu, { menu = it }, ::clipboardImages, pasteImage) }
             if (status == SessionStatus.Connecting && prompts.isEmpty()) {
                 Surface(
                     Modifier.align(Alignment.Center).padding(24.dp),
@@ -273,10 +217,6 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                         }
                     }
                 }
-            }
-            SnippetsPanel(state, open, visible = snippetsOpen) {
-                snippetsOpen = false
-                view.showKeyboard()
             }
             // A sudo prompt on the cursor line: fill the host's sudo password (#103).
             var sudoDone by remember(revision) { mutableStateOf(false) }
@@ -311,66 +251,193 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                 }
             }
         }
-        ExtraKeys(view, modifiers, onImage = pasteImage) { modifiers = it }
+        SessionBar(
+            state, open,
+            keyboardShown = keyboardShown,
+            onToggleKeyboard = {
+                if (keyboardShown) view.hideKeyboard() else view.showKeyboard()
+                keyboardShown = !keyboardShown
+                if (keyboardShown) plusOpen = false
+            },
+            plusOpen = plusOpen,
+            onTogglePlus = {
+                plusOpen = !plusOpen
+                // The panel takes the keyboard's place.
+                if (plusOpen) { view.hideKeyboard(); keyboardShown = false } else { view.showKeyboard(); keyboardShown = true }
+            },
+        )
+        if (plusOpen) {
+            PlusPanel(state, open, ::keysOf, handler, Modifier.height(300.dp))
+        } else {
+            // The key row stays when the soft keyboard is hidden.
+            KeyRow(page, pageKeys, handler) { page = nextKeyPage(page) }
+        }
+        StatusBar(open, status, hostStats, grid)
     }
 
+    if (finding) FindDialog(open) { finding = false }
     prompts.firstOrNull()?.let { p -> PromptDialog(open, p) }
-
 }
 
-/** Esc, Ctrl, Alt, Tab, arrows and symbols that soft keyboards hide. */
+/** The thin bar under the keys: protocol and host, what it is doing, the grid and encoding. */
 @Composable
-private fun ExtraKeys(view: TerminalView, modifiers: Modifiers, onImage: () -> Unit, setModifiers: (Modifiers) -> Unit) {
-    @Composable
-    fun KeyButton(label: String, active: Boolean = false, onClick: () -> Unit) {
-        Box(
-            Modifier
-                .padding(2.dp)
-                .background(
-                    if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                    RoundedCornerShape(6.dp),
-                )
-                .clickable(onClick = onClick)
-                .widthIn(min = 42.dp)
-                .height(40.dp)
-                .padding(horizontal = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                label,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 14.sp,
-                color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-            )
-        }
+private fun StatusBar(open: OpenSession, status: SessionStatus, hostStats: String?, grid: Pair<Int, Int>?) {
+    val note = when (val s = status) {
+        SessionStatus.Connecting -> "Connecting\u2026"
+        // Runs on the server: it keeps going while the phone sleeps.
+        SessionStatus.Connected -> listOfNotNull(
+            if (open.session?.onServer() == true) "On the server" else null,
+            hostStats,
+        ).joinToString(" \u00b7 ").ifEmpty { null }
+        is SessionStatus.Closed -> s.reason
     }
     Row(
-        Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+        Modifier.fillMaxWidth().height(22.dp).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        KeyButton("Esc") { view.key(KeyCode.Escape) }
-        KeyButton("Ctrl", active = modifiers.ctrl) {
-            setModifiers(modifiers.copy(ctrl = !modifiers.ctrl))
-        }
-        KeyButton("Alt", active = modifiers.alt) {
-            setModifiers(modifiers.copy(alt = !modifiers.alt))
-        }
-        KeyButton("Tab") { view.key(KeyCode.Tab) }
-        KeyButton("←") { view.key(KeyCode.Left) }
-        KeyButton("↑") { view.key(KeyCode.Up) }
-        KeyButton("↓") { view.key(KeyCode.Down) }
-        KeyButton("→") { view.key(KeyCode.Right) }
-        for (c in listOf("|", "~", "/", "-", ":")) KeyButton(c) { view.typeText(c) }
-        KeyButton("Home") { view.key(KeyCode.Home) }
-        KeyButton("End") { view.key(KeyCode.End) }
-        KeyButton("PgUp") { view.key(KeyCode.PageUp) }
-        KeyButton("PgDn") { view.key(KeyCode.PageDown) }
-        // Pastes the clipboard's image, or one picked from the phone (#94).
-        KeyButton("Image") { onImage() }
+        Text(
+            "${open.host.protocol.uppercase()} \u00b7 ${open.host.name}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Text(
+            note ?: "",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        grid?.let { (c, r) -> Text("$c\u00d7$r", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        Text("UTF-8", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
+}
+
+/** The terminal's menu (long-press): paste, copy, share, Files, text size, reconnect and the ways to close. */
+@Composable
+private fun SessionMenu(
+    state: AppState,
+    open: OpenSession,
+    status: SessionStatus,
+    view: TerminalView,
+    expanded: Boolean,
+    setExpanded: (Boolean) -> Unit,
+    clipboardImages: () -> List<Uri>,
+    pasteImage: () -> Unit,
+) {
+    val context = LocalContext.current
+    DropdownMenu(expanded = expanded, onDismissRequest = { setExpanded(false) }) {
+        DropdownMenuItem(text = { Text("Paste") }, onClick = {
+            setExpanded(false)
+            val images = clipboardImages()
+            if (images.isNotEmpty()) {
+                state.pasteUris(open, images)
+            } else {
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.let { open.session?.paste(it) }
+            }
+        })
+        // The clipboard's image, else one picked from the phone (#94).
+        DropdownMenuItem(text = { Text("Paste image") }, onClick = { setExpanded(false); pasteImage() })
+        DropdownMenuItem(text = { Text("Copy all text") }, onClick = {
+            setExpanded(false)
+            val text = open.session?.allText() ?: ""
+            context.getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText("Terminal", text))
+        })
+        DropdownMenuItem(text = { Text("Share text\u2026") }, onClick = {
+            setExpanded(false)
+            val text = open.session?.allText() ?: ""
+            context.startActivity(
+                Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null),
+            )
+        })
+        if (open.host.protocol.equals("ssh", ignoreCase = true) && status == SessionStatus.Connected) {
+            DropdownMenuItem(text = { Text("Files") }, onClick = {
+                setExpanded(false)
+                state.openFilesOf(open, fromTools = false)
+            })
+        }
+        DropdownMenuItem(text = { Text("Bigger text") }, onClick = { setExpanded(false); view.zoom(1) })
+        DropdownMenuItem(text = { Text("Smaller text") }, onClick = { setExpanded(false); view.zoom(-1) })
+        if (status is SessionStatus.Closed) {
+            DropdownMenuItem(text = { Text("Reconnect") }, onClick = {
+                setExpanded(false)
+                state.sessions.close(open.id)
+                state.connect(open.host)
+            })
+        }
+        if (open.session?.onServer() == true) {
+            // As set (#116), or chosen for this one.
+            DropdownMenuItem(text = { Text("Close") }, onClick = {
+                setExpanded(false)
+                state.sessions.closeByUser(open.id)
+                state.go(Screen.Home)
+            })
+            DropdownMenuItem(text = { Text("Close and end session") }, onClick = {
+                setExpanded(false)
+                state.sessions.closeByUser(open.id, end = true)
+                state.go(Screen.Home)
+            })
+            DropdownMenuItem(text = { Text("Close, keep running") }, onClick = {
+                setExpanded(false)
+                state.sessions.closeByUser(open.id, end = false)
+                state.go(Screen.Home)
+            })
+        } else {
+            DropdownMenuItem(text = { Text("Disconnect") }, onClick = {
+                setExpanded(false)
+                state.sessions.closeByUser(open.id)
+                state.go(Screen.Home)
+            })
+        }
+    }
+}
+
+/** Find (key row): the scrollback's lines that contain the text, newest first; a tap copies one. */
+@Composable
+private fun FindDialog(open: OpenSession, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    val lines = remember { open.session?.allText()?.lines() ?: emptyList() }
+    val found = remember(query) {
+        if (query.isBlank()) emptyList() else lines.asReversed().filter { it.contains(query.trim(), ignoreCase = true) }.take(100)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Find in the scrollback") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(query, { query = it }, singleLine = true, label = { Text("Find") }, modifier = Modifier.fillMaxWidth())
+                if (query.isNotBlank()) {
+                    Text(
+                        if (found.isEmpty()) "No match." else "${found.size} line" + (if (found.size == 1) "" else "s") + ". Tap one to copy it.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                androidx.compose.foundation.lazy.LazyColumn(Modifier.height(240.dp)) {
+                    items(found.size) { i ->
+                        Text(
+                            found[i],
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().clickable {
+                                context.getSystemService(ClipboardManager::class.java)
+                                    .setPrimaryClip(ClipData.newPlainText("Terminal", found[i]))
+                                onDismiss()
+                            }.padding(vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+    )
 }
 
 @Composable

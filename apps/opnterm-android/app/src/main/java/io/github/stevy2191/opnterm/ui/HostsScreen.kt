@@ -325,9 +325,13 @@ fun HostsScreen(state: AppState) {
                                     "tmux" -> state.go(Screen.Tmux(h.id, pick = false))
                                     "services" -> state.go(Screen.Services(h.id))
                                     "docker" -> state.go(Screen.Docker(h.id))
+                                    "metrics" -> state.go(Screen.Metrics(h.id))
+                                    "tunnels" -> state.go(Screen.Tunnels(h.id))
                                     else -> editingId = h.id
                                 }
                             },
+                            onMove = { selected = setOf(h.id); selecting = true; moving = true },
+                            onNew = { adding = true },
                             selecting = selecting,
                             selected = h.id in selected,
                             onSelect = { selected = if (h.id in selected) selected - h.id else selected + h.id },

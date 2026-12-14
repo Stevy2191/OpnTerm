@@ -30,10 +30,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.stevy2191.opnterm.AppState
+import io.github.stevy2191.opnterm.Screen
+import uniffi.opnterm_mobile.WorkspaceMenuKind
+import uniffi.opnterm_mobile.workspaceMenu
 
 /**
- * The workspace Hosts and Snippets show (#99), or null for all of them:
- * the last one picked, while what Home shows still includes it.
+ * The workspace Hosts and Snippets show (#99): the last one picked, while
+ * the switcher still offers it, else the first the menu lists (the phone's
+ * own). One workspace is open at a time; null only when there is none.
  */
 @Composable
 fun shownWorkspaceNow(state: AppState): String? {
@@ -41,29 +45,33 @@ fun shownWorkspaceNow(state: AppState): String? {
     val scope by state.scope.collectAsStateWithLifecycle()
     val workspaces by state.workspaces.collectAsStateWithLifecycle()
     val pick by state.workspacePick.collectAsStateWithLifecycle()
-    val groups = remember(scope, servers, workspaces) { state.workspaceGroups(scope, servers, workspaces) }
-    return state.shownWorkspace(groups, pick)
+    return remember(scope, servers, workspaces, pick) {
+        val groups = state.workspaceGroups(scope, servers, workspaces)
+        state.shownWorkspace(groups, pick) ?: workspaceMenu(groups.flatMap { it.workspaces }).firstNotNullOfOrNull { it.workspaceId }
+    }
 }
 
 /**
- * A screen's title with the workspace switcher (#99): the screen's name
- * over the shown workspace's, opening a list of every workspace, grouped
- * by where it lives, and "All workspaces". With one workspace, just the
- * screen's name.
+ * A screen's title with the workspace switcher: the screen's name over
+ * the open workspace's, opening the core's menu (`workspace_menu`): this
+ * phone's own workspace first, then the others, then "+ New workspace"
+ * and "Manage\u2026" (which open the Servers screen, where workspaces are
+ * linked and unlinked).
  */
 @Composable
 fun WorkspaceTitle(state: AppState, title: String) {
     val servers by state.servers.collectAsStateWithLifecycle()
     val scope by state.scope.collectAsStateWithLifecycle()
     val workspaces by state.workspaces.collectAsStateWithLifecycle()
-    val pick by state.workspacePick.collectAsStateWithLifecycle()
-    val groups = remember(scope, servers, workspaces) { state.workspaceGroups(scope, servers, workspaces) }
-    if (groups.sumOf { it.workspaces.size } < 2) {
+    val shown = shownWorkspaceNow(state)
+    val menu = remember(scope, servers, workspaces) {
+        workspaceMenu(state.workspaceGroups(scope, servers, workspaces).flatMap { it.workspaces })
+    }
+    val name = workspaces.firstOrNull { it.id == shown }?.name
+    if (name == null) {
         Text(title)
         return
     }
-    val shown = state.shownWorkspace(groups, pick)
-    val name = groups.flatMap { it.workspaces }.firstOrNull { it.id == shown }?.name ?: "All workspaces"
     var open by remember { mutableStateOf(false) }
     Box {
         Row(
@@ -77,26 +85,17 @@ fun WorkspaceTitle(state: AppState, title: String) {
             Icon(Icons.Filled.ArrowDropDown, "Pick a workspace")
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(
-                text = { Text("All workspaces") },
-                leadingIcon = { Mark(shown == null) },
-                onClick = { open = false; state.setWorkspacePick(null) },
-            )
-            for (g in groups) {
-                HorizontalDivider()
-                if (groups.size > 1) {
-                    Text(
-                        g.title,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    )
-                }
-                for (w in g.workspaces) {
-                    DropdownMenuItem(
-                        text = { Text(w.name) },
-                        leadingIcon = { Mark(shown == w.id) },
-                        onClick = { open = false; state.setWorkspacePick(w.id) },
+            for (entry in menu) {
+                when (entry.kind) {
+                    WorkspaceMenuKind.NEW_WORKSPACE -> {
+                        HorizontalDivider()
+                        DropdownMenuItem(text = { Text(entry.label) }, onClick = { open = false; state.go(Screen.Servers) })
+                    }
+                    WorkspaceMenuKind.MANAGE -> DropdownMenuItem(text = { Text(entry.label) }, onClick = { open = false; state.go(Screen.Servers) })
+                    else -> DropdownMenuItem(
+                        text = { Text(if (entry.kind == WorkspaceMenuKind.LOCAL) "${entry.label} \u00b7 ${workspaces.firstOrNull { it.id == entry.workspaceId }?.name ?: ""}" else entry.label) },
+                        leadingIcon = { Mark(shown == entry.workspaceId) },
+                        onClick = { open = false; state.setWorkspacePick(entry.workspaceId) },
                     )
                 }
             }

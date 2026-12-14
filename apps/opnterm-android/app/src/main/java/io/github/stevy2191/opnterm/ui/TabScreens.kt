@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Notifications
@@ -249,6 +250,8 @@ fun SettingsScreen(state: AppState) {
     var appearance by remember { mutableStateOf(false) }
     var credits by remember { mutableStateOf(false) }
     var terminalTheme by remember { mutableStateOf(false) }
+    var keyboard by remember { mutableStateOf(false) }
+    val keyRows by state.keyRows.collectAsStateWithLifecycle()
     val look by state.look.collectAsStateWithLifecycle()
     androidx.activity.compose.BackHandler { state.go(Screen.Home) }
     Scaffold(topBar = { TopAppBar(title = { Text("Settings") }) }) { pad ->
@@ -286,6 +289,9 @@ fun SettingsScreen(state: AppState) {
             item {
                 val name = remember(look, servers) { terminalThemeLabel(state) }
                 Row(Icons.Filled.Palette, "Terminal theme", "$name. A host can have its own, in its About.") { terminalTheme = true }
+            }
+            item {
+                Row(Icons.Filled.Keyboard, "Keyboard", "The keys of each page of the key row") { keyboard = true }
             }
             item {
                 Row(
@@ -327,6 +333,7 @@ fun SettingsScreen(state: AppState) {
     if (appearance) AppearanceDialog(state) { appearance = false }
     if (credits) ThemeCreditsDialog { credits = false }
     if (terminalTheme) TerminalThemeDialog(state) { terminalTheme = false }
+    if (keyboard) KeyboardSettingsDialog(keyRows, onSave = { state.setKeyRows(it) }) { keyboard = false }
     if (choosingAutoLock) {
         AutoLockDialog(autoLock, onChoose = { state.setAutoLock(it); choosingAutoLock = false }) { choosingAutoLock = false }
     }
