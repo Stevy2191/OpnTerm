@@ -23,8 +23,8 @@ use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_highlight::{ColorRef, DETECT_LINES, Highlighter};
 use opnterm_metrics::{BAR_COMMAND, BarSample, BarStats, parse_bar};
 use opnterm_state::{
-    ProfileChoice, SessionEnd, TerminalPrefs, ThroughputMeter, choose_profile, reconnect_delay,
-    session_end, shell_folder,
+    ProfileChoice, SessionEnd, TerminalPrefs, ThroughputMeter, choose_profile, session_end,
+    shell_folder,
 };
 use opnterm_term::grid::{
     CellMetrics, ScrollAccumulator, WheelAction, autoscroll_lines, cell_at, viewport_to_line,
@@ -63,6 +63,20 @@ enum Ended {
     Retrying { attempt: u32 },
     /// Lost, or a reconnect failed, and nothing is tried by itself.
     Stopped,
+}
+
+/// What a host's terminal does on its own, from its effective settings.
+#[derive(Clone, Debug)]
+pub struct TabBehaviour {
+    pub on_drop: opnterm_core::model::OnDrop,
+    pub on_exit: opnterm_core::model::OnExit,
+    /// The startup snippet already rendered for the host.
+    pub startup: Option<Vec<u8>>,
+    pub fill_sudo: bool,
+    pub fill_su: bool,
+    /// "Command history": lines entered here are kept.
+    pub history: bool,
+    pub quick_actions: Vec<opnterm_core::model::QuickAction>,
 }
 
 /// Grid size used until the first layout measures the real one.
@@ -193,8 +207,25 @@ pub struct TerminalView {
     had_session: bool,
     /// How the session ended, for the banner (`None` while connected).
     ended: Option<Ended>,
-    /// A lost connection is tried again by itself (host tabs).
+    /// A lost connection is tried again by itself (host tabs set to
+    /// "Reconnect on its own").
     auto_reconnect: bool,
+    /// What a shell exit does; `None` (local tabs) keeps the plain banner.
+    exit_setting: Option<opnterm_core::model::OnExit>,
+    /// The tab kept after its shell exited (Enter reconnects).
+    keep: opnterm_core::terminal_behaviour::KeepTab,
+    /// The startup snippet's bytes, and whether it was already sent.
+    startup: Option<Vec<u8>>,
+    startup_once: opnterm_core::terminal_behaviour::StartupOnce,
+    /// "Fill sudo" and "Fill su" are on for this host.
+    fill_sudo_on: bool,
+    fill_su_on: bool,
+    /// Entered lines are reported for command history.
+    history_on: bool,
+    /// The last command line entered, for the `su` prompt.
+    last_command: Option<String>,
+    /// The host's quick actions, shown at the pane's top right.
+    quick_actions: Vec<opnterm_core::model::QuickAction>,
     _retry_timer: Task<()>,
     prefs: TerminalPrefs,
     wheel: ScrollAccumulator,
@@ -407,6 +438,15 @@ impl TerminalView {
             had_session: false,
             ended: None,
             auto_reconnect: false,
+            exit_setting: None,
+            keep: Default::default(),
+            startup: None,
+            startup_once: Default::default(),
+            fill_sudo_on: true,
+            fill_su_on: false,
+            history_on: true,
+            last_command: None,
+            quick_actions: Vec::new(),
             _retry_timer: Task::ready(()),
             prefs,
             wheel: ScrollAccumulator::default(),
@@ -586,11 +626,29 @@ impl TerminalView {
             self.sudo_offer = false;
             return;
         }
-        let prompt = is_sudo_prompt(&self.model.cursor_line());
+        let line = self.model.cursor_line();
+        let prompt = (self.fill_sudo_on && is_sudo_prompt(&line))
+            || (self.fill_su_on
+                && opnterm_term::sudo::is_su_prompt(&line, self.last_command.as_deref()));
         if !prompt {
             self.sudo_quiet = false;
         }
         self.sudo_offer = prompt && !self.sudo_quiet;
+    }
+
+    /// Types the startup snippet the first time a prompt shows in this tab
+    /// (never again on a reconnect).
+    fn send_startup(&mut self) {
+        if self.closed.is_some() || self.outbox.is_none() {
+            return;
+        }
+        let line = self.model.cursor_line();
+        let has = self.startup.is_some();
+        if self.startup_once.due(has, &line)
+            && let Some(bytes) = self.startup.take()
+        {
+            self.send_typed(bytes);
+        }
     }
 
     /// Types the saved password and Enter into the prompt.
@@ -645,6 +703,27 @@ impl TerminalView {
         self.auto_reconnect = on;
     }
 
+    /// The host's terminal behaviours (page 3), from its effective
+    /// settings: what a drop and an exit do, the startup snippet (typed
+    /// once per tab), the fill offers and the quick actions.
+    pub fn set_behaviour(&mut self, b: TabBehaviour, cx: &mut Context<Self>) {
+        self.auto_reconnect = b.on_drop == opnterm_core::model::OnDrop::Reconnect;
+        self.exit_setting = Some(b.on_exit);
+        self.startup = b.startup;
+        self.fill_sudo_on = b.fill_sudo;
+        self.fill_su_on = b.fill_su;
+        self.history_on = b.history;
+        self.quick_actions = b.quick_actions;
+        cx.notify();
+    }
+
+    /// Types a quick action's command and Enter.
+    pub fn run_quick_action(&mut self, command: &str) {
+        self.send_typed(opnterm_core::terminal_behaviour::quick_action_bytes(
+            command,
+        ));
+    }
+
     /// An automatic reconnect failed with `reason`: try again later when
     /// `keep_trying` (the network), else stop and say why.
     pub fn retry_failed(&mut self, reason: String, keep_trying: bool, cx: &mut Context<Self>) {
@@ -665,8 +744,14 @@ impl TerminalView {
 
     /// Waits before automatic try `attempt`, then asks for it.
     fn schedule_retry(&mut self, attempt: u32, cx: &mut Context<Self>) {
+        // Ten tries, then the Reconnect button is all that is left.
+        let Some(delay) = opnterm_core::terminal_behaviour::reconnect_delay(attempt) else {
+            self._retry_timer = Task::ready(());
+            self.ended = Some(Ended::Stopped);
+            cx.notify();
+            return;
+        };
         self.ended = Some(Ended::Retrying { attempt });
-        let delay = reconnect_delay(attempt);
         self._retry_timer = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(delay).await;
             let _ = this.update(cx, |v, cx| v.retry_now(cx));
@@ -694,6 +779,7 @@ impl TerminalView {
 
     /// The user's Reconnect: stops automatic tries and asks the host.
     fn reconnect(&mut self, cx: &mut Context<Self>) {
+        self.keep.enter();
         self._retry_timer = Task::ready(());
         if matches!(self.ended, Some(Ended::Retrying { .. })) {
             self.ended = Some(Ended::Stopped);
@@ -1411,9 +1497,14 @@ impl TerminalView {
             if let Some(line) = self.recorder.get_mut().output(&batch.data) {
                 self.kept.get_mut().push(line);
             }
-            for line in std::mem::take(self.kept.get_mut()) {
-                cx.emit(TerminalEvent::CommandKept(line));
+            let lines = std::mem::take(self.kept.get_mut());
+            if let Some(last) = lines.last() {
+                self.last_command = Some(last.clone());
             }
+            for line in opnterm_core::terminal_behaviour::history_lines(self.history_on, &lines) {
+                cx.emit(TerminalEvent::CommandKept(line.to_string()));
+            }
+            self.send_startup();
             if let Some(run) = self.capture.as_mut() {
                 let now = run.now_ms();
                 let step = run.capture.feed(&batch.data, now);
@@ -1467,7 +1558,20 @@ impl TerminalView {
             self.selecting = false;
             self.sudo_offer = false;
             match session_end(&reason) {
-                SessionEnd::Ended { error } => self.ended = Some(Ended::Done { error }),
+                SessionEnd::Ended { error } => {
+                    self.ended = Some(Ended::Done { error });
+                    // "When the shell exits": a clean exit closes the tab
+                    // unless it is set to be kept.
+                    if let Some(setting) = self.exit_setting
+                        && self.keep.on_exit(setting, error)
+                            == opnterm_core::terminal_behaviour::ExitOutcome::Close
+                    {
+                        cx.emit(TerminalEvent::Closed(text.clone()));
+                        cx.emit(TerminalEvent::CloseRequested);
+                        cx.notify();
+                        return;
+                    }
+                }
                 SessionEnd::Lost if self.auto_reconnect => self.schedule_retry(0, cx),
                 SessionEnd::Lost => self.ended = Some(Ended::Stopped),
             }
@@ -2304,6 +2408,9 @@ impl Render for TerminalView {
                     "Connection lost: {reason}. Reconnecting by itself (try {})",
                     attempt + 1
                 ),
+                (Some(Ended::Done { error: false }), _) if self.keep.message().is_some() => {
+                    opnterm_core::terminal_behaviour::SESSION_ENDED_KEEP.to_string()
+                }
                 (Some(Ended::Done { .. }), _) => reason.clone(),
                 _ => format!("Disconnected: {reason}"),
             };
@@ -2477,7 +2584,7 @@ impl Render for TerminalView {
         if let Some((n, _)) = &self.note {
             badges.push(n.clone());
         }
-        if !badges.is_empty() || offer.is_some() {
+        if !badges.is_empty() || offer.is_some() || !self.quick_actions.is_empty() {
             let mut stack = div()
                 .absolute()
                 .top(px(8.0))
@@ -2488,6 +2595,40 @@ impl Render for TerminalView {
                 .gap(px(4.0))
                 .font_family(theme.ui_font.clone())
                 .text_size(px(11.5));
+            // Quick actions: small chips in the page 1 pane-header style.
+            if !self.quick_actions.is_empty() && self.closed.is_none() {
+                let mut strip = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .justify_end()
+                    .gap(px(4.0));
+                for (i, q) in self.quick_actions.iter().enumerate() {
+                    let command = q.command.clone();
+                    strip = strip.child(
+                        div()
+                            .id(("quick-action", i))
+                            .max_w(px(160.0))
+                            .px(px(8.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(theme.bg_panel)
+                            .border_1()
+                            .border_color(theme.border)
+                            .text_color(theme.text_muted)
+                            .cursor(CursorStyle::PointingHand)
+                            .hover(|s| s.text_color(theme.text).border_color(theme.accent))
+                            .tooltip(crate::widgets::tooltip(q.command.clone()))
+                            .on_mouse_down(MouseButton::Left, stop())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.run_quick_action(&command);
+                                cx.notify();
+                            }))
+                            .child(q.label.clone()),
+                    );
+                }
+                stack = stack.child(strip);
+            }
             if let Some(o) = offer {
                 stack = stack.child(o);
             }

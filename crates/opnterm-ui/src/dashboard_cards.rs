@@ -524,6 +524,41 @@ impl DashboardView {
             row_el
         });
 
+        // Quick actions: chips that open the host's terminal and run it.
+        let quick = (!compact && !card.quick.is_empty()).then(|| {
+            let mut chips = div().flex().flex_row().flex_wrap().gap(px(4.0));
+            for (k, q) in card.quick.iter().enumerate() {
+                let command = q.command.clone();
+                chips = chips.child(
+                    div()
+                        .id(("dash-card-quick", ix * 64 + k.min(63)))
+                        .max_w(px(140.0))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.bg)
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .cursor(CursorStyle::PointingHand)
+                        .hover(|s| s.text_color(theme.text).border_color(theme.accent))
+                        .tooltip(tooltip(q.command.clone()))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.selected = Some(host);
+                            cx.emit(SidebarEvent::RunQuick(ws, host, command.clone()));
+                        }))
+                        .child(q.label.clone()),
+                );
+            }
+            chips
+        });
+
         div()
             .id(("dash-card", ix))
             .relative()
@@ -558,6 +593,7 @@ impl DashboardView {
             .child(body)
             .child(status)
             .children(buttons)
+            .children(quick)
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                 this.selected = Some(host);
                 this.row_menu = None;
@@ -617,7 +653,15 @@ impl DashboardView {
             let data = self.data.read(cx);
             m.hosts
                 .iter()
-                .map(|r| (r.host, host_card(r, self.card_buttons(data, r, room))))
+                .map(|r| {
+                    let mut card = host_card(r, self.card_buttons(data, r, room));
+                    card.quick = data
+                        .snapshot(r.workspace)
+                        .and_then(|s| s.hosts.iter().find(|x| x.id == r.host))
+                        .map(|h| h.settings.quick_actions.clone())
+                        .unwrap_or_default();
+                    (r.host, card)
+                })
                 .collect()
         };
         let headers = self.prefs.grouping != opnterm_state::dashboard::Grouping::None;

@@ -56,6 +56,9 @@ pub enum SidebarEvent {
     OpenDocker(WorkspaceId, HostId),
     /// Open the host's Metrics page.
     OpenMetrics(WorkspaceId, HostId),
+    /// Open (or reuse) the host's terminal and type a quick action's
+    /// command and Enter.
+    RunQuick(WorkspaceId, HostId, String),
     /// Open a local terminal tab.
     OpenLocal,
     /// The user clicked a locked workspace.

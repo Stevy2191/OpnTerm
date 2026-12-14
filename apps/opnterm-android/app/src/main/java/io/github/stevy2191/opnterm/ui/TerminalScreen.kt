@@ -76,8 +76,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.lazy.items
+import uniffi.opnterm_mobile.EndKind
 import uniffi.opnterm_mobile.KeyPage
+import uniffi.opnterm_mobile.reconnectDelayMs
+import uniffi.opnterm_mobile.sessionEndedKeepText
 import uniffi.opnterm_mobile.Prompt
+
+/** Automatic reconnect tries made so far, per host; cleared once it connects. */
+private val reconnectAttempts = mutableMapOf<String, Int>()
 
 @Composable
 fun TerminalScreen(state: AppState, open: OpenSession) {
@@ -99,6 +105,37 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
         }
     }
     view.onLongPress = { menu = true }
+
+    // What the host's terminal does on its own (page 3, Terminal).
+    val behaviour = remember(open, status) { open.session?.terminalBehaviour() }
+    val endKind = remember(open, status) { if (status is SessionStatus.Closed) open.session?.endKind() else null }
+    val reconnectNow = {
+        state.sessions.close(open.id)
+        state.connect(open.host)
+    }
+    val keptTab = status is SessionStatus.Closed && endKind == EndKind.EXITED && behaviour?.keepTab == true
+    // "Keep the tab (Enter reconnects)".
+    view.onEnterWhileClosed = if (keptTab) reconnectNow else null
+    // The host's connection is back: the tries start over.
+    LaunchedEffect(status) { if (status == SessionStatus.Connected) reconnectAttempts.remove(open.host.id) }
+    // "Close the tab": a shell that exited closes its tab.
+    LaunchedEffect(status) {
+        if (status is SessionStatus.Closed && endKind == EndKind.EXITED && behaviour?.keepTab == false) {
+            state.sessions.closeByUser(open.id)
+            state.go(Screen.Home)
+        }
+    }
+    // "Reconnect on its own": 2, 4, 8, 16, 32, then 60 s, ten tries in all.
+    var nextTry by remember(open) { mutableStateOf<Int?>(null) }
+    LaunchedEffect(status) {
+        if (status !is SessionStatus.Closed || endKind != EndKind.LOST || behaviour?.autoReconnect != true) return@LaunchedEffect
+        val attempt = reconnectAttempts[open.host.id] ?: 0
+        val wait = reconnectDelayMs(attempt.toUInt()) ?: return@LaunchedEffect
+        nextTry = attempt + 1
+        delay(wait.toLong())
+        reconnectAttempts[open.host.id] = attempt + 1
+        reconnectNow()
+    }
 
     DisposableEffect(open) {
         view.session = open.session
@@ -195,6 +232,24 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
         // The terminal fills the screen: no title bar.
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AndroidView(factory = { view }, modifier = Modifier.fillMaxSize().clipToBounds().testTag("terminal"))
+            // Quick actions: small chips at the top right; one types its command and Enter.
+            val quick = behaviour?.quickActions.orEmpty()
+            if (quick.isNotEmpty() && status == SessionStatus.Connected) {
+                Row(
+                    Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp).widthIn(max = 260.dp).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    quick.forEach { q ->
+                        Surface(
+                            Modifier.testTag("quick-action").clickable { open.session?.runQuickAction(q.command) },
+                            shape = RoundedCornerShape(6.dp),
+                            tonalElevation = 3.dp,
+                        ) {
+                            Text(q.label, Modifier.padding(horizontal = 8.dp, vertical = 3.dp), fontSize = 11.sp, maxLines = 1)
+                        }
+                    }
+                }
+            }
             Box(Modifier.align(Alignment.TopEnd)) { SessionMenu(state, open, status, view, menu, { menu = it }, ::clipboardImages, pasteImage) }
             if (status == SessionStatus.Connecting && prompts.isEmpty()) {
                 Surface(
@@ -243,11 +298,14 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                     tonalElevation = 6.dp,
                 ) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text((status as SessionStatus.Closed).reason, modifier = Modifier.widthIn(max = 220.dp))
-                        Button(onClick = {
-                            state.sessions.close(open.id)
-                            state.connect(open.host)
-                        }) { Text("Reconnect") }
+                        val closed = status as SessionStatus.Closed
+                        val text = when {
+                            keptTab -> sessionEndedKeepText()
+                            nextTry != null && endKind == EndKind.LOST -> "${closed.reason}. Reconnecting by itself (try $nextTry)"
+                            else -> closed.reason
+                        }
+                        Text(text, modifier = Modifier.widthIn(max = 220.dp))
+                        Button(onClick = { reconnectNow() }) { Text("Reconnect") }
                     }
                 }
             }

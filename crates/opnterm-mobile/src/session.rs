@@ -182,6 +182,71 @@ struct State {
     colors: Option<crate::look::TermColors>,
     /// The device's `key_rows` setting (JSON), for [`Session::key_page`].
     key_rows: Option<String>,
+    /// What the host's terminal does on its own (page 3).
+    behaviour: Behaviour,
+    /// Follows typed lines, for the `su` prompt.
+    tracker: opnterm_core::terminal_behaviour::LineTracker,
+    startup_once: opnterm_core::terminal_behaviour::StartupOnce,
+    /// How the session ended.
+    end: EndKind,
+}
+
+/// A host's terminal behaviours, from its effective settings.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Behaviour {
+    /// "Fill sudo" is off (the default of a session without a plan is on).
+    pub(crate) sudo_off: bool,
+    pub(crate) su_on: bool,
+    pub(crate) startup: Option<Vec<u8>>,
+    pub(crate) auto_reconnect: bool,
+    /// A clean exit closes the tab ("Close the tab").
+    pub(crate) close_on_exit: bool,
+    pub(crate) quick: Vec<opnterm_core::model::QuickAction>,
+}
+
+/// How a terminal's session ended.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Enum)]
+pub enum EndKind {
+    /// Not ended.
+    #[default]
+    None,
+    /// The shell exited with code 0, or the server closed the session.
+    Exited,
+    /// The shell exited with an error code.
+    Failed,
+    /// The connection was lost.
+    Lost,
+}
+
+/// A quick action: a labelled command.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct QuickActionInfo {
+    pub label: String,
+    pub command: String,
+}
+
+/// What a host's terminal does when its connection drops or its shell
+/// exits, for the screen.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct TerminalBehaviour {
+    /// "Reconnect on its own".
+    pub auto_reconnect: bool,
+    /// "Keep the tab (Enter reconnects)": else a clean exit closes it.
+    pub keep_tab: bool,
+    pub quick_actions: Vec<QuickActionInfo>,
+}
+
+/// The wait in milliseconds before automatic reconnect try `attempt` (0 is
+/// the first), or `None` when the tries are used up.
+#[uniffi::export]
+pub fn reconnect_delay_ms(attempt: u32) -> Option<u64> {
+    opnterm_core::terminal_behaviour::reconnect_delay(attempt).map(|d| d.as_millis() as u64)
+}
+
+/// The line shown when a kept tab's shell exited.
+#[uniffi::export]
+pub fn session_ended_keep_text() -> String {
+    opnterm_core::terminal_behaviour::SESSION_ENDED_KEEP.to_string()
 }
 
 /// A terminal's session on the server, to end it when its tab closes
@@ -354,6 +419,10 @@ impl Session {
                 bar: Default::default(),
                 colors: None,
                 key_rows: None,
+                behaviour: Behaviour::default(),
+                tracker: Default::default(),
+                startup_once: Default::default(),
+                end: EndKind::None,
             }),
             listener,
             on_server: Default::default(),
@@ -474,6 +543,10 @@ impl Session {
                 bar: Default::default(),
                 colors: None,
                 key_rows: None,
+                behaviour: Behaviour::default(),
+                tracker: Default::default(),
+                startup_once: Default::default(),
+                end: EndKind::None,
             }),
             listener,
             on_server: Default::default(),
@@ -608,7 +681,7 @@ impl Session {
                 .about
                 .sudo_password
                 .clone()
-                .filter(|_| settings.sudo_autofill.value),
+                .filter(|_| settings.sudo_autofill.value || settings.su_autofill.value),
             Target::Local => None,
         };
         // The server first, for a host set to server sessions (it keeps
@@ -720,6 +793,15 @@ impl Session {
             match event {
                 SessionEvent::Data(bytes) => self.output(&bytes),
                 SessionEvent::Closed { reason } => {
+                    self.state().end = match opnterm_state::reconnect::session_end(&reason) {
+                        opnterm_state::reconnect::SessionEnd::Ended { error: false } => {
+                            EndKind::Exited
+                        }
+                        opnterm_state::reconnect::SessionEnd::Ended { error: true } => {
+                            EndKind::Failed
+                        }
+                        opnterm_state::reconnect::SessionEnd::Lost => EndKind::Lost,
+                    };
                     self.finish(close_reason_text(&reason));
                     return;
                 }
@@ -743,8 +825,29 @@ impl Session {
             let _ = st.model.take_clipboard();
             !std::mem::replace(&mut st.notified, true)
         };
+        self.send_startup();
         if notify {
             self.listener.on_screen_changed();
+        }
+    }
+
+    /// Types the startup snippet the first time a prompt shows (once per
+    /// tab; a reconnect is a new tab here).
+    fn send_startup(&self) {
+        let bytes = {
+            let mut st = self.state();
+            if st.closed || st.input.is_none() {
+                return;
+            }
+            let line = st.model.cursor_line();
+            let has = st.behaviour.startup.is_some();
+            if !st.startup_once.due(has, &line) {
+                return;
+            }
+            st.behaviour.startup.take()
+        };
+        if let Some(b) = bytes {
+            self.send(b);
         }
     }
 
@@ -821,11 +924,42 @@ impl Session {
         if st.sudo.is_none() || st.closed {
             return false;
         }
-        let prompt = opnterm_term::sudo::is_sudo_prompt(&st.model.cursor_line());
+        let line = st.model.cursor_line();
+        let prompt = (!st.behaviour.sudo_off && opnterm_term::sudo::is_sudo_prompt(&line))
+            || (st.behaviour.su_on && opnterm_term::sudo::is_su_prompt(&line, st.tracker.last()));
         if !prompt {
             st.sudo_quiet = false;
         }
         prompt && !st.sudo_quiet
+    }
+
+    /// How the session ended (`None` while it runs).
+    pub fn end_kind(&self) -> EndKind {
+        self.state().end
+    }
+
+    /// What the host's terminal does on its own, and its quick actions.
+    pub fn terminal_behaviour(&self) -> TerminalBehaviour {
+        let st = self.state();
+        TerminalBehaviour {
+            auto_reconnect: st.behaviour.auto_reconnect,
+            keep_tab: !st.behaviour.close_on_exit,
+            quick_actions: st
+                .behaviour
+                .quick
+                .iter()
+                .map(|q| QuickActionInfo {
+                    label: q.label.clone(),
+                    command: q.command.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// Types a quick action's command and Enter.
+    pub fn run_quick_action(&self, command: String) {
+        self.send_text(command);
+        self.send_key(KeyCode::Enter, false, false, false);
     }
 
     /// Types the sudo password and Enter into the prompt.
@@ -927,11 +1061,17 @@ impl Session {
 
     pub fn send_text(&self, text: String) {
         let text = text.replace("\r\n", "\r").replace('\n', "\r");
+        self.state().tracker.text(&text);
         self.send(text.into_bytes());
     }
 
     /// A special key, or a character with Ctrl/Alt.
     pub fn send_key(&self, key: KeyCode, ctrl: bool, alt: bool, shift: bool) {
+        match key {
+            KeyCode::Enter => self.state().tracker.enter(),
+            KeyCode::Backspace => self.state().tracker.backspace(),
+            _ => {}
+        }
         let Some(key) = key.key() else {
             return;
         };
@@ -1076,6 +1216,11 @@ pub enum TmuxListing {
 impl Session {
     /// The host this terminal is for, so a paste connects with what is
     /// known about it then.
+    /// Sets what the host's terminal does on its own.
+    pub(crate) fn set_behaviour(&self, b: Behaviour) {
+        self.state().behaviour = b;
+    }
+
     pub(crate) fn set_host(&self, host_id: &str) {
         if let Some(o) = self.state().origin.as_mut() {
             o.host_id = Some(host_id.to_string());

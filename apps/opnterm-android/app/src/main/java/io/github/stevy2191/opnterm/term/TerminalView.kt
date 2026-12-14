@@ -289,8 +289,13 @@ class TerminalView(context: Context) : View(context) {
         }
     }
 
+    /** Set while a kept tab shows "Session ended": Enter calls it instead of typing. */
+    var onEnterWhileClosed: (() -> Unit)? = null
+
     /** A special key, with the extra-keys row's modifiers. */
     fun key(code: KeyCode, ctrl: Boolean = false, alt: Boolean = false, shift: Boolean = false) {
+        // A kept tab whose shell exited: Enter reconnects.
+        onEnterWhileClosed?.let { if (code == KeyCode.Enter) { it(); return } }
         val m = modifiers
         session?.sendKey(code, ctrl || m.ctrl, alt || m.alt, shift)
         if (m != Modifiers.NONE) consumeModifiers()

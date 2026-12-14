@@ -5,6 +5,9 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AssistChip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -244,6 +247,23 @@ private fun HostCardView(state: AppState, c: PhoneCard) {
             Ring("DISK", c.disk?.toInt())
         }
         c.docker?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false) }
+        QuickActionChips(state, c.hostId)
+    }
+}
+
+/** The host's quick actions as chips: one opens its terminal and types the command. */
+@Composable
+private fun QuickActionChips(state: AppState, hostId: String) {
+    val actions = remember(hostId) { runCatching { state.core.quickActions(hostId) }.getOrDefault(emptyList()) }
+    if (actions.isEmpty()) return
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        actions.forEach { q ->
+            AssistChip(
+                onClick = { state.runQuickAction(hostId, q.command) },
+                label = { Text(q.label, maxLines = 1) },
+                modifier = Modifier.testTag("quick-chip"),
+            )
+        }
     }
 }
 

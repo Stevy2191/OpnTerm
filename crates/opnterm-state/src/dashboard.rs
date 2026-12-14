@@ -1734,6 +1734,9 @@ pub struct HostCard {
     /// "11d", "5h", "20m".
     pub uptime_text: Option<String>,
     pub actions: Vec<HostAction>,
+    /// The host's quick actions, as chips on the card (set by the caller
+    /// from the host's settings).
+    pub quick: Vec<opnterm_core::model::QuickAction>,
 }
 
 fn ring_percent(v: f32) -> u8 {
@@ -1794,6 +1797,7 @@ pub fn host_card(row: &HostRow, actions: Vec<HostAction>) -> HostCard {
         docker_text: row.docker.map(|(up, _)| format!("Docker {up}")),
         uptime_text,
         actions,
+        quick: Vec::new(),
     }
 }
 

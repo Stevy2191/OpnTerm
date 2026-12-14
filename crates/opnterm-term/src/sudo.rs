@@ -24,9 +24,37 @@ pub fn is_sudo_prompt(line: &str) -> bool {
     tool && asks && !l.contains("'s password")
 }
 
+/// Whether `command` (a line entered at the shell) starts `su`: `su`,
+/// `su -`, `su - bob`, `sudo su` or `sudo -i su`.
+pub fn is_su_command(command: &str) -> bool {
+    let mut words = command.split_whitespace();
+    match words.next() {
+        Some("su") => true,
+        Some("sudo") => words.any(|w| w == "su"),
+        _ => false,
+    }
+}
+
+/// Whether the cursor `line` is the password prompt `su` shows: a bare
+/// `Password:` after `last_command` started `su`. (sudo asks for the same
+/// word, which is why the command matters.)
+pub fn is_su_prompt(line: &str, last_command: Option<&str>) -> bool {
+    line.trim().eq_ignore_ascii_case("password:") && last_command.is_some_and(is_su_command)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn su_fill_offers_password_at_su_prompt() {
+        assert!(is_su_prompt("Password: ", Some("su -")));
+        assert!(is_su_prompt("Password:", Some("su")));
+        assert!(!is_su_prompt("Password:", Some("ls")));
+        assert!(!is_su_prompt("Password:", None));
+        assert!(!is_su_prompt("[sudo] password for alice:", Some("su")));
+        assert!(!is_su_prompt("alice@box:~$", Some("su")));
+    }
 
     #[test]
     fn sudo_prompts() {

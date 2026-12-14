@@ -109,6 +109,19 @@ impl Render for StartupError {
     }
 }
 
+/// What the host's terminal does on its own, from its effective settings.
+fn behaviour(plan: &ConnectPlan) -> opnterm_ui::TabBehaviour {
+    opnterm_ui::TabBehaviour {
+        on_drop: plan.settings.on_drop.value,
+        on_exit: plan.settings.on_exit.value,
+        startup: plan.startup.clone(),
+        fill_sudo: plan.sudo_autofill,
+        fill_su: plan.settings.su_autofill.value,
+        history: plan.settings.command_history.value,
+        quick_actions: plan.host.settings.quick_actions.clone(),
+    }
+}
+
 /// Shows `message` in a window instead of vanishing (a Finder-launched app
 /// has no visible stderr); closing the window quits.
 fn show_startup_error(message: String, cx: &mut App) {
@@ -581,6 +594,8 @@ struct Shell {
     modals: Entity<ModalLayer>,
     prompts: async_channel::Sender<PromptRequest>,
     host_tabs: HashMap<TabId, HostTab>,
+    /// Quick actions waiting for their new tab to connect.
+    pending_quick: HashMap<TabId, String>,
     /// "Send and save output" (#17): running captures by tag, and their
     /// batches.
     capture_jobs: HashMap<u64, CaptureJob>,
@@ -903,6 +918,7 @@ impl Shell {
             modals,
             prompts,
             host_tabs: HashMap::new(),
+            pending_quick: HashMap::new(),
             capture_jobs: HashMap::new(),
             capture_batches: HashMap::new(),
             next_capture: 0,
@@ -2703,7 +2719,12 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match ev {
-            TerminalEvent::Connected => self.set_status(tab, TabStatus::Connected, cx),
+            TerminalEvent::Connected => {
+                self.set_status(tab, TabStatus::Connected, cx);
+                if let Some(command) = self.pending_quick.remove(&tab) {
+                    view.update(cx, |v, _| v.run_quick_action(&command));
+                }
+            }
             TerminalEvent::OpenFilesHere => self.open_files_here(tab, cx),
             TerminalEvent::PasteImages(images) => self.paste_images(tab, images.clone(), cx),
             // The status bar and Snippets panel show the device type.
@@ -2823,6 +2844,7 @@ impl Shell {
         if matches!(
             ev,
             SidebarEvent::OpenHost(..)
+                | SidebarEvent::RunQuick(..)
                 | SidebarEvent::OpenLocal
                 | SidebarEvent::QuickConnect(..)
                 | SidebarEvent::OpenFiles(..)
@@ -2837,6 +2859,9 @@ impl Shell {
         }
         match ev {
             SidebarEvent::OpenHost(workspace, host) => self.open_host(*workspace, *host, cx),
+            SidebarEvent::RunQuick(workspace, host, command) => {
+                self.run_quick(*workspace, *host, command, cx)
+            }
             SidebarEvent::OpenFiles(workspace, host) => {
                 self.open_files(*workspace, *host, None, cx)
             }
@@ -3285,6 +3310,49 @@ impl Shell {
                 },
             )
             .detach();
+    }
+
+    /// A quick action on a host's card: typed into its open terminal, else
+    /// into a new one once it connects.
+    fn run_quick(
+        &mut self,
+        workspace: WorkspaceId,
+        host: HostId,
+        command: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let live = self
+            .host_tabs
+            .iter()
+            .filter(|(_, h)| h.host == host && h.run.is_none())
+            .map(|(t, _)| *t)
+            .filter(|t| {
+                self.content
+                    .terminals
+                    .get(t)
+                    .is_some_and(|v| !v.read(cx).is_closed())
+            })
+            .min_by_key(|t| t.0);
+        if let Some(tab) = live
+            && let Some(view) = self.content.terminals.get(&tab).cloned()
+        {
+            self.update(cx, |w| w.activate(tab));
+            view.update(cx, |v, _| v.run_quick_action(command));
+            cx.notify();
+            return;
+        }
+        let before: Vec<TabId> = self.host_tabs.keys().copied().collect();
+        self.open_host(workspace, host, cx);
+        // The tab is made at once (its approval, if any, comes later).
+        if let Some(tab) = self
+            .host_tabs
+            .iter()
+            .filter(|(t, h)| h.host == host && !before.contains(t))
+            .map(|(t, _)| *t)
+            .max_by_key(|t| t.0)
+        {
+            self.pending_quick.insert(tab, command.to_string());
+        }
     }
 
     fn open_host(&mut self, workspace: WorkspaceId, host: HostId, cx: &mut Context<Self>) {
@@ -3820,7 +3888,7 @@ impl Shell {
             .about
             .sudo_password
             .clone()
-            .filter(|_| plan.sudo_autofill);
+            .filter(|_| plan.sudo_autofill || plan.settings.su_autofill.value);
         let this = cx.weak_entity();
         let verified = prompter.clone();
         cx.global::<Runtime>()
@@ -4112,8 +4180,8 @@ impl Shell {
                 v.set_device(plan.settings.device_profile.value.clone(), cx);
                 v.set_in_tmux(in_tmux, cx);
                 v.set_sudo_password(opened.sudo_password, cx);
-                v.set_auto_reconnect(true);
                 v.set_remote_exec(exec);
+                v.set_behaviour(behaviour(&plan), cx);
                 v.attach(opened.session, cx);
             });
         } else {
@@ -4127,8 +4195,8 @@ impl Shell {
             let sudo = opened.sudo_password;
             view.update(cx, |v, cx| {
                 v.set_log_name(&plan.host.name);
-                v.set_auto_reconnect(true);
                 v.set_sudo_password(sudo, cx);
+                v.set_behaviour(behaviour(&plan), cx);
                 v.set_base_font(plan.font_size, cx);
                 v.set_terminal_theme(plan.host.settings.about.terminal_theme.clone(), cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);

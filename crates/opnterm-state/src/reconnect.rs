@@ -2,10 +2,8 @@
 //! What a terminal tab does when its session ends: a program or shell that
 //! exited (or a server that closed the session) shows "Reconnect" and
 //! "Close"; a connection that was lost (the network, keepalives) is tried
-//! again by itself, waiting a little longer each time, until the user stops
-//! it.
-
-use std::time::Duration;
+//! again by itself when the host is set to (see
+//! `opnterm_core::terminal_behaviour::reconnect_delays` for the waits).
 
 use opnterm_core::session::CloseReason;
 
@@ -28,13 +26,6 @@ pub fn session_end(r: &CloseReason) -> SessionEnd {
         CloseReason::Exited(Some(_)) => SessionEnd::Ended { error: true },
         CloseReason::Timeout | CloseReason::Error(_) => SessionEnd::Lost,
     }
-}
-
-/// The wait before automatic try number `attempt` (0 is the first): 1, 2,
-/// 5 and 10 seconds, then 30 seconds for as long as it keeps trying.
-pub fn reconnect_delay(attempt: u32) -> Duration {
-    const STEPS: [u64; 4] = [1, 2, 5, 10];
-    Duration::from_secs(STEPS.get(attempt as usize).copied().unwrap_or(30))
 }
 
 #[cfg(test)]
@@ -64,12 +55,5 @@ mod tests {
             session_end(&CloseReason::Error("reset".into())),
             SessionEnd::Lost
         );
-    }
-
-    #[test]
-    fn waits_grow_then_repeat() {
-        let secs: Vec<u64> = (0..7).map(|a| reconnect_delay(a).as_secs()).collect();
-        assert_eq!(secs, [1, 2, 5, 10, 30, 30, 30]);
-        assert_eq!(reconnect_delay(u32::MAX).as_secs(), 30);
     }
 }

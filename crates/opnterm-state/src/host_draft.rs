@@ -162,6 +162,9 @@ pub struct ConnectPlan {
     /// The WireGuard network the first connection is set to go through.
     /// This device's key for it is not here: it is read when connecting.
     pub network: NetworkPlan,
+    /// The startup snippet, filled in for this host and ready to type
+    /// (`None`: none set, it is gone, or it asks for other values).
+    pub startup: Option<Vec<u8>>,
 }
 
 impl ConnectPlan {
@@ -280,13 +283,27 @@ pub fn jump_hops(
 
 pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> ConnectPlan {
     let settings = effective(host, snap, ws);
+    let username = username_hint(host, snap, ws);
+    let startup = settings
+        .startup_snippet
+        .value
+        .and_then(|id| snap.snippets.iter().find(|s| s.id == id))
+        .and_then(|sn| {
+            opnterm_core::terminal_behaviour::startup_bytes(
+                &sn.body,
+                &host.name,
+                &host.address,
+                username.as_deref().unwrap_or_default(),
+            )
+        });
     // A folder's sudo password reaches the hosts inside it.
     let mut own = host.clone();
     own.settings.about.sudo_password = sudo_password_in(host, &snap.folders);
     ConnectPlan {
         host: own,
         known_hosts: snap.known_hosts.clone(),
-        username_hint: username_hint(host, snap, ws),
+        username_hint: username,
+        startup,
         scrollback: settings.scrollback.value,
         font_size: (settings.font_size.source != Source::App).then_some(settings.font_size.value),
         log_session: settings.log_session.value,

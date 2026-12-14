@@ -1264,6 +1264,35 @@ class AppState(app: Application) : AndroidViewModel(app) {
         false
     }
 
+    /**
+     * A quick action on a host's card: typed into its open terminal, else
+     * into a new one once it connects.
+     */
+    fun runQuickAction(hostId: String, command: String) {
+        val host = hosts.value.firstOrNull { it.id == hostId } ?: return
+        val open = sessions.sessions.value.firstOrNull {
+            it.host.id == hostId && it.status.value == io.github.stevy2191.opnterm.session.SessionStatus.Connected
+        }
+        if (open != null) {
+            go(Screen.Terminal(open.id))
+            open.session?.runQuickAction(command)
+            return
+        }
+        guard(listOf(terminalItem(host)), "Open a terminal on ${host.name}") {
+            val ok = openTerminal(host)
+            if (ok) {
+                val s = sessions.sessions.value.lastOrNull { it.host.id == hostId }
+                if (s != null) {
+                    viewModelScope.launch {
+                        val st = s.status.first { it !is io.github.stevy2191.opnterm.session.SessionStatus.Connecting }
+                        if (st == io.github.stevy2191.opnterm.session.SessionStatus.Connected) s.session?.runQuickAction(command)
+                    }
+                }
+            }
+            ok
+        }
+    }
+
     /** A terminal in tmux session `session`, or a new one apart from `existing`. */
     fun connectTmux(host: HostInfo, session: String?, existing: List<String>) {
         guard(listOf(terminalItem(host)), "Open a terminal on ${host.name}") { connectTmuxNow(host, session, existing) }

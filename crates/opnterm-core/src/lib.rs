@@ -60,6 +60,7 @@ pub mod ssh_config_import;
 pub mod store;
 pub mod sync_store;
 pub mod tabs;
+pub mod terminal_behaviour;
 pub mod tmux;
 pub mod wake;
 pub mod words;

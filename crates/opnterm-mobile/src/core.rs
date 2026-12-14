@@ -673,6 +673,21 @@ impl Core {
 
 #[uniffi::export]
 impl Core {
+    /// A host's quick actions (the chips on its card).
+    pub fn quick_actions(&self, host_id: String) -> Vec<crate::session::QuickActionInfo> {
+        self.behaviour_of(&host_id)
+            .map(|b| {
+                b.quick
+                    .into_iter()
+                    .map(|q| crate::session::QuickActionInfo {
+                        label: q.label,
+                        command: q.command,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn delete_host(&self, id: String) -> Result<(), MobileError> {
         let uuid = parse_id(&id)?;
         let mut data = self.data();
@@ -692,6 +707,7 @@ impl Core {
     ) -> Result<Arc<Session>, MobileError> {
         let (target, username_hint, scrollback, ws) = self.target(&host_id, None)?;
         let route = self.server_route(&host_id, None);
+        let behaviour = self.behaviour_of(&host_id);
         let session = Session::start(
             self,
             ws,
@@ -704,6 +720,9 @@ impl Core {
             (host_id.clone(), route),
         );
         session.set_host(&host_id);
+        if let Some(b) = behaviour {
+            session.set_behaviour(b);
+        }
         Ok(session)
     }
 
@@ -966,6 +985,26 @@ impl Core {
 
     /// What connecting to host `host_id` opens, running `command` instead
     /// of the login shell (SSH).
+    /// What the saved host's terminal does on its own (page 3): from its
+    /// effective settings. `None` for a quick-connect host.
+    pub(crate) fn behaviour_of(&self, host_id: &str) -> Option<crate::session::Behaviour> {
+        let uuid = parse_id(host_id).ok()?;
+        let data = self.data();
+        let ws_id = Self::host_workspace(&data, uuid).ok()?;
+        let ws = data.workspace(ws_id)?;
+        let snap = data.snapshot(ws_id)?;
+        let host = snap.hosts.iter().find(|h| h.id.0 == uuid)?;
+        let plan = connect_plan(host, snap, ws);
+        Some(crate::session::Behaviour {
+            sudo_off: !plan.sudo_autofill,
+            su_on: plan.settings.su_autofill.value,
+            startup: plan.startup.clone(),
+            auto_reconnect: plan.settings.on_drop.value == opnterm_core::model::OnDrop::Reconnect,
+            close_on_exit: plan.settings.on_exit.value == opnterm_core::model::OnExit::CloseTab,
+            quick: host.settings.quick_actions.clone(),
+        })
+    }
+
     pub(crate) fn target(
         &self,
         host_id: &str,
