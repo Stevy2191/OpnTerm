@@ -189,6 +189,14 @@ struct State {
     startup_once: opnterm_core::terminal_behaviour::StartupOnce,
     /// How the session ended.
     end: EndKind,
+    /// The tab was closed (or disconnected) by the user: nothing reconnects
+    /// it any more.
+    user_closed: bool,
+    /// The tries of "Reconnect on its own" since the connection dropped.
+    retry: opnterm_core::terminal_behaviour::AutoReconnect,
+    /// The command this terminal runs instead of the login shell (tmux, a
+    /// container's shell), for connecting again.
+    command: Option<String>,
 }
 
 /// A host's terminal behaviours, from its effective settings.
@@ -210,12 +218,28 @@ pub enum EndKind {
     /// Not ended.
     #[default]
     None,
-    /// The shell exited with code 0, or the server closed the session.
+    /// The shell exited with status 0 (the only end that closes a tab set
+    /// to "Close the tab").
     Exited,
+    /// The server closed the session, or a signal ended the shell: no exit
+    /// status. The tab stays.
+    Closed,
     /// The shell exited with an error code.
     Failed,
     /// The connection was lost.
     Lost,
+}
+
+/// How a session that ended for `reason` is told to the screen.
+pub(crate) fn end_kind_of(reason: &opnterm_core::session::CloseReason) -> EndKind {
+    use opnterm_core::session::CloseReason;
+    use opnterm_state::reconnect::{SessionEnd, session_end};
+    match (session_end(reason), reason) {
+        (SessionEnd::Lost, _) => EndKind::Lost,
+        (SessionEnd::Ended { error: true }, _) => EndKind::Failed,
+        (SessionEnd::Ended { .. }, CloseReason::Exited(Some(0))) => EndKind::Exited,
+        (SessionEnd::Ended { .. }, _) => EndKind::Closed,
+    }
 }
 
 /// A quick action: a labelled command.
@@ -365,6 +389,8 @@ pub struct Session {
     on_server: std::sync::atomic::AtomicBool,
     /// The server refused it at the session limit (#116).
     at_limit: std::sync::atomic::AtomicBool,
+    /// This session, for the automatic reconnect to hold.
+    me: std::sync::OnceLock<Weak<Session>>,
 }
 
 fn size(cols: u16, rows: u16) -> TermSize {
@@ -423,11 +449,16 @@ impl Session {
                 tracker: Default::default(),
                 startup_once: Default::default(),
                 end: EndKind::None,
+                user_closed: false,
+                retry: Default::default(),
+                command: None,
             }),
             listener,
             on_server: Default::default(),
             at_limit: Default::default(),
+            me: Default::default(),
         });
+        let _ = session.me.set(Arc::downgrade(&session));
         let prompter = Arc::new(MobilePrompter {
             session: Arc::downgrade(&session),
             core: Arc::downgrade(&core),
@@ -547,10 +578,14 @@ impl Session {
                 tracker: Default::default(),
                 startup_once: Default::default(),
                 end: EndKind::None,
+                user_closed: false,
+                retry: Default::default(),
+                command: None,
             }),
             listener,
             on_server: Default::default(),
             at_limit: Default::default(),
+            me: Default::default(),
         })
     }
 
@@ -788,20 +823,17 @@ impl Session {
             }
             st.input = Some(opened.session.input);
         }
+        {
+            let mut st = self.state();
+            st.retry.connected();
+            st.end = EndKind::None;
+        }
         self.listener.on_connected();
         while let Some(event) = events.recv().await {
             match event {
                 SessionEvent::Data(bytes) => self.output(&bytes),
                 SessionEvent::Closed { reason } => {
-                    self.state().end = match opnterm_state::reconnect::session_end(&reason) {
-                        opnterm_state::reconnect::SessionEnd::Ended { error: false } => {
-                            EndKind::Exited
-                        }
-                        opnterm_state::reconnect::SessionEnd::Ended { error: true } => {
-                            EndKind::Failed
-                        }
-                        opnterm_state::reconnect::SessionEnd::Lost => EndKind::Lost,
-                    };
+                    self.state().end = end_kind_of(&reason);
                     self.finish(close_reason_text(&reason));
                     return;
                 }
@@ -852,14 +884,86 @@ impl Session {
     }
 
     fn finish(&self, reason: String) {
-        let pending = {
+        let (pending, retry) = {
             let mut st = self.state();
             st.closed = true;
             st.input = None;
-            std::mem::take(&mut st.pending)
+            let pending = std::mem::take(&mut st.pending);
+            // "Reconnect on its own": a dropped connection, and a try that
+            // failed before a shell opened, are tried again (a first
+            // connection that fails is not: its cause needs the user).
+            let lost = !st.user_closed
+                && st.behaviour.auto_reconnect
+                && !self.at_limit.load(std::sync::atomic::Ordering::Relaxed)
+                && (st.end == EndKind::Lost || (st.retry.active() && st.end == EndKind::None));
+            let retry = if lost {
+                st.end = EndKind::Lost;
+                st.retry.next_try()
+            } else {
+                None
+            };
+            (pending, retry)
         };
         drop(pending); // unanswered questions are cancelled
-        self.listener.on_closed(reason);
+        match retry {
+            Some((n, wait)) => {
+                self.listener
+                    .on_closed(format!("{reason}. Reconnecting by itself (try {n})"));
+                self.schedule_reconnect(wait);
+            }
+            None => self.listener.on_closed(reason),
+        }
+    }
+
+    /// Connects this session again after `wait`, in the same view (the
+    /// scrollback stays), unless the tab was closed meanwhile.
+    fn schedule_reconnect(&self, wait: std::time::Duration) {
+        let Some(me) = self.me.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let Some(handle) = self.state().origin.as_ref().map(|o| o.handle.clone()) else {
+            return;
+        };
+        handle.spawn(async move {
+            tokio::time::sleep(wait).await;
+            me.reconnect().await;
+        });
+    }
+
+    /// One automatic try: what the host's settings say now (a changed
+    /// password counts), opened into this session's own screen.
+    async fn reconnect(self: Arc<Self>) {
+        let (origin, command, size) = {
+            let mut st = self.state();
+            if st.user_closed {
+                return;
+            }
+            let Some(origin) = st.origin.clone() else {
+                return;
+            };
+            st.closed = false;
+            st.end = EndKind::None;
+            (origin, st.command.clone(), st.size)
+        };
+        let Some(core) = origin.core.upgrade() else {
+            self.finish("The app is closing".into());
+            return;
+        };
+        let host_id = origin.host_id.clone().unwrap_or_default();
+        let (target, username_hint) = match core.target(&host_id, command.clone()) {
+            Ok((target, hint, _, _)) => (target, hint),
+            Err(_) => (origin.target.clone(), origin.username_hint.clone()),
+        };
+        let route = core.server_route(&host_id, command);
+        let prompter = Arc::new(MobilePrompter {
+            session: Arc::downgrade(&self),
+            core: origin.core.clone(),
+            workspace: origin.workspace,
+            username_hint,
+        });
+        let weak = origin.core.clone();
+        self.run(target, size, prompter, (host_id, route), weak)
+            .await;
     }
 
     pub(crate) fn send_bytes(&self, bytes: Vec<u8>) {
@@ -1175,6 +1279,7 @@ impl Session {
         let (input, pending, client) = {
             let mut st = self.state();
             st.closed = true;
+            st.user_closed = true;
             (
                 st.input.take(),
                 std::mem::take(&mut st.pending),
@@ -1219,6 +1324,11 @@ impl Session {
     /// Sets what the host's terminal does on its own.
     pub(crate) fn set_behaviour(&self, b: Behaviour) {
         self.state().behaviour = b;
+    }
+
+    /// The command this terminal runs instead of the login shell.
+    pub(crate) fn set_command(&self, command: String) {
+        self.state().command = Some(command);
     }
 
     pub(crate) fn set_host(&self, host_id: &str) {
@@ -1547,5 +1657,109 @@ pub fn server_close_texts(host: String) -> ServerCloseTexts {
         ask_title,
         ask_body,
         kept_tmux: opnterm_sync::server_tabs::kept_tmux_text(&host),
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::time::Duration;
+
+    struct Listener(Mutex<Sender<String>>);
+
+    impl SessionListener for Listener {
+        fn on_screen_changed(&self) {}
+        fn on_prompt(&self, _: Prompt) {}
+        fn on_connected(&self) {}
+        fn on_closed(&self, reason: String) {
+            let _ = self.0.lock().unwrap().send(reason);
+        }
+    }
+
+    /// A session to a port nobody listens on (a host that went away for
+    /// good), set to "Reconnect on its own", whose first try already failed.
+    fn gone() -> (tempfile::TempDir, Arc<Core>, Arc<Session>, Receiver<String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        core.create_vault("correct horse".into()).unwrap();
+        let id = core
+            .save_host(crate::HostInput {
+                id: None,
+                name: "gone".into(),
+                address: "127.0.0.1".into(),
+                port: Some(1),
+                protocol: "ssh".into(),
+                username: "u".into(),
+                password: Some("p".into()),
+                network: crate::NetworkChoice::Inherit,
+                workspace_id: None,
+                tmux: None,
+                private_key: None,
+                key_passphrase: None,
+                jump_host_id: None,
+                on_server: None,
+                about: None,
+                credential_id: None,
+                sections: None,
+            })
+            .unwrap();
+        let (tx, rx) = channel();
+        let session = core
+            .clone()
+            .connect(id, 80, 24, Arc::new(Listener(Mutex::new(tx))))
+            .unwrap();
+        // The first connection failed: a bad first connect is not retried.
+        let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(!first.contains("Reconnecting"), "{first}");
+        assert!(rx.recv_timeout(Duration::from_millis(2500)).is_err());
+        session.set_behaviour(Behaviour {
+            auto_reconnect: true,
+            ..Behaviour::default()
+        });
+        (dir, core, session, rx)
+    }
+
+    #[test]
+    fn connect_failures_keep_retrying_in_the_same_session() {
+        let (_dir, _core, session, rx) = gone();
+        session.send_text("echo kept\n".into());
+        // The connection dropped.
+        session.state().end = EndKind::Lost;
+        session.finish("Connection lost".into());
+        let one = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(one.ends_with("Reconnecting by itself (try 1)"), "{one}");
+        // 2 s later the try fails before a shell exists; the next follows
+        // (4 s), and the end stays "lost".
+        let two = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(two.ends_with("Reconnecting by itself (try 2)"), "{two}");
+        assert_eq!(session.end_kind(), EndKind::Lost);
+        // Closing the tab stops it.
+        session.disconnect();
+        assert!(rx.recv_timeout(Duration::from_secs(6)).is_err());
+    }
+
+    #[test]
+    fn a_session_set_to_show_reconnect_does_not_retry() {
+        let (_dir, _core, session, rx) = gone();
+        session.set_behaviour(Behaviour::default());
+        session.state().end = EndKind::Lost;
+        session.finish("Connection lost".into());
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(1)).unwrap(),
+            "Connection lost"
+        );
+        assert!(rx.recv_timeout(Duration::from_secs(3)).is_err());
+    }
+
+    #[test]
+    fn only_a_clean_exit_is_exited() {
+        use opnterm_core::session::CloseReason::*;
+        assert_eq!(end_kind_of(&Exited(Some(0))), EndKind::Exited);
+        assert_eq!(end_kind_of(&Exited(Some(2))), EndKind::Failed);
+        assert_eq!(end_kind_of(&Exited(None)), EndKind::Closed);
+        assert_eq!(end_kind_of(&RemoteClosed), EndKind::Closed);
+        assert_eq!(end_kind_of(&Timeout), EndKind::Lost);
+        assert_eq!(end_kind_of(&Error("x".into())), EndKind::Lost);
     }
 }

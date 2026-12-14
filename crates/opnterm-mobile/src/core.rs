@@ -885,6 +885,7 @@ impl Core {
     ) -> Result<Arc<Session>, MobileError> {
         let (target, username_hint, scrollback, ws) =
             self.target(&host_id, Some(command.clone()))?;
+        let command_text = command.clone();
         let route = self.server_route(&host_id, Some(command));
         let session = Session::start(
             self,
@@ -898,6 +899,7 @@ impl Core {
             (host_id.clone(), route),
         );
         session.set_host(&host_id);
+        session.set_command(command_text);
         Ok(session)
     }
 

@@ -78,12 +78,8 @@ import kotlinx.coroutines.withContext
 import androidx.compose.foundation.lazy.items
 import uniffi.opnterm_mobile.EndKind
 import uniffi.opnterm_mobile.KeyPage
-import uniffi.opnterm_mobile.reconnectDelayMs
 import uniffi.opnterm_mobile.sessionEndedKeepText
 import uniffi.opnterm_mobile.Prompt
-
-/** Automatic reconnect tries made so far, per host; cleared once it connects. */
-private val reconnectAttempts = mutableMapOf<String, Int>()
 
 @Composable
 fun TerminalScreen(state: AppState, open: OpenSession) {
@@ -113,29 +109,21 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
         state.sessions.close(open.id)
         state.connect(open.host)
     }
-    val keptTab = status is SessionStatus.Closed && endKind == EndKind.EXITED && behaviour?.keepTab == true
+    // A clean exit, or a server that closed the session, keeps the tab when set to.
+    val keptTab = status is SessionStatus.Closed &&
+        (endKind == EndKind.EXITED || endKind == EndKind.CLOSED) && behaviour?.keepTab == true
     // "Keep the tab (Enter reconnects)".
     view.onEnterWhileClosed = if (keptTab) reconnectNow else null
-    // The host's connection is back: the tries start over.
-    LaunchedEffect(status) { if (status == SessionStatus.Connected) reconnectAttempts.remove(open.host.id) }
-    // "Close the tab": a shell that exited closes its tab.
+    // "Close the tab": only a shell that exited cleanly (status 0) closes its tab.
     LaunchedEffect(status) {
         if (status is SessionStatus.Closed && endKind == EndKind.EXITED && behaviour?.keepTab == false) {
             state.sessions.closeByUser(open.id)
             state.go(Screen.Home)
         }
     }
-    // "Reconnect on its own": 2, 4, 8, 16, 32, then 60 s, ten tries in all.
-    var nextTry by remember(open) { mutableStateOf<Int?>(null) }
-    LaunchedEffect(status) {
-        if (status !is SessionStatus.Closed || endKind != EndKind.LOST || behaviour?.autoReconnect != true) return@LaunchedEffect
-        val attempt = reconnectAttempts[open.host.id] ?: 0
-        val wait = reconnectDelayMs(attempt.toUInt()) ?: return@LaunchedEffect
-        nextTry = attempt + 1
-        delay(wait.toLong())
-        reconnectAttempts[open.host.id] = attempt + 1
-        reconnectNow()
-    }
+    // "Reconnect on its own" runs in the shared core (2, 4, 8, 16, 32, then
+    // 60 s, ten tries in all, in this same view and scrollback); the banner
+    // says which try is next. Closing the tab stops it.
 
     DisposableEffect(open) {
         view.session = open.session
@@ -301,7 +289,6 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                         val closed = status as SessionStatus.Closed
                         val text = when {
                             keptTab -> sessionEndedKeepText()
-                            nextTry != null && endKind == EndKind.LOST -> "${closed.reason}. Reconnecting by itself (try $nextTry)"
                             else -> closed.reason
                         }
                         Text(text, modifier = Modifier.widthIn(max = 220.dp))
