@@ -52,8 +52,8 @@ pub async fn store_credential<T: Transport>(
 }
 
 /// Tells the server the host's metrics flag and ignore list (what it alerts
-/// on) without sending the credential again. Fails with "not found" when
-/// the server keeps nothing for the host.
+/// on) without sending the credential again. Does nothing when the server
+/// keeps nothing for the host.
 pub async fn set_scope<T: Transport>(
     client: &ServerClient<T>,
     shared: &SharedSession,

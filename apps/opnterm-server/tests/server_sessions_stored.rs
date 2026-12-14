@@ -773,14 +773,16 @@ fn the_scope_changes_without_the_credential() {
     // Metrics off alone; the list stays.
     assert_eq!(scope(json!({"metrics": false})).0, 200);
     assert!(!kept(&s, &a)[0]["metrics"].as_bool().unwrap());
-    // Nothing kept for another host: not found.
+    // Nothing kept for another host: nothing to change, and no error (clients
+    // send it on every host save).
     let other = Uuid::new_v4();
     let (st, _) = s.put_auth(
         &format!("/v1/server-sessions/stored/{other}/scope"),
         &a,
         &json!({"metrics": false}),
     );
-    assert_eq!(st, 404);
+    assert_eq!(st, 200);
+    assert_eq!(kept(&s, &a).len(), 1);
 }
 
 #[test]

@@ -180,8 +180,10 @@ pub async fn put(
 
 /// `PUT /v1/server-sessions/stored/{host}/scope`: changes only the host's
 /// metrics flag and ignore list, keeping the sealed credential as it is
-/// (#127: "metrics off" must reach the server from any device). 404 when
-/// the server keeps nothing for the host.
+/// (#127: "metrics off" must reach the server from any device). Nothing
+/// happens, and it still succeeds, when the server keeps nothing for the
+/// host: clients send it on every host save without knowing which hosts
+/// the server keeps.
 pub async fn put_scope(
     S(state): S<State>,
     user: AuthUser,
@@ -205,7 +207,7 @@ pub async fn put_scope(
                 params![uid, host.to_string(), metrics, ignore, now()],
             )?;
             if n == 0 {
-                return Err(AppError::code(ErrorCode::NotFound));
+                return Ok(false);
             }
             // Metrics off: the server stops checking the host, so an alert
             // it raised ends now.
