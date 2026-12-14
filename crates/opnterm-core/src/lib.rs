@@ -22,6 +22,7 @@ pub mod folds;
 pub mod forms;
 pub mod forward;
 pub mod history_point;
+pub mod host_editor;
 pub mod ids;
 pub mod inherit;
 pub mod json;

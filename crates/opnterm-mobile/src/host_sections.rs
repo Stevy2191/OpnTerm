@@ -7,6 +7,7 @@
 
 use opnterm_core::forms::{parse_font_size, parse_inheritable, parse_scrollback};
 use opnterm_core::forward::{ForwardKind, PortForward, validate_forwards};
+use opnterm_core::host_editor::{Section, rows, search, section_summary};
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::{Sourced, folder_chain, resolve, source_label};
 use opnterm_core::model::{
@@ -292,46 +293,140 @@ impl Core {
         folder_id: String,
     ) -> Result<HostSectionsInfo, MobileError> {
         let data = self.data();
-        let ws = WorkspaceId(parse_id(&workspace_id)?);
+        let (host, ws) = editor_host(&data, host_id, &workspace_id, &folder_id)?;
         let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
         let workspace = data.workspace(ws).ok_or(MobileError::NotFound)?;
-        let folder = if folder_id.is_empty() {
-            None
-        } else {
-            Some(FolderId(parse_id(&folder_id)?))
-        };
-        let host = match host_id {
-            Some(id) => {
-                let id = HostId(parse_id(&id)?);
-                let mut h = snap
-                    .hosts
-                    .iter()
-                    .find(|h| h.id == id)
-                    .cloned()
-                    .ok_or(MobileError::NotFound)?;
-                // As it would be in the folder being chosen.
-                h.folder = folder;
-                h
-            }
-            None => Host {
-                id: HostId::new(),
-                workspace: ws,
-                folder,
-                name: String::new(),
-                protocol: Protocol::Ssh,
-                address: String::new(),
-                port: None,
-                order_key: OrderKey::first(),
-                settings: HostSettings::default(),
-            },
-        };
         Ok(sections_info(&host, &snap.folders, workspace))
     }
+
+    /// The seven sections of the host editor with a one-line summary of
+    /// what is set in each (the phone's section list). Same arguments as
+    /// [`Core::host_sections`].
+    pub fn host_editor_summaries(
+        &self,
+        host_id: Option<String>,
+        workspace_id: String,
+        folder_id: String,
+    ) -> Result<Vec<EditorSection>, MobileError> {
+        let data = self.data();
+        let (host, ws) = editor_host(&data, host_id, &workspace_id, &folder_id)?;
+        let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
+        let workspace = data.workspace(ws).ok_or(MobileError::NotFound)?;
+        let chain = folder_chain(&snap.folders, host.folder);
+        let eff = resolve(&host, &chain, workspace, &snap.credentials);
+        Ok(Section::ALL
+            .iter()
+            .map(|s| EditorSection {
+                id: format!("{s:?}"),
+                label: s.label().into(),
+                summary: section_summary(*s, &host, &eff),
+            })
+            .collect())
+    }
+
+    /// Every row of the host editor, in order (shared with the desktop and
+    /// web editors).
+    pub fn host_editor_rows(&self) -> Vec<EditorRow> {
+        editor_rows()
+    }
+
+    /// The ids of the rows whose label or help match `term` (empty: all).
+    pub fn host_editor_search(&self, term: String) -> Vec<String> {
+        search(&term).iter().map(|r| format!("{r:?}")).collect()
+    }
+}
+
+/// One section of the host editor and what is set in it.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EditorSection {
+    /// "Connection", "Look", "Terminal", "Monitoring", "Forwarding",
+    /// "Routing" or "Security".
+    pub id: String,
+    /// "Look & features" for "Look", else as the id.
+    pub label: String,
+    pub summary: String,
+}
+
+/// One row of the host editor.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EditorRow {
+    pub id: String,
+    /// The id of its [`EditorSection`].
+    pub section: String,
+    pub label: String,
+    pub help: String,
+    /// The inherited setting it edits (empty for a host-only row).
+    pub field: String,
+}
+
+pub(crate) fn editor_rows() -> Vec<EditorRow> {
+    rows()
+        .iter()
+        .map(|r| EditorRow {
+            id: format!("{:?}", r.id),
+            section: format!("{:?}", r.section),
+            label: r.label.into(),
+            help: r.help.into(),
+            field: r.field.map(|f| format!("{f:?}")).unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// The host being edited (or a bare new one in the folder) and its workspace.
+fn editor_host(
+    data: &opnterm_state::AppData,
+    host_id: Option<String>,
+    workspace_id: &str,
+    folder_id: &str,
+) -> Result<(Host, WorkspaceId), MobileError> {
+    let ws = WorkspaceId(parse_id(workspace_id)?);
+    let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
+    let folder = if folder_id.is_empty() {
+        None
+    } else {
+        Some(FolderId(parse_id(folder_id)?))
+    };
+    let host = match host_id {
+        Some(id) => {
+            let id = HostId(parse_id(&id)?);
+            let mut h = snap
+                .hosts
+                .iter()
+                .find(|h| h.id == id)
+                .cloned()
+                .ok_or(MobileError::NotFound)?;
+            // As it would be in the folder being chosen.
+            h.folder = folder;
+            h
+        }
+        None => Host {
+            id: HostId::new(),
+            workspace: ws,
+            folder,
+            name: String::new(),
+            protocol: Protocol::Ssh,
+            address: String::new(),
+            port: None,
+            order_key: OrderKey::first(),
+            settings: HostSettings::default(),
+        },
+    };
+    Ok((host, ws))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editor_rows_follow_the_shared_model() {
+        let r = editor_rows();
+        assert_eq!(r.len(), opnterm_core::host_editor::rows().len());
+        let keep = r.iter().find(|r| r.id == "Keepalive").unwrap();
+        assert_eq!(keep.section, "Connection");
+        assert_eq!(keep.field, "Keepalive");
+        assert_eq!(r.iter().find(|r| r.id == "Address").unwrap().field, "");
+    }
 
     #[test]
     fn sections_round_trip_and_check() {

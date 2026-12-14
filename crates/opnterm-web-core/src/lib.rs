@@ -82,6 +82,9 @@ pub mod view;
 pub use fetch::FetchTransport;
 
 pub use opnterm_core as core;
+/// The host editor's sections, rows, "from ..." text, search and summaries,
+/// shared with the desktop and phone editors.
+pub use opnterm_core::host_editor;
 pub use opnterm_highlight::capture;
 pub use opnterm_proto as proto;
 pub use opnterm_run as run;
