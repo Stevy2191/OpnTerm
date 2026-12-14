@@ -5,6 +5,7 @@ mod account_recovery;
 pub mod admin_recovery;
 mod aead;
 pub mod approvals;
+pub mod biometric;
 mod autolock;
 mod header;
 mod kdf;
