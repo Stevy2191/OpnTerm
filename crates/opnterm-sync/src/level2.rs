@@ -51,6 +51,26 @@ pub async fn store_credential<T: Transport>(
     Ok(())
 }
 
+/// Tells the server the host's metrics flag and ignore list (what it alerts
+/// on) without sending the credential again. Fails with "not found" when
+/// the server keeps nothing for the host.
+pub async fn set_scope<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    host: Uuid,
+    req: &opnterm_proto::level2::ScopeRequest,
+) -> Result<(), SyncError> {
+    let _: Empty = call(
+        client,
+        shared,
+        Method::Put,
+        &paths::server_sessions_stored_scope(host),
+        Some(req),
+    )
+    .await?;
+    Ok(())
+}
+
 /// The credentials the server keeps for this account.
 pub async fn stored_credentials<T: Transport>(
     client: &ServerClient<T>,

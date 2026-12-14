@@ -742,6 +742,48 @@ fn ignored_mounts_raise_no_server_alert() {
 }
 
 #[test]
+fn the_scope_changes_without_the_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server_with(dir.path(), &[("OPNTERM_RELAY_ALLOW", "10.0.0.0/8")]);
+    let host = Uuid::new_v4();
+    let t = target(Protocol::Ssh, 2222, vec![]);
+    let (st, v) = keep(&s, &a, me, host, &t, true);
+    assert_eq!(st, 200, "{v}");
+    store_disk_sample(dir.path(), me, host);
+    let mounts = || -> Vec<String> {
+        s.get_auth("/v1/metrics", &a).1["hosts"][0]["attention"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["mount"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let scope = |body: Value| {
+        s.put_auth(
+            &format!("/v1/server-sessions/stored/{host}/scope"),
+            &a,
+            &body,
+        )
+    };
+    assert_eq!(mounts(), ["/rom", "/data"]);
+    // An ignore list alone; metrics stays on.
+    assert_eq!(scope(json!({"ignore_mounts": ["/rom"]})).0, 200);
+    assert_eq!(mounts(), ["/data"]);
+    assert!(kept(&s, &a)[0]["metrics"].as_bool().unwrap());
+    // Metrics off alone; the list stays.
+    assert_eq!(scope(json!({"metrics": false})).0, 200);
+    assert!(!kept(&s, &a)[0]["metrics"].as_bool().unwrap());
+    // Nothing kept for another host: not found.
+    let other = Uuid::new_v4();
+    let (st, _) = s.put_auth(
+        &format!("/v1/server-sessions/stored/{other}/scope"),
+        &a,
+        &json!({"metrics": false}),
+    );
+    assert_eq!(st, 404);
+}
+
+#[test]
 fn the_metrics_say_why_a_host_is_not_checked() {
     let dir = tempfile::tempdir().unwrap();
     // The relay rules do not allow loopback, where the host is.

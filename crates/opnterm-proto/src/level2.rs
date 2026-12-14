@@ -29,6 +29,18 @@ pub struct StoreRequest {
     pub ignore_mounts: Option<Vec<String>>,
 }
 
+/// `PUT /v1/server-sessions/stored/{host}/scope`: changes only what the
+/// server alerts on for a host whose credential it already keeps, so a
+/// device without the credential at hand (or any device, without re-sealing
+/// it) can say "metrics off" or a new ignore list. A field left out stays.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ScopeRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_mounts: Option<Vec<String>>,
+}
+
 /// One kept credential, without anything secret.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stored {

@@ -101,6 +101,28 @@ pub async fn keep_for_checks(net: &Net, plan: &ConnectPlan) -> Result<(), String
     .await
 }
 
+/// Tells the server what to alert on for a host whose credential it keeps,
+/// without sending the credential again (#127). A server that keeps nothing
+/// for the host answers not found: nothing to change then.
+pub async fn push_scope(
+    net: &Net,
+    host: Uuid,
+    metrics: bool,
+    ignore_mounts: Vec<String>,
+) -> Result<(), String> {
+    opnterm_sync::level2::set_scope(
+        &net.client,
+        &net.shared,
+        host,
+        &opnterm_proto::level2::ScopeRequest {
+            metrics: Some(metrics),
+            ignore_mounts: Some(ignore_mounts),
+        },
+    )
+    .await
+    .map_err(|e| e.user_message())
+}
+
 /// Hands `plan`'s host to the server and starts a session of `kind` there.
 /// A host key the server saw for the first time is asked about here, as
 /// when connecting from the tab, and the start tried once more with it.

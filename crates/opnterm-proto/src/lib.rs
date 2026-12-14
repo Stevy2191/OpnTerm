@@ -266,6 +266,12 @@ pub mod paths {
         format!("/v1/server-sessions/stored/{host}")
     }
 
+    /// `PUT` a [`super::level2::ScopeRequest`]: change only what the server
+    /// alerts on for a host whose credential it keeps.
+    pub fn server_sessions_stored_scope(host: impl std::fmt::Display) -> String {
+        format!("/v1/server-sessions/stored/{host}/scope")
+    }
+
     /// `PUT` a [`super::level2::TunnelRequest`]: the host's tunnels.
     pub fn server_sessions_tunnels(host: impl std::fmt::Display) -> String {
         format!("/v1/server-sessions/tunnels/{host}")

@@ -356,6 +356,15 @@ pub fn wants_monitoring(ws: &WorkspaceView, host: &Host) -> bool {
     eff.server_sessions.value == ServerSessions::Stored && eff.metrics.value
 }
 
+/// What the server should alert on for `host` when its credential is kept
+/// there: Collect metrics and the ignored mounts, as resolved here (#127).
+/// `None` when the host is not kept on the server.
+pub fn server_scope(ws: &WorkspaceView, host: &Host) -> Option<(bool, Vec<String>)> {
+    let eff = settings(ws, host);
+    (eff.server_sessions.value == ServerSessions::Stored)
+        .then(|| (eff.metrics.value, ignore_mounts_of(ws, host)))
+}
+
 /// The trusted keys for one hop.
 fn keys_for(known: &[KnownHostEntry], hop: &Hop) -> Vec<ss::KnownKey> {
     let mine: Vec<KnownHostEntry> = known

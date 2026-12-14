@@ -17,7 +17,7 @@
 
 use axum::Json;
 use axum::extract::{Path, State as S};
-use opnterm_proto::level2::{StoreRequest, Stored, StoredList};
+use opnterm_proto::level2::{ScopeRequest, StoreRequest, Stored, StoredList};
 use opnterm_proto::server_sessions::{self as ss, Level, Protocol, SealedBundle, Target};
 use opnterm_proto::{Empty, ErrorCode};
 use rusqlite::{OptionalExtension, params};
@@ -175,6 +175,50 @@ pub async fn put(
     // Running tunnels pick up the new credential.
     state.tunnels.refresh(&state, &user.uid, host).await;
     tracing::info!("level 2 credential kept");
+    Ok(Json(Empty {}))
+}
+
+/// `PUT /v1/server-sessions/stored/{host}/scope`: changes only the host's
+/// metrics flag and ignore list, keeping the sealed credential as it is
+/// (#127: "metrics off" must reach the server from any device). 404 when
+/// the server keeps nothing for the host.
+pub async fn put_scope(
+    S(state): S<State>,
+    user: AuthUser,
+    Path(host): Path<String>,
+    ApiJson(req): ApiJson<ScopeRequest>,
+) -> Result<Json<Empty>, AppError> {
+    let host = host_id(&host)?;
+    let ignore = req
+        .ignore_mounts
+        .as_ref()
+        .map(|l| serde_json::to_string(l).map_err(AppError::internal))
+        .transpose()?;
+    let (uid, metrics) = (user.uid.clone(), req.metrics);
+    let ended = state
+        .db
+        .call(move |c| {
+            let n = c.execute(
+                "UPDATE stored_credentials SET metrics = COALESCE(?3, metrics),
+                 ignore_mounts = COALESCE(?4, ignore_mounts), updated = ?5
+                 WHERE user_id = ?1 AND host = ?2",
+                params![uid, host.to_string(), metrics, ignore, now()],
+            )?;
+            if n == 0 {
+                return Err(AppError::code(ErrorCode::NotFound));
+            }
+            // Metrics off: the server stops checking the host, so an alert
+            // it raised ends now.
+            if metrics == Some(false) {
+                crate::notify::host_state(c, &uid, host, None)
+            } else {
+                Ok(false)
+            }
+        })
+        .await?;
+    if ended {
+        crate::notify::wake(&state);
+    }
     Ok(Json(Empty {}))
 }
 

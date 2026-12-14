@@ -1147,6 +1147,24 @@ fn HostEditor(
                 Ok(()) => {
                     settings.clear_secrets();
                     about.clear_secrets();
+                    // The server learns metrics off and the ignored mounts of
+                    // a host it keeps (#127), best effort.
+                    let scope = ctx
+                        .with_ws(|w| {
+                            w.host(host_id)
+                                .and_then(|h| opnterm_web_core::connect::server_scope(w, h))
+                        })
+                        .flatten();
+                    if let (Some((metrics, ignore)), Some(net)) =
+                        (scope, crate::server_page::net(ctx))
+                    {
+                        leptos::task::spawn_local(async move {
+                            let _ = opnterm_web_core::server::push_scope(
+                                &net, host_id.0, metrics, ignore,
+                            )
+                            .await;
+                        });
+                    }
                     ctx.selected.set(Some(Sel::Host(host_id)));
                     ctx.close(me);
                 }

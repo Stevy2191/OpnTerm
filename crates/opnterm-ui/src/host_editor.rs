@@ -482,7 +482,10 @@ impl HostEditor {
                     r
                 });
                 match r {
-                    Ok(()) => cx.emit(Dismissed),
+                    Ok(()) => {
+                        crate::level2_dialogs::push_host_scope(&self.data, &host, cx);
+                        cx.emit(Dismissed)
+                    }
                     Err(e) => self.errors = vec![format!("Could not save: {e}")],
                 }
             }

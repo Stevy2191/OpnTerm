@@ -853,3 +853,43 @@ impl Render for RunsDialog {
         )
     }
 }
+
+/// Tells the server what it should alert on for `host` (Collect metrics and
+/// the ignored mounts, as resolved here), after either changed, when the
+/// host's credential is kept on the server (#127). Nothing is sent when the
+/// account is not signed in, the host is not kept there, or the server
+/// keeps nothing for it yet (the next session start stores it with these).
+pub fn push_host_scope(data: &Entity<AppData>, host: &opnterm_core::model::Host, cx: &mut App) {
+    use opnterm_core::model::ServerSessions as Kept;
+    let ws = host.workspace;
+    let (metrics, ignore, kept) = {
+        let d = data.read(cx);
+        let (Some(snap), Some(w)) = (d.snapshot(ws), d.workspace(ws)) else {
+            return;
+        };
+        let e = opnterm_state::host_draft::effective(host, snap, w);
+        (
+            e.metrics.value,
+            opnterm_core::inherit::ignore_mounts(host, &snap.folders, &w.defaults),
+            e.server_sessions.value == Kept::Stored,
+        )
+    };
+    if !kept {
+        return;
+    }
+    let id = host.id.0;
+    let req = opnterm_proto::level2::ScopeRequest {
+        metrics: Some(metrics),
+        ignore_mounts: Some(ignore),
+    };
+    let Some(rx) = session_call(data, ws, cx, move |client, shared| async move {
+        opnterm_sync::level2::set_scope(&client, &shared, id, &req).await
+    }) else {
+        return;
+    };
+    cx.spawn(async move |_| {
+        // Best effort: a refusal changes nothing the user can act on here.
+        let _ = rx.recv().await;
+    })
+    .detach();
+}

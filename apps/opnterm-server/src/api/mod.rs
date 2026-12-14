@@ -167,6 +167,10 @@ pub fn router(state: State) -> Router {
             "/v1/server-sessions/stored/{host}",
             axum::routing::put(sessions::stored::put).delete(sessions::stored::delete),
         )
+        .route(
+            "/v1/server-sessions/stored/{host}/scope",
+            axum::routing::put(sessions::stored::put_scope),
+        )
         .route(paths::SERVER_SESSIONS_TUNNELS, get(sessions::tunnels::list))
         .route(
             "/v1/server-sessions/tunnels/{host}",
