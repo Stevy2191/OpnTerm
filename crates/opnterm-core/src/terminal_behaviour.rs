@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::model::OnExit;
+use crate::session::CloseReason;
 use crate::snippets;
 
 /// The waits before each automatic reconnect try: 2, 4, 8, 16 and 32
@@ -23,6 +24,35 @@ pub fn reconnect_delays() -> impl Iterator<Item = Duration> {
 /// `None` once the tries are used up.
 pub fn reconnect_delay(attempt: u32) -> Option<Duration> {
     reconnect_delays().nth(attempt as usize)
+}
+
+/// The tries of "Reconnect on its own" in one run of drops: each call of
+/// [`AutoReconnect::next_try`] is one try with its wait, until the tries are
+/// used up. A connection that comes back ([`AutoReconnect::connected`])
+/// starts the count over; so does a reconnect the user asks for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AutoReconnect {
+    used: u32,
+}
+
+impl AutoReconnect {
+    /// The next try as `(its number from 1, the wait before it)`, or `None`
+    /// when the tries are used up.
+    pub fn next_try(&mut self) -> Option<(u32, Duration)> {
+        let wait = reconnect_delay(self.used)?;
+        self.used += 1;
+        Some((self.used, wait))
+    }
+
+    /// Whether a run of tries is under way (the last connection failed).
+    pub fn active(&self) -> bool {
+        self.used > 0
+    }
+
+    /// The host answered: the next drop starts from the first try.
+    pub fn connected(&mut self) {
+        self.used = 0;
+    }
 }
 
 /// Shown when a shell exited and the tab is kept.
@@ -44,10 +74,12 @@ pub struct KeepTab {
 }
 
 impl KeepTab {
-    /// The shell exited (`error`: with a non-zero code, which always keeps
-    /// the tab so the failure can be read).
-    pub fn on_exit(&mut self, setting: OnExit, error: bool) -> ExitOutcome {
-        if setting == OnExit::KeepTab || error {
+    /// The session ended for `reason`. Only a shell that exited cleanly
+    /// (status 0) closes a tab set to "Close the tab"; a failure, a signal,
+    /// a server that closed the session or a lost connection keeps the tab
+    /// and its scrollback, so the cause can be read and Enter reconnects.
+    pub fn on_exit(&mut self, setting: OnExit, reason: &CloseReason) -> ExitOutcome {
+        if setting == OnExit::KeepTab || !matches!(reason, CloseReason::Exited(Some(0))) {
             self.kept = true;
             ExitOutcome::Keep
         } else {
@@ -189,14 +221,60 @@ mod tests {
     #[test]
     fn keep_tab_enter_reconnects() {
         let mut t = KeepTab::default();
-        assert_eq!(t.on_exit(OnExit::KeepTab, false), ExitOutcome::Keep);
+        let clean = CloseReason::Exited(Some(0));
+        assert_eq!(t.on_exit(OnExit::KeepTab, &clean), ExitOutcome::Keep);
         assert_eq!(t.message(), Some("Session ended. Press Enter to reconnect"));
         assert!(t.enter());
         assert!(!t.enter());
-        assert_eq!(t.on_exit(OnExit::CloseTab, false), ExitOutcome::Close);
+        assert_eq!(t.on_exit(OnExit::CloseTab, &clean), ExitOutcome::Close);
         assert!(!t.enter());
-        // A failed exit is kept either way.
-        assert_eq!(t.on_exit(OnExit::CloseTab, true), ExitOutcome::Keep);
+    }
+
+    #[test]
+    fn only_a_clean_exit_closes_the_tab() {
+        for (reason, closes) in [
+            (CloseReason::Exited(Some(0)), true),
+            (CloseReason::Exited(Some(1)), false),
+            (CloseReason::Exited(Some(130)), false),
+            // Killed by a signal: no exit status.
+            (CloseReason::Exited(None), false),
+            // The server closed the session without an exit status.
+            (CloseReason::RemoteClosed, false),
+            (CloseReason::Timeout, false),
+            (CloseReason::Error("reset".into()), false),
+        ] {
+            let mut t = KeepTab::default();
+            let want = if closes {
+                ExitOutcome::Close
+            } else {
+                ExitOutcome::Keep
+            };
+            assert_eq!(t.on_exit(OnExit::CloseTab, &reason), want, "{reason:?}");
+            // Keep the tab: nothing closes, whatever happened.
+            assert_eq!(
+                t.on_exit(OnExit::KeepTab, &reason),
+                ExitOutcome::Keep,
+                "{reason:?}"
+            );
+            assert!(t.message().is_some());
+        }
+    }
+
+    #[test]
+    fn auto_reconnect_counts_tries_and_starts_over() {
+        let mut a = AutoReconnect::default();
+        assert!(!a.active());
+        let mut waits = Vec::new();
+        while let Some((n, w)) = a.next_try() {
+            assert_eq!(n as usize, waits.len() + 1);
+            waits.push(w.as_secs());
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 32, 60, 60, 60, 60, 60]);
+        assert!(a.active());
+        assert_eq!(a.next_try(), None);
+        a.connected();
+        assert!(!a.active());
+        assert_eq!(a.next_try(), Some((1, Duration::from_secs(2))));
     }
 
     #[test]

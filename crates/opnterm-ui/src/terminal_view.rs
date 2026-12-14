@@ -1563,7 +1563,7 @@ impl TerminalView {
                     // "When the shell exits": a clean exit closes the tab
                     // unless it is set to be kept.
                     if let Some(setting) = self.exit_setting
-                        && self.keep.on_exit(setting, error)
+                        && self.keep.on_exit(setting, &reason)
                             == opnterm_core::terminal_behaviour::ExitOutcome::Close
                     {
                         cx.emit(TerminalEvent::Closed(text.clone()));

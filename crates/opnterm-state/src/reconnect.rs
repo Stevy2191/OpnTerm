@@ -4,6 +4,9 @@
 //! "Close"; a connection that was lost (the network, keepalives) is tried
 //! again by itself when the host is set to (see
 //! `opnterm_core::terminal_behaviour::reconnect_delays` for the waits).
+//! Whether a tab closes by itself ("Close the tab") is decided by
+//! `opnterm_core::terminal_behaviour::KeepTab::on_exit`: only a clean exit
+//! (status 0) does.
 
 use opnterm_core::session::CloseReason;
 
