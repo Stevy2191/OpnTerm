@@ -177,8 +177,21 @@ class EndToEndTest {
         // The key row stays: its page label shows.
         rule.onNodeWithText("MAIN").assertIsDisplayed()
 
-        // A snippet with a placeholder, sent from the + panel's Snippets tab.
-        app.core.saveSnippet(uniffi.opnterm_mobile.SnippetInput(null, "Say", "echo snippet-{word}", null, null, null))
+        // A snippet with a placeholder, made on the Snippets screen (the
+        // + panel's Manage snippets) ...
+        rule.onNodeWithContentDescription("Keys, snippets and history").performClick()
+        rule.onNodeWithText("SNIPPETS").performClick()
+        rule.onNodeWithText("Manage snippets").performClick()
+        rule.onNodeWithContentDescription("New snippet").performClick()
+        waitFor { rule.onAllNodes(hasSetTextAction() and hasText("Name")).fetchSemanticsNodes().isNotEmpty() }
+        enter("Name", "Say")
+        enter("Commands", "echo snippet-{word}")
+        rule.onNodeWithText("Save").performClick()
+        waitForText("Say")
+        // ... then back in the terminal (Sessions lists it), sent from the panel.
+        rule.onNodeWithText("Sessions").performClick()
+        rule.onNodeWithText("fixture").performClick()
+        waitFor { rule.onAllNodes(hasText("MAIN")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithContentDescription("Keys, snippets and history").performClick()
         rule.onNodeWithText("SNIPPETS").performClick()
         waitForText("Say")
@@ -201,8 +214,8 @@ class EndToEndTest {
         rule.onNodeWithContentDescription("Back").performClick()
         waitFor { rule.onAllNodes(hasText("phone-files-test")).fetchSemanticsNodes().isEmpty() }
 
-        // Back: Home lists the open session.
-        rule.onNodeWithContentDescription("Back").performClick()
+        // Back to hosts: Home lists the open session.
+        rule.onNodeWithContentDescription("Back to hosts").performClick()
         // Section titles are drawn in capitals.
         waitFor { rule.onAllNodes(hasText("Open sessions", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
         shot("4-home")

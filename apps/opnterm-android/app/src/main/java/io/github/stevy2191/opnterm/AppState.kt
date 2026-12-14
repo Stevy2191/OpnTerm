@@ -226,7 +226,6 @@ class AppState(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** The terminal shows the host's CPU, memory and root disk (#115). */
     /**
      * The extra-key rows this phone shows (Settings > Keyboard): the
      * `key_rows` setting as JSON, or null for the default keys. Kept here,
@@ -240,6 +239,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         _keyRows.value = json
     }
 
+    /** The terminal shows the host's CPU, memory and root disk (#115). */
     private val _hostStats = MutableStateFlow(uiPrefs.getBoolean(KEY_HOST_STATS, true))
     val hostStats: StateFlow<Boolean> = _hostStats.asStateFlow()
 

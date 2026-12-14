@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -267,7 +268,10 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
             },
         )
         if (plusOpen) {
-            PlusPanel(state, open, ::keysOf, handler, Modifier.height(300.dp))
+            // At most 300dp, and 40% of the window, so the terminal keeps room in landscape.
+            BoxWithConstraints {
+                PlusPanel(state, open, ::keysOf, handler, Modifier.height(minOf(300.dp, maxHeight * 0.4f)))
+            }
         } else {
             // The key row stays when the soft keyboard is hidden.
             KeyRow(page, pageKeys, handler) { page = nextKeyPage(page) }
