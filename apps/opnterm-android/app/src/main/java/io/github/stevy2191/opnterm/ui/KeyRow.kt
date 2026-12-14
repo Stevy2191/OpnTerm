@@ -71,11 +71,14 @@ class KeyHandler(
     /**
      * Presses `key`. Ctrl and Alt are the screen's: they latch for the next
      * key, which then goes through the terminal view so they apply; every
-     * other key is the core's ([Session.press]).
+     * other key is the core's ([Session.press]). Any key but a modifier
+     * uses the latch up, whether or not it could carry it (Tab, an arrow,
+     * Paste), unless the modifier is locked.
      */
     fun press(key: KeyDef) {
         val m = modifiers()
-        when (val a = key.action) {
+        val a = key.action
+        when (a) {
             is KeyAction.Modifier -> setModifiers(
                 if (a.name == "Ctrl") m.copy(ctrl = !m.ctrl) else m.copy(alt = !m.alt),
             )
@@ -89,6 +92,7 @@ class KeyHandler(
             }
             else -> session()?.press(a)
         }
+        if (a !is KeyAction.Modifier && (m.ctrl || m.alt) && !m.locked) setModifiers(Modifiers.NONE)
     }
 
     /** Whether `key` is a latched modifier that is on now. */
