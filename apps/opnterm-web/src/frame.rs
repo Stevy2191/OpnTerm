@@ -1584,7 +1584,7 @@ fn host_row(
 
 /// A host card's button: its icon in the text colour, its name as the
 /// tooltip (the HostButtons board).
-fn card_button(ctx: Ctx, ws: WorkspaceId, id: HostId, a: HostAction) -> impl IntoView {
+pub(crate) fn card_button(ctx: Ctx, ws: WorkspaceId, id: HostId, a: HostAction) -> impl IntoView {
     // The class names are the browser tests' hooks.
     let (tip, icon, hook) = match a {
         HostAction::Terminal => ("Open a terminal", "i-terminal", "term-btn"),

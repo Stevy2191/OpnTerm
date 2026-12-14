@@ -10,14 +10,17 @@ use std::time::Duration;
 use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::core::folds::Folds;
-use opnterm_web_core::core::ids::HostId;
+use opnterm_web_core::core::ids::{HostId, WorkspaceId};
+use opnterm_web_core::core::main_layout::HostAction;
 use opnterm_web_core::metrics::ServerMetrics;
 use opnterm_web_core::metrics::{
-    self, Badge, DashGroup, Dashboard, Figure, History, Row, Span, Unchecked, age_text,
+    self, Badge, DashGroup, DashSort, DashView, Dashboard, Figure, History, Row, Span, Unchecked,
+    age_text,
     container_text, folds_from_json, folds_to_json, group_by_folder, percent_text, size_text,
     uptime_text,
 };
 use opnterm_web_core::session::Net;
+use opnterm_web_core::view;
 
 use crate::app::{Ctx, Pane};
 
@@ -128,36 +131,25 @@ fn meter(pct: Option<u8>) -> impl IntoView {
     }
 }
 
-/// The Dashboard's top: how many hosts and how many need attention, and,
-/// when the server lacks some hosts' logins, the way to hand them over.
+/// The Dashboard's top: the summary line (how many hosts are online, how
+/// many need attention, and how old the figures are) and, when the server
+/// lacks some hosts' logins, the way to hand them over.
 #[component]
 pub(crate) fn DashboardSide() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let monitor = expect_context::<Monitor>();
     let dash = move || model(ctx, monitor).and_then(Result::ok);
     view! {
-        <div class="dash-cards">
-            <div class="dash-card" id="dash-hosts-total">
-                <span class="num">{move || dash().map_or("\u{2014}".into(), |d| {
-                    (d.rows.len() + d.not_checked).to_string()
-                })}</span>
-                <span class="muted small">{move || dash().map_or(String::new(), |d| {
-                    let mut t = format!("hosts \u{b7} {} online", d.online);
-                    if d.not_checked > 0 {
-                        t.push_str(&format!(" \u{b7} {} not checked", d.not_checked));
-                    }
-                    t
-                })}</span>
-            </div>
-            <div
-                class="dash-card"
-                id="dash-attention"
-                class:warn=move || dash().is_some_and(|d| d.attention > 0)
-            >
-                <span class="num">{move || dash().map_or("\u{2014}".into(), |d| d.attention.to_string())}</span>
-                <span class="muted small">"need attention"</span>
-            </div>
-        </div>
+        <p class="dash-summary muted" id="dash-summary">
+            {move || dash().map_or(String::new(), |d| {
+                metrics::summary_line(
+                    d.online,
+                    d.rows.len() + d.not_checked,
+                    d.attention,
+                    d.last_ms.map(|t| browser::unix_ms() - t),
+                )
+            })}
+        </p>
         <KeepLogins />
     }
 }
@@ -263,10 +255,18 @@ fn KeepLogins() -> impl IntoView {
     }
 }
 
-/// Where the Dashboard's Cards or Table choice is kept in this browser.
+/// The old place of the Cards / Table choice; read once for the new
+/// [`VIEW_KEY`].
 const LAYOUT_KEY: &str = "opnterm.dashboard-layout";
+/// Where the Dashboard's view (Blocks, List or Attention first) is kept in
+/// this browser.
+const VIEW_KEY: &str = "opnterm.dashboard-view";
 /// "folder" or "none": how the Dashboard groups its hosts (#100).
 const GROUP_KEY: &str = "opnterm.dashboard-group";
+/// How the hosts of a group are ordered ([`DashSort::key`]).
+const SORT_KEY: &str = "opnterm.dashboard-sort";
+/// "1" for compact rows and cards.
+const COMPACT_KEY: &str = "opnterm.dashboard-compact";
 /// Which groups are collapsed ([`folds_to_json`]).
 const FOLDS_KEY: &str = "opnterm.dashboard-folds";
 
@@ -278,6 +278,14 @@ fn store(key: &str, value: &str) {
     if let Some(s) = storage() {
         let _ = s.set_item(key, value);
     }
+}
+
+/// The view chosen in this browser: the new key, else the old Cards /
+/// Table choice (Blocks or List), else Blocks.
+fn stored_view() -> DashView {
+    stored(VIEW_KEY)
+        .or_else(|| stored(LAYOUT_KEY))
+        .map_or_else(DashView::default, |k| DashView::from_key(&k))
 }
 
 /// The Dashboard table's column titles.
@@ -335,58 +343,147 @@ fn storage() -> Option<web_sys::Storage> {
     web_sys::window()?.local_storage().ok().flatten()
 }
 
-/// A bar with its label and figure, on a host's card.
-fn card_meter(label: &'static str, pct: Option<u8>, text: Option<String>) -> impl IntoView {
+/// The circumference of a ring's circle (radius 15).
+const RING_LEN: f64 = 94.25;
+
+/// One ring: the whole percent in it ("\u{2014}" and an empty ring while
+/// there is no figure) and its label under it; `note` is its tooltip. The
+/// arc is the accent colour, and the warning and danger colours as the
+/// figure gets high, like the list's bars.
+fn ring(label: &'static str, pct: Option<u8>, note: String) -> impl IntoView {
+    let tone = metrics::ring_tone(pct);
+    let arc = pct.filter(|p| *p > 0).map(|p| {
+        let shown = f64::from(p.min(100)) / 100.0 * RING_LEN;
+        view! {
+            <circle
+                class=format!("ring-arc {tone}")
+                cx="18"
+                cy="18"
+                r="15"
+                fill="none"
+                stroke-width="4"
+                stroke-dasharray=format!("{shown:.2} {RING_LEN}")
+                transform="rotate(-90 18 18)"
+            ></circle>
+        }
+    });
     view! {
-        <div class="hc-meter">
-            <span class="muted small">{label}</span>
-            {meter(pct)}
-            {text.map(|t| view! { <span class="muted small hc-sub">{t}</span> })}
+        <div class="ring" role="img" title=note.clone() aria-label=note>
+            <span class="ring-disc">
+                <svg viewBox="0 0 36 36" aria-hidden="true">
+                    <circle class="ring-track" cx="18" cy="18" r="15" fill="none" stroke-width="4"></circle>
+                    {arc}
+                </svg>
+                <span class="ring-num">{pct.map_or_else(|| "\u{2014}".to_string(), |p| p.to_string())}</span>
+            </span>
+            <span class="ring-label muted small">{label}</span>
         </div>
     }
 }
 
-/// One host's card (#67, as in the app): its status, CPU, memory and disk,
-/// the fullest disk, Docker and uptime; what needs attention on top. A
+/// What a ring says when pointed at.
+fn ring_note(r: &Row, label: &str, pct: Option<u8>) -> String {
+    match (label, pct) {
+        ("CPU", Some(p)) => format!("CPU {p} %"),
+        ("MEM", Some(p)) => format!("Memory {p} %"),
+        ("DISK", Some(p)) => match &r.fullest {
+            Some((mount, _)) => format!("Disk {mount} {p} %"),
+            None => format!("Disk {p} %"),
+        },
+        ("MEM", None) => "Memory: no figure yet".to_string(),
+        (l, None) => format!("{}: no figure yet", if l == "DISK" { "Disk" } else { l }),
+        (l, Some(p)) => format!("{l} {p} %"),
+    }
+}
+
+/// The colour a host's mark and pill take: red for a down host or a
+/// critical reason, amber for another reason to look, else its badge's.
+fn card_tone(r: &Row) -> &'static str {
+    if r.kinds.is_empty() && r.badge != Badge::Down {
+        r.badge.tone()
+    } else if metrics::is_critical(r) {
+        "err"
+    } else {
+        "warn"
+    }
+}
+
+/// The buttons a host's card shows: its protocol's, as its Features
+/// switches and the browser allow, without More (the card's menu button).
+fn card_actions(ctx: Ctx, id: HostId) -> Vec<HostAction> {
+    let terminals = ctx.server.get().browser_terminals();
+    ctx.with_ws(|w| {
+        w.host(id).map(|h| {
+            view::card_buttons(h.protocol, &h.settings.about.features, true, terminals)
+        })
+    })
+    .flatten()
+    .unwrap_or_default()
+    .into_iter()
+    .filter(|a| *a != HostAction::More)
+    .collect()
+}
+
+/// One host's card (Blocks): its status dot, name and address, a menu
+/// button, CPU, MEM and DISK rings, the status, "Docker N", the uptime and
+/// the host's buttons; what needs attention has a coloured left edge. A
 /// click opens its Metrics.
-fn host_card(ctx: Ctx, r: Row) -> impl IntoView {
+fn host_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
     let id = r.host;
-    let fullest = r.fullest.clone();
-    let docker = r.docker.map(|(ok, all)| format!("{ok}/{all} healthy"));
-    let uptime = r.uptime_secs.map(uptime_text);
-    let note = r.issue.map(str::to_string);
-    let attention = (!r.attention.is_empty()).then(|| r.attention.join(", "));
-    let needs = attention.is_some();
-    let tone = match r.badge.tone() {
-        "ok" if attention.is_some() => "warn",
-        t => t,
+    let needs = !r.attention.is_empty();
+    let tone = card_tone(&r);
+    let pill = metrics::status_text(&r);
+    let up_down_only = r.issue.is_some() || r.badge == Badge::StatusOnly;
+    let rings = metrics::rings(&r)
+        .into_iter()
+        .map(|(label, pct)| ring(label, pct, ring_note(&r, label, pct)))
+        .collect_view();
+    let title = if needs {
+        format!("{}\n{}", r.name, r.attention.join("\n"))
+    } else {
+        r.issue.map_or_else(|| r.name.clone(), |why| format!("{}\n{why}", r.name))
     };
+    let uptime = r.uptime_secs.map(metrics::short_uptime);
+    let buttons = ws.map(|ws| {
+        card_actions(ctx, id)
+            .into_iter()
+            .map(|a| crate::frame::card_button(ctx, ws, id, a))
+            .collect_view()
+    });
+    let more = ws.map(|ws| crate::frame::card_button(ctx, ws, id, HostAction::More));
     view! {
         <article
-            class=format!("host-card {tone}")
+            class=format!("host-card blocks {tone}")
             class:attention=needs
             tabindex="0"
+            title=title
             on:click=move |_| ctx.show_metrics(id)
             on:keydown=move |e: web_sys::KeyboardEvent| if e.key() == "Enter" { ctx.show_metrics(id) }
         >
             <header>
-                <span class="hc-name">{r.name.clone()}</span>
-                {badge_view(r.badge, r.stale, r.at_ms)}
+                <span class=format!("dot {}", r.badge.tone()) aria-hidden="true"></span>
+                <span class="hc-id">
+                    <span class="hc-name">{r.name.clone()}</span>
+                    <span class="muted small mono hc-addr">{r.address.clone()}</span>
+                </span>
+                {more}
             </header>
-            <div class="muted small mono hc-addr">{r.address.clone()}</div>
-            {attention.map(|a| view! { <div class="hc-attention small" role="status">{format!("\u{26a0} {a}")}</div> })}
-            {note.map(|n| view! { <div class="muted small">{n}</div> })}
-            {card_meter("CPU", r.cpu.map(|c| c.clamp(0.0, 100.0) as u8), None)}
-            {card_meter("Memory", r.mem, None)}
-            {card_meter(
-                "Disk",
-                r.disk,
-                fullest.map(|(m, p)| format!("fullest: {m} {p} %")),
-            )}
-            <footer class="muted small">
-                <span>{uptime.map(|u| format!("up {u}")).unwrap_or_else(|| "\u{2014}".into())}</span>
-                {docker.map(|d| view! { <span>{format!("Docker {d}")}</span> })}
-            </footer>
+            {if up_down_only {
+                view! { <div class="hc-rings muted small">"Up/down only, no metrics"</div> }.into_any()
+            } else {
+                view! { <div class="hc-rings">{rings}</div> }.into_any()
+            }}
+            <div class="hc-status">
+                <span class=format!("pill {tone}") title=format!(
+                    "Checked by the server {}",
+                    age_text(browser::unix_ms() - r.at_ms)
+                )>{pill}</span>
+                {r.stale.then(|| view! { <span class="pill warn">"Last known"</span> })}
+                <span class="spacer"></span>
+                {metrics::docker_text(&r).map(|d| view! { <span class="muted small">{d}</span> })}
+                {uptime.map(|u| view! { <span class="muted small">{u}</span> })}
+            </div>
+            <div class="card-btns">{buttons}</div>
         </article>
     }
 }
@@ -445,30 +542,187 @@ fn unchecked_card(
     }
 }
 
-/// The Dashboard's hosts: every host of the workspace, as cards (the
-/// default, as in the app) or a table; those the server checks first.
+/// A compact tile of Attention first's groups: the host's name and three
+/// small bars (or "Not answering", or "up/down only").
+fn tile(ctx: Ctx, r: Row) -> impl IntoView {
+    let id = r.host;
+    let bars = if r.badge == Badge::Down {
+        view! { <div class="tile-note err small">"Not answering"</div> }.into_any()
+    } else if r.issue.is_some() || r.badge == Badge::StatusOnly {
+        view! { <div class="tile-note muted small">"up/down only"</div> }.into_any()
+    } else {
+        let bar = |label: &'static str, pct: Option<u8>| {
+            let tone = metrics::ring_tone(pct);
+            view! {
+                <span class="mini">
+                    <span class="mini-bar" title=pct.map(|p| format!("{label} {p} %"))>
+                        {pct.map(|p| view! {
+                            <i class=tone style:height=format!("{}%", p.min(100))></i>
+                        })}
+                    </span>
+                    <span class="muted small">{label}</span>
+                </span>
+            }
+        };
+        let [cpu, mem, disk] = metrics::rings(&r);
+        view! {
+            <div class="mini-bars">
+                {bar("CPU", cpu.1)}
+                {bar("MEM", mem.1)}
+                {bar("DSK", disk.1)}
+            </div>
+        }
+        .into_any()
+    };
+    view! {
+        <article
+            class="attn-tile"
+            tabindex="0"
+            on:click=move |_| ctx.show_metrics(id)
+            on:keydown=move |e: web_sys::KeyboardEvent| if e.key() == "Enter" { ctx.show_metrics(id) }
+        >
+            <div class="tile-head">
+                <span class=format!("dot {}", r.badge.tone()) aria-hidden="true"></span>
+                <span class="tile-name">{r.name.clone()}</span>
+            </div>
+            {bars}
+        </article>
+    }
+}
+
+/// A large card of Attention first's top: the host, its worst reason as a
+/// big figure and in words, how many more there are, and Open.
+fn urgent_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
+    let id = r.host;
+    let tone = if metrics::is_critical(&r) { "err" } else { "warn" };
+    let (big, small, n) = metrics::reason_parts(&r);
+    let more = if n > 1 {
+        format!(" \u{b7} +{} more", n - 1)
+    } else {
+        String::new()
+    };
+    let down = r.badge == Badge::Down;
+    let checked = format!("Checked {}", age_text(browser::unix_ms() - r.at_ms));
+    let connectable = ctx.server.get().browser_terminals()
+        && ws.is_some()
+        && ctx
+            .with_ws(|w| w.host(id).map(|h| h.protocol))
+            .flatten()
+            .is_some_and(|p| {
+                matches!(
+                    p,
+                    opnterm_web_core::core::model::Protocol::Ssh
+                        | opnterm_web_core::core::model::Protocol::Telnet
+                )
+            });
+    let open = move |ev: web_sys::MouseEvent| {
+        ev.stop_propagation();
+        match ws {
+            Some(ws) if connectable => crate::frame::open_terminal(ctx, ws, id),
+            _ => ctx.show_metrics(id),
+        }
+    };
+    view! {
+        <article
+            class=format!("attn-card {tone}")
+            tabindex="0"
+            on:click=move |_| ctx.show_metrics(id)
+            on:keydown=move |e: web_sys::KeyboardEvent| if e.key() == "Enter" { ctx.show_metrics(id) }
+        >
+            <header>
+                <span class=format!("dot {tone}") aria-hidden="true"></span>
+                <span class="hc-name">{r.name.clone()}</span>
+                <button type="button" class="secondary small attn-open" on:click=open>"Open"</button>
+            </header>
+            <div class="attn-reason">
+                <span class=format!("attn-big {tone}")>{big}</span>
+                <span class="muted small">{format!("{small}{more}")}</span>
+            </div>
+            {down.then(|| view! { <div class="muted small">{checked}</div> })}
+        </article>
+    }
+}
+
+/// The section of an Attention first group's tiles, then the hosts the
+/// server doesn't check as cards.
+fn tiles_body(
+    ctx: Ctx,
+    rows: Vec<Row>,
+    unchecked: Vec<(HostId, String, Unchecked)>,
+    address_of: impl Fn(HostId) -> String,
+) -> AnyView {
+    let cards = (!unchecked.is_empty()).then(|| {
+        view! {
+            <div class="host-cards">
+                {unchecked
+                    .into_iter()
+                    .map(|(id, name, why)| unchecked_card(ctx, id, name, address_of(id), why))
+                    .collect_view()}
+            </div>
+        }
+    });
+    view! {
+        <div class="attn-tiles">{rows.into_iter().map(|r| tile(ctx, r)).collect_view()}</div>
+        {cards}
+    }
+    .into_any()
+}
+
+/// The View button's label: the view and what it groups or sorts by, as
+/// the app's.
+fn view_label(v: DashView, by_folder: bool, sort: DashSort) -> String {
+    let group = if by_folder {
+        "Group by folder"
+    } else {
+        "Group by none"
+    };
+    let sort = format!("Sort by {}", sort.label().to_lowercase());
+    match v {
+        DashView::Blocks => format!("View: Blocks \u{b7} {group} \u{25be}"),
+        DashView::List => format!("View: {group} \u{b7} {sort} \u{25be}"),
+        DashView::Attention => "View \u{25be}".to_string(),
+    }
+}
+
+/// One entry of the View menu: a tick (drawn by the style, from
+/// `aria-checked`) and its label; `detail` is shown at its end.
+fn menu_item(
+    label: &'static str,
+    role: &'static str,
+    checked: impl Fn() -> bool + Send + Sync + 'static,
+    detail: Option<&'static str>,
+    on_click: impl Fn() + 'static,
+) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            class="dash-view-item"
+            role=role
+            aria-checked=move || checked().to_string()
+            data-detail=detail
+            on:click=move |_| on_click()
+        >
+            {label}
+        </button>
+    }
+}
+
+/// The Dashboard's hosts: every host of the workspace as Blocks (cards
+/// with rings, the default), a List (table) or Attention first, those the
+/// server checks first; the View menu above them chooses the view, the
+/// grouping, the order and the list's options.
 #[component]
 pub(crate) fn DashboardTable() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let monitor = expect_context::<Monitor>();
-    let cards = RwSignal::new(
-        storage()
-            .and_then(|s| s.get_item(LAYOUT_KEY).ok().flatten())
-            .as_deref()
-            != Some("table"),
-    );
-    let set_layout = move |as_cards: bool| {
-        cards.set(as_cards);
-        if let Some(s) = storage() {
-            let _ = s.set_item(LAYOUT_KEY, if as_cards { "cards" } else { "table" });
-        }
-    };
+    let view_choice = RwSignal::new(stored_view());
     // Grouped by folder unless chosen otherwise, as in the app.
     let by_folder = RwSignal::new(stored(GROUP_KEY).as_deref() != Some("none"));
-    let set_grouping = move |folder: bool| {
-        by_folder.set(folder);
-        store(GROUP_KEY, if folder { "folder" } else { "none" });
-    };
+    let sort = RwSignal::new(stored(SORT_KEY).map_or_else(DashSort::default, |k| {
+        DashSort::from_key(&k)
+    }));
+    let compact = RwSignal::new(stored(COMPACT_KEY).as_deref() == Some("1"));
+    let menu_open = RwSignal::new(false);
     let folds =
         RwSignal::new(stored(FOLDS_KEY).map_or_else(Folds::default, |t| folds_from_json(&t)));
     let save_folds = move |f: &mut dyn FnMut(&mut Folds)| {
@@ -541,76 +795,138 @@ pub(crate) fn DashboardTable() -> impl IntoView {
             </tr>
         }
     };
-    view! {
-        <div class="dash-head">
-            <span class="muted small dash-updated">{move || {
-                model(ctx, monitor)
-                    .and_then(Result::ok)
-                    .and_then(|d| d.last_ms)
-                    .map(|t| format!("Updated {}", age_text(browser::unix_ms() - t)))
-                    .unwrap_or_default()
-            }}</span>
-            <div class="segs dash-layout" role="group" aria-label="Show the hosts as">
-                <button
-                    type="button"
-                    class="seg"
-                    class:current=move || cards.get()
-                    aria-pressed=move || cards.get().to_string()
-                    on:click=move |_| set_layout(true)
-                >
-                    "Cards"
-                </button>
-                <button
-                    type="button"
-                    class="seg"
-                    class:current=move || !cards.get()
-                    aria-pressed=move || (!cards.get()).to_string()
-                    on:click=move |_| set_layout(false)
-                >
-                    "Table"
-                </button>
-            </div>
-            <div class="segs dash-grouping" role="group" aria-label="Group the hosts by">
-                <button
-                    type="button"
-                    class="seg"
-                    class:current=move || by_folder.get()
-                    aria-pressed=move || by_folder.get().to_string()
-                    on:click=move |_| set_grouping(true)
-                >
-                    "By folder"
-                </button>
-                <button
-                    type="button"
-                    class="seg"
-                    class:current=move || !by_folder.get()
-                    aria-pressed=move || (!by_folder.get()).to_string()
-                    on:click=move |_| set_grouping(false)
-                >
-                    "No groups"
-                </button>
-            </div>
-            <Show when=move || by_folder.get()>
-                <div class="segs dash-folding" role="group" aria-label="Collapse groups">
-                    <button type="button" class="seg" id="dash-collapse-all" on:click=move |_| set_all(true)>
-                        "Collapse all"
-                    </button>
-                    <button type="button" class="seg" id="dash-expand-all" on:click=move |_| set_all(false)>
-                        "Expand all"
-                    </button>
-                    <button
-                        type="button"
-                        class="seg"
-                        id="dash-start-collapsed"
-                        title="New groups start collapsed, showing their counts; groups you open stay open"
-                        class:current=move || folds.with(|f| f.start_collapsed)
-                        aria-pressed=move || folds.with(|f| f.start_collapsed).to_string()
-                        on:click=move |_| save_folds(&mut |f| f.start_collapsed = !f.start_collapsed)
-                    >
-                        "Start collapsed"
-                    </button>
+    // A group's hosts as Blocks or a List.
+    let group_body = move |g: DashGroup, v: DashView, tight: bool| -> AnyView {
+        let ws = ctx.workspace_id();
+        if v == DashView::Blocks {
+            view! {
+                <div class="host-cards" class:compact=tight>
+                    {g.rows.into_iter().map(|r| host_card(ctx, ws, r)).collect_view()}
+                    {g.unchecked
+                        .into_iter()
+                        .map(|(id, name, why)| unchecked_card(ctx, id, name, address_of(id), why))
+                        .collect_view()}
                 </div>
-            </Show>
+            }
+            .into_any()
+        } else {
+            view! {
+                <div class="table-wrap">
+                    <table class="dash-table" class:compact=tight>
+                        {table_head()}
+                        <tbody>
+                            {g.rows.into_iter().map(row_view).collect_view()}
+                            {g.unchecked
+                                .into_iter()
+                                .map(|(id, name, why)| unchecked_row(id, name, why))
+                                .collect_view()}
+                        </tbody>
+                    </table>
+                </div>
+            }
+            .into_any()
+        }
+    };
+    let choose_view = move |v: DashView| {
+        view_choice.set(v);
+        store(VIEW_KEY, v.key());
+    };
+    let view_menu = move || {
+        view! {
+            <div class="dash-menu-shield" on:click=move |_| menu_open.set(false)></div>
+            <div class="dash-view-menu" id="dash-view-menu" role="menu" aria-label="View">
+                <div class="dash-view-head" role="presentation">"View"</div>
+                {DashView::ALL
+                    .into_iter()
+                    .map(|v| menu_item(
+                        v.label(),
+                        "menuitemradio",
+                        move || view_choice.get() == v,
+                        None,
+                        move || choose_view(v),
+                    ))
+                    .collect_view()}
+                <div class="dash-view-head" role="presentation">"Group by"</div>
+                {[(true, "Folder"), (false, "None")]
+                    .into_iter()
+                    .map(|(folder, label)| menu_item(
+                        label,
+                        "menuitemradio",
+                        move || by_folder.get() == folder,
+                        None,
+                        move || {
+                            by_folder.set(folder);
+                            store(GROUP_KEY, if folder { "folder" } else { "none" });
+                        },
+                    ))
+                    .collect_view()}
+                <div class="dash-view-head" role="presentation">"Sort by"</div>
+                {DashSort::ALL
+                    .into_iter()
+                    .map(|s| menu_item(
+                        s.label(),
+                        "menuitemradio",
+                        move || sort.get() == s,
+                        None,
+                        move || {
+                            sort.set(s);
+                            store(SORT_KEY, s.key());
+                        },
+                    ))
+                    .collect_view()}
+                <hr />
+                {menu_item(
+                    "Compact rows",
+                    "menuitemcheckbox",
+                    move || compact.get(),
+                    None,
+                    move || {
+                        compact.update(|c| *c = !*c);
+                        store(COMPACT_KEY, if compact.get_untracked() { "1" } else { "0" });
+                    },
+                )}
+                {menu_item(
+                    "Start groups collapsed",
+                    "menuitemcheckbox",
+                    move || folds.with(|f| f.start_collapsed),
+                    None,
+                    move || save_folds(&mut |f| f.start_collapsed = !f.start_collapsed),
+                )}
+                {menu_item("Collapse all", "menuitem", || false, None, move || set_all(true))}
+                {menu_item("Expand all", "menuitem", || false, None, move || set_all(false))}
+                {menu_item(
+                    "Columns\u{2026}",
+                    "menuitem",
+                    || false,
+                    Some(COLUMNS_SHOWN),
+                    move || menu_open.set(false),
+                )}
+            </div>
+        }
+    };
+    view! {
+        <div
+            class="dash-head"
+            on:keydown=move |e: web_sys::KeyboardEvent| {
+                if e.key() == "Escape" {
+                    menu_open.set(false);
+                }
+            }
+        >
+            <span class="spacer"></span>
+            <div class="dash-view-wrap">
+                <button
+                    type="button"
+                    class="secondary"
+                    id="dash-view"
+                    aria-haspopup="menu"
+                    aria-expanded=move || menu_open.get().to_string()
+                    on:click=move |_| menu_open.update(|o| *o = !*o)
+                >
+                    {move || view_label(view_choice.get(), by_folder.get(), sort.get())}
+                </button>
+                <Show when=move || menu_open.get()>{view_menu}</Show>
+            </div>
         </div>
         {move || match model(ctx, monitor) {
             None => view! { <p class="muted">"Loading\u{2026}"</p> }.into_any(),
@@ -631,82 +947,65 @@ pub(crate) fn DashboardTable() -> impl IntoView {
                     None => ().into_any(),
                 }
             }
-            Some(Ok(d)) if by_folder.get() => {
-                let groups = ctx.with_ws_tracked(|w| group_by_folder(w, d)).unwrap_or_default();
-                let as_cards = cards.get();
+            Some(Ok(d)) => {
+                let v = view_choice.get();
+                let grouped = by_folder.get();
+                let tight = compact.get();
+                let order = sort.get();
+                let mut groups = if grouped {
+                    ctx.with_ws_tracked(|w| group_by_folder(w, d)).unwrap_or_default()
+                } else {
+                    vec![DashGroup {
+                        rows: d.rows,
+                        unchecked: d.unchecked,
+                        ..DashGroup::default()
+                    }]
+                };
+                for g in &mut groups {
+                    metrics::sort_rows(&mut g.rows, order);
+                }
                 let f = folds.get();
+                if v == DashView::Attention {
+                    let (urgent, rest) = metrics::attention_first(groups);
+                    let ws = ctx.workspace_id();
+                    let top = view! {
+                        <div class="attn-top">
+                            <h2 class="attn-title">{metrics::attention_title(urgent.len())}</h2>
+                            <div class="attn-urgent">
+                                {urgent.into_iter().map(|r| urgent_card(ctx, ws, r)).collect_view()}
+                            </div>
+                        </div>
+                    };
+                    let rest = rest
+                        .into_iter()
+                        .map(|g| {
+                            let collapsed = grouped && f.is_collapsed(&g.key);
+                            let header = grouped.then(|| group_header(&g, collapsed, folds));
+                            let body = (!collapsed)
+                                .then(|| tiles_body(ctx, g.rows, g.unchecked, address_of));
+                            view! { <section class="dash-group-box">{header}{body}</section> }
+                        })
+                        .collect_view();
+                    return view! { {top}<div class="attn-rest">{rest}</div> }.into_any();
+                }
                 groups
                     .into_iter()
                     .map(|g| {
-                        let collapsed = f.is_collapsed(&g.key);
-                        let header = group_header(&g, collapsed, folds);
-                        let body = (!collapsed).then(|| {
-                            if as_cards {
-                                view! {
-                                    <div class="host-cards">
-                                        {g.rows.into_iter().map(|r| host_card(ctx, r)).collect_view()}
-                                        {g.unchecked
-                                            .into_iter()
-                                            .map(|(id, name, why)| unchecked_card(ctx, id, name, address_of(id), why))
-                                            .collect_view()}
-                                    </div>
-                                }
-                                .into_any()
-                            } else {
-                                view! {
-                                    <div class="table-wrap">
-                                        <table class="dash-table">
-                                            {table_head()}
-                                            <tbody>
-                                                {g.rows.into_iter().map(row_view).collect_view()}
-                                                {g.unchecked
-                                                    .into_iter()
-                                                    .map(|(id, name, why)| unchecked_row(id, name, why))
-                                                    .collect_view()}
-                                            </tbody>
-                                        </table>
-                                    </div>
-                                }
-                                .into_any()
-                            }
-                        });
+                        let collapsed = grouped && f.is_collapsed(&g.key);
+                        let header = grouped.then(|| group_header(&g, collapsed, folds));
+                        let body = (!collapsed).then(|| group_body(g, v, tight));
                         view! { <section class="dash-group-box">{header}{body}</section> }
                     })
                     .collect_view()
                     .into_any()
             }
-            Some(Ok(d)) => {
-                if cards.get() {
-                    return view! {
-                        <div class="host-cards">
-                            {d.rows.into_iter().map(|r| host_card(ctx, r)).collect_view()}
-                            {d.unchecked
-                                .into_iter()
-                                .map(|(id, name, why)| unchecked_card(ctx, id, name, address_of(id), why))
-                                .collect_view()}
-                        </div>
-                    }
-                    .into_any();
-                }
-                view! {
-                    <div class="table-wrap">
-                        <table class="dash-table">
-                            {table_head()}
-                            <tbody>
-                                {d.rows.into_iter().map(row_view).collect_view()}
-                                {d.unchecked
-                                    .into_iter()
-                                    .map(|(id, name, why)| unchecked_row(id, name, why))
-                                    .collect_view()}
-                            </tbody>
-                        </table>
-                    </div>
-                }
-                .into_any()
-            }
         }}
     }
 }
+
+/// What the View menu's "Columns\u{2026}" says the List shows: its columns
+/// always fit (the table scrolls sideways, Host pinned).
+const COLUMNS_SHOWN: &str = "CPU, Memory, Disk +2";
 
 /// One graph of the Metrics page. Pointing at it shows the figure and
 /// the time under the pointer.

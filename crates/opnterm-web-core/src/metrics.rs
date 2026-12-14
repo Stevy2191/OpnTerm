@@ -110,6 +110,8 @@ pub struct Row {
     /// Older than [`STALE_AFTER_MS`].
     pub stale: bool,
     pub attention: Vec<String>,
+    /// The same reasons as [`Attention`]s, in the same order.
+    pub kinds: Vec<Attention>,
     /// Since when it has needed attention.
     pub alert_since_ms: Option<i64>,
     /// Why there are no metrics although the host answers.
@@ -244,6 +246,7 @@ fn row(
         at_ms: s.at_ms,
         stale: now_ms - s.at_ms > STALE_AFTER_MS,
         attention,
+        kinds: hm.attention.clone(),
         alert_since_ms: hm.alert_since_ms,
         issue: s.issue.map(issue_text),
         sample: s.clone(),
@@ -568,6 +571,314 @@ pub fn lines(values: &[Option<f64>], bridge: usize, width: f64, height: f64) -> 
         out.push(current);
     }
     out
+}
+
+// --- The Dashboard's views (page 2 of the layout redesign) -----------------
+//
+// The same choices and words as the apps' Dashboard (`opnterm_state::
+// dashboard`, which a browser cannot link): Blocks, List and Attention
+// first, the View menu's sorts, the cards' rings and status text, the
+// summary line.
+
+/// How the Dashboard shows its hosts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DashView {
+    /// Host cards with CPU, MEM and DISK rings.
+    #[default]
+    Blocks,
+    /// The table.
+    List,
+    /// What needs attention as large cards, the rest as compact tiles.
+    Attention,
+}
+
+impl DashView {
+    pub const ALL: [DashView; 3] = [DashView::Blocks, DashView::List, DashView::Attention];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DashView::Blocks => "Blocks",
+            DashView::List => "List",
+            DashView::Attention => "Attention first",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            DashView::Blocks => "blocks",
+            DashView::List => "list",
+            DashView::Attention => "attention",
+        }
+    }
+
+    /// Reads a stored choice, including the old "cards" and "table" of the
+    /// Cards / Table switch; anything else is Blocks.
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "list" | "table" => DashView::List,
+            "attention" => DashView::Attention,
+            _ => DashView::Blocks,
+        }
+    }
+}
+
+/// How the Dashboard orders the hosts of a group.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DashSort {
+    /// Down hosts first, then those needing attention, then the rest, each
+    /// by name.
+    #[default]
+    Status,
+    Name,
+    /// Highest first; hosts without a figure last.
+    Cpu,
+    Memory,
+    /// All the host's filesystems together.
+    Disk,
+    /// The fullest filesystem.
+    Fullest,
+}
+
+impl DashSort {
+    pub const ALL: [DashSort; 6] = [
+        DashSort::Status,
+        DashSort::Name,
+        DashSort::Cpu,
+        DashSort::Memory,
+        DashSort::Disk,
+        DashSort::Fullest,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DashSort::Status => "Status",
+            DashSort::Name => "Name",
+            DashSort::Cpu => "CPU",
+            DashSort::Memory => "Memory",
+            DashSort::Disk => "Disk",
+            DashSort::Fullest => "Fullest disk",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            DashSort::Status => "status",
+            DashSort::Name => "name",
+            DashSort::Cpu => "cpu",
+            DashSort::Memory => "memory",
+            DashSort::Disk => "disk",
+            DashSort::Fullest => "fullest",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|v| v.key() == s)
+            .unwrap_or_default()
+    }
+}
+
+/// Orders `rows` (ties keep their order, which is by status, then name).
+pub fn sort_rows(rows: &mut [Row], sort: DashSort) {
+    fn desc<T: PartialOrd>(a: Option<T>, b: Option<T>) -> std::cmp::Ordering {
+        use std::cmp::Ordering::*;
+        match (a, b) {
+            (Some(a), Some(b)) => b.partial_cmp(&a).unwrap_or(Equal),
+            (Some(_), None) => Less,
+            (None, Some(_)) => Greater,
+            (None, None) => Equal,
+        }
+    }
+    match sort {
+        DashSort::Status => rows.sort_by(|a, b| {
+            a.badge
+                .rank(!a.attention.is_empty())
+                .cmp(&b.badge.rank(!b.attention.is_empty()))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        }),
+        DashSort::Name => rows.sort_by_key(|r| r.name.to_lowercase()),
+        DashSort::Cpu => rows.sort_by(|a, b| desc(a.cpu, b.cpu)),
+        DashSort::Memory => rows.sort_by(|a, b| desc(a.mem, b.mem)),
+        DashSort::Disk => rows.sort_by(|a, b| desc(a.disk, b.disk)),
+        DashSort::Fullest => rows.sort_by(|a, b| {
+            desc(
+                a.fullest.as_ref().map(|f| f.1),
+                b.fullest.as_ref().map(|f| f.1),
+            )
+        }),
+    }
+}
+
+/// The colour of a ring or tile bar: `accent` below 90 %, `warn` from 90 %
+/// and `err` from 95 %, as the apps draw them.
+pub fn ring_tone(pct: Option<u8>) -> &'static str {
+    match pct {
+        Some(p) if p >= 95 => "err",
+        Some(p) if p >= 90 => "warn",
+        _ => "accent",
+    }
+}
+
+/// A card's three rings: label and whole percent (`None` while there is no
+/// figure; the ring is then empty and says "\u{2014}"). The disk ring is the
+/// fullest filesystem.
+pub fn rings(r: &Row) -> [(&'static str, Option<u8>); 3] {
+    [
+        ("CPU", r.cpu.map(|c| c.floor().clamp(0.0, 100.0) as u8)),
+        ("MEM", r.mem),
+        ("DISK", r.fullest.as_ref().map(|f| f.1)),
+    ]
+}
+
+fn severity(a: &Attention) -> u8 {
+    match a {
+        Attention::Down => 0,
+        Attention::HostKeyChanged => 1,
+        Attention::DiskHigh { critical: true, .. } => 2,
+        Attention::Container { .. } => 3,
+        Attention::DiskHigh { .. } => 4,
+        Attention::MemHigh => 5,
+        Attention::CpuHigh => 6,
+        Attention::NeedsSignIn => 7,
+    }
+}
+
+/// The index of the worst of `r`'s reasons to look.
+fn worst(r: &Row) -> Option<usize> {
+    r.kinds
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, a)| severity(a))
+        .map(|(i, _)| i)
+}
+
+/// Whether a reason is critical (a down host, a changed host key, a full
+/// disk): its card's edge is red rather than amber.
+pub fn critical(a: &Attention) -> bool {
+    matches!(
+        a,
+        Attention::Down | Attention::HostKeyChanged | Attention::DiskHigh { critical: true, .. }
+    )
+}
+
+/// Whether a host's card has a red edge (down, or a critical reason).
+pub fn is_critical(r: &Row) -> bool {
+    r.badge == Badge::Down || r.kinds.iter().any(critical)
+}
+
+/// The word on a card's status pill: "Not answering" for a down host, its
+/// worst reason in a few words, else "Up" or the badge's text.
+pub fn status_text(r: &Row) -> String {
+    if r.badge == Badge::Down || r.kinds.contains(&Attention::Down) {
+        return "Not answering".into();
+    }
+    if let Some(a) = worst(r).map(|i| &r.kinds[i]) {
+        return match a {
+            Attention::Down => "Not answering",
+            Attention::CpuHigh => "CPU high",
+            Attention::MemHigh => "Memory high",
+            Attention::DiskHigh { critical: true, .. } => "Disk full",
+            Attention::DiskHigh { .. } => "Disk high",
+            Attention::Container { .. } => "Container down",
+            Attention::NeedsSignIn => "Sign in needed",
+            Attention::HostKeyChanged => "Host key changed",
+        }
+        .into();
+    }
+    match r.badge {
+        Badge::Online | Badge::StatusOnly => "Up".into(),
+        b => b.text().into(),
+    }
+}
+
+/// "Docker 14": the containers running.
+pub fn docker_text(r: &Row) -> Option<String> {
+    r.docker.map(|(up, _)| format!("Docker {up}"))
+}
+
+/// "12d", "5h" or "40m": a card's uptime.
+pub fn short_uptime(secs: u64) -> String {
+    match secs {
+        86_400.. => format!("{}d", secs / 86_400),
+        3600.. => format!("{}h", secs / 3600),
+        _ => format!("{}m", secs / 60),
+    }
+}
+
+/// The big figure and its words for a host in the top section of Attention
+/// first, and how many reasons it has: "93 %" and "Disk /volume1"; a down
+/// host says so.
+pub fn reason_parts(r: &Row) -> (String, String, usize) {
+    let n = r.kinds.len();
+    if r.badge == Badge::Down && n == 0 {
+        return ("Not answering".into(), String::new(), 1);
+    }
+    let Some(i) = worst(r) else {
+        return (String::new(), String::new(), 0);
+    };
+    let pct = |v: Option<String>| v.map_or_else(|| "\u{2014}".to_string(), |v| format!("{v} %"));
+    let (big, small) = match &r.kinds[i] {
+        Attention::Down => ("Not answering".to_string(), String::new()),
+        Attention::DiskHigh { mount, percent, .. } => {
+            (format!("{percent} %"), format!("Disk {mount}"))
+        }
+        Attention::MemHigh => (pct(r.mem.map(|m| m.to_string())), "Memory".into()),
+        Attention::CpuHigh => (
+            pct(r.cpu.map(|c| format!("{:.0}", c.floor()))),
+            "CPU".into(),
+        ),
+        Attention::Container { .. } => ("Docker".to_string(), r.attention[i].clone()),
+        Attention::NeedsSignIn => ("Sign in needed".to_string(), String::new()),
+        Attention::HostKeyChanged => ("Host key changed".to_string(), String::new()),
+    };
+    (big, small, n)
+}
+
+/// The line under the Dashboard's title: "14 / 16 hosts online \u{b7} 2 need
+/// attention \u{b7} 12 s since last update" (`since_ms`: how long ago the
+/// newest figures were taken).
+pub fn summary_line(online: usize, total: usize, attention: usize, since_ms: Option<i64>) -> String {
+    let verb = if attention == 1 { "needs" } else { "need" };
+    let mut out = format!("{online} / {total} hosts online \u{b7} {attention} {verb} attention");
+    if let Some(ms) = since_ms {
+        let secs = ms.max(0) / 1000;
+        let ago = match secs {
+            0..60 => format!("{secs} s"),
+            60..3600 => format!("{} min", secs / 60),
+            _ => format!("{} h", secs / 3600),
+        };
+        out.push_str(&format!(" \u{b7} {ago} since last update"));
+    }
+    out
+}
+
+/// "4 hosts need attention".
+pub fn attention_title(n: usize) -> String {
+    match n {
+        0 => "No host needs attention".into(),
+        1 => "1 host needs attention".into(),
+        n => format!("{n} hosts need attention"),
+    }
+}
+
+/// Attention first: the hosts that need attention from every group (worst
+/// first), and the groups without them (a group left empty is dropped).
+/// Hosts the server does not check stay in their groups.
+pub fn attention_first(groups: Vec<DashGroup>) -> (Vec<Row>, Vec<DashGroup>) {
+    let mut urgent = Vec::new();
+    let mut rest = Vec::new();
+    for mut g in groups {
+        let (hot, calm): (Vec<Row>, Vec<Row>) =
+            g.rows.drain(..).partition(|r| !r.attention.is_empty());
+        urgent.extend(hot);
+        g.rows = calm;
+        if !g.rows.is_empty() || !g.unchecked.is_empty() {
+            rest.push(g);
+        }
+    }
+    sort_rows(&mut urgent, DashSort::Status);
+    (urgent, rest)
 }
 
 // --- The Metrics page (#84) ------------------------------------------------
@@ -1237,5 +1548,120 @@ mod tests {
             bucket_start_ms(Span::Hour, now, 0),
             Span::Hour.start_ms(now)
         );
+    }
+
+    #[test]
+    fn views_read_the_old_layout_keys() {
+        assert_eq!(DashView::from_key("cards"), DashView::Blocks);
+        assert_eq!(DashView::from_key("table"), DashView::List);
+        assert_eq!(DashView::from_key("attention"), DashView::Attention);
+        assert_eq!(DashView::from_key("??"), DashView::Blocks);
+        for v in DashView::ALL {
+            assert_eq!(DashView::from_key(v.key()), v);
+        }
+        for s in DashSort::ALL {
+            assert_eq!(DashSort::from_key(s.key()), s);
+        }
+        assert_eq!(DashSort::from_key("sidebar"), DashSort::Status);
+    }
+
+    #[test]
+    fn rings_status_and_attention_first() {
+        let now = 10_000_000;
+        let w = ws(vec![host(1, "web"), host(2, "db"), host(3, "nas")]);
+        let hm = |n, status, probe, attention| HostMetrics {
+            latest: sample(n, now - 30_000, status, probe),
+            attention,
+            alert_since_ms: None,
+        };
+        let m = ServerMetrics {
+            hosts: vec![
+                hm(1, HostStatus::Up, Some(probe(5.0)), vec![]),
+                hm(
+                    2,
+                    HostStatus::Up,
+                    Some(probe(5.0)),
+                    vec![
+                        Attention::MemHigh,
+                        Attention::DiskHigh {
+                            mount: "/data".into(),
+                            percent: 90,
+                            critical: false,
+                        },
+                    ],
+                ),
+                hm(3, HostStatus::Down, None, vec![Attention::Down]),
+            ],
+            ..ServerMetrics::default()
+        };
+        let d = dashboard(&w, &m, "", now);
+        let by = |n: &str| d.rows.iter().find(|r| r.name == n).unwrap().clone();
+        let (web, db, nas) = (by("web"), by("db"), by("nas"));
+        // The disk ring is the fullest mount; a host with no probe has none.
+        assert_eq!(
+            rings(&db),
+            [("CPU", Some(5)), ("MEM", Some(92)), ("DISK", Some(90))]
+        );
+        assert_eq!(rings(&nas), [("CPU", None), ("MEM", None), ("DISK", None)]);
+        assert_eq!(status_text(&web), "Up");
+        assert_eq!(status_text(&nas), "Not answering");
+        // The worst of several reasons: a high disk before high memory.
+        assert_eq!(status_text(&db), "Disk high");
+        assert_eq!(reason_parts(&db), ("90 %".into(), "Disk /data".into(), 2));
+        assert_eq!(reason_parts(&nas).0, "Not answering");
+        assert!(is_critical(&nas) && !is_critical(&db) && !is_critical(&web));
+        assert_eq!(docker_text(&web), None);
+        assert_eq!(
+            [ring_tone(None), ring_tone(Some(89)), ring_tone(Some(90)), ring_tone(Some(95))],
+            ["accent", "accent", "warn", "err"]
+        );
+
+        // Attention first: the two hosts that need it, down first, are out
+        // of the group; the calm one stays.
+        let groups = group_by_folder(&w, d);
+        let (urgent, rest) = attention_first(groups);
+        let names: Vec<&str> = urgent.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["nas", "db"]);
+        assert_eq!(rest.len(), 1);
+        let calm: Vec<&str> = rest[0].rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(calm, ["web"]);
+    }
+
+    #[test]
+    fn sorting_and_the_summary_line() {
+        let now = 10_000_000;
+        let w = ws(vec![host(1, "web"), host(2, "db")]);
+        let m = ServerMetrics {
+            hosts: vec![
+                HostMetrics {
+                    latest: sample(1, now, HostStatus::Up, Some(probe(50.0))),
+                    attention: vec![],
+                    alert_since_ms: None,
+                },
+                HostMetrics {
+                    latest: sample(2, now, HostStatus::Up, Some(probe(5.0))),
+                    attention: vec![],
+                    alert_since_ms: None,
+                },
+            ],
+            ..ServerMetrics::default()
+        };
+        let mut rows = dashboard(&w, &m, "", now).rows;
+        sort_rows(&mut rows, DashSort::Cpu);
+        assert_eq!(rows[0].name, "web");
+        sort_rows(&mut rows, DashSort::Name);
+        assert_eq!(rows[0].name, "db");
+
+        assert_eq!(
+            summary_line(14, 16, 2, Some(12_000)),
+            "14 / 16 hosts online \u{b7} 2 need attention \u{b7} 12 s since last update"
+        );
+        assert_eq!(
+            summary_line(1, 1, 1, None),
+            "1 / 1 hosts online \u{b7} 1 needs attention"
+        );
+        assert!(summary_line(1, 1, 0, Some(120_000)).ends_with("2 min since last update"));
+        assert_eq!(attention_title(0), "No host needs attention");
+        assert_eq!(attention_title(4), "4 hosts need attention");
     }
 }

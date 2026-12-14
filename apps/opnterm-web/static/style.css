@@ -364,9 +364,8 @@ button:disabled { opacity: 0.6; cursor: default; }
 .split-page > .card { margin: 0; }
 .dashboard-page { display: flex; flex-direction: column; gap: 12px; }
 .dashboard-page h1 { margin: 0; }
-.dashboard-page .dash-cards { grid-template-columns: repeat(2, minmax(0, 260px)); }
-.dash-card.warn { border-color: var(--warn); }
-.dash-card.warn .num { color: var(--warn); }
+/* The line under the title: hosts online, how many need attention, age. */
+.dash-summary { margin: 0; }
 /* Hosts whose logins the server lacks: one line and one button. */
 .dash-keep {
   display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border: 1px solid var(--border);
@@ -384,10 +383,30 @@ button:disabled { opacity: 0.6; cursor: default; }
 .dash-head .dash-updated { flex: 1; }
 .dashboard-page > .card { width: 100%; margin: 0; }
 .dash-hosts { padding: 12px 16px; }
-/* The Dashboard's Cards or Table switch, and a card per host (#67). */
+/* The View button and its menu, and a card per host (#67). */
 .dash-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
-.dash-head h2 { margin: 0; flex: 1; }
-.dash-layout { flex: none; }
+.dash-head .spacer { flex: 1; }
+.dash-view-wrap { position: relative; flex: none; }
+.dash-menu-shield { position: fixed; inset: 0; z-index: 40; }
+.dash-view-menu {
+  position: absolute; z-index: 41; top: calc(100% + 4px); right: 0; width: 260px; max-height: 70vh; overflow-y: auto;
+  display: flex; flex-direction: column; padding: 4px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--card); box-shadow: 0 8px 24px rgba(0, 0, 0, .35);
+}
+.dash-view-menu hr { width: 100%; margin: 4px 0; border: 0; border-top: 1px solid var(--border); }
+.dash-view-head { padding: 8px 8px 2px; font-size: calc(10.5px * var(--z)); color: var(--muted); }
+.dash-view-item {
+  display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border: 0; border-radius: 5px;
+  background: transparent; color: var(--text); text-align: left; cursor: pointer; white-space: nowrap;
+  font-size: calc(12.5px * var(--z));
+}
+.dash-view-item::before { content: ""; width: 14px; flex: none; color: var(--accent); }
+.dash-view-item[aria-checked="true"] { background: var(--selected); }
+.dash-view-item[aria-checked="true"]::before { content: "\2713"; }
+.dash-view-item:hover { background: var(--hover); }
+.dash-view-item[data-detail]::after {
+  content: attr(data-detail); margin-left: auto; font-size: calc(11px * var(--z)); color: var(--muted);
+}
 /* Dashboard groups (#100): a header that opens or collapses its hosts. */
 .dash-group-box { margin-top: 12px; }
 .dash-group {
@@ -411,10 +430,94 @@ button:disabled { opacity: 0.6; cursor: default; }
 .host-card header { display: flex; align-items: center; gap: 8px; }
 .host-card .hc-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .host-card .hc-addr { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hc-meter { display: grid; grid-template-columns: 56px 1fr; align-items: center; column-gap: 8px; }
-.hc-meter .meter { width: 100%; }
-.hc-meter .hc-sub { grid-column: 2; }
-.host-card footer { display: flex; justify-content: space-between; gap: 8px; margin-top: 2px; }
+/* Blocks: a card per host with CPU, MEM and DISK rings (the arc is the
+   accent colour, and the warning and danger colours as a figure gets high). */
+.host-cards .host-card.blocks {
+  gap: 10px; padding: 12px; margin: 0; border-left: 3px solid var(--ok);
+}
+.host-cards .host-card.blocks.warn { border-left-color: var(--warn); }
+.host-cards .host-card.blocks.err { border-left-color: var(--err); }
+.host-cards .host-card.blocks:hover { border-color: var(--accent); }
+.host-cards .host-card.blocks.warn:hover { border-left-color: var(--warn); }
+.host-cards .host-card.blocks.err:hover { border-left-color: var(--err); }
+.host-card.blocks header { gap: 8px; }
+.host-card.blocks .hc-id { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.host-card.blocks .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.host-card.blocks .dot.ok { background: var(--ok); }
+.host-card.blocks .dot.warn { background: var(--warn); }
+.host-card.blocks .dot.err { background: var(--err); }
+.hc-rings { display: flex; justify-content: space-around; align-items: center; min-height: 62px; }
+.ring { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.ring-disc { position: relative; width: 46px; height: 46px; flex: none; }
+.ring-disc svg { width: 100%; height: 100%; display: block; }
+.ring-track { stroke: var(--border); }
+.ring-arc { stroke: var(--accent); }
+.ring-arc.warn { stroke: var(--warn); }
+.ring-arc.err { stroke: var(--err); }
+.ring-num {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  font-size: calc(11px * var(--z));
+}
+.ring-label { font-size: calc(10px * var(--z)); }
+.hc-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.hc-status .spacer { flex: 1; }
+.host-cards .host-card.blocks .card-btns { margin-top: 0; }
+.host-cards .host-card.blocks .card-btns .more-btn { display: none; }
+.host-card.blocks header .more-btn {
+  flex: none; width: 24px; height: 24px; border: 0; border-radius: 6px; background: transparent; color: var(--muted);
+}
+.host-card.blocks header .more-btn:hover { background: var(--hover); }
+.host-card.blocks header .more-btn .mask-ico { width: 14px; height: 14px; }
+.host-cards.compact { gap: 8px; }
+.host-cards.compact .host-card.blocks { gap: 6px; padding: 8px; }
+.host-cards.compact .host-card.blocks .card-btns { display: none; }
+.dash-table.compact td { padding: 3px 8px; }
+.dash-table.compact th { padding: 3px 8px; }
+/* Attention first: what needs it as large cards, the rest as small tiles. */
+.attn-title { margin: 8px 0; font-size: calc(15px * var(--z)); }
+.attn-urgent { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.attn-urgent:empty { display: none; }
+.attn-card {
+  display: flex; flex-direction: column; gap: 8px; padding: 12px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 10px; background: var(--card);
+}
+.attn-card.warn { border-color: var(--warn); }
+.attn-card.err { border-color: var(--err); }
+.attn-card:focus-visible, .attn-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.attn-card header { display: flex; align-items: center; gap: 8px; }
+.attn-card .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.attn-card .dot.warn { background: var(--warn); }
+.attn-card .dot.err { background: var(--err); }
+.attn-card .hc-name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attn-reason { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.attn-big { flex: none; font-size: calc(20px * var(--z)); font-weight: 600; white-space: nowrap; }
+.attn-big.warn { color: var(--warn); }
+.attn-big.err { color: var(--err); }
+.attn-rest { margin-top: 4px; }
+.attn-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.attn-tile {
+  display: flex; flex-direction: column; gap: 6px; padding: 8px; cursor: pointer; min-width: 0;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+}
+.attn-tile:hover { border-color: var(--accent); }
+.tile-head { display: flex; align-items: center; gap: 6px; font-size: calc(12px * var(--z)); min-width: 0; }
+.tile-head .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.tile-head .dot.ok { background: var(--ok); }
+.tile-head .dot.warn { background: var(--warn); }
+.tile-head .dot.err { background: var(--err); }
+.tile-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-note { height: 22px; display: flex; align-items: center; }
+.tile-note.err { color: var(--err); }
+.mini-bars { display: flex; gap: 4px; }
+.mini { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.mini .small { font-size: calc(9px * var(--z)); }
+.mini-bar {
+  position: relative; display: block; width: 100%; height: 16px; overflow: hidden;
+  border: 1px solid var(--border); border-radius: 3px;
+}
+.mini-bar i { position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent); }
+.mini-bar i.warn { background: var(--warn); }
+.mini-bar i.err { background: var(--err); }
 
 /* Signed out: sign-in, two-factor, lock, set-up, in the app's unlock
    dialog (vault_dialogs.rs): a 440 px panel centred on the skin's
@@ -874,7 +977,6 @@ button.link:hover { text-decoration: underline; }
   .server-toggle .server-label { display: none; }
   .page-body { padding: 10px; }
   .split-page { grid-template-columns: 1fr; }
-  .dashboard-page .dash-cards { grid-template-columns: 1fr 1fr; }
   .statusbar { gap: 10px; padding: 0 10px; }
   .term { padding: 4px; }
   .snippets {
@@ -910,12 +1012,6 @@ button.passkey-unlock { width: 100%; margin: 0 0 12px; }
 .schedule-form .actions { display: flex; gap: 6px; justify-content: flex-end; }
 
 /* Dashboard and host metrics, from the server's monitoring. */
-.dash-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.dash-card {
-  display: flex; flex-direction: column; padding: 10px 12px;
-  border: 1px solid var(--border); border-radius: 8px;
-}
-.dash-card .num { font-size: calc(20px * var(--z)); font-weight: 600; }
 .pill {
   display: inline-block; font-size: calc(12px * var(--z)); padding: 1px 8px; border-radius: 999px;
   border: 1px solid currentColor; white-space: nowrap;
