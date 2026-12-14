@@ -133,7 +133,7 @@ pub(crate) fn content(
     view! {
         {groups}
         <p class="muted he-none" class:hidden=move || any()>
-            {move || format!("No settings match \u{201c}{}\u{201d}.", query.get().trim())}
+            {move || opnterm_web_core::host_editor::no_settings_match(&query.get())}
         </p>
     }
 }

@@ -599,7 +599,7 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        if (term.isEmpty()) SectionList(editorSections, { page = it }, testRow) else SearchRows(matches, editorSections, control)
+                        if (term.isEmpty()) SectionList(editorSections, { page = it }, testRow) else SearchRows(matches, editorSections, state.core.hostEditorNoMatch(term), control)
                     }
                     else -> SectionRows(sectionRows(page!!), control)
                 }

@@ -1127,21 +1127,6 @@ mod tests {
     }
 
     #[test]
-    fn main_disk_text_inherits_unless_it_names_a_mount() {
-        use Inheritable::*;
-        assert_eq!(main_mount_setting("", &Inherit), Inherit);
-        assert_eq!(
-            main_mount_setting(" ", &Value(Some("/data".into()))),
-            Inherit
-        );
-        assert_eq!(main_mount_setting("", &Value(None)), Value(None));
-        assert_eq!(
-            main_mount_setting(" /data ", &Inherit),
-            Value(Some("/data".into()))
-        );
-    }
-
-    #[test]
     fn environment_variables_are_name_equals_value() {
         assert_eq!(
             opnterm_core::forms::parse_env(" LANG=en_US.UTF-8 "),

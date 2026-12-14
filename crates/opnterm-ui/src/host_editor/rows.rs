@@ -244,10 +244,7 @@ impl HostEditor {
                 div()
                     .py(px(24.0))
                     .text_color(theme.text_muted)
-                    .child(format!(
-                        "No settings match \u{201c}{}\u{201d}.",
-                        query.trim()
-                    )),
+                    .child(opnterm_core::host_editor::no_settings_match(query)),
             );
         }
         col.into_any_element()

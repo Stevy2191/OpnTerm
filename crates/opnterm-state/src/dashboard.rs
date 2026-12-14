@@ -44,7 +44,7 @@ use opnterm_core::model::{Protocol, WorkspaceKind};
 use opnterm_core::order::{NodeRef, sorted_children};
 use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_metrics::{
-    AlertScope, ContainerState, DockerState, ProbeResult, attention_in, ring_disk,
+    AlertScope, ContainerState, DockerState, ProbeResult, attention_in, ring_disk_in,
 };
 pub use opnterm_metrics::{Attention, HostSample, HostStatus, MetricsIssue};
 use serde_json::{Value, json};
@@ -1038,8 +1038,14 @@ pub fn build_from_history_with(
             // An ignored mount (a read-only /rom) is not the host's fullest
             // disk: no full ring, no disk sort, no alert. The host's main
             // mount, when set and reported, is the ring instead.
-            disk_worst: figures
-                .and_then(|p| ring_disk(&p.disks, &h.ignore_mounts, h.main_mount.as_deref())),
+            disk_worst: figures.and_then(|p| {
+                ring_disk_in(
+                    &p.disks,
+                    &p.watched,
+                    &h.ignore_mounts,
+                    h.main_mount.as_deref(),
+                )
+            }),
             docker: figures.and_then(docker_counts),
             uptime: figures.and_then(|p| p.uptime_secs),
             load: figures.and_then(|p| p.load),

@@ -105,6 +105,11 @@ impl From<russh::Error> for SshError {
     }
 }
 
+/// How many of the agent's identities are tried before the saved credential
+/// (when both are): sshd's default `MaxAuthTries` is 6, and an agent with
+/// many keys would otherwise use them all up before the credential is tried.
+pub const AGENT_TRIES_BEFORE_CREDENTIAL: usize = 3;
+
 /// Signs in trying `agent`'s identities first (when given), then `auth`
 /// (see [`crate::options::auth_order`]). An agent that cannot be reached
 /// or has no accepted identity does not stop the saved credential.
@@ -119,7 +124,12 @@ pub async fn authenticate_ordered<H: client::Handler>(
     let several = steps.len() > 1;
     for step in steps {
         let extra_agent = several && matches!(step, SshAuth::Agent { .. });
-        match authenticate(handle, user, step, prompter).await {
+        let limit = if extra_agent {
+            AGENT_TRIES_BEFORE_CREDENTIAL
+        } else {
+            usize::MAX
+        };
+        match authenticate_limited(handle, user, step, prompter, limit).await {
             Ok(true) => return Ok(true),
             Ok(false) => {}
             Err(_) if extra_agent => {}
@@ -136,6 +146,19 @@ pub async fn authenticate<H: client::Handler>(
     auth: SshAuth,
     prompter: &dyn Prompter,
 ) -> Result<bool, SshError> {
+    authenticate_limited(handle, user, auth, prompter, usize::MAX).await
+}
+
+/// [`authenticate`]; an agent offers at most `agent_limit` identities.
+async fn authenticate_limited<H: client::Handler>(
+    handle: &mut client::Handle<H>,
+    user: &str,
+    auth: SshAuth,
+    prompter: &dyn Prompter,
+    agent_limit: usize,
+) -> Result<bool, SshError> {
+    #[cfg(not(feature = "client"))]
+    let _ = agent_limit;
     match auth {
         SshAuth::Password(pw) => {
             if handle
@@ -178,7 +201,7 @@ pub async fn authenticate<H: client::Handler>(
                 .request_identities()
                 .await
                 .map_err(|e| SshError::Io(format!("ssh agent: {e}")))?;
-            for identity in identities {
+            for identity in identities.into_iter().take(agent_limit) {
                 let AgentIdentity::PublicKey { key, .. } = identity else {
                     continue;
                 };

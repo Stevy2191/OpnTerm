@@ -69,9 +69,9 @@ fun SectionRows(rows: List<EditorRow>, control: @Composable (EditorRow) -> Unit)
 
 /** Search results: matching rows under the name of their section. */
 @Composable
-fun SearchRows(rows: List<EditorRow>, sections: List<EditorSection>, control: @Composable (EditorRow) -> Unit) {
+fun SearchRows(rows: List<EditorRow>, sections: List<EditorSection>, none: String, control: @Composable (EditorRow) -> Unit) {
     if (rows.isEmpty()) {
-        Text("No setting matches.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(none, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {

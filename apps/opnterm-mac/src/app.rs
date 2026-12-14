@@ -2624,6 +2624,7 @@ impl Shell {
             .map(|(t, h)| (*t, h.clone()))
             .collect();
         self.host_tabs.retain(|t, _| open.contains(t));
+        self.pending_quick.retain(|t, _| open.contains(t));
         self.type_later.retain(|t, _| open.contains(t));
         if !closed_hosts.is_empty() {
             self.server_tabs_closed(closed_hosts, cx);
@@ -2738,6 +2739,9 @@ impl Shell {
                 });
             }
             TerminalEvent::Closed(reason) => {
+                // Closed before it connected: its quick action is not typed
+                // into a later reconnect.
+                self.pending_quick.remove(&tab);
                 self.set_status(tab, TabStatus::Disconnected(reason.clone()), cx)
             }
             // Local tabs reconnect by starting a fresh shell; host tabs by

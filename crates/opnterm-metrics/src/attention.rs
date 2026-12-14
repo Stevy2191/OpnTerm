@@ -101,6 +101,17 @@ pub fn ring_disk(
     ignore: &[String],
     main_mount: Option<&str>,
 ) -> Option<(String, u8)> {
+    ring_disk_in(disks, &[], ignore, main_mount)
+}
+
+/// [`ring_disk`] where the main mount may also be one of the `watched`
+/// paths (they are only ever chosen by name, never as the fullest disk).
+pub fn ring_disk_in(
+    disks: &[Disk],
+    watched: &[Disk],
+    ignore: &[String],
+    main_mount: Option<&str>,
+) -> Option<(String, u8)> {
     let norm = |m: &str| {
         let t = m.trim().trim_end_matches('/');
         if t.is_empty() {
@@ -110,7 +121,7 @@ pub fn ring_disk(
         }
     };
     if let Some(want) = main_mount.map(norm)
-        && let Some(d) = disks.iter().find(|d| norm(&d.mount) == want)
+        && let Some(d) = disks.iter().chain(watched).find(|d| norm(&d.mount) == want)
         && let Some(p) = percent(d.used_kib, d.total_kib)
     {
         return Some((d.mount.clone(), p));
@@ -211,10 +222,17 @@ pub fn attention_in(
     {
         out.push(Attention::MemHigh);
     }
+    // A watched path on a filesystem already listed (the same figures) is
+    // the same full disk: one alert.
+    let mut seen: Vec<(u64, u64)> = Vec::new();
     for d in probe.disks.iter().chain(&probe.watched) {
         if mount_ignored(&d.mount, d.fs_type.as_deref(), scope.ignore_mounts) {
             continue;
         }
+        if seen.contains(&(d.total_kib, d.used_kib)) {
+            continue;
+        }
+        seen.push((d.total_kib, d.used_kib));
         if let Some(p) = percent(d.used_kib, d.total_kib)
             && p >= HIGH_PERCENT
         {

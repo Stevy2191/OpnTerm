@@ -3,6 +3,7 @@ use opnterm_core::ids::HostId;
 use opnterm_metrics::{
     AlertScope, Attention, Container, ContainerState, Disk, DockerState, HostSample, HostStatus,
     Mem, ProbeResult, SampleSource, attention, attention_in, mount_ignored, ring_disk,
+    ring_disk_in,
 };
 use uuid::Uuid;
 
@@ -468,6 +469,39 @@ fn watched_path_alerts_like_a_disk() {
         ..AlertScope::ALL
     };
     assert!(attention_in(&s, &[], NOW, &scope).is_empty());
+}
+
+#[test]
+fn a_watched_path_on_a_listed_disk_alerts_once() {
+    let mut p = disks(&[("/", 9700, 10_000)]);
+    // The same filesystem, reached by another path.
+    p.watched = vec![Disk {
+        mount: "/srv/media".into(),
+        total_kib: 10_000,
+        used_kib: 9700,
+        fs_type: None,
+    }];
+    let s = with_probe(NOW, p);
+    let disk_alerts = attention(&s, &[], NOW)
+        .into_iter()
+        .filter(|a| matches!(a, Attention::DiskHigh { .. }))
+        .count();
+    assert_eq!(disk_alerts, 1);
+}
+
+#[test]
+fn the_main_disk_can_be_a_watched_path() {
+    let mut p = disks(&[("/", 9000, 10_000)]);
+    p.watched = vec![Disk {
+        mount: "/srv/media".into(),
+        total_kib: 10_000,
+        used_kib: 3000,
+        fs_type: None,
+    }];
+    let ring = |main: Option<&str>| ring_disk_in(&p.disks, &p.watched, &[], main);
+    assert_eq!(ring(Some("/srv/media")), Some(("/srv/media".into(), 30)));
+    // Never chosen as the fullest disk: only by name.
+    assert_eq!(ring(None), Some(("/".into(), 90)));
 }
 
 #[test]

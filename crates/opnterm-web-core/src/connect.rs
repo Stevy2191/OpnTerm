@@ -294,7 +294,15 @@ fn hop(ws: &WorkspaceView, host: &Host, ssh: bool, direct: bool) -> Result<Hop, 
         },
         policy: eff.algorithms.value.clone(),
         keepalive_secs: eff.keepalive_secs.value,
-        env: host.settings.env.clone(),
+        // A name an editor would refuse (from an import or a backup) is
+        // never sent.
+        env: host
+            .settings
+            .env
+            .iter()
+            .filter(|(name, _)| opnterm_core::forms::valid_env_name(name))
+            .cloned()
+            .collect(),
     })
 }
 

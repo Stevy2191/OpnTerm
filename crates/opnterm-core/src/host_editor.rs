@@ -47,6 +47,16 @@ impl Section {
 /// of its own (the phone, the web client): the toggle stays, and says this.
 pub const AGENT_FORWARDING_NEEDS_AGENT: &str = "Needs an SSH agent on this device";
 
+/// Shown next to Fill sudo and Fill su in the browser: its terminal types no
+/// passwords, so the switches only count in the apps.
+pub const FILL_NEEDS_THE_APPS: &str =
+    "Used by the apps. The browser's terminal does not fill passwords.";
+
+/// What the editors say when a search matches no setting.
+pub fn no_settings_match(term: &str) -> String {
+    format!("No settings match \u{201c}{}\u{201d}.", term.trim())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RowId {
     Protocol,
@@ -183,7 +193,7 @@ static ROWS: &[Row] = &[
         id: RowId::Environment,
         section: Section::Connection,
         label: "Environment",
-        help: "Sent when the session starts.",
+        help: "Sent when the session starts. Sessions the server runs for this host do not get them yet.",
         field: None,
     },
     Row {
@@ -288,7 +298,7 @@ static ROWS: &[Row] = &[
         id: RowId::StartupSnippet,
         section: Section::Terminal,
         label: "Startup snippet",
-        help: "Runs each time it connects. $HOST and friends are filled in.",
+        help: "Runs once when the tab connects. {HOST}, {HOSTNAME} and {USER} are filled in.",
         field: Some(InheritField::StartupSnippet),
     },
     Row {
@@ -302,7 +312,7 @@ static ROWS: &[Row] = &[
         id: RowId::FillSu,
         section: Section::Terminal,
         label: "Fill su",
-        help: "Offered when su asks. Enter fills it, Esc lets you type.",
+        help: "Offered when su asks, with this host\u{2019}s sudo password (or the login one). Enter fills it, Esc lets you type.",
         field: Some(InheritField::SuAutofill),
     },
     Row {

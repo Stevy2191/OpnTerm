@@ -381,13 +381,16 @@ impl Render for FolderPanel {
 
         // The settings every host inside inherits, as in the host editor: the
         // value they resolve to above this folder, with "from X".
+        // A workspace removed between frames: the same note as locked.
+        let Some(ws) = self.data.read(cx).workspace(self.workspace).cloned() else {
+            return backdrop().child(
+                modal_panel(420.0, &theme)
+                    .p(px(20.0))
+                    .child("The workspace is locked."),
+            );
+        };
         let ictx = FolderCtx {
-            ws: self
-                .data
-                .read(cx)
-                .workspace(self.workspace)
-                .cloned()
-                .expect("a snapshot of the workspace exists, so the workspace does"),
+            ws,
             snap: snap.clone(),
             parent: self.folder.parent,
         };

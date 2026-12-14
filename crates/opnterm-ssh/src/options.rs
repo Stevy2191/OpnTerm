@@ -42,7 +42,13 @@ impl SshExtras {
             keepalive_max_misses: settings.keepalive_max_misses.value,
             agent_sign_in: local_agent.clone().filter(|_| settings.use_agent.value),
             forward_agent: local_agent.filter(|_| settings.agent_forwarding.value),
-            env: env.to_vec(),
+            // A synced record can hold a name an editor would refuse (an
+            // import, a backup, another client): such a name is never sent.
+            env: env
+                .iter()
+                .filter(|(name, _)| opnterm_core::forms::valid_env_name(name))
+                .cloned()
+                .collect(),
         }
     }
 }
@@ -81,6 +87,9 @@ pub fn env_refused_notice(name: &str) -> String {
 
 /// A notice as the line the terminal shows (dim, on its own line).
 pub fn notice_line(text: &str) -> Vec<u8> {
+    // The text can hold a name from a synced record: no control characters
+    // reach the terminal.
+    let text: String = text.chars().filter(|c| !c.is_control()).collect();
     format!("\x1b[2m[{text}]\x1b[0m\r\n").into_bytes()
 }
 
@@ -121,6 +130,25 @@ mod tests {
         };
         let eff = resolve(&host, &[], &ws, &[]);
         SshExtras::from_settings(&eff, &host.settings.env, agent.map(PathBuf::from))
+    }
+
+    #[test]
+    fn a_bad_env_name_is_never_sent_or_printed() {
+        let s = HostSettings {
+            env: vec![
+                ("LANG".into(), "C".into()),
+                ("X\x1b]0;pwned\x07".into(), "1".into()),
+                ("1BAD".into(), "1".into()),
+            ],
+            ..HostSettings::default()
+        };
+        let x = extras_for(s, None);
+        assert_eq!(x.env, vec![("LANG".to_string(), "C".to_string())]);
+        let line = notice_line(&env_refused_notice("A\x1b[31mB"));
+        assert_eq!(
+            String::from_utf8(line).unwrap(),
+            "\x1b[2m[Server refused environment variable A[31mB]\x1b[0m\r\n"
+        );
     }
 
     #[test]

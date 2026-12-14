@@ -215,8 +215,9 @@ fn row(
     });
     // The host's main disk when set (and reported), else the fullest that is
     // not ignored (a read-only /rom is not the fullest disk).
-    let fullest =
-        p.and_then(|p| opnterm_metrics::ring_disk(&p.disks, scope.ignore_mounts, scope.main_mount));
+    let fullest = p.and_then(|p| {
+        opnterm_metrics::ring_disk_in(&p.disks, &p.watched, scope.ignore_mounts, scope.main_mount)
+    });
     let docker = p.and_then(|p| match &p.docker {
         opnterm_metrics::DockerState::Containers(cs) if !cs.is_empty() => Some((
             cs.iter()
