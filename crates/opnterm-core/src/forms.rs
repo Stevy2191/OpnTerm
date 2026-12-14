@@ -235,6 +235,19 @@ pub fn inherited_hint(
         InheritField::ProxyCommand => e.proxy_command.source,
         InheritField::ServerSessions => e.server_sessions.source,
         InheritField::Network => e.network.source,
+        InheritField::IgnoreMounts => e.ignore_mounts.source,
+        InheritField::KeepaliveMaxMisses => e.keepalive_max_misses.source,
+        InheritField::AgentForwarding => e.agent_forwarding.source,
+        InheritField::UseAgent => e.use_agent.source,
+        InheritField::CommandHistory => e.command_history.source,
+        InheritField::OnDrop => e.on_drop.source,
+        InheritField::OnExit => e.on_exit.source,
+        InheritField::StartupSnippet => e.startup_snippet.source,
+        InheritField::SuAutofill => e.su_autofill.source,
+        InheritField::StatusCheckSecs => e.status_check_secs.source,
+        InheritField::MainMount => e.main_mount.source,
+        InheritField::ContainerAlerts => e.container_alerts.source,
+        InheritField::JobAlerts => e.job_alerts.source,
     };
     source_label(&source, folders)
 }

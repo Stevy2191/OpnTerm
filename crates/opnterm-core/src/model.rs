@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::algorithms::AlgorithmPolicy;
 use crate::forward::{ForwardKind, PortForward};
-use crate::ids::{CredentialId, FolderId, HostId, NetworkId, WorkspaceId};
+use crate::ids::{CredentialId, FolderId, HostId, NetworkId, SnippetId, WorkspaceId};
 use crate::order::OrderKey;
 use crate::secret::Secret;
 use serde::{Deserialize, Serialize};
@@ -216,6 +216,33 @@ impl ServerSessions {
     }
 }
 
+/// What a terminal tab does when the connection drops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnDrop {
+    /// Show the Reconnect button.
+    ShowReconnect,
+    /// Reconnect on its own.
+    Reconnect,
+}
+
+/// What a terminal tab does when the remote shell exits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnExit {
+    /// Close the tab.
+    CloseTab,
+    /// Keep the tab (Enter reconnects).
+    KeepTab,
+}
+
+/// A labelled command run from the terminal's quick actions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickAction {
+    pub label: String,
+    pub command: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "HostSettingsRecord", into = "HostSettingsRecord")]
 pub struct HostSettings {
@@ -242,6 +269,36 @@ pub struct HostSettings {
     /// filesystem type (`squashfs`). Added with the Dashboard blocks;
     /// older records inherit, and the app default is none.
     pub ignore_mounts: Inheritable<Vec<String>>,
+    /// Missed keepalive replies before the connection counts as dropped. Added with the host editor; older records inherit.
+    pub keepalive_max_misses: Inheritable<u32>,
+    /// Forward the SSH agent to the host. Added with the host editor; older records inherit.
+    pub agent_forwarding: Inheritable<bool>,
+    /// Sign in with the SSH agent before the credential. Added with the host editor; older records inherit.
+    pub use_agent: Inheritable<bool>,
+    /// Remember the commands typed in this host's terminal. Added with the host editor; older records inherit.
+    pub command_history: Inheritable<bool>,
+    /// What the tab does when the connection drops. Added with the host editor; older records inherit.
+    pub on_drop: Inheritable<OnDrop>,
+    /// What the tab does when the shell exits. Added with the host editor; older records inherit.
+    pub on_exit: Inheritable<OnExit>,
+    /// A snippet run when the session starts. Added with the host editor; older records inherit.
+    pub startup_snippet: Inheritable<Option<SnippetId>>,
+    /// Offer the saved password at `su` prompts. Added with the host editor; older records inherit.
+    pub su_autofill: Inheritable<bool>,
+    /// Seconds between status checks (30, 60, 300, 900 or 3600); `None` is off. Added with the host editor; older records inherit.
+    pub status_check_secs: Inheritable<Option<u32>>,
+    /// The mount the Dashboard's DISK ring shows; `None` is the fullest. Added with the host editor; older records inherit.
+    pub main_mount: Inheritable<Option<String>>,
+    /// Raise alerts for stopped or unhealthy containers. Added with the host editor; older records inherit.
+    pub container_alerts: Inheritable<bool>,
+    /// Raise alerts for failed scheduled jobs. Added with the host editor; older records inherit.
+    pub job_alerts: Inheritable<bool>,
+    /// Environment variables sent with the session. Host-only. Older records have none.
+    pub env: Vec<(String, String)>,
+    /// Quick actions. Host-only. Older records have none.
+    pub quick_actions: Vec<QuickAction>,
+    /// Paths watched for the Dashboard. Host-only. Older records have none.
+    pub watch_paths: Vec<String>,
     /// SSH port forwards, started with the host's terminal tab. Only a
     /// host's own list counts: folders and the workspace do not pass
     /// forwards down (two hosts would want the same ports). Added after 0.2.3;
@@ -305,6 +362,36 @@ pub struct HostSettingsRecord {
     pub metrics: Inheritable<bool>,
     #[serde(default = "inherit")]
     pub ignore_mounts: Inheritable<Vec<String>>,
+    #[serde(default = "inherit")]
+    pub keepalive_max_misses: Inheritable<u32>,
+    #[serde(default = "inherit")]
+    pub agent_forwarding: Inheritable<bool>,
+    #[serde(default = "inherit")]
+    pub use_agent: Inheritable<bool>,
+    #[serde(default = "inherit")]
+    pub command_history: Inheritable<bool>,
+    #[serde(default = "inherit")]
+    pub on_drop: Inheritable<OnDrop>,
+    #[serde(default = "inherit")]
+    pub on_exit: Inheritable<OnExit>,
+    #[serde(default = "inherit")]
+    pub startup_snippet: Inheritable<Option<SnippetId>>,
+    #[serde(default = "inherit")]
+    pub su_autofill: Inheritable<bool>,
+    #[serde(default = "inherit")]
+    pub status_check_secs: Inheritable<Option<u32>>,
+    #[serde(default = "inherit")]
+    pub main_mount: Inheritable<Option<String>>,
+    #[serde(default = "inherit")]
+    pub container_alerts: Inheritable<bool>,
+    #[serde(default = "inherit")]
+    pub job_alerts: Inheritable<bool>,
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+    #[serde(default)]
+    pub quick_actions: Vec<QuickAction>,
+    #[serde(default)]
+    pub watch_paths: Vec<String>,
     #[serde(default)]
     pub forwards: Vec<PortForward>,
     /// Always written (empty when there are none): a missing key only
@@ -356,6 +443,21 @@ impl From<HostSettingsRecord> for HostSettings {
             sudo_autofill: r.sudo_autofill,
             metrics: r.metrics,
             ignore_mounts: r.ignore_mounts,
+            keepalive_max_misses: r.keepalive_max_misses,
+            agent_forwarding: r.agent_forwarding,
+            use_agent: r.use_agent,
+            command_history: r.command_history,
+            on_drop: r.on_drop,
+            on_exit: r.on_exit,
+            startup_snippet: r.startup_snippet,
+            su_autofill: r.su_autofill,
+            status_check_secs: r.status_check_secs,
+            main_mount: r.main_mount,
+            container_alerts: r.container_alerts,
+            job_alerts: r.job_alerts,
+            env: r.env,
+            quick_actions: r.quick_actions,
+            watch_paths: r.watch_paths,
             forwards,
             start_tunnels: r.start_tunnels,
             jump_host: r.jump_host,
@@ -395,6 +497,21 @@ impl From<HostSettings> for HostSettingsRecord {
             sudo_autofill: s.sudo_autofill,
             metrics: s.metrics,
             ignore_mounts: s.ignore_mounts,
+            keepalive_max_misses: s.keepalive_max_misses,
+            agent_forwarding: s.agent_forwarding,
+            use_agent: s.use_agent,
+            command_history: s.command_history,
+            on_drop: s.on_drop,
+            on_exit: s.on_exit,
+            startup_snippet: s.startup_snippet,
+            su_autofill: s.su_autofill,
+            status_check_secs: s.status_check_secs,
+            main_mount: s.main_mount,
+            container_alerts: s.container_alerts,
+            job_alerts: s.job_alerts,
+            env: s.env,
+            quick_actions: s.quick_actions,
+            watch_paths: s.watch_paths,
             forwards,
             remote_forwards,
             start_tunnels: s.start_tunnels,
@@ -426,6 +543,21 @@ impl Default for HostSettings {
             sudo_autofill: Inheritable::Inherit,
             metrics: Inheritable::Inherit,
             ignore_mounts: Inheritable::Inherit,
+            keepalive_max_misses: Inheritable::Inherit,
+            agent_forwarding: Inheritable::Inherit,
+            use_agent: Inheritable::Inherit,
+            command_history: Inheritable::Inherit,
+            on_drop: Inheritable::Inherit,
+            on_exit: Inheritable::Inherit,
+            startup_snippet: Inheritable::Inherit,
+            su_autofill: Inheritable::Inherit,
+            status_check_secs: Inheritable::Inherit,
+            main_mount: Inheritable::Inherit,
+            container_alerts: Inheritable::Inherit,
+            job_alerts: Inheritable::Inherit,
+            env: Vec::new(),
+            quick_actions: Vec::new(),
+            watch_paths: Vec::new(),
             forwards: Vec::new(),
             start_tunnels: false,
             jump_host: Inheritable::Inherit,
@@ -462,6 +594,21 @@ impl HostSettings {
             sudo_autofill: Inheritable::Value(false),
             metrics: Inheritable::Value(true),
             ignore_mounts: Inheritable::Value(Vec::new()),
+            keepalive_max_misses: Inheritable::Value(3),
+            agent_forwarding: Inheritable::Value(false),
+            use_agent: Inheritable::Value(false),
+            command_history: Inheritable::Value(true),
+            on_drop: Inheritable::Value(OnDrop::ShowReconnect),
+            on_exit: Inheritable::Value(OnExit::CloseTab),
+            startup_snippet: Inheritable::Value(None),
+            su_autofill: Inheritable::Value(false),
+            status_check_secs: Inheritable::Value(None),
+            main_mount: Inheritable::Value(None),
+            container_alerts: Inheritable::Value(true),
+            job_alerts: Inheritable::Value(false),
+            env: Vec::new(),
+            quick_actions: Vec::new(),
+            watch_paths: Vec::new(),
             forwards: Vec::new(),
             start_tunnels: false,
             jump_host: Inheritable::Value(None),

@@ -445,6 +445,41 @@ mod tests {
     }
 
     #[test]
+    fn merge_keeps_new_fields() {
+        // An older device's record lacks the host editor's keys: the newer
+        // device's values stay, inheritable ones and host-only lists alike.
+        let newer = json!({"settings": {
+            "keepalive_max_misses": {"Value": 5},
+            "on_drop": {"Value": "reconnect"},
+            "startup_snippet": {"Value": null},
+            "env": [["A", "1"]],
+            "quick_actions": [{"label": "l", "command": "c"}],
+            "watch_paths": ["/srv"],
+            "scrollback": {"Value": 1}
+        }});
+        let b = env("host", 1, json!({"settings": {"scrollback": {"Value": 1}}}));
+        let l = env("host", 2, json!({"settings": {"scrollback": {"Value": 2}}}));
+        let r = env("host", 3, newer.clone());
+        let m = merge(Some(&b), &l, &r);
+        assert!(matches!(m, Merged::Clean(_)));
+        for key in [
+            "keepalive_max_misses",
+            "on_drop",
+            "startup_snippet",
+            "env",
+            "quick_actions",
+            "watch_paths",
+        ] {
+            assert_eq!(
+                payload(&m)["settings"][key],
+                newer["settings"][key],
+                "{key}"
+            );
+        }
+        assert_eq!(payload(&m)["settings"]["scrollback"], json!({"Value": 2}));
+    }
+
+    #[test]
     fn settings_credential_and_forwards_are_atomic() {
         for (kind, wrap) in [("host", "settings"), ("folder", "defaults")] {
             let p = |v: Value| json!({ wrap: {"forwards": {"o": v}} });

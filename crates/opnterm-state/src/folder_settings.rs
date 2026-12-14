@@ -31,6 +31,19 @@ pub fn field_is_set(s: &HostSettings, field: InheritField) -> bool {
         InheritField::ProxyCommand => set(&s.proxy_command),
         InheritField::ServerSessions => set(&s.server_sessions),
         InheritField::Network => set(&s.network),
+        InheritField::IgnoreMounts => set(&s.ignore_mounts),
+        InheritField::KeepaliveMaxMisses => set(&s.keepalive_max_misses),
+        InheritField::AgentForwarding => set(&s.agent_forwarding),
+        InheritField::UseAgent => set(&s.use_agent),
+        InheritField::CommandHistory => set(&s.command_history),
+        InheritField::OnDrop => set(&s.on_drop),
+        InheritField::OnExit => set(&s.on_exit),
+        InheritField::StartupSnippet => set(&s.startup_snippet),
+        InheritField::SuAutofill => set(&s.su_autofill),
+        InheritField::StatusCheckSecs => set(&s.status_check_secs),
+        InheritField::MainMount => set(&s.main_mount),
+        InheritField::ContainerAlerts => set(&s.container_alerts),
+        InheritField::JobAlerts => set(&s.job_alerts),
     }
 }
 

@@ -1,0 +1,78 @@
+{
+  "input": {
+    "workspace": {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "name": "Home",
+      "kind": "Local",
+      "defaults": {
+        "credential": "Inherit",
+        "device_profile": "Inherit",
+        "route": "Inherit",
+        "algorithms": "Inherit",
+        "keepalive_secs": "Inherit",
+        "scrollback": "Inherit",
+        "font_size": "Inherit",
+        "log_session": "Inherit",
+        "ignore_mounts": { "Value": ["/boot"] },
+        "keepalive_max_misses": { "Value": 5 },
+        "on_drop": { "Value": "reconnect" }
+      }
+    },
+    "folders": [
+      {
+        "id": "00000000-0000-0000-0000-000000000002",
+        "workspace": "00000000-0000-0000-0000-000000000001",
+        "parent": null,
+        "name": "Linux",
+        "sort_mode": "Custom",
+        "order_key": "80",
+        "defaults": {
+          "credential": "Inherit",
+          "device_profile": "Inherit",
+          "route": "Inherit",
+          "algorithms": "Inherit",
+          "keepalive_secs": "Inherit",
+          "scrollback": "Inherit",
+          "font_size": "Inherit",
+          "log_session": "Inherit",
+          "sudo_autofill": { "Value": true },
+          "su_autofill": { "Value": true },
+          "env": [["FOLDER_ONLY", "1"]]
+        }
+      }
+    ],
+    "host": {
+      "id": "00000000-0000-0000-0000-000000000003",
+      "workspace": "00000000-0000-0000-0000-000000000001",
+      "folder": "00000000-0000-0000-0000-000000000002",
+      "name": "h",
+      "protocol": "Ssh",
+      "address": "h",
+      "port": null,
+      "order_key": "80",
+      "settings": {
+        "credential": "Inherit",
+        "device_profile": "Inherit",
+        "route": "Inherit",
+        "algorithms": "Inherit",
+        "keepalive_secs": "Inherit",
+        "scrollback": "Inherit",
+        "font_size": "Inherit",
+        "log_session": "Inherit",
+        "keepalive_max_misses": { "Value": 7 },
+        "main_mount": { "Value": "/data" }
+      }
+    }
+  },
+  "expected": {
+    "sudo_autofill": { "value": true, "source": "folder" },
+    "su_autofill": { "value": true, "source": "folder" },
+    "keepalive_max_misses": { "value": 7, "source": "host" },
+    "on_drop": { "value": "reconnect", "source": "workspace" },
+    "on_exit": { "value": "close_tab", "source": "app" },
+    "ignore_mounts": { "value": ["/boot"], "source": "workspace" },
+    "main_mount": { "value": "/data", "source": "host" },
+    "command_history": { "value": true, "source": "app" },
+    "env": []
+  }
+}

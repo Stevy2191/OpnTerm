@@ -145,6 +145,19 @@ fn settings(c: ResolvedCredential) -> EffectiveSettings {
         proxy_command: v(None),
         server_sessions: v(opnterm_core::model::ServerSessions::Off),
         network: v(None),
+        ignore_mounts: v(Vec::new()),
+        keepalive_max_misses: v(3),
+        agent_forwarding: v(false),
+        use_agent: v(false),
+        command_history: v(true),
+        on_drop: v(opnterm_core::model::OnDrop::ShowReconnect),
+        on_exit: v(opnterm_core::model::OnExit::CloseTab),
+        startup_snippet: v(None),
+        su_autofill: v(false),
+        status_check_secs: v(None),
+        main_mount: v(None),
+        container_alerts: v(true),
+        job_alerts: v(false),
     }
 }
 

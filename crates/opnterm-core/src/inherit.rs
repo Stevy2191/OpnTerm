@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Settings inheritance: host -> folders (nearest first) -> workspace -> app defaults.
 use crate::algorithms::AlgorithmPolicy;
+use crate::ids::SnippetId;
 use crate::ids::{CredentialId, FolderId, HostId, NetworkId};
 use crate::model::{
     Credential, CredentialChoice, CredentialKind, DeviceProfile, Folder, Host, HostSettings,
-    Inheritable, Route, ServerSessions, Workspace,
+    Inheritable, OnDrop, OnExit, Route, ServerSessions, Workspace,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +53,19 @@ pub struct EffectiveSettings {
     /// The WireGuard network to reach the host through, if any (see
     /// [`crate::network::network_route`]).
     pub network: Sourced<Option<NetworkId>>,
+    pub ignore_mounts: Sourced<Vec<String>>,
+    pub keepalive_max_misses: Sourced<u32>,
+    pub agent_forwarding: Sourced<bool>,
+    pub use_agent: Sourced<bool>,
+    pub command_history: Sourced<bool>,
+    pub on_drop: Sourced<OnDrop>,
+    pub on_exit: Sourced<OnExit>,
+    pub startup_snippet: Sourced<Option<SnippetId>>,
+    pub su_autofill: Sourced<bool>,
+    pub status_check_secs: Sourced<Option<u32>>,
+    pub main_mount: Sourced<Option<String>>,
+    pub container_alerts: Sourced<bool>,
+    pub job_alerts: Sourced<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +85,19 @@ pub enum InheritField {
     ProxyCommand,
     ServerSessions,
     Network,
+    IgnoreMounts,
+    KeepaliveMaxMisses,
+    AgentForwarding,
+    UseAgent,
+    CommandHistory,
+    OnDrop,
+    OnExit,
+    StartupSnippet,
+    SuAutofill,
+    StatusCheckSecs,
+    MainMount,
+    ContainerAlerts,
+    JobAlerts,
 }
 
 /// Folder ancestry, nearest first. Stops at a missing folder or the first repeated id.
@@ -161,6 +188,19 @@ pub fn resolve(
         proxy_command: pick(&layers, |s| &s.proxy_command),
         server_sessions: pick(&layers, |s| &s.server_sessions),
         network: pick(&layers, |s| &s.network),
+        ignore_mounts: pick(&layers, |s| &s.ignore_mounts),
+        keepalive_max_misses: pick(&layers, |s| &s.keepalive_max_misses),
+        agent_forwarding: pick(&layers, |s| &s.agent_forwarding),
+        use_agent: pick(&layers, |s| &s.use_agent),
+        command_history: pick(&layers, |s| &s.command_history),
+        on_drop: pick(&layers, |s| &s.on_drop),
+        on_exit: pick(&layers, |s| &s.on_exit),
+        startup_snippet: pick(&layers, |s| &s.startup_snippet),
+        su_autofill: pick(&layers, |s| &s.su_autofill),
+        status_check_secs: pick(&layers, |s| &s.status_check_secs),
+        main_mount: pick(&layers, |s| &s.main_mount),
+        container_alerts: pick(&layers, |s| &s.container_alerts),
+        job_alerts: pick(&layers, |s| &s.job_alerts),
     }
 }
 
@@ -239,5 +279,18 @@ pub fn clear_override(host: &mut Host, field: InheritField) {
         InheritField::ProxyCommand => s.proxy_command = Inheritable::Inherit,
         InheritField::ServerSessions => s.server_sessions = Inheritable::Inherit,
         InheritField::Network => s.network = Inheritable::Inherit,
+        InheritField::IgnoreMounts => s.ignore_mounts = Inheritable::Inherit,
+        InheritField::KeepaliveMaxMisses => s.keepalive_max_misses = Inheritable::Inherit,
+        InheritField::AgentForwarding => s.agent_forwarding = Inheritable::Inherit,
+        InheritField::UseAgent => s.use_agent = Inheritable::Inherit,
+        InheritField::CommandHistory => s.command_history = Inheritable::Inherit,
+        InheritField::OnDrop => s.on_drop = Inheritable::Inherit,
+        InheritField::OnExit => s.on_exit = Inheritable::Inherit,
+        InheritField::StartupSnippet => s.startup_snippet = Inheritable::Inherit,
+        InheritField::SuAutofill => s.su_autofill = Inheritable::Inherit,
+        InheritField::StatusCheckSecs => s.status_check_secs = Inheritable::Inherit,
+        InheritField::MainMount => s.main_mount = Inheritable::Inherit,
+        InheritField::ContainerAlerts => s.container_alerts = Inheritable::Inherit,
+        InheritField::JobAlerts => s.job_alerts = Inheritable::Inherit,
     }
 }

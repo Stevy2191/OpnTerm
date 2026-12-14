@@ -205,11 +205,26 @@ fn clear_override_makes_host_inherit() {
         InheritField::ProxyCommand,
         InheritField::ServerSessions,
         InheritField::Network,
+        InheritField::IgnoreMounts,
+        InheritField::KeepaliveMaxMisses,
+        InheritField::AgentForwarding,
+        InheritField::UseAgent,
+        InheritField::CommandHistory,
+        InheritField::OnDrop,
+        InheritField::OnExit,
+        InheritField::StartupSnippet,
+        InheritField::SuAutofill,
+        InheritField::StatusCheckSecs,
+        InheritField::MainMount,
+        InheritField::ContainerAlerts,
+        InheritField::JobAlerts,
     ] {
         clear_override(&mut h, field);
     }
-    // Ignore mounts has no editor field yet (no `InheritField`).
-    h.settings.ignore_mounts = Inheritable::Inherit;
+    // The host-only lists are not inheritable: they have no field, so clear them by hand.
+    h.settings.env.clear();
+    h.settings.quick_actions.clear();
+    h.settings.watch_paths.clear();
     assert_eq!(h.settings, HostSettings::default());
 }
 
@@ -371,4 +386,212 @@ fn ignore_mounts_round_trips_and_old_records_inherit() {
         .unwrap();
     let back: HostSettings = serde_json::from_value(old).unwrap();
     assert_eq!(back.ignore_mounts, Inheritable::Inherit);
+}
+
+/// A settings value with every new field set to its "A"/"B"/"C" variant.
+macro_rules! layer_table {
+    ($(($name:literal, $field:ident, $a:expr, $b:expr, $c:expr)),* $(,)?) => {
+        #[test]
+        fn new_fields_inherit_folder_then_defaults() {
+            $({
+                let w = ws();
+                let mut f = folder(&w, "F", None);
+                let mut wd = w.clone();
+                let mut h = host(&w, Some(f.id));
+                // Only the workspace default: it wins over the app default.
+                wd.defaults.$field = Inheritable::Value($a);
+                let e = resolve(&h, &folder_chain(std::slice::from_ref(&f), h.folder), &wd, &[]);
+                assert_eq!(e.$field.value, $a, "{}: workspace", $name);
+                assert_eq!(e.$field.source, Source::Workspace, "{}", $name);
+                // A folder value beats the workspace default.
+                f.defaults.$field = Inheritable::Value($b);
+                let e = resolve(&h, &folder_chain(std::slice::from_ref(&f), h.folder), &wd, &[]);
+                assert_eq!(e.$field.value, $b, "{}: folder", $name);
+                assert_eq!(e.$field.source, Source::Folder(f.id), "{}", $name);
+                // The host's own value beats both.
+                h.settings.$field = Inheritable::Value($c);
+                let e = resolve(&h, &folder_chain(std::slice::from_ref(&f), h.folder), &wd, &[]);
+                assert_eq!(e.$field.value, $c, "{}: host", $name);
+                assert_eq!(e.$field.source, Source::Host, "{}", $name);
+            })*
+        }
+    };
+}
+
+layer_table!(
+    (
+        "ignore_mounts",
+        ignore_mounts,
+        vec!["/a".to_string()],
+        vec!["/b".to_string()],
+        vec!["/c".to_string()]
+    ),
+    ("keepalive_max_misses", keepalive_max_misses, 4, 5, 6),
+    ("agent_forwarding", agent_forwarding, true, false, true),
+    ("use_agent", use_agent, true, false, true),
+    ("command_history", command_history, false, true, false),
+    (
+        "on_drop",
+        on_drop,
+        OnDrop::Reconnect,
+        OnDrop::ShowReconnect,
+        OnDrop::Reconnect
+    ),
+    (
+        "on_exit",
+        on_exit,
+        OnExit::KeepTab,
+        OnExit::CloseTab,
+        OnExit::KeepTab
+    ),
+    (
+        "startup_snippet",
+        startup_snippet,
+        Some(SnippetId(uuid::Uuid::from_u128(1))),
+        None,
+        Some(SnippetId(uuid::Uuid::from_u128(3)))
+    ),
+    ("su_autofill", su_autofill, true, false, true),
+    (
+        "status_check_secs",
+        status_check_secs,
+        Some(60),
+        Some(300),
+        None
+    ),
+    (
+        "main_mount",
+        main_mount,
+        Some("/a".to_string()),
+        Some("/b".to_string()),
+        None
+    ),
+    ("container_alerts", container_alerts, false, true, false),
+    ("job_alerts", job_alerts, true, false, true),
+);
+
+#[test]
+fn app_defaults_of_the_new_fields() {
+    let e = resolve(&host(&ws(), None), &[], &ws(), &[]);
+    assert_eq!(e.keepalive_max_misses.value, 3);
+    assert!(!e.agent_forwarding.value);
+    assert!(!e.use_agent.value);
+    assert!(e.command_history.value);
+    assert_eq!(e.on_drop.value, OnDrop::ShowReconnect);
+    assert_eq!(e.on_exit.value, OnExit::CloseTab);
+    assert_eq!(e.startup_snippet.value, None);
+    assert!(!e.su_autofill.value);
+    assert_eq!(e.status_check_secs.value, None);
+    assert_eq!(e.main_mount.value, None);
+    assert!(e.container_alerts.value);
+    assert!(!e.job_alerts.value);
+    assert!(e.ignore_mounts.value.is_empty());
+}
+
+#[test]
+fn host_only_lists_do_not_inherit() {
+    let w = ws();
+    let mut f = folder(&w, "F", None);
+    f.defaults.env = vec![("A".into(), "1".into())];
+    f.defaults.quick_actions = vec![QuickAction {
+        label: "l".into(),
+        command: "c".into(),
+    }];
+    f.defaults.watch_paths = vec!["/srv".into()];
+    let mut d = w.clone();
+    d.defaults = f.defaults.clone();
+    let h = host(&w, Some(f.id));
+    // Nothing in the resolver carries them: a host's lists are its own.
+    let _ = resolve(
+        &h,
+        &folder_chain(std::slice::from_ref(&f), h.folder),
+        &d,
+        &[],
+    );
+    assert!(h.settings.env.is_empty());
+    assert!(h.settings.quick_actions.is_empty());
+    assert!(h.settings.watch_paths.is_empty());
+}
+
+fn all_set() -> HostSettings {
+    HostSettings {
+        ignore_mounts: Inheritable::Value(vec!["/rom".into()]),
+        keepalive_max_misses: Inheritable::Value(9),
+        agent_forwarding: Inheritable::Value(true),
+        use_agent: Inheritable::Value(true),
+        command_history: Inheritable::Value(false),
+        on_drop: Inheritable::Value(OnDrop::Reconnect),
+        on_exit: Inheritable::Value(OnExit::KeepTab),
+        startup_snippet: Inheritable::Value(Some(SnippetId(uuid::Uuid::from_u128(7)))),
+        su_autofill: Inheritable::Value(true),
+        status_check_secs: Inheritable::Value(Some(900)),
+        main_mount: Inheritable::Value(Some("/data".into())),
+        container_alerts: Inheritable::Value(false),
+        job_alerts: Inheritable::Value(true),
+        env: vec![("LANG".into(), "C".into())],
+        quick_actions: vec![QuickAction {
+            label: "Disk".into(),
+            command: "df -h".into(),
+        }],
+        watch_paths: vec!["/var/log".into()],
+        ..HostSettings::default()
+    }
+}
+
+#[test]
+fn new_fields_round_trip() {
+    let s = all_set();
+    let rec = HostSettingsRecord::from(s.clone());
+    assert_eq!(HostSettings::from(rec.clone()), s);
+    assert_eq!(
+        HostSettingsRecord::from(HostSettings::from(rec.clone())),
+        rec
+    );
+    // Through JSON too, with the enums as snake_case strings.
+    let json = serde_json::to_value(&s).unwrap();
+    assert_eq!(json["on_drop"], serde_json::json!({"Value": "reconnect"}));
+    assert_eq!(json["on_exit"], serde_json::json!({"Value": "keep_tab"}));
+    assert_eq!(serde_json::from_value::<HostSettings>(json).unwrap(), s);
+}
+
+#[test]
+fn old_record_reads_new_fields_as_inherit() {
+    // A page 2 era record: no key of the new fields.
+    let old = serde_json::json!({
+        "credential": "Inherit", "device_profile": "Inherit", "route": "Inherit",
+        "algorithms": "Inherit", "keepalive_secs": "Inherit", "scrollback": "Inherit",
+        "font_size": "Inherit", "log_session": "Inherit", "tmux": "Inherit",
+        "sudo_autofill": "Inherit", "metrics": "Inherit",
+        "ignore_mounts": {"Value": ["/rom"]},
+        "forwards": [], "remote_forwards": [], "start_tunnels": false,
+        "jump_host": "Inherit", "proxy_command": "Inherit",
+        "server_sessions": "Inherit", "network": "Inherit"
+    });
+    let s: HostSettings = serde_json::from_value(old).unwrap();
+    let expected = HostSettings {
+        ignore_mounts: Inheritable::Value(vec!["/rom".into()]),
+        ..HostSettings::default()
+    };
+    assert_eq!(s, expected);
+    // Written back, no new field carries an override.
+    let json = serde_json::to_value(&s).unwrap();
+    for key in [
+        "keepalive_max_misses",
+        "agent_forwarding",
+        "use_agent",
+        "command_history",
+        "on_drop",
+        "on_exit",
+        "startup_snippet",
+        "su_autofill",
+        "status_check_secs",
+        "main_mount",
+        "container_alerts",
+        "job_alerts",
+    ] {
+        assert_eq!(json[key], "Inherit", "{key}");
+    }
+    for key in ["env", "quick_actions", "watch_paths"] {
+        assert_eq!(json[key], serde_json::json!([]), "{key}");
+    }
 }
