@@ -1261,6 +1261,7 @@ fn a_tunnel_runs_the_hosts_forwards_and_stops() {
                     host: "127.0.0.1".into(),
                     port: 2222,
                     allow_others: false,
+                    enabled: true,
                     text: String::new(),
                 }],
                 start_tunnels: false,

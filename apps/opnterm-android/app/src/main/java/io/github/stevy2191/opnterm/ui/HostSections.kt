@@ -212,7 +212,7 @@ private fun ForwardDialog(onDismiss: () -> Unit, onAdd: (ForwardInfo) -> Unit) {
                 onAdd(
                     ForwardInfo(
                         kind = kind, listenPort = l.toUShort(), host = h, port = p.toUShort(),
-                        allowOthers = others && kind != "socks",
+                        allowOthers = others && kind != "socks", enabled = true,
                         text = if (kind == "socks") "SOCKS on $l" else "$l → $h:$p",
                     ),
                 )

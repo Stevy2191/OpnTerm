@@ -170,13 +170,14 @@ impl Core {
         if host.protocol != Protocol::Ssh {
             return Err(MobileError::Invalid("Tunnels need an SSH host".into()));
         }
-        if host.settings.forwards.is_empty() {
+        let on = PortForward::active(&host.settings.forwards);
+        if on.is_empty() {
             return Err(MobileError::Invalid(format!(
                 "{} has no port forwards",
                 host.name
             )));
         }
-        *forwards = host.settings.forwards.clone();
+        *forwards = on;
         Ok(target)
     }
 
@@ -250,7 +251,7 @@ impl Core {
         let mut info = tunnel_info(
             &host_id,
             &host.name,
-            &TunnelReport::new(&host.settings.forwards),
+            &TunnelReport::new(&PortForward::active(&host.settings.forwards)),
         );
         info.running = false;
         info.phase = if host.settings.forwards.is_empty() {
@@ -387,6 +388,16 @@ mod tests {
 
     fn forward(port: u16) -> PortForward {
         PortForward::local(port, "db", 5432)
+    }
+
+    #[test]
+    fn a_tunnel_runs_only_the_forwards_that_are_on() {
+        let off = PortForward {
+            enabled: false,
+            ..forward(5434)
+        };
+        let on = PortForward::active(&[forward(5433), off]);
+        assert_eq!(on, vec![forward(5433)]);
     }
 
     #[test]

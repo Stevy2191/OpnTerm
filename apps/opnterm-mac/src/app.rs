@@ -3847,8 +3847,10 @@ impl Shell {
         // to a host running as a tunnel, would find their ports taken, so
         // it starts none and says where they run.
         let owner = self.forwards_owner(plan.host.id, tab);
+        // Forwards switched off never start, so they do not count here.
+        let on = opnterm_core::forward::PortForward::active(&plan.host.settings.forwards);
         let configured = if plan.host.protocol == Protocol::Ssh {
-            plan.host.settings.forwards.as_slice()
+            on.as_slice()
         } else {
             &[]
         };

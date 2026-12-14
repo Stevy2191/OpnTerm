@@ -225,6 +225,7 @@ async fn run(
             },
             listen_port: r.port,
             allow_others: r.published || !loopback,
+            enabled: true,
         })
         .collect();
     let mut wait = RETRY_FIRST;

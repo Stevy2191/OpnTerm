@@ -30,6 +30,8 @@ pub struct ForwardInfo {
     pub port: u16,
     /// Listen for other devices too, not just this one (not for "socks").
     pub allow_others: bool,
+    /// Off: kept, never started.
+    pub enabled: bool,
     /// "localhost:5433 → db:5432".
     pub text: String,
 }
@@ -138,6 +140,7 @@ pub(crate) fn forward_info(f: &PortForward) -> ForwardInfo {
         host,
         port,
         allow_others: f.allow_others,
+        enabled: f.enabled,
         text: f.describe(),
     }
 }
@@ -159,6 +162,7 @@ fn forward_of(f: &ForwardInfo) -> Result<PortForward, MobileError> {
         kind,
         listen_port: f.listen_port,
         allow_others: f.allow_others && f.kind != "socks",
+        enabled: f.enabled,
     };
     p.validate()
         .map_err(|e| MobileError::Invalid(e.to_string()))?;
@@ -445,6 +449,7 @@ mod tests {
                 host: "db".into(),
                 port: 5432,
                 allow_others: false,
+                enabled: true,
                 text: String::new(),
             }],
             start_tunnels: true,

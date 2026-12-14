@@ -298,11 +298,13 @@ pub async fn open(
                     Ok(inner) => {
                         // A forward that cannot start fails on its own; the
                         // shell is open either way.
+                        // Forwards switched off are never started.
+                        let forwards = PortForward::active(forwards);
                         let forwards = if forwards.is_empty() {
                             None
                         } else {
-                            let refused = refused_forwards(host, forwards, &*prompter).await;
-                            Some(Forwards::start_except(client.clone(), forwards, &refused).await)
+                            let refused = refused_forwards(host, &forwards, &*prompter).await;
+                            Some(Forwards::start_except(client.clone(), &forwards, &refused).await)
                         };
                         let watch = forwards.as_ref().map(Forwards::subscribe);
                         let connection = Some(Arc::downgrade(&client));

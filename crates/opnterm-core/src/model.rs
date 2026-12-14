@@ -421,6 +421,9 @@ pub struct RemoteForwardRecord {
     pub port: u16,
     #[serde(default)]
     pub allow_others: bool,
+    /// Off: kept, never started.
+    #[serde(default = "crate::forward::enabled_by_default")]
+    pub enabled: bool,
 }
 
 impl From<HostSettingsRecord> for HostSettings {
@@ -428,6 +431,7 @@ impl From<HostSettingsRecord> for HostSettings {
         let mut forwards = r.forwards;
         forwards.extend(r.remote_forwards.into_iter().map(|f| PortForward {
             allow_others: f.allow_others,
+            enabled: f.enabled,
             ..PortForward::remote(f.server_port, f.host, f.port)
         }));
         Self {
@@ -480,6 +484,7 @@ impl From<HostSettings> for HostSettingsRecord {
                     host,
                     port,
                     allow_others: f.allow_others,
+                    enabled: f.enabled,
                 }),
                 _ => forwards.push(f),
             }
@@ -727,14 +732,14 @@ mod tests {
         assert_eq!(
             json["forwards"],
             serde_json::json!([
-                {"kind": {"Local": {"host": "db", "port": 5432}}, "local_port": 5433, "allow_others": false},
-                {"kind": "Socks", "local_port": 1080, "allow_others": false},
+                {"kind": {"Local": {"host": "db", "port": 5432}}, "local_port": 5433, "allow_others": false, "enabled": true},
+                {"kind": "Socks", "local_port": 1080, "allow_others": false, "enabled": true},
             ])
         );
         assert_eq!(
             json["remote_forwards"],
             serde_json::json!([
-                {"server_port": 8080, "host": "localhost", "port": 3000, "allow_others": true},
+                {"server_port": 8080, "host": "localhost", "port": 3000, "allow_others": true, "enabled": true},
             ])
         );
         let back: HostSettings = serde_json::from_value(json).unwrap();
@@ -742,6 +747,21 @@ mod tests {
         assert_eq!(back.forwards[0], s.forwards[0]);
         assert_eq!(back.forwards[1], s.forwards[2]);
         assert_eq!(back.forwards[2], s.forwards[1]);
+    }
+
+    #[test]
+    fn a_disabled_remote_forward_stays_off_through_the_record() {
+        let s = HostSettings {
+            forwards: vec![PortForward {
+                enabled: false,
+                ..PortForward::remote(8080, "localhost", 3000)
+            }],
+            ..HostSettings::default()
+        };
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["remote_forwards"][0]["enabled"], false);
+        let back: HostSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(back.forwards, s.forwards);
     }
 
     #[test]

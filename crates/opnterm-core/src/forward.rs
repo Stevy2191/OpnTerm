@@ -33,6 +33,15 @@ pub struct PortForward {
     /// network.
     #[serde(default)]
     pub allow_others: bool,
+    /// Off keeps the forward in the host's settings but never starts it.
+    /// Records without the key (older clients) are on. Always written, like
+    /// every synced field (none is left out when written).
+    #[serde(default = "enabled_by_default")]
+    pub enabled: bool,
+}
+
+pub(crate) fn enabled_by_default() -> bool {
+    true
 }
 
 /// Why a forward cannot be saved.
@@ -85,6 +94,7 @@ impl PortForward {
             },
             listen_port,
             allow_others: false,
+            enabled: true,
         }
     }
 
@@ -93,6 +103,7 @@ impl PortForward {
             kind: ForwardKind::Socks,
             listen_port,
             allow_others: false,
+            enabled: true,
         }
     }
 
@@ -106,7 +117,13 @@ impl PortForward {
             },
             listen_port: server_port,
             allow_others: false,
+            enabled: true,
         }
+    }
+
+    /// The forwards of `list` that are on: the only ones any client starts.
+    pub fn active(list: &[PortForward]) -> Vec<PortForward> {
+        list.iter().filter(|f| f.enabled).cloned().collect()
     }
 
     /// The port opens on the server (a remote forward), not on this computer.
@@ -413,5 +430,38 @@ mod tests {
         let json = r#"{"kind":"Socks","local_port":1080}"#;
         let f: PortForward = serde_json::from_str(json).unwrap();
         assert_eq!(f, PortForward::socks(1080));
+    }
+
+    #[test]
+    fn old_records_are_on_and_are_written_with_the_key() {
+        let json = r#"{"kind":"Socks","local_port":1080}"#;
+        let f: PortForward = serde_json::from_str(json).unwrap();
+        assert!(f.enabled);
+        assert_eq!(
+            serde_json::to_string(&f).unwrap(),
+            r#"{"kind":"Socks","local_port":1080,"allow_others":false,"enabled":true}"#
+        );
+    }
+
+    #[test]
+    fn off_round_trips() {
+        let f = PortForward {
+            enabled: false,
+            ..PortForward::local(5433, "db", 5432)
+        };
+        let json = serde_json::to_string(&f).unwrap();
+        assert!(json.contains(r#""enabled":false"#));
+        assert_eq!(serde_json::from_str::<PortForward>(&json).unwrap(), f);
+    }
+
+    #[test]
+    fn active_keeps_only_forwards_that_are_on() {
+        let off = PortForward {
+            enabled: false,
+            ..PortForward::socks(1081)
+        };
+        let list = [PortForward::socks(1080), off, PortForward::local(1, "h", 2)];
+        let on = PortForward::active(&list);
+        assert_eq!(on, vec![list[0].clone(), list[2].clone()]);
     }
 }

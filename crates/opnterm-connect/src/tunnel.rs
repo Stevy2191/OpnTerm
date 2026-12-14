@@ -342,8 +342,9 @@ async fn connect(
     let (client, _) =
         connect_ssh(host, settings, known_hosts, jumps, dialer, prompter.clone()).await?;
     let client = Arc::new(client);
-    let refused = crate::refused_forwards(host, forwards, &*prompter).await;
-    let running = Forwards::start_except(client.clone(), forwards, &refused).await;
+    let forwards = PortForward::active(forwards);
+    let refused = crate::refused_forwards(host, &forwards, &*prompter).await;
+    let running = Forwards::start_except(client.clone(), &forwards, &refused).await;
     Ok((client, running))
 }
 
@@ -405,7 +406,7 @@ fn failure(e: &ConnectError, attended: bool) -> Outcome {
 
 fn forwards_of(target: &Target) -> Vec<PortForward> {
     match target {
-        Target::Remote { forwards, .. } => forwards.clone(),
+        Target::Remote { forwards, .. } => PortForward::active(forwards),
         Target::Local => Vec::new(),
     }
 }

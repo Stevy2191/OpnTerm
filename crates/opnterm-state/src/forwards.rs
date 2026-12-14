@@ -160,7 +160,7 @@ pub fn forwards_to_start(configured: &[PortForward], running_elsewhere: bool) ->
     if running_elsewhere {
         Vec::new()
     } else {
-        configured.to_vec()
+        PortForward::active(configured)
     }
 }
 
@@ -174,7 +174,7 @@ pub enum DraftKind {
 }
 
 /// One forward as the host editor holds it: text fields, parsed on save.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForwardDraft {
     pub kind: DraftKind,
     /// The port the forward opens: on this computer, or on the server for a
@@ -184,6 +184,21 @@ pub struct ForwardDraft {
     pub host: String,
     pub port: String,
     pub allow_others: bool,
+    /// Off: kept in the host, never started.
+    pub enabled: bool,
+}
+
+impl Default for ForwardDraft {
+    fn default() -> Self {
+        Self {
+            kind: DraftKind::default(),
+            listen_port: String::new(),
+            host: String::new(),
+            port: String::new(),
+            allow_others: false,
+            enabled: true,
+        }
+    }
 }
 
 impl ForwardDraft {
@@ -200,10 +215,12 @@ impl ForwardDraft {
                 host: host.clone(),
                 port: port.to_string(),
                 allow_others: f.allow_others,
+                enabled: f.enabled,
             },
             ForwardKind::Socks => Self {
                 kind: DraftKind::Socks,
                 listen_port,
+                enabled: f.enabled,
                 ..Self::default()
             },
         }
@@ -217,13 +234,18 @@ impl ForwardDraft {
         })?;
         let destination = || parse_port(&self.port).ok_or(ForwardError::DestinationPortMissing);
         let f = match self.kind {
-            DraftKind::Socks => PortForward::socks(listen_port),
+            DraftKind::Socks => PortForward {
+                enabled: self.enabled,
+                ..PortForward::socks(listen_port)
+            },
             DraftKind::Local => PortForward {
                 allow_others: self.allow_others,
+                enabled: self.enabled,
                 ..PortForward::local(listen_port, self.host.trim(), destination()?)
             },
             DraftKind::Remote => PortForward {
                 allow_others: self.allow_others,
+                enabled: self.enabled,
                 ..PortForward::remote(listen_port, self.host.trim(), destination()?)
             },
         };
@@ -469,6 +491,38 @@ mod tests {
             bad("1", "db", "x").to_forward(),
             Err(ForwardError::DestinationPortMissing)
         );
+    }
+
+    #[test]
+    fn a_forward_that_is_off_is_not_started() {
+        let off = PortForward {
+            enabled: false,
+            ..PortForward::socks(1081)
+        };
+        let list = [PortForward::socks(1080), off.clone()];
+        assert_eq!(
+            forwards_to_start(&list, false),
+            vec![PortForward::socks(1080)]
+        );
+        assert!(forwards_to_start(&[off], false).is_empty());
+    }
+
+    #[test]
+    fn the_draft_keeps_a_forward_off() {
+        for f in [
+            PortForward::socks(1080),
+            PortForward::local(5433, "db", 5432),
+            PortForward::remote(8080, "localhost", 3000),
+        ] {
+            let off = PortForward {
+                enabled: false,
+                ..f
+            };
+            let d = ForwardDraft::from_forward(&off);
+            assert!(!d.enabled);
+            assert_eq!(d.to_forward(), Ok(off));
+        }
+        assert!(ForwardDraft::default().enabled);
     }
 
     #[test]

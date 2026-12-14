@@ -165,7 +165,7 @@ impl Shell {
             Ok(p) => p,
             Err(e) => return Fetched::Gone(e),
         };
-        let forwards = plan.host.settings.forwards.clone();
+        let forwards = opnterm_core::forward::PortForward::active(&plan.host.settings.forwards);
         if plan.host.protocol != Protocol::Ssh || forwards.is_empty() {
             return Fetched::Gone("the host has no SSH port forwards any more".into());
         }
@@ -214,7 +214,7 @@ impl Shell {
                 return self.tunnel_notice(Some(format!("Cannot start the tunnel: {e}.")), cx);
             }
         };
-        let forwards = plan.host.settings.forwards.clone();
+        let forwards = opnterm_core::forward::PortForward::active(&plan.host.settings.forwards);
         if plan.host.protocol != Protocol::Ssh || forwards.is_empty() {
             return self.tunnel_notice(
                 Some(format!(
@@ -275,7 +275,7 @@ impl Shell {
             workspace,
             host,
             "Tunnel",
-            &plan.host.settings.forwards,
+            &opnterm_core::forward::PortForward::active(&plan.host.settings.forwards),
             cx,
         );
         if let Some(old) = self.tunnels.runs.remove(&host) {

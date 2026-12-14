@@ -65,6 +65,7 @@ pub fn modal_size(window: Size<Pixels>) -> Size<Pixels> {
 struct ForwardFields {
     kind: DraftKind,
     allow_others: bool,
+    enabled: bool,
     listen_port: Entity<TextField>,
     host: Entity<TextField>,
     port: Entity<TextField>,
@@ -78,6 +79,7 @@ impl ForwardFields {
             host: self.host.read(cx).text().to_string(),
             port: self.port.read(cx).text().to_string(),
             allow_others: self.allow_others && self.kind != DraftKind::Socks,
+            enabled: self.enabled,
         }
     }
 }
@@ -445,6 +447,7 @@ impl HostEditor {
         ForwardFields {
             kind: d.kind,
             allow_others: d.allow_others,
+            enabled: d.enabled,
             listen_port,
             host,
             port,

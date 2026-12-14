@@ -81,6 +81,16 @@ impl HostEditor {
                 )))
                 .child(div().flex_1())
                 .child(
+                    switch(("fwd-on", i), f.enabled, true, theme).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(f) = this.forwards.get_mut(i) {
+                                f.enabled = !f.enabled;
+                            }
+                            cx.notify();
+                        },
+                    )),
+                )
+                .child(
                     button(("fwd-remove", i), "Remove", ButtonKind::Ghost, theme).on_click(
                         cx.listener(move |this, _, _, cx| {
                             if i < this.forwards.len() {
