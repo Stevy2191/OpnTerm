@@ -18,6 +18,7 @@ mod hosts_about;
 mod key_row;
 mod keys;
 mod look;
+mod main_layout;
 mod metrics;
 mod networks;
 mod notices;
@@ -49,8 +50,15 @@ pub use error::MobileError;
 pub use files::{FileItem, Files, TransferListener, parent_path, remote_file_name};
 pub use host_sections::{ForwardInfo, HostSectionsInput};
 pub use hosts_about::{FeatureSetting, HostAboutInput};
-pub use key_row::{KeyAction, KeyDef, KeyPage};
+pub use key_row::{
+    KeyAction, KeyDef, KeyPage, KeyRowsPage, key_catalog, key_page_keys, key_page_next,
+    key_page_title, key_pages, key_rows_json,
+};
 pub use keys::{NewSshKey, check_ssh_key, generate_ssh_key};
+pub use main_layout::{
+    HostAction, WorkspaceMenuEntry, WorkspaceMenuKind, fit_actions, host_actions, host_more_menu,
+    workspace_menu,
+};
 pub use networks::{
     AddedNetwork, ConfPreview, DeviceSheet, NetworkChoice, NetworkFormInput, NetworkHost,
     NetworkInfo, NetworkPick, NetworkTone, QrCode, TestStepInfo, UseChoice, network_use_choices,

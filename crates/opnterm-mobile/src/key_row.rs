@@ -28,6 +28,27 @@ impl KeyPage {
         }
     }
 
+    /// The label the key row shows for the page.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Main => "MAIN",
+            Self::Nav => "NAV",
+            Self::Symbols => "SYMBOLS",
+            Self::Ctrl => "CTRL",
+            Self::Tmux => "TMUX",
+        }
+    }
+
+    fn from_core(p: core::KeyPage) -> Self {
+        match p {
+            core::KeyPage::Main => Self::Main,
+            core::KeyPage::Nav => Self::Nav,
+            core::KeyPage::Symbols => Self::Symbols,
+            core::KeyPage::Ctrl => Self::Ctrl,
+            core::KeyPage::Tmux => Self::Tmux,
+        }
+    }
+
     pub(crate) fn keys(self, sudo_offer: bool, rows: Option<&str>) -> Vec<KeyDef> {
         core::keys_for(self.core(), sudo_offer, rows)
             .into_iter()
@@ -91,6 +112,63 @@ impl From<core::KeyDef> for KeyDef {
     }
 }
 
+/// The pages, in the order the row cycles through them.
+#[uniffi::export]
+pub fn key_pages() -> Vec<KeyPage> {
+    core::KeyPage::ALL
+        .into_iter()
+        .map(KeyPage::from_core)
+        .collect()
+}
+
+/// The page after `page`; the last wraps back to the first.
+#[uniffi::export]
+pub fn key_page_next(page: KeyPage) -> KeyPage {
+    KeyPage::from_core(page.core().next())
+}
+
+/// The label the key row shows for `page` ("MAIN").
+#[uniffi::export]
+pub fn key_page_title(page: KeyPage) -> String {
+    page.title().to_string()
+}
+
+/// The keys of `page` for a device's `key_rows` setting (JSON; `None`: the
+/// defaults), without Fill sudo (see [`crate::Session::key_page`]).
+#[uniffi::export]
+pub fn key_page_keys(page: KeyPage, rows: Option<String>) -> Vec<KeyDef> {
+    page.keys(false, rows.as_deref())
+}
+
+/// Every key that can be placed on a page (Settings, Keyboard), each once.
+#[uniffi::export]
+pub fn key_catalog() -> Vec<KeyDef> {
+    let mut seen = std::collections::HashSet::new();
+    core::KeyPage::ALL
+        .iter()
+        .flat_map(|p| core::default_keys(*p, false))
+        .filter(|k| seen.insert(k.label.clone()))
+        .map(KeyDef::from)
+        .collect()
+}
+
+/// One page's chosen keys, by label.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct KeyRowsPage {
+    pub page: KeyPage,
+    pub labels: Vec<String>,
+}
+
+/// The `key_rows` setting for these pages (the others keep their defaults).
+#[uniffi::export]
+pub fn key_rows_json(pages: Vec<KeyRowsPage>) -> String {
+    let pages: Vec<(core::KeyPage, Vec<String>)> = pages
+        .into_iter()
+        .map(|p| (p.page.core(), p.labels))
+        .collect();
+    core::rows_to_json(&pages)
+}
+
 /// The key a [`KeyAction::Key`] name stands for.
 pub(crate) fn key_code(name: &str) -> Option<KeyCode> {
     Some(match name {
@@ -127,5 +205,50 @@ mod tests {
             }
         }
         assert_eq!(key_code("F13"), None);
+    }
+
+    #[test]
+    fn the_row_cycles_through_every_page_and_wraps() {
+        let mut p = KeyPage::Main;
+        let mut seen = vec![p];
+        for _ in 0..4 {
+            p = key_page_next(p);
+            seen.push(p);
+        }
+        assert_eq!(seen, key_pages());
+        assert_eq!(key_page_next(KeyPage::Tmux), KeyPage::Main);
+        assert_eq!(key_page_title(KeyPage::Ctrl), "CTRL");
+    }
+
+    #[test]
+    fn a_chosen_row_is_stored_and_read_back() {
+        let rows = key_rows_json(vec![KeyRowsPage {
+            page: KeyPage::Main,
+            labels: vec!["Tab".into(), "Esc".into(), "nope".into()],
+        }]);
+        let labels = |p| -> Vec<String> {
+            key_page_keys(p, Some(rows.clone()))
+                .into_iter()
+                .map(|k| k.label)
+                .collect()
+        };
+        // An unknown label is dropped; a page not stored keeps its defaults.
+        assert_eq!(labels(KeyPage::Main), vec!["Tab", "Esc"]);
+        assert_eq!(
+            labels(KeyPage::Nav).first().map(String::as_str),
+            Some("Home")
+        );
+    }
+
+    #[test]
+    fn the_catalog_lists_each_key_once() {
+        let c = key_catalog();
+        let mut labels: Vec<_> = c.iter().map(|k| k.label.clone()).collect();
+        let n = labels.len();
+        labels.sort();
+        labels.dedup();
+        assert_eq!(labels.len(), n);
+        assert!(c.iter().any(|k| k.label == "Esc"));
+        assert!(!c.iter().any(|k| k.action == KeyAction::FillSudo));
     }
 }

@@ -1167,6 +1167,10 @@ mod tests {
         assert_eq!(a.then_through, [pve.as_str()]);
         let files = a.features.iter().find(|f| f.key == "files").unwrap();
         assert!(!files.on && files.set);
+        // Its card shows the buttons of an SSH host, less Files (switched
+        // off here); the others are as the Features default.
+        use crate::main_layout::HostAction::*;
+        assert_eq!(a.actions, [Terminal, Tmux, Metrics, More]);
         // pve can't go under vm (listed under it).
         let mut p = input("pve");
         p.id = Some(pve.clone());

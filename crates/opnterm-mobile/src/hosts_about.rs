@@ -64,6 +64,10 @@ pub struct HostAboutInfo {
     pub files_path: String,
     /// Its terminals' own colour theme (#112); `None`: the app's.
     pub terminal_theme: Option<String>,
+    /// The buttons its card shows (the HostButtons board): its protocol's
+    /// ([`opnterm_core::main_layout::host_actions`]) that its Features
+    /// show. Metrics is on for every SSH host here.
+    pub actions: Vec<crate::main_layout::HostAction>,
 }
 
 /// A feature set on the host (`on`) or left automatic (`None`).
@@ -179,6 +183,18 @@ pub(crate) fn about_info(h: &Host, hosts: &[Host], tmux: bool) -> HostAboutInfo 
         },
         files_path: a.files_path.clone().unwrap_or_default(),
         terminal_theme: a.terminal_theme.clone(),
+        actions: opnterm_core::main_layout::card_actions(
+            h.protocol,
+            &a.features,
+            opnterm_core::main_layout::CardHas {
+                forwards: has.forwards,
+                tunnel_running: false,
+                metrics: h.protocol == Protocol::Ssh,
+            },
+        )
+        .into_iter()
+        .map(Into::into)
+        .collect(),
     }
 }
 
