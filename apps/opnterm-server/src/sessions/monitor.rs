@@ -25,8 +25,8 @@ use opnterm_metrics::api::{
     HISTORY_SECS, HostMetrics, MetricsHistory, NotChecking, ServerMetrics, Waiting,
 };
 use opnterm_metrics::{
-    CHECK_TIMEOUT, HostSample, HostStatus, PROBE_COMMAND, SampleSource, attention, parse_probe,
-    tcp_check_addrs,
+    AlertScope, CHECK_TIMEOUT, HostSample, HostStatus, PROBE_COMMAND, SampleSource, attention_in,
+    parse_probe, tcp_check_addrs,
 };
 use opnterm_proto::ErrorCode;
 use opnterm_proto::server_sessions::{Level, Protocol};
@@ -301,7 +301,13 @@ async fn save(state: &State, k: &Kept, s: &HostSample) -> Result<(), AppError> {
             recent(c, &u, &h, at - ATTENTION_WINDOW_MS, at)
         })
         .await?;
-    let reasons = attention(s, &history, s.at_ms);
+    // Only hosts with metrics on are checked at all, so the probe rules
+    // apply; the host's ignore list does not.
+    let scope = AlertScope {
+        probe: k.metrics,
+        ignore_mounts: &k.ignore_mounts,
+    };
+    let reasons = attention_in(s, &history, s.at_ms, &scope);
     let needs = !reasons.is_empty();
     // A push and a notice when it starts and when it ends (#111).
     let why = reasons.first().map(reason);
@@ -413,7 +419,7 @@ async fn not_checking(state: &State, uid: &str) -> Result<Option<NotChecking>, A
 
 /// A host's latest sample and the ones before it within the attention
 /// window.
-type Found = (HostSample, Vec<HostSample>);
+type Found = (HostSample, Vec<HostSample>, Vec<String>);
 
 /// `GET /v1/metrics`: the latest sample of each host this account's
 /// server monitors, and what needs attention; for hosts it is to check
@@ -427,13 +433,17 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
         .db
         .call(move |c| {
             let mut st = c.prepare(
-                "SELECT host FROM stored_credentials WHERE user_id = ?1 AND metrics = 1",
+                "SELECT host, ignore_mounts FROM stored_credentials
+                 WHERE user_id = ?1 AND metrics = 1",
             )?;
-            let hosts: Vec<String> = st
-                .query_map([&uid], |r| r.get(0))?
+            let hosts: Vec<(String, Option<String>)> = st
+                .query_map([&uid], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<_, _>>()?;
             let mut out = Vec::new();
-            for h in hosts {
+            for (h, ignore) in hosts {
+                let ignore: Vec<String> = ignore
+                    .and_then(|j| serde_json::from_str(&j).ok())
+                    .unwrap_or_default();
                 let last: Option<String> = c
                     .query_row(
                         "SELECT sample FROM metrics_samples WHERE user_id = ?1 AND host = ?2
@@ -457,7 +467,7 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
                     latest.at_ms - ATTENTION_WINDOW_MS,
                     latest.at_ms,
                 )?;
-                out.push((id, Some((latest, history))));
+                out.push((id, Some((latest, history, ignore))));
             }
             Ok(out)
         })
@@ -465,14 +475,19 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
     let mut hosts = Vec::new();
     let mut waiting = Vec::new();
     for (id, found) in rows {
-        let Some((latest, history)) = found else {
+        let Some((latest, history, ignore)) = found else {
             waiting.push(Waiting {
                 host: HostId(id),
                 refused: state.monitor.refused(&user.uid, id),
             });
             continue;
         };
-        let attention = attention(&latest, &history, now);
+        // Hosts listed here have metrics on (see the query).
+        let scope = AlertScope {
+            probe: true,
+            ignore_mounts: &ignore,
+        };
+        let attention = attention_in(&latest, &history, now, &scope);
         hosts.push(HostMetrics {
             alert_since_ms: if attention.is_empty() {
                 None

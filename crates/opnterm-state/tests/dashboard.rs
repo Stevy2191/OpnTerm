@@ -37,6 +37,7 @@ fn view(ws: WorkspaceId, name: &str, folder: Option<(FolderId, &str)>) -> HostVi
         address: format!("{}.lan", name.to_lowercase()),
         protocol: Protocol::Ssh,
         coverage: Coverage::Metrics,
+        ignore_mounts: Vec::new(),
         same_as: None,
         also_in: Vec::new(),
     }
@@ -56,11 +57,13 @@ fn probe(cpu: f32, mem_pct: u64, disk_pct: u64) -> ProbeResult {
         }),
         disks: vec![
             Disk {
+                fs_type: None,
                 mount: "/".into(),
                 total_kib: 100 * GIB,
                 used_kib: disk_pct * GIB,
             },
             Disk {
+                fs_type: None,
                 mount: "/boot".into(),
                 total_kib: 100 * GIB,
                 used_kib: GIB,
@@ -224,11 +227,13 @@ fn disk_counts_every_filesystem_and_names_the_fullest() {
     // / 20 GiB with 5 used (25 %), /var 80 GiB with 46 used (57 %).
     p.disks = vec![
         Disk {
+            fs_type: None,
             mount: "/".into(),
             total_kib: 20 * GIB,
             used_kib: 5 * GIB,
         },
         Disk {
+            fs_type: None,
             mount: "/var".into(),
             total_kib: 80 * GIB,
             used_kib: 46 * GIB,
@@ -238,11 +243,13 @@ fn disk_counts_every_filesystem_and_names_the_fullest() {
     // Two filesystems equally full: the bigger one is named.
     p.disks = vec![
         Disk {
+            fs_type: None,
             mount: "/big".into(),
             total_kib: 100 * GIB,
             used_kib: 50 * GIB,
         },
         Disk {
+            fs_type: None,
             mount: "/small".into(),
             total_kib: 10 * GIB,
             used_kib: 5 * GIB,
@@ -915,6 +922,43 @@ fn hosts_without_metrics_show_as_up_down_only_with_the_reason() {
     assert_eq!(m.hosts[0].badge, Badge::Reachable);
     assert_eq!(m.hosts[0].issue, None);
     assert_eq!(m.hosts[0].explanation(), None);
+}
+
+fn build_now(w: &World) -> opnterm_state::dashboard::DashboardModel {
+    build(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        HostSort::Default,
+    )
+}
+
+#[test]
+fn a_host_with_metrics_off_and_a_full_disk_raises_nothing() {
+    // An old stored sample at 100 % disk and 95 % memory (taken while
+    // metrics were on): with metrics off now, no alert and not counted.
+    let mut w = World::new();
+    w.add("nas", Some(HostStatus::Up), Some(probe(10.0, 95, 100)));
+    let m = build_now(&w);
+    assert_eq!(m.summary.attention, 1, "alerts while metrics are on");
+    w.hosts[0].coverage = Coverage::StatusOnly;
+    let m = build_now(&w);
+    assert!(m.hosts[0].attention.is_empty());
+    assert_eq!(m.summary.attention, 0);
+    assert!(m.attention.is_empty());
+}
+
+#[test]
+fn an_ignored_mount_raises_no_alert() {
+    let mut w = World::new();
+    w.add("router", Some(HostStatus::Up), Some(probe(10.0, 10, 100)));
+    assert_eq!(build_now(&w).summary.attention, 1);
+    w.hosts[0].ignore_mounts = vec!["/".into()];
+    let m = build_now(&w);
+    assert_eq!(m.summary.attention, 0);
+    assert!(m.hosts[0].attention.is_empty());
 }
 
 #[test]

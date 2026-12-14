@@ -881,11 +881,13 @@ mod tests {
             }),
             disks: vec![
                 Disk {
+                    fs_type: None,
                     mount: "/".into(),
                     total_kib: 100,
                     used_kib: 50,
                 },
                 Disk {
+                    fs_type: None,
                     mount: "/data".into(),
                     total_kib: 300,
                     used_kib: 270,
@@ -1152,6 +1154,7 @@ mod tests {
     fn disks_fullest_first_system_mounts_last() {
         const G: u64 = 1024 * 1024;
         let d = |mount: &str, used: u64, total: u64| Disk {
+            fs_type: None,
             mount: mount.into(),
             used_kib: used * G,
             total_kib: total * G,

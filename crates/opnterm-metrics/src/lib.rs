@@ -16,7 +16,7 @@ pub mod sample;
 #[cfg(feature = "check")]
 pub mod status;
 
-pub use attention::{Attention, attention};
+pub use attention::{AlertScope, Attention, attention, attention_in, mount_ignored};
 pub use bar::{
     BAR_COMMAND, BAR_EVERY_MS, BAR_TRIES, BarPoller, BarSample, BarStats, RootDisk, parse_bar,
 };

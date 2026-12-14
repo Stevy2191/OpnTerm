@@ -164,6 +164,37 @@ pub fn resolve(
     }
 }
 
+/// The mounts and filesystem types `host` never alerts on: its own list,
+/// else the nearest folder's, else `defaults` (the workspace's, or the
+/// app's), else none.
+pub fn ignore_mounts(host: &Host, folders: &[Folder], defaults: &HostSettings) -> Vec<String> {
+    let chain = folder_chain(folders, host.folder);
+    std::iter::once(&host.settings)
+        .chain(chain.iter().map(|f| &f.defaults))
+        .chain(std::iter::once(defaults))
+        .find_map(|s| match &s.ignore_mounts {
+            Inheritable::Value(v) => Some(v.clone()),
+            Inheritable::Inherit => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Whether Collect metrics is on for `host`: its own setting, else the
+/// nearest folder's, else the app default (on). The host's Metrics
+/// feature switch only picks the phone's list (#109), so it plays no
+/// part. Workspace defaults are not in `folders`: a caller that has the
+/// workspace uses [`resolve`] instead.
+pub fn metrics_on(host: &Host, folders: &[Folder]) -> bool {
+    let chain = folder_chain(folders, host.folder);
+    std::iter::once(&host.settings)
+        .chain(chain.iter().map(|f| &f.defaults))
+        .find_map(|s| match s.metrics {
+            Inheritable::Value(on) => Some(on),
+            Inheritable::Inherit => None,
+        })
+        .unwrap_or(true)
+}
+
 /// The sudo password to offer for `host`: its own, else the nearest
 /// folder's in `chain` (nearest first). The password is not an
 /// [`Inheritable`] setting, so [`resolve`] does not carry it.

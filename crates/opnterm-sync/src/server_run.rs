@@ -71,6 +71,8 @@ pub struct Start<'a> {
     pub level: Level,
     /// Level 2: collect the host's metrics on the server.
     pub metrics: bool,
+    /// Level 2: mounts and filesystem types the server's disk alerts skip.
+    pub ignore_mounts: Vec<String>,
     /// An approved request for this start, when a rule holds it (#110).
     pub approval: Option<Uuid>,
 }
@@ -115,6 +117,7 @@ pub async fn start<T: Transport>(
             let req = StoreRequest {
                 bundle,
                 metrics: s.metrics,
+                ignore_mounts: Some(s.ignore_mounts),
             };
             crate::store_credential(client, shared, s.host, &req)
                 .await
@@ -176,6 +179,7 @@ pub async fn keep<T: Transport>(
     host: Uuid,
     target: &Target,
     metrics: bool,
+    ignore_mounts: Vec<String>,
 ) -> Result<(), String> {
     let status = crate::server_sessions(client, shared)
         .await
@@ -196,9 +200,18 @@ pub async fn keep<T: Transport>(
         SyncError::SessionsKey(p) => p.user_message(),
         e => e.user_message(),
     })?;
-    crate::store_credential(client, shared, host, &StoreRequest { bundle, metrics })
-        .await
-        .map_err(|e| e.user_message())
+    crate::store_credential(
+        client,
+        shared,
+        host,
+        &StoreRequest {
+            bundle,
+            metrics,
+            ignore_mounts: Some(ignore_mounts),
+        },
+    )
+    .await
+    .map_err(|e| e.user_message())
 }
 
 /// The level a start uses: the host's, or level 1 for a level 2 host while

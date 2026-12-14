@@ -82,6 +82,8 @@ pub struct ConnectPlan {
     pub server_sessions: ServerSessions,
     /// "Collect metrics" (level 2: the server collects them).
     pub metrics: bool,
+    /// Mounts and filesystem types the server's disk alerts skip.
+    pub ignore_mounts: Vec<String>,
     /// The host's own terminal theme (#112); `None`: the page's.
     pub terminal_theme: Option<String>,
 }
@@ -209,6 +211,11 @@ fn settings(ws: &WorkspaceView, host: &Host) -> EffectiveSettings {
     resolve(host, &chain, ws.workspace_ref(), &ws.credentials)
 }
 
+/// The mounts and filesystem types `host`'s disk alerts skip.
+fn ignore_mounts_of(ws: &WorkspaceView, host: &Host) -> Vec<String> {
+    opnterm_core::inherit::ignore_mounts(host, &ws.folders, &ws.workspace_ref().defaults)
+}
+
 fn login(host: &Host, eff: &EffectiveSettings) -> Result<Login, PlanError> {
     Ok(match &eff.credential.value {
         ResolvedCredential::MissingSaved(_) => {
@@ -330,6 +337,7 @@ pub fn plan(
             eff.server_sessions.value
         },
         metrics: eff.metrics.value,
+        ignore_mounts: ignore_mounts_of(ws, host),
         terminal_theme: host.settings.about.terminal_theme.clone(),
     })
 }

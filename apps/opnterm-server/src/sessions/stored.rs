@@ -118,18 +118,25 @@ pub async fn put(
     drop(target);
     let json = serde_json::to_string(b).map_err(AppError::internal)?;
     let (uid, fp, metrics) = (user.uid.clone(), key.fingerprint.clone(), req.metrics);
-    state
+    // Absent from an older app: the list the server has stays.
+    let ignore = req
+        .ignore_mounts
+        .as_ref()
+        .map(|l| serde_json::to_string(l).map_err(AppError::internal))
+        .transpose()?;
+    let ended = state
         .db
         .call(move |c| {
             let now = now();
             c.execute(
                 "INSERT INTO stored_credentials (user_id, host, bundle, key_fp, protocol,
-                 address, port, metrics, created, updated)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
+                 address, port, metrics, ignore_mounts, created, updated)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?9, ?9)
                  ON CONFLICT (user_id, host) DO UPDATE SET bundle = excluded.bundle,
                  key_fp = excluded.key_fp, protocol = excluded.protocol,
                  address = excluded.address, port = excluded.port,
-                 metrics = excluded.metrics, updated = excluded.updated",
+                 metrics = excluded.metrics, updated = excluded.updated,
+                 ignore_mounts = COALESCE(excluded.ignore_mounts, ignore_mounts)",
                 params![
                     uid,
                     host.to_string(),
@@ -139,12 +146,22 @@ pub async fn put(
                     address,
                     port,
                     metrics,
-                    now
+                    now,
+                    ignore
                 ],
             )?;
-            Ok(())
+            // Metrics off: the server stops checking the host, so an alert
+            // it raised ends now (#127).
+            if metrics {
+                Ok(false)
+            } else {
+                crate::notify::host_state(c, &uid, host, None)
+            }
         })
         .await?;
+    if ended {
+        crate::notify::wake(&state);
+    }
     log(
         &state,
         &user.uid,
@@ -282,6 +299,8 @@ pub(crate) struct Kept {
     pub host: Uuid,
     pub protocol: Protocol,
     pub metrics: bool,
+    /// Mounts and filesystem types its disk alerts skip.
+    pub ignore_mounts: Vec<String>,
 }
 
 /// Every host whose credential the server keeps.
@@ -289,25 +308,30 @@ pub(crate) async fn all(state: &State) -> Result<Vec<Kept>, AppError> {
     state
         .db
         .call(|c| {
-            let mut st =
-                c.prepare("SELECT user_id, host, protocol, metrics FROM stored_credentials")?;
+            let mut st = c.prepare(
+                "SELECT user_id, host, protocol, metrics, ignore_mounts FROM stored_credentials",
+            )?;
             let rows = st.query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
                     r.get::<_, bool>(3)?,
+                    r.get::<_, Option<String>>(4)?,
                 ))
             })?;
             let mut out = Vec::new();
             for row in rows {
-                let (user, h, p, metrics) = row?;
+                let (user, h, p, metrics, ignore) = row?;
                 if let Ok(host) = Uuid::parse_str(&h) {
                     out.push(Kept {
                         user,
                         host,
                         protocol: protocol_of(&p),
                         metrics,
+                        ignore_mounts: ignore
+                            .and_then(|j| serde_json::from_str(&j).ok())
+                            .unwrap_or_default(),
                     });
                 }
             }

@@ -202,6 +202,8 @@ pub struct ServerRoute {
     pub level: ss::Level,
     /// Level 2: the server collects the host's metrics.
     pub metrics: bool,
+    /// Level 2: mounts and filesystem types the server's disk alerts skip.
+    pub ignore_mounts: Vec<String>,
     /// Connect from Automatic: where this device looks first (see
     /// [`automatic_check`]); `None`: Server.
     pub automatic: Option<Reach>,
@@ -319,6 +321,7 @@ impl ServerRoute {
                 command: self.command.clone().filter(|_| kind == ss::Kind::Terminal),
                 level: self.level,
                 metrics: self.metrics,
+                ignore_mounts: self.ignore_mounts.clone(),
                 approval: self.approval,
             },
         )

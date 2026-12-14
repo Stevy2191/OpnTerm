@@ -96,6 +96,7 @@ pub async fn keep_for_checks(net: &Net, plan: &ConnectPlan) -> Result<(), String
         plan.host.0,
         &target,
         true,
+        plan.ignore_mounts.clone(),
     )
     .await
 }
@@ -133,6 +134,7 @@ pub async fn start(
                 command: plan.command(),
                 level: plan.level(),
                 metrics: plan.metrics,
+                ignore_mounts: plan.ignore_mounts.clone(),
                 approval,
             },
         )

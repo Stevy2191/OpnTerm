@@ -3915,6 +3915,7 @@ impl Shell {
             attached,
             level: level_of(plan.settings.server_sessions.value),
             metrics: plan.metrics,
+            ignore_mounts: plan.ignore_mounts.clone(),
             automatic: opnterm_state::server_route::automatic_check(plan),
             approval,
         })

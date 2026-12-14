@@ -546,6 +546,12 @@ CREATE TABLE approval_held (
     PRIMARY KEY (user_id, host)
 );
 ",
+    // Mounts and filesystem types the host's disk alerts skip (#127): a
+    // JSON list of strings; NULL is none (kept before the setting, or from
+    // an app that does not send it).
+    "
+ALTER TABLE stored_credentials ADD COLUMN ignore_mounts TEXT;
+",
 ];
 
 /// The newest schema version this server knows.

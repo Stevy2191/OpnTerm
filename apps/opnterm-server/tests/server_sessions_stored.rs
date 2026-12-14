@@ -661,6 +661,86 @@ fn the_server_monitors_kept_hosts() {
     assert!(!v["samples"].as_array().unwrap().is_empty());
 }
 
+/// Stores a sample of `host` with a full `/rom` and a 96 % `/data`.
+fn store_disk_sample(dir: &std::path::Path, user: Uuid, host: Uuid) {
+    use opnterm_metrics::probe::Disk;
+    use opnterm_metrics::{HostSample, HostStatus, ProbeResult, SampleSource};
+    let at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let disk = |mount: &str, used_kib: u64| Disk {
+        mount: mount.into(),
+        total_kib: 100,
+        used_kib,
+        fs_type: None,
+    };
+    let sample = HostSample {
+        refused: false,
+        host: opnterm_core::ids::HostId(host),
+        at_ms,
+        source: SampleSource::Server,
+        status: HostStatus::Up,
+        rtt_ms: Some(3),
+        probe: Some(ProbeResult {
+            disks: vec![disk("/rom", 100), disk("/data", 96)],
+            ..Default::default()
+        }),
+        issue: None,
+    };
+    let c = rusqlite::Connection::open(db_path(dir)).unwrap();
+    c.execute(
+        "INSERT INTO metrics_samples (user_id, host, at_ms, sample) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![
+            user.to_string(),
+            host.to_string(),
+            at_ms,
+            serde_json::to_string(&sample).unwrap()
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn ignored_mounts_raise_no_server_alert() {
+    let dir = tempfile::tempdir().unwrap();
+    // Nothing is probed (the relay rules refuse loopback): only the stored
+    // sample counts.
+    let (s, a, me) = server_with(dir.path(), &[("OPNTERM_RELAY_ALLOW", "10.0.0.0/8")]);
+    let host = Uuid::new_v4();
+    let t = target(Protocol::Ssh, 2222, vec![]);
+    let put = |ignore: Option<Value>| {
+        let mut body =
+            json!({"bundle": bundle(&KEY, me, host, Level::Stored, &t), "metrics": true});
+        if let Some(l) = ignore {
+            body["ignore_mounts"] = l;
+        }
+        let (st, v) = s.put_auth(&format!("/v1/server-sessions/stored/{host}"), &a, &body);
+        assert_eq!(st, 200, "{v}");
+    };
+    let mounts = |s: &Server| -> Vec<String> {
+        s.get_auth("/v1/metrics", &a).1["hosts"][0]["attention"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["mount"].as_str().unwrap().to_string())
+            .collect()
+    };
+    // An older app sends no list: both mounts alert.
+    put(None);
+    store_disk_sample(dir.path(), me, host);
+    assert_eq!(mounts(&s), ["/rom", "/data"]);
+    // With the list, only /data.
+    put(Some(json!(["/rom/"])));
+    assert_eq!(mounts(&s), ["/data"]);
+    // An older app storing again keeps what the server has.
+    put(None);
+    assert_eq!(mounts(&s), ["/data"]);
+    // An empty list clears it.
+    put(Some(json!([])));
+    assert_eq!(mounts(&s), ["/rom", "/data"]);
+}
+
 #[test]
 fn the_metrics_say_why_a_host_is_not_checked() {
     let dir = tempfile::tempdir().unwrap();

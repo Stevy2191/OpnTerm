@@ -237,6 +237,11 @@ pub struct HostSettings {
     /// with the saved credential, never prompting). Added with the
     /// Dashboard; older records inherit, and the app default is on.
     pub metrics: Inheritable<bool>,
+    /// Mounts and filesystem types that never raise a disk alert (#127):
+    /// a path (`/rom`, also hides what is mounted under it) or a
+    /// filesystem type (`squashfs`). Added with the Dashboard blocks;
+    /// older records inherit, and the app default is none.
+    pub ignore_mounts: Inheritable<Vec<String>>,
     /// SSH port forwards, started with the host's terminal tab. Only a
     /// host's own list counts: folders and the workspace do not pass
     /// forwards down (two hosts would want the same ports). Added after 0.2.3;
@@ -298,6 +303,8 @@ pub struct HostSettingsRecord {
     pub sudo_autofill: Inheritable<bool>,
     #[serde(default = "inherit")]
     pub metrics: Inheritable<bool>,
+    #[serde(default = "inherit")]
+    pub ignore_mounts: Inheritable<Vec<String>>,
     #[serde(default)]
     pub forwards: Vec<PortForward>,
     /// Always written (empty when there are none): a missing key only
@@ -348,6 +355,7 @@ impl From<HostSettingsRecord> for HostSettings {
             tmux: r.tmux,
             sudo_autofill: r.sudo_autofill,
             metrics: r.metrics,
+            ignore_mounts: r.ignore_mounts,
             forwards,
             start_tunnels: r.start_tunnels,
             jump_host: r.jump_host,
@@ -386,6 +394,7 @@ impl From<HostSettings> for HostSettingsRecord {
             tmux: s.tmux,
             sudo_autofill: s.sudo_autofill,
             metrics: s.metrics,
+            ignore_mounts: s.ignore_mounts,
             forwards,
             remote_forwards,
             start_tunnels: s.start_tunnels,
@@ -416,6 +425,7 @@ impl Default for HostSettings {
             tmux: Inheritable::Inherit,
             sudo_autofill: Inheritable::Inherit,
             metrics: Inheritable::Inherit,
+            ignore_mounts: Inheritable::Inherit,
             forwards: Vec::new(),
             start_tunnels: false,
             jump_host: Inheritable::Inherit,
@@ -451,6 +461,7 @@ impl HostSettings {
             tmux: Inheritable::Value(false),
             sudo_autofill: Inheritable::Value(false),
             metrics: Inheritable::Value(true),
+            ignore_mounts: Inheritable::Value(Vec::new()),
             forwards: Vec::new(),
             start_tunnels: false,
             jump_host: Inheritable::Value(None),

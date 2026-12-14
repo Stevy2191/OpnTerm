@@ -632,6 +632,22 @@ fn disk_total_is_the_dashboard_total() {
     );
     assert_eq!(dh.disk_total_kib, Some(1000 + 64 + 5000));
     // The probe parses typed output the same way too.
+    // Typed rows also keep the filesystem type (for the ignore list, #127).
     let typed_probe = parse_probe(&typed);
-    assert_eq!(typed_probe.disks, p.disks);
+    let no_type = |disks: &[opnterm_metrics::Disk]| -> Vec<opnterm_metrics::Disk> {
+        disks
+            .iter()
+            .cloned()
+            .map(|d| opnterm_metrics::Disk { fs_type: None, ..d })
+            .collect()
+    };
+    assert_eq!(no_type(&typed_probe.disks), p.disks);
+    assert_eq!(
+        typed_probe
+            .disks
+            .iter()
+            .map(|d| d.fs_type.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("ext4"), Some("tmpfs"), Some("cifs")]
+    );
 }

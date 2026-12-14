@@ -79,6 +79,10 @@ pub struct Disk {
     pub mount: String,
     pub total_kib: u64,
     pub used_kib: u64,
+    /// The filesystem type (`ext4`, `squashfs`), when `df` printed it
+    /// (`-T`). Samples from before it was kept have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fs_type: Option<String>,
 }
 
 /// What `docker ps` said.
@@ -290,10 +294,11 @@ pub(crate) fn parse_mem(lines: &[&str]) -> Option<Mem> {
 fn parse_df(lines: &[&str]) -> Vec<Disk> {
     real_filesystems(lines)
         .into_iter()
-        .map(|(row, _)| Disk {
+        .map(|(row, fs_type)| Disk {
             mount: row.mount.to_owned(),
             total_kib: row.total_kib,
             used_kib: row.used_kib,
+            fs_type,
         })
         .collect()
 }

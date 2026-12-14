@@ -63,6 +63,51 @@ fn cpu_high(c: f32) -> bool {
     c.floor() >= f32::from(HIGH_PERCENT)
 }
 
+/// What the alert rules may look at for one host (#127).
+#[derive(Clone, Copy, Debug)]
+pub struct AlertScope<'a> {
+    /// The probe thresholds (CPU, memory, disks, containers) apply. Off
+    /// for a host with metrics off, which is checked for up/down only.
+    pub probe: bool,
+    /// Mounts and filesystem types that never raise a disk alert; see
+    /// [`mount_ignored`].
+    pub ignore_mounts: &'a [String],
+}
+
+impl AlertScope<'_> {
+    /// Everything on, nothing ignored.
+    pub const ALL: AlertScope<'static> = AlertScope {
+        probe: true,
+        ignore_mounts: &[],
+    };
+}
+
+/// Whether a disk is on the ignore list. An entry starting with `/` is a
+/// path: it matches the mount itself or a directory above it (`/rom`
+/// hides `/rom` and `/rom/sub`, never `/romdata`), trailing slashes
+/// ignored. Any other entry is a filesystem type, compared ignoring case.
+pub fn mount_ignored(mount: &str, fs_type: Option<&str>, ignore: &[String]) -> bool {
+    ignore.iter().any(|entry| {
+        let entry = entry.trim();
+        if entry.starts_with('/') {
+            let dir = entry.trim_end_matches('/');
+            let m = mount.trim_end_matches('/');
+            // "/" trims to "": the root hides everything.
+            dir.is_empty()
+                || m == dir
+                || m.strip_prefix(dir)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        } else {
+            !entry.is_empty() && fs_type.is_some_and(|t| t.eq_ignore_ascii_case(entry))
+        }
+    })
+}
+
+/// [`attention_in`] with every rule on and nothing ignored.
+pub fn attention(sample: &HostSample, history: &[HostSample], now_ms: i64) -> Vec<Attention> {
+    attention_in(sample, history, now_ms, &AlertScope::ALL)
+}
+
 /// What needs attention for `sample`, given earlier samples of the host.
 ///
 /// `history` may hold samples of other hosts and the current sample itself;
@@ -85,7 +130,12 @@ fn cpu_high(c: f32) -> bool {
 /// single reading below 90 % inside the window clears it. The result
 /// depends only on the samples, never on when it is evaluated: `now_ms`
 /// is accepted for callers (and later rules) but not used by these rules.
-pub fn attention(sample: &HostSample, history: &[HostSample], now_ms: i64) -> Vec<Attention> {
+pub fn attention_in(
+    sample: &HostSample,
+    history: &[HostSample],
+    now_ms: i64,
+    scope: &AlertScope,
+) -> Vec<Attention> {
     let _ = now_ms;
     let mut earlier: Vec<&HostSample> = history
         .iter()
@@ -105,7 +155,7 @@ pub fn attention(sample: &HostSample, history: &[HostSample], now_ms: i64) -> Ve
         HostStatus::Up | HostStatus::NotSupported | HostStatus::Unknown => {}
     }
 
-    if sample.status != HostStatus::Up {
+    if sample.status != HostStatus::Up || !scope.probe {
         return out;
     }
     let Some(probe) = &sample.probe else {
@@ -121,6 +171,9 @@ pub fn attention(sample: &HostSample, history: &[HostSample], now_ms: i64) -> Ve
         out.push(Attention::MemHigh);
     }
     for d in &probe.disks {
+        if mount_ignored(&d.mount, d.fs_type.as_deref(), scope.ignore_mounts) {
+            continue;
+        }
         if let Some(p) = percent(d.used_kib, d.total_kib)
             && p >= HIGH_PERCENT
         {

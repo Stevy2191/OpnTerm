@@ -428,6 +428,23 @@ mod tests {
     }
 
     #[test]
+    fn ignore_mounts_survives_a_device_that_lacks_it() {
+        // An older device never wrote the key: the other side's list is
+        // kept, never deleted, and two lists changed apart are a clash.
+        let list = |v: &[&str]| json!({"settings": {"ignore_mounts": {"Value": v}}});
+        let b = env("host", 1, json!({"settings": {"scrollback": {"Value": 1}}}));
+        let l = env("host", 2, json!({"settings": {"scrollback": {"Value": 2}}}));
+        let r = env("host", 3, list(&["/rom"]));
+        let m = merge(Some(&b), &l, &r);
+        assert!(matches!(m, Merged::Clean(_)));
+        assert_eq!(
+            payload(&m)["settings"]["ignore_mounts"],
+            json!({"Value": ["/rom"]})
+        );
+        assert_eq!(payload(&m)["settings"]["scrollback"], json!({"Value": 2}));
+    }
+
+    #[test]
     fn settings_credential_and_forwards_are_atomic() {
         for (kind, wrap) in [("host", "settings"), ("folder", "defaults")] {
             let p = |v: Value| json!({ wrap: {"forwards": {"o": v}} });

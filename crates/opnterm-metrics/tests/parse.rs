@@ -13,6 +13,7 @@ fn fixture(name: &str) -> ProbeResult {
 
 fn disk(mount: &str, total_kib: u64, used_kib: u64) -> Disk {
     Disk {
+        fs_type: None,
         mount: mount.into(),
         total_kib,
         used_kib,

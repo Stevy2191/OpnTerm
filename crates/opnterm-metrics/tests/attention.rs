@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use opnterm_core::ids::HostId;
 use opnterm_metrics::{
-    Attention, Container, ContainerState, Disk, DockerState, HostSample, HostStatus, Mem,
-    ProbeResult, SampleSource, attention,
+    AlertScope, Attention, Container, ContainerState, Disk, DockerState, HostSample, HostStatus,
+    Mem, ProbeResult, SampleSource, attention, attention_in, mount_ignored,
 };
 use uuid::Uuid;
 
@@ -62,6 +62,7 @@ fn disks(list: &[(&str, u64, u64)]) -> ProbeResult {
         disks: list
             .iter()
             .map(|(m, used, total)| Disk {
+                fs_type: None,
                 mount: m.to_string(),
                 total_kib: *total,
                 used_kib: *used,
@@ -241,6 +242,7 @@ fn probe_thresholds_need_an_up_sample() {
     let full = ProbeResult {
         cpu_percent: Some(99.0),
         disks: vec![Disk {
+            fs_type: None,
             mount: "/".into(),
             total_kib: 100,
             used_kib: 99,
@@ -315,4 +317,94 @@ fn down_needs_two_failures() {
     assert!(attention(&down(NOW), &[other], NOW).is_empty());
     // Up again: nothing.
     assert!(attention(&up(NOW), &[down(NOW - 30_000), down(NOW - 60_000)], NOW).is_empty());
+}
+
+const NO_PROBE: AlertScope<'static> = AlertScope {
+    probe: false,
+    ignore_mounts: &[],
+};
+
+#[test]
+fn metrics_off_raises_only_reachability() {
+    // Up, a full disk, high memory and CPU high for five minutes: with
+    // metrics off none of it counts (an old stored sample included).
+    let full = ProbeResult {
+        cpu_percent: Some(99.0),
+        disks: vec![Disk {
+            fs_type: None,
+            mount: "/".into(),
+            total_kib: 100,
+            used_kib: 100,
+        }],
+        ..mem(95, 100)
+    };
+    let history: Vec<HostSample> = (1..=6).rev().map(|m| cpu(NOW - m * MIN, 99.0)).collect();
+    let up = with_probe(NOW, full);
+    assert_eq!(attention_in(&up, &history, NOW, &NO_PROBE), vec![]);
+    assert_eq!(attention_in(&up, &history, NOW, &AlertScope::ALL).len(), 3);
+    // Down twice is still Down; sign-in and host key stay too.
+    let down = status(NOW, HostStatus::Down);
+    assert_eq!(
+        attention_in(
+            &down,
+            &[status(NOW - 30_000, HostStatus::Down)],
+            NOW,
+            &NO_PROBE
+        ),
+        vec![Attention::Down]
+    );
+    assert_eq!(
+        attention_in(&status(NOW, HostStatus::NeedsSignIn), &[], NOW, &NO_PROBE),
+        vec![Attention::NeedsSignIn]
+    );
+}
+
+#[test]
+fn ignored_mount_never_alerts() {
+    let ignore = vec!["/rom/".to_string()];
+    let scope = AlertScope {
+        probe: true,
+        ignore_mounts: &ignore,
+    };
+    let s = with_probe(
+        NOW,
+        disks(&[("/rom", 10_000, 10_000), ("/data", 9600, 10_000)]),
+    );
+    assert_eq!(
+        attention_in(&s, &[], NOW, &scope),
+        vec![Attention::DiskHigh {
+            mount: "/data".into(),
+            percent: 96,
+            critical: true
+        }]
+    );
+}
+
+#[test]
+fn ignore_matches_fs_type_case_insensitively() {
+    let ignore = vec!["SquashFS".to_string()];
+    let scope = AlertScope {
+        probe: true,
+        ignore_mounts: &ignore,
+    };
+    let mut p = disks(&[("/rom", 10_000, 10_000), ("/data", 9600, 10_000)]);
+    p.disks[0].fs_type = Some("squashfs".into());
+    let got = attention_in(&with_probe(NOW, p), &[], NOW, &scope);
+    assert_eq!(got.len(), 1);
+    assert!(matches!(&got[0], Attention::DiskHigh { mount, .. } if mount == "/data"));
+    // A path entry never matches by type, and a type entry never by path.
+    assert!(!mount_ignored("/squashfs", None, &ignore));
+    assert!(!mount_ignored("/rom", Some("ext4"), &ignore));
+}
+
+#[test]
+fn path_entry_is_not_a_prefix_of_siblings() {
+    let rom = vec!["/rom".to_string()];
+    assert!(!mount_ignored("/romdata", None, &rom));
+    assert!(mount_ignored("/rom/sub", None, &rom));
+    assert!(mount_ignored("/rom", None, &rom));
+    assert!(mount_ignored("/rom/", None, &rom));
+    assert!(mount_ignored("/rom", None, &["/rom///".to_string()]));
+    assert!(!mount_ignored("/", None, &rom));
+    assert!(!mount_ignored("/rom", None, &[String::new()]));
 }

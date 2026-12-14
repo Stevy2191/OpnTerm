@@ -22,6 +22,11 @@ pub struct StoreRequest {
     /// Collect the host's status and metrics on the server.
     #[serde(default)]
     pub metrics: bool,
+    /// Mounts and filesystem types the host's disk alerts skip (the
+    /// resolved "ignore mounts" setting). `None` from an older app: what
+    /// the server has kept stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignore_mounts: Option<Vec<String>>,
 }
 
 /// One kept credential, without anything secret.

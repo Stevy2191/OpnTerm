@@ -42,8 +42,8 @@ use opnterm_core::metrics_store::Activity;
 use opnterm_core::model::{Protocol, WorkspaceKind};
 use opnterm_core::order::{NodeRef, sorted_children};
 use opnterm_core::repo::WorkspaceSnapshot;
+use opnterm_metrics::{AlertScope, ContainerState, DockerState, ProbeResult, attention_in};
 pub use opnterm_metrics::{Attention, HostSample, HostStatus, MetricsIssue};
-use opnterm_metrics::{ContainerState, DockerState, ProbeResult, attention};
 use serde_json::{Value, json};
 
 use crate::appdata::AppData;
@@ -99,6 +99,9 @@ pub struct HostView {
     pub address: String,
     pub protocol: Protocol,
     pub coverage: Coverage,
+    /// Mounts and filesystem types that never raise a disk alert (#127),
+    /// resolved host, folder, workspace, app.
+    pub ignore_mounts: Vec<String>,
     /// The first host, in another workspace, that is the same machine
     /// (#59): in a scope with both, this one folds into that one's row.
     pub same_as: Option<HostId>,
@@ -1046,15 +1049,15 @@ pub fn build_from_history(
             row.attention = if s.confirmed_down {
                 vec![Attention::Down]
             } else if status != Some(HostStatus::Down) {
-                // `attention` itself only looks at earlier samples.
-                attention(sample, history, now_ms)
+                // `attention_in` itself only looks at earlier samples. With
+                // metrics off (or unreadable) only up/down is checked.
+                let scope = AlertScope {
+                    probe: coverage == Coverage::Metrics,
+                    ignore_mounts: &h.ignore_mounts,
+                };
+                attention_in(sample, history, now_ms, &scope)
                     .into_iter()
                     .filter(|a| !matches!(a, Attention::Down))
-                    // Up/down only: the probe thresholds do not apply.
-                    .filter(|a| {
-                        coverage == Coverage::Metrics
-                            || matches!(a, Attention::NeedsSignIn | Attention::HostKeyChanged)
-                    })
                     .collect()
             } else {
                 Vec::new()
@@ -1477,6 +1480,11 @@ fn walk(
                     address: h.address.clone(),
                     protocol: h.protocol,
                     coverage: coverage_of(h, snap, ws),
+                    ignore_mounts: opnterm_core::inherit::ignore_mounts(
+                        h,
+                        &snap.folders,
+                        &ws.defaults,
+                    ),
                     same_as: None,
                     also_in: Vec::new(),
                 });

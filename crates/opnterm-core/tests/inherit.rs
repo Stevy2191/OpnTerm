@@ -208,6 +208,8 @@ fn clear_override_makes_host_inherit() {
     ] {
         clear_override(&mut h, field);
     }
+    // Ignore mounts has no editor field yet (no `InheritField`).
+    h.settings.ignore_mounts = Inheritable::Inherit;
     assert_eq!(h.settings, HostSettings::default());
 }
 
@@ -305,4 +307,68 @@ fn sudo_password_outer_folder_passes_down() {
     let h = host(&w, Some(inner.id));
     assert_eq!(sudo(&h, &[outer, inner]).as_deref(), Some("outer"));
     assert_eq!(sudo(&host(&w, None), &[]), None);
+}
+
+#[test]
+fn ignore_mounts_inherit_host_folder_defaults() {
+    let w = ws();
+    let mut f = folder(&w, "Routers", None);
+    let h = host(&w, Some(f.id));
+    let defaults = HostSettings {
+        ignore_mounts: Inheritable::Value(vec!["/boot".into()]),
+        ..HostSettings::default()
+    };
+    // Everything inherits: the defaults.
+    assert_eq!(
+        ignore_mounts(&h, std::slice::from_ref(&f), &defaults),
+        ["/boot"]
+    );
+    // The folder wins over the defaults.
+    f.defaults.ignore_mounts = Inheritable::Value(vec!["/rom".into()]);
+    assert_eq!(
+        ignore_mounts(&h, std::slice::from_ref(&f), &defaults),
+        ["/rom"]
+    );
+    // The host wins over both, and an empty list means none.
+    let mut own = h.clone();
+    own.settings.ignore_mounts = Inheritable::Value(Vec::new());
+    assert!(ignore_mounts(&own, std::slice::from_ref(&f), &defaults).is_empty());
+    // Nothing set anywhere: none.
+    assert!(ignore_mounts(&h, &[], &HostSettings::default()).is_empty());
+}
+
+#[test]
+fn metrics_on_follows_host_then_folders() {
+    let w = ws();
+    let mut f = folder(&w, "Routers", None);
+    let mut h = host(&w, Some(f.id));
+    assert!(
+        metrics_on(&h, std::slice::from_ref(&f)),
+        "app default is on"
+    );
+    f.defaults.metrics = Inheritable::Value(false);
+    assert!(!metrics_on(&h, std::slice::from_ref(&f)));
+    h.settings.metrics = Inheritable::Value(true);
+    assert!(metrics_on(&h, std::slice::from_ref(&f)));
+}
+
+#[test]
+fn ignore_mounts_round_trips_and_old_records_inherit() {
+    let s = HostSettings {
+        ignore_mounts: Inheritable::Value(vec!["/rom".into(), "squashfs".into()]),
+        ..HostSettings::default()
+    };
+    let json = serde_json::to_value(&s).unwrap();
+    assert_eq!(
+        serde_json::from_value::<HostSettings>(json.clone()).unwrap(),
+        s
+    );
+    // A record written before the field existed reads as Inherit.
+    let mut old = json;
+    old.as_object_mut()
+        .unwrap()
+        .remove("ignore_mounts")
+        .unwrap();
+    let back: HostSettings = serde_json::from_value(old).unwrap();
+    assert_eq!(back.ignore_mounts, Inheritable::Inherit);
 }
