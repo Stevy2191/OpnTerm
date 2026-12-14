@@ -655,6 +655,7 @@ impl AppData {
     /// Removes a workspace from this device (its records too).
     fn forget_workspace(&mut self, ws: WorkspaceId) -> Result<(), DataError> {
         self.store.remove_workspace(ws)?;
+        opnterm_vault::biometric::forget(ws.0);
         self.workspaces.retain(|w| w.id != ws);
         self.headers.remove(&ws);
         self.ws_account.remove(&ws);
@@ -754,6 +755,7 @@ impl AppData {
                 self.snapshots.remove(&ws);
                 self.unlock_gen.remove(&ws);
                 self.pending_delete.insert(ws, (a, w));
+                opnterm_vault::biometric::forget(ws.0);
                 self.revision += 1;
             }
         }
@@ -895,6 +897,7 @@ impl AppData {
         self.snapshots.remove(&ws);
         self.unlock_gen.remove(&ws);
         self.pending_delete.insert(ws, (a, w));
+        opnterm_vault::biometric::forget(ws.0);
         self.revision += 1;
         Ok(())
     }
@@ -904,6 +907,7 @@ impl AppData {
     pub fn remove_account(&mut self, a: AccountId) -> Result<(), DataError> {
         for ws in self.sync_workspaces_of(a) {
             self.store.remove_workspace(ws)?;
+            opnterm_vault::biometric::forget(ws.0);
             self.pending_delete.remove(&ws);
             self.workspaces.retain(|w| w.id != ws);
             self.headers.remove(&ws);
