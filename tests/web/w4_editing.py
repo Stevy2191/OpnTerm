@@ -24,7 +24,7 @@ with Browser(1300, 900) as a:
 
     def section(t, name):
         if name == "Credentials":
-            t.js("document.querySelector('.side-foot .ghost').click()")
+            t.credentials()
             t.dialog("Saved credentials")
         elif name == "Workspace":
             t.menu(".ws-head", "Workspace settings\u2026")
