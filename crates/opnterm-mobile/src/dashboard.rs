@@ -204,6 +204,10 @@ impl Core {
     /// the app saved). Hosts no signed-in server monitors are "Not
     /// checked".
     pub fn dashboard(&self, view: String) -> Result<PhoneDashboard, MobileError> {
+        // Locked: no network round trips for nothing.
+        if !self.data().any_unlocked() {
+            return Err(MobileError::Locked);
+        }
         let live = self.servers().live_clients();
         let mut monitored: Vec<HostMetrics> = Vec::new();
         for (client, shared) in live {
@@ -220,9 +224,6 @@ impl Core {
             }
         }
         let data = self.data();
-        if !data.any_unlocked() {
-            return Err(MobileError::Locked);
-        }
         Ok(dashboard_from(&data, &monitored, &view, now_ms()))
     }
 }

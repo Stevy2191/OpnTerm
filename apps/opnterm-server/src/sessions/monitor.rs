@@ -302,7 +302,7 @@ async fn save(state: &State, k: &Kept, s: &HostSample) -> Result<(), AppError> {
         })
         .await?;
     // Only hosts with metrics on are checked at all, so the probe rules
-    // apply; the host's ignore list does not.
+    // apply, minus the mounts on the host's ignore list.
     let scope = AlertScope {
         probe: k.metrics,
         ignore_mounts: &k.ignore_mounts,
