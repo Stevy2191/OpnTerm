@@ -4010,6 +4010,7 @@ impl Shell {
             level: level_of(plan.settings.server_sessions.value),
             metrics: plan.metrics,
             ignore_mounts: plan.ignore_mounts.clone(),
+            monitor: opnterm_sync::level2::extras_of(&plan.monitor),
             automatic: opnterm_state::server_route::automatic_check(plan),
             approval,
         })

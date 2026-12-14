@@ -1155,14 +1155,10 @@ fn HostEditor(
                                 .and_then(|h| opnterm_web_core::connect::server_scope(w, h))
                         })
                         .flatten();
-                    if let (Some((metrics, ignore)), Some(net)) =
-                        (scope, crate::server_page::net(ctx))
-                    {
+                    if let (Some(scope), Some(net)) = (scope, crate::server_page::net(ctx)) {
                         leptos::task::spawn_local(async move {
-                            let _ = opnterm_web_core::server::push_scope(
-                                &net, host_id.0, metrics, ignore,
-                            )
-                            .await;
+                            let _ =
+                                opnterm_web_core::server::push_scope(&net, host_id.0, &scope).await;
                         });
                     }
                     ctx.selected.set(Some(Sel::Host(host_id)));
@@ -1717,6 +1713,8 @@ fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView
             let _ = saving.try_set(false);
             match r {
                 Ok(()) => {
+                    // Hosts below inherit this folder's Monitoring settings.
+                    push_kept_scopes(ctx, ws, Some(folder_id));
                     ctx.expanded.update(|e| {
                         e.insert(folder_id);
                     });
@@ -2643,6 +2641,24 @@ pub(crate) fn WorkspaceSection() -> impl IntoView {
     }
 }
 
+/// Tells the server the scope of each host of `ws` it keeps that a change of
+/// a folder's Host settings (`within`) or of the workspace's Host defaults
+/// (`None`) can affect; best effort, a host the server keeps nothing for is
+/// a no-op there.
+fn push_kept_scopes(ctx: Ctx, ws: WorkspaceId, within: Option<FolderId>) {
+    let scopes = ctx
+        .with_workspace(ws, |w| opnterm_web_core::connect::server_scopes(w, within))
+        .unwrap_or_default();
+    let Some(net) = crate::server_page::net(ctx) else {
+        return;
+    };
+    leptos::task::spawn_local(async move {
+        for (id, scope) in scopes {
+            let _ = opnterm_web_core::server::push_scope(&net, id.0, &scope).await;
+        }
+    });
+}
+
 #[component]
 fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -2683,6 +2699,8 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
             match r {
                 Ok(()) => {
                     let _ = defaults.try_update_value(|d| *d = kept);
+                    // Every host inherits the workspace's Host defaults.
+                    push_kept_scopes(ctx, ws, None);
                     let _ = saved.try_set(true);
                 }
                 Err(e) => {

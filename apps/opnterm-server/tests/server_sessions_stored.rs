@@ -785,6 +785,121 @@ fn the_scope_changes_without_the_credential() {
     assert_eq!(kept(&s, &a).len(), 1);
 }
 
+fn store_container_sample(dir: &std::path::Path, user: Uuid, host: Uuid) {
+    use opnterm_metrics::probe::{Container, ContainerState, DockerState};
+    use opnterm_metrics::{HostSample, HostStatus, ProbeResult, SampleSource};
+    let at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let sample = HostSample {
+        refused: false,
+        host: opnterm_core::ids::HostId(host),
+        at_ms,
+        source: SampleSource::Server,
+        status: HostStatus::Up,
+        rtt_ms: Some(3),
+        probe: Some(ProbeResult {
+            docker: DockerState::Containers(vec![Container {
+                name: "db".into(),
+                state: ContainerState::Unhealthy,
+            }]),
+            ..Default::default()
+        }),
+        issue: None,
+    };
+    let c = rusqlite::Connection::open(db_path(dir)).unwrap();
+    c.execute(
+        "INSERT INTO metrics_samples (user_id, host, at_ms, sample) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![
+            user.to_string(),
+            host.to_string(),
+            at_ms,
+            serde_json::to_string(&sample).unwrap()
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn scope_request_old_body_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server_with(dir.path(), &[("OPNTERM_RELAY_ALLOW", "10.0.0.0/8")]);
+    let host = Uuid::new_v4();
+    let (st, v) = keep(&s, &a, me, host, &target(Protocol::Ssh, 2222, vec![]), true);
+    assert_eq!(st, 200, "{v}");
+    store_container_sample(dir.path(), me, host);
+    let kinds = || -> Vec<String> {
+        s.get_auth("/v1/metrics", &a).1["hosts"][0]["attention"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["kind"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let scope = |body: Value| {
+        s.put_auth(
+            &format!("/v1/server-sessions/stored/{host}/scope"),
+            &a,
+            &body,
+        )
+        .0
+    };
+    assert_eq!(kinds(), ["container"]);
+    // A body from before the Monitoring settings (and an empty one): fine,
+    // and nothing it leaves out changes.
+    assert_eq!(scope(json!({"metrics": true, "ignore_mounts": []})), 200);
+    assert_eq!(scope(json!({})), 200);
+    assert_eq!(kinds(), ["container"]);
+    // Container alerts off: the server no longer reports them.
+    assert_eq!(scope(json!({"containers": false})), 200);
+    assert!(kinds().is_empty());
+    // Other new fields alone leave it off; an old body still leaves it.
+    assert_eq!(
+        scope(json!({
+            "main_mount": "/data",
+            "watch_paths": ["/srv", "relative", "/ok"],
+            "status_check_secs": 300
+        })),
+        200
+    );
+    assert_eq!(scope(json!({"metrics": true})), 200);
+    assert!(kinds().is_empty());
+    let c = rusqlite::Connection::open(db_path(dir.path())).unwrap();
+    let row: (Option<bool>, Option<String>, Option<String>, Option<u32>) = c
+        .query_row(
+            "SELECT containers, main_mount, watch_paths, status_secs FROM stored_credentials",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    // Relative paths are dropped; the interval is kept.
+    assert_eq!(
+        row,
+        (
+            Some(false),
+            Some("/data".into()),
+            Some(r#"["/srv","/ok"]"#.into()),
+            Some(300)
+        )
+    );
+    // Back on, and the interval clamps to what the server runs; 0 is off.
+    assert_eq!(
+        scope(json!({"containers": true, "status_check_secs": 5})),
+        200
+    );
+    assert_eq!(kinds(), ["container"]);
+    let secs = |c: &rusqlite::Connection| -> Option<u32> {
+        c.query_row("SELECT status_secs FROM stored_credentials", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(secs(&c), Some(30));
+    assert_eq!(scope(json!({"status_check_secs": 0})), 200);
+    assert_eq!(secs(&c), Some(0));
+}
+
 #[test]
 fn the_metrics_say_why_a_host_is_not_checked() {
     let dir = tempfile::tempdir().unwrap();

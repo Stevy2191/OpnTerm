@@ -854,23 +854,23 @@ impl Render for RunsDialog {
     }
 }
 
-/// Tells the server what it should alert on for `host` (Collect metrics and
-/// the ignored mounts, as resolved here), after either changed, when the
-/// host's credential is kept on the server (#127). Nothing is sent when the
-/// account is not signed in, the host is not kept there, or the server
-/// keeps nothing for it yet (the next session start stores it with these).
+/// Tells the server what it should alert on and how often to check `host`
+/// (every Monitoring setting, as resolved here), after any of them changed,
+/// when the host's credential is kept on the server (#127). Nothing is sent
+/// when the account is not signed in, the host is not kept there, or the
+/// server keeps nothing for it yet (the next session start stores it with
+/// these).
 pub fn push_host_scope(data: &Entity<AppData>, host: &opnterm_core::model::Host, cx: &mut App) {
     use opnterm_core::model::ServerSessions as Kept;
     let ws = host.workspace;
-    let (metrics, ignore, kept) = {
+    let (scope, kept) = {
         let d = data.read(cx);
         let (Some(snap), Some(w)) = (d.snapshot(ws), d.workspace(ws)) else {
             return;
         };
         let e = opnterm_state::host_draft::effective(host, snap, w);
         (
-            e.metrics.value,
-            opnterm_core::inherit::ignore_mounts(host, &snap.folders, &w.defaults),
+            opnterm_core::inherit::monitor_scope(host, &snap.folders, &w.defaults),
             e.server_sessions.value == Kept::Stored,
         )
     };
@@ -878,10 +878,7 @@ pub fn push_host_scope(data: &Entity<AppData>, host: &opnterm_core::model::Host,
         return;
     }
     let id = host.id.0;
-    let req = opnterm_proto::level2::ScopeRequest {
-        metrics: Some(metrics),
-        ignore_mounts: Some(ignore),
-    };
+    let req = opnterm_sync::level2::scope_request(&scope);
     let Some(rx) = session_call(data, ws, cx, move |client, shared| async move {
         opnterm_sync::level2::set_scope(&client, &shared, id, &req).await
     }) else {
@@ -892,4 +889,36 @@ pub fn push_host_scope(data: &Entity<AppData>, host: &opnterm_core::model::Host,
         let _ = rx.recv().await;
     })
     .detach();
+}
+
+/// Tells the server the scope of every host of workspace `ws` it keeps
+/// that a change of a folder's Host settings (`within`: the folder) or of
+/// the workspace's Host defaults (`None`) can affect: a host that inherits
+/// a setting changes with it. Hosts the server keeps nothing for are
+/// no-ops there.
+pub fn push_workspace_scopes(
+    data: &Entity<AppData>,
+    ws: opnterm_core::ids::WorkspaceId,
+    within: Option<opnterm_core::ids::FolderId>,
+    cx: &mut App,
+) {
+    let scopes = {
+        let d = data.read(cx);
+        let (Some(snap), Some(w)) = (d.snapshot(ws), d.workspace(ws)) else {
+            return;
+        };
+        opnterm_core::inherit::kept_scopes(&snap.hosts, &snap.folders, &w.defaults, within)
+    };
+    for (id, scope) in scopes {
+        let req = opnterm_sync::level2::scope_request(&scope);
+        let Some(rx) = session_call(data, ws, cx, move |client, shared| async move {
+            opnterm_sync::level2::set_scope(&client, &shared, id.0, &req).await
+        }) else {
+            return;
+        };
+        cx.spawn(async move |_| {
+            let _ = rx.recv().await;
+        })
+        .detach();
+    }
 }

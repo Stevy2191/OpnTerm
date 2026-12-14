@@ -204,6 +204,8 @@ pub struct ServerRoute {
     pub metrics: bool,
     /// Level 2: mounts and filesystem types the server's disk alerts skip.
     pub ignore_mounts: Vec<String>,
+    /// Level 2: the rest of the host's Monitoring settings.
+    pub monitor: opnterm_proto::level2::MonitorExtras,
     /// Connect from Automatic: where this device looks first (see
     /// [`automatic_check`]); `None`: Server.
     pub automatic: Option<Reach>,
@@ -322,6 +324,7 @@ impl ServerRoute {
                 level: self.level,
                 metrics: self.metrics,
                 ignore_mounts: self.ignore_mounts.clone(),
+                monitor: self.monitor.clone(),
                 approval: self.approval,
             },
         )

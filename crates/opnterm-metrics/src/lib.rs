@@ -16,7 +16,7 @@ pub mod sample;
 #[cfg(feature = "check")]
 pub mod status;
 
-pub use attention::{AlertScope, Attention, attention, attention_in, mount_ignored};
+pub use attention::{AlertScope, Attention, attention, attention_in, mount_ignored, ring_disk};
 pub use bar::{
     BAR_COMMAND, BAR_EVERY_MS, BAR_TRIES, BarPoller, BarSample, BarStats, RootDisk, parse_bar,
 };
@@ -27,7 +27,7 @@ pub use detail::{
 pub use opnterm_core::history_point::HistoryPoint;
 pub use probe::{
     Container, ContainerState, CpuCounters, Disk, DockerState, Mem, PROBE_COMMAND, ProbeResult,
-    parse_probe,
+    parse_probe, probe_command,
 };
 pub use sample::{HostSample, HostStatus, MetricsIssue, ProbeError, SampleSource, newer};
 #[cfg(feature = "check")]

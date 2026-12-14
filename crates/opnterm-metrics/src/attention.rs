@@ -11,7 +11,7 @@
 //!
 //! Percentages are floored: 89.9 % is 89 %, not 90 %.
 
-use crate::probe::{ContainerState, DockerState};
+use crate::probe::{ContainerState, Disk, DockerState};
 use crate::sample::{HostSample, HostStatus};
 
 /// Threshold for CPU, memory and disks, in percent.
@@ -72,6 +72,12 @@ pub struct AlertScope<'a> {
     /// Mounts and filesystem types that never raise a disk alert; see
     /// [`mount_ignored`].
     pub ignore_mounts: &'a [String],
+    /// Container rules (unhealthy, restarting, failed exit) apply: the
+    /// host's "Container alerts".
+    pub containers: bool,
+    /// The host's "Main disk": the mount the Dashboard's DISK ring shows.
+    /// Alerts look at every mount; see [`ring_disk`] for the ring.
+    pub main_mount: Option<&'a str>,
 }
 
 impl AlertScope<'_> {
@@ -79,7 +85,42 @@ impl AlertScope<'_> {
     pub const ALL: AlertScope<'static> = AlertScope {
         probe: true,
         ignore_mounts: &[],
+        containers: true,
+        main_mount: None,
     };
+}
+
+/// The disk the DISK ring shows, as (mount, percent): the one mounted at
+/// `main_mount` when it is set and among `disks` (trailing slashes
+/// ignored, and shown even if it is on the ignore list: the user named
+/// it), else the fullest disk not ignored. An unknown main mount falls
+/// back to the fullest, so the ring never goes blank because a host's
+/// disks changed.
+pub fn ring_disk(
+    disks: &[Disk],
+    ignore: &[String],
+    main_mount: Option<&str>,
+) -> Option<(String, u8)> {
+    let norm = |m: &str| {
+        let t = m.trim().trim_end_matches('/');
+        if t.is_empty() {
+            "/".to_owned()
+        } else {
+            t.to_owned()
+        }
+    };
+    if let Some(want) = main_mount.map(norm)
+        && let Some(d) = disks.iter().find(|d| norm(&d.mount) == want)
+        && let Some(p) = percent(d.used_kib, d.total_kib)
+    {
+        return Some((d.mount.clone(), p));
+    }
+    disks
+        .iter()
+        .filter(|d| !mount_ignored(&d.mount, d.fs_type.as_deref(), ignore))
+        .filter_map(|d| percent(d.used_kib, d.total_kib).map(|p| (d, p)))
+        .max_by_key(|(d, p)| (*p, d.total_kib))
+        .map(|(d, p)| (d.mount.clone(), p))
 }
 
 /// Whether a disk is on the ignore list. An entry starting with `/` is a
@@ -170,7 +211,7 @@ pub fn attention_in(
     {
         out.push(Attention::MemHigh);
     }
-    for d in &probe.disks {
+    for d in probe.disks.iter().chain(&probe.watched) {
         if mount_ignored(&d.mount, d.fs_type.as_deref(), scope.ignore_mounts) {
             continue;
         }
@@ -184,7 +225,9 @@ pub fn attention_in(
             });
         }
     }
-    if let DockerState::Containers(list) = &probe.docker {
+    if scope.containers
+        && let DockerState::Containers(list) = &probe.docker
+    {
         for c in list {
             let bad = match c.state {
                 ContainerState::Unhealthy | ContainerState::Restarting => true,

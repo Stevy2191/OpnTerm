@@ -285,7 +285,7 @@ pub struct HostSettings {
     pub startup_snippet: Inheritable<Option<SnippetId>>,
     /// Offer the saved password at `su` prompts. Added with the host editor; older records inherit.
     pub su_autofill: Inheritable<bool>,
-    /// Seconds between status checks (30, 60, 300, 900 or 3600); `None` is off. Added with the host editor; older records inherit.
+    /// Seconds between status checks (30, 60, 300, 900 or 3600); `None` is off. The app default is 60 s, what the apps and the server always did. Added with the host editor; older records inherit.
     pub status_check_secs: Inheritable<Option<u32>>,
     /// The mount the Dashboard's DISK ring shows; `None` is the fullest. Added with the host editor; older records inherit.
     pub main_mount: Inheritable<Option<String>>,
@@ -602,7 +602,7 @@ impl HostSettings {
             on_exit: Inheritable::Value(OnExit::CloseTab),
             startup_snippet: Inheritable::Value(None),
             su_autofill: Inheritable::Value(false),
-            status_check_secs: Inheritable::Value(None),
+            status_check_secs: Inheritable::Value(Some(60)),
             main_mount: Inheritable::Value(None),
             container_alerts: Inheritable::Value(true),
             job_alerts: Inheritable::Value(false),

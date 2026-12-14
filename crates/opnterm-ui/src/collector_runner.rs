@@ -80,7 +80,7 @@ use std::time::Duration;
 
 use gpui::{App, AsyncApp, BorrowAppContext, Entity, Global};
 use opnterm_connect::{
-    Client, Dialer, NeverPrompt, Target, open_client, probe_error, run_detail, run_probe,
+    Client, Dialer, NeverPrompt, Target, open_client, probe_error, run_detail, run_probe_watching,
     tcp_check_via,
 };
 use opnterm_core::ids::{HostId, WorkspaceId};
@@ -242,6 +242,8 @@ impl Kept {
 
 /// What a check found.
 #[derive(Debug)]
+// One lives per check, briefly: boxing the probe would only add noise.
+#[allow(clippy::large_enum_variant)]
 enum Outcome {
     /// The port answered (in this many ms, when measured), or the kept
     /// connection is alive.
@@ -1391,7 +1393,11 @@ fn start(data: &Entity<AppData>, job: Job, cx: &mut App) {
                 return;
             };
             let target = target(&plan, dialer);
-            spawn_async(cx, probe(host, w.token, w.routed, target, kept, prompter))
+            let watch = plan.monitor.watch_paths.clone();
+            spawn_async(
+                cx,
+                probe(host, w.token, w.routed, target, kept, prompter, watch),
+            )
         }
     };
     let data = data.clone();
@@ -1438,6 +1444,7 @@ async fn probe(
     target: Target,
     kept: SharedKept,
     prompter: Arc<NeverPrompt>,
+    watch: Vec<String>,
 ) -> Outcome {
     // A kept connection may have died unnoticed (the computer slept): then
     // sign in again once, at once.
@@ -1445,7 +1452,7 @@ async fn probe(
     let reused = lock(&kept).get(host, token, &mut stale);
     stale.into_iter().for_each(close_later);
     if let Some(client) = reused {
-        match run_probe(&client, PROBE_TIMEOUT).await {
+        match run_probe_watching(&client, PROBE_TIMEOUT, &watch).await {
             Ok(p) => return Outcome::Probed(p),
             // The connection is fine: only this run failed. It stays kept
             // (a page's detail may be using it).
@@ -1468,7 +1475,7 @@ async fn probe(
         Ok(c) => c,
         Err(e) => return Outcome::Failed(e),
     };
-    let result = run_probe(&client, PROBE_TIMEOUT).await;
+    let result = run_probe_watching(&client, PROBE_TIMEOUT, &watch).await;
     let alive = match &result {
         Ok(_) => true,
         Err(e) => !client.is_closed() && (keeps_connection(*e) || (routed && e.host_answered())),
@@ -1926,6 +1933,7 @@ mod tests {
             cpu_percent: Some(12.0),
             mem: None,
             disks: Vec::new(),
+            watched: Vec::new(),
             docker: DockerState::default(),
             cpu_counters: None,
             cores: None,

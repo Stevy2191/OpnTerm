@@ -166,10 +166,13 @@ pub fn dashboard(ws: &WorkspaceView, m: &ServerMetrics, filter: &str, now_ms: i6
             continue;
         }
         // The host's own scope (#127): metrics off, ignored mounts.
-        let ignore = crate::connect::ignore_mounts_of(ws, h);
+        let mon =
+            opnterm_core::inherit::monitor_scope(h, &ws.folders, &ws.workspace_ref().defaults);
         let scope = opnterm_metrics::AlertScope {
             probe: crate::connect::settings(ws, h).metrics.value,
-            ignore_mounts: &ignore,
+            ignore_mounts: &mon.ignore_mounts,
+            containers: mon.containers,
+            main_mount: mon.main_mount.as_deref(),
         };
         let row = row(h.id, h.name.clone(), address, hm, &scope, now_ms);
         if row.badge != Badge::Down && row.badge != Badge::Unknown {
@@ -210,23 +213,10 @@ fn row(
         });
         percent(used, total)
     });
-    let fullest = p.and_then(|p| {
-        p.disks
-            .iter()
-            // An ignored mount (a read-only /rom) is not the fullest disk.
-            .filter(|d| {
-                !opnterm_metrics::mount_ignored(&d.mount, d.fs_type.as_deref(), scope.ignore_mounts)
-            })
-            .filter_map(|d| {
-                Some((
-                    d.mount.clone(),
-                    percent(d.used_kib, d.total_kib)?,
-                    d.total_kib,
-                ))
-            })
-            .max_by_key(|(_, pct, total)| (*pct, *total))
-            .map(|(m, pct, _)| (m, pct))
-    });
+    // The host's main disk when set (and reported), else the fullest that is
+    // not ignored (a read-only /rom is not the fullest disk).
+    let fullest =
+        p.and_then(|p| opnterm_metrics::ring_disk(&p.disks, scope.ignore_mounts, scope.main_mount));
     let docker = p.and_then(|p| match &p.docker {
         opnterm_metrics::DockerState::Containers(cs) if !cs.is_empty() => Some((
             cs.iter()
@@ -1319,9 +1309,12 @@ mod tests {
         let mut router = host(2, "router");
         router.settings.ignore_mounts = Inheritable::Value(vec!["/rom".into()]);
         let busy = host(3, "busy");
-        let w = ws(vec![quiet, router, busy]);
+        let mut mains = host(4, "mains");
+        mains.settings.main_mount = Inheritable::Value(Some("/".into()));
+        mains.settings.container_alerts = Inheritable::Value(false);
+        let w = ws(vec![quiet, router, busy, mains]);
         let m = ServerMetrics {
-            hosts: (1..=3)
+            hosts: (1..=4)
                 .map(|n| HostMetrics {
                     latest: sample(n, now, HostStatus::Up, Some(p.clone())),
                     attention: vec![disk_alert.clone(), Attention::CpuHigh],
@@ -1341,7 +1334,9 @@ mod tests {
         // Nothing ignored: as the server said.
         assert_eq!(row("busy").attention.len(), 2);
         assert_eq!(row("busy").fullest, Some(("/rom".into(), 100)));
-        assert_eq!(d.attention, 2);
+        // A main disk replaces the fullest as the ring (main_mount_drives_disk_ring).
+        assert_eq!(row("mains").fullest, Some(("/".into(), 40)));
+        assert_eq!(d.attention, 3);
     }
 
     #[test]

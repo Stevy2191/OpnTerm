@@ -14,7 +14,7 @@ use opnterm_core::model::Host;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
 use opnterm_metrics::{
-    DETAIL_COMMAND, HostDetail, PROBE_COMMAND, ProbeError, ProbeResult, parse_detail, parse_probe,
+    DETAIL_COMMAND, HostDetail, ProbeError, ProbeResult, parse_detail, parse_probe, probe_command,
 };
 use opnterm_ssh::client::{ExecOutput, Prompter, SshClient, SshError};
 use opnterm_ssh::known_hosts::HostKeyStatus;
@@ -134,7 +134,18 @@ pub fn probe_error(e: &ConnectError) -> ProbeError {
 /// `timeout`. Only the parsed figures, or a [`ProbeError`] without text,
 /// leave here: the output itself is never logged or kept.
 pub async fn run_probe(client: &SshClient, timeout: Duration) -> Result<ProbeResult, ProbeError> {
-    match tokio::time::timeout(timeout, client.exec_output(PROBE_COMMAND)).await {
+    run_probe_watching(client, timeout, &[]).await
+}
+
+/// [`run_probe`] that also reports the usage of `watch_paths` (the host's
+/// "Also watch paths").
+pub async fn run_probe_watching(
+    client: &SshClient,
+    timeout: Duration,
+    watch_paths: &[String],
+) -> Result<ProbeResult, ProbeError> {
+    let command = probe_command(watch_paths);
+    match tokio::time::timeout(timeout, client.exec_output(&command)).await {
         Ok(Ok(out)) => probe_output(&out),
         Ok(Err(e)) => Err(exec_error(&e, client.is_closed())),
         // A connection that died meanwhile is the network; one still open

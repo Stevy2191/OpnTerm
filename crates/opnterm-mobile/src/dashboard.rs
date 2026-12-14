@@ -66,6 +66,7 @@ pub struct PhoneDashboard {
 pub(crate) struct HostScope {
     probe: bool,
     ignore_mounts: Vec<String>,
+    containers: bool,
 }
 
 pub(crate) type Scopes = HashMap<String, HostScope>;
@@ -85,6 +86,7 @@ fn scopes_of(views: &[HostView]) -> Scopes {
                 HostScope {
                     probe: v.coverage == Coverage::Metrics,
                     ignore_mounts: v.ignore_mounts.clone(),
+                    containers: v.container_alerts,
                 },
             )
         })
@@ -101,6 +103,8 @@ pub(crate) fn scoped_attention(h: &HostMetrics, scopes: &Scopes) -> Vec<Attentio
     let scope = AlertScope {
         probe: s.probe,
         ignore_mounts: &s.ignore_mounts,
+        containers: s.containers,
+        main_mount: None,
     };
     h.attention_in_scope(&scope)
 }
@@ -254,6 +258,7 @@ mod tests {
             HostScope {
                 probe,
                 ignore_mounts: ignore.iter().map(|s| s.to_string()).collect(),
+                containers: true,
             },
         )])
     }

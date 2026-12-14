@@ -29,7 +29,8 @@ pub struct HostMetrics {
 impl HostMetrics {
     /// What the server flagged, kept to what the host's own settings allow
     /// (#127): with metrics off only up/down and sign-in problems stay, and
-    /// a disk alert on an ignored mount goes. The server's verdict is not
+    /// a disk alert on an ignored mount goes, and container alerts go when
+    /// Container alerts is off. The server's verdict is not
     /// recomputed, so rules that need minutes of readings (CPU high) hold.
     pub fn attention_in_scope(&self, scope: &AlertScope) -> Vec<Attention> {
         self.attention
@@ -41,13 +42,12 @@ impl HostMetrics {
                         .latest
                         .probe
                         .as_ref()
-                        .and_then(|p| p.disks.iter().find(|d| d.mount == *mount))
+                        .and_then(|p| p.disks.iter().chain(&p.watched).find(|d| d.mount == *mount))
                         .and_then(|d| d.fs_type.as_deref());
                     scope.probe && !mount_ignored(mount, fs_type, scope.ignore_mounts)
                 }
-                Attention::CpuHigh | Attention::MemHigh | Attention::Container { .. } => {
-                    scope.probe
-                }
+                Attention::CpuHigh | Attention::MemHigh => scope.probe,
+                Attention::Container { .. } => scope.probe && scope.containers,
             })
             .cloned()
             .collect()

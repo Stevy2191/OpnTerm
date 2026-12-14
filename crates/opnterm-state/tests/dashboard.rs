@@ -39,6 +39,8 @@ fn view(ws: WorkspaceId, name: &str, folder: Option<(FolderId, &str)>) -> HostVi
         protocol: Protocol::Ssh,
         coverage: Coverage::Metrics,
         ignore_mounts: Vec::new(),
+        container_alerts: true,
+        main_mount: None,
         same_as: None,
         also_in: Vec::new(),
     }
@@ -70,6 +72,7 @@ fn probe(cpu: f32, mem_pct: u64, disk_pct: u64) -> ProbeResult {
                 used_kib: GIB,
             },
         ],
+        watched: Vec::new(),
         docker: DockerState::Absent,
         cpu_counters: None,
         cores: None,
@@ -1121,6 +1124,26 @@ fn disk_ring_skips_ignored_mounts() {
     w.samples = vec![sample(w.hosts[0].host, NOW - 1000, HostStatus::Up, Some(p))];
     let m = build_now(&w);
     assert_eq!(m.hosts[0].disk_worst.as_ref().map(|d| d.1), Some(30));
+}
+
+#[test]
+fn main_mount_drives_disk_ring() {
+    let mut w = World::new();
+    let mut p = probe(10.0, 10, 90);
+    p.disks[1].used_kib = 30 * GIB;
+    w.add("nas", Some(HostStatus::Up), Some(p));
+    let ring = |w: &World| host_card(&build_now(w).hosts[0], Vec::new()).rings[2].percent;
+    // Without a main mount: the fullest.
+    assert_eq!(ring(&w), Some(90));
+    // A main mount that is reported shows instead (a trailing slash is fine).
+    w.hosts[0].main_mount = Some("/boot/".into());
+    assert_eq!(ring(&w), Some(30));
+    // Even one on the ignore list: the user named it.
+    w.hosts[0].ignore_mounts = vec!["/boot".into()];
+    assert_eq!(ring(&w), Some(30));
+    // One the sample does not have falls back to the fullest.
+    w.hosts[0].main_mount = Some("/gone".into());
+    assert_eq!(ring(&w), Some(90));
 }
 
 #[test]

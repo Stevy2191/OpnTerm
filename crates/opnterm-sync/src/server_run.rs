@@ -17,7 +17,7 @@
 
 use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::repo::KnownHostEntry;
-use opnterm_proto::level2::StoreRequest;
+use opnterm_proto::level2::{MonitorExtras, StoreRequest};
 use opnterm_proto::server_sessions::{
     Kind, KnownKey, Level, Running, Size, StartRequest, StartResponse, Status, Target,
 };
@@ -73,6 +73,8 @@ pub struct Start<'a> {
     pub metrics: bool,
     /// Level 2: mounts and filesystem types the server's disk alerts skip.
     pub ignore_mounts: Vec<String>,
+    /// Level 2: the rest of the host's Monitoring settings.
+    pub monitor: MonitorExtras,
     /// An approved request for this start, when a rule holds it (#110).
     pub approval: Option<Uuid>,
 }
@@ -118,6 +120,7 @@ pub async fn start<T: Transport>(
                 bundle,
                 metrics: s.metrics,
                 ignore_mounts: Some(s.ignore_mounts),
+                monitor: s.monitor,
             };
             crate::store_credential(client, shared, s.host, &req)
                 .await
@@ -180,6 +183,7 @@ pub async fn keep<T: Transport>(
     target: &Target,
     metrics: bool,
     ignore_mounts: Vec<String>,
+    monitor: MonitorExtras,
 ) -> Result<(), String> {
     let status = crate::server_sessions(client, shared)
         .await
@@ -208,6 +212,7 @@ pub async fn keep<T: Transport>(
             bundle,
             metrics,
             ignore_mounts: Some(ignore_mounts),
+            monitor,
         },
     )
     .await

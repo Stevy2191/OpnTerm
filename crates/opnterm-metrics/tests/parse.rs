@@ -2,7 +2,7 @@
 use opnterm_core::ids::HostId;
 use opnterm_metrics::{
     ContainerState, Disk, DockerState, HostSample, HostStatus, Mem, PROBE_COMMAND, ProbeResult,
-    SampleSource, newer, parse_probe,
+    SampleSource, newer, parse_probe, probe_command,
 };
 
 fn fixture(name: &str) -> ProbeResult {
@@ -449,4 +449,71 @@ fn cpu_over_the_whole_interval() {
     )
     .unwrap();
     assert_eq!(old.cpu_counters, None);
+}
+
+const TYPED_DF: &str = "@@df
+Filesystem     Type     1024-blocks     Used Available Capacity Mounted on
+/dev/sda1      ext4       102400000 51200000  51200000      50% /
+/dev/loop3     squashfs      100000   100000         0     100% /mnt/image
+@@end
+";
+
+#[test]
+fn fs_type_ignore_now_matches() {
+    let p = parse_probe(TYPED_DF);
+    assert_eq!(mounts(&p), ["/", "/mnt/image"]);
+    assert_eq!(p.disks[1].fs_type.as_deref(), Some("squashfs"));
+    let ignore = vec!["squashfs".to_string()];
+    let kept: Vec<_> = p
+        .disks
+        .iter()
+        .filter(|d| !opnterm_metrics::mount_ignored(&d.mount, d.fs_type.as_deref(), &ignore))
+        .map(|d| d.mount.as_str())
+        .collect();
+    assert_eq!(kept, ["/"]);
+}
+
+#[test]
+fn df_t_fallback() {
+    // `df -T` failed and printed nothing; the fallback section has the
+    // untyped rows (busybox), which still parse.
+    let out = "@@df
+@@df
+Filesystem           1024-blocks    Used Available Capacity Mounted on
+/dev/sda1              102400000 51200000  51200000      50% /
+@@end
+";
+    let p = parse_probe(out);
+    assert_eq!(mounts(&p), ["/"]);
+    assert_eq!(p.disks[0].fs_type, None);
+    // Both the typed and the fallback commands are in the probe.
+    assert!(PROBE_COMMAND.contains("df -P -k -T"));
+    assert!(PROBE_COMMAND.contains("|| { echo '@@df'; $T df -P -k"));
+}
+
+#[test]
+fn watch_path_reported() {
+    let cmd = probe_command(&["/srv/it's".into(), "relative".into(), "/a\nb".into()]);
+    assert!(cmd.contains("df -P -k -- '/srv/it'\\''s'"), "{cmd}");
+    assert!(!cmd.contains("relative") && !cmd.contains("a\nb"));
+    // The watch sections come before the end marker.
+    assert!(cmd.find("@@watch").unwrap() < cmd.find("@@end").unwrap());
+    assert_eq!(probe_command(&[]), PROBE_COMMAND);
+
+    let out = "@@os
+Linux 6.8
+@@watch
+/srv/media
+/dev/sdb1  1000000  250000  750000  25% /mnt/disk2
+@@watch
+/gone
+@@end
+";
+    let p = parse_probe(out);
+    assert_eq!(p.watched.len(), 1);
+    assert_eq!(p.watched[0].mount, "/srv/media");
+    assert_eq!(
+        (p.watched[0].total_kib, p.watched[0].used_kib),
+        (1_000_000, 250_000)
+    );
 }

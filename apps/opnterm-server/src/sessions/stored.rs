@@ -124,19 +124,25 @@ pub async fn put(
         .as_ref()
         .map(|l| serde_json::to_string(l).map_err(AppError::internal))
         .transpose()?;
+    let extras = Cols::of(&req.monitor)?;
     let ended = state
         .db
         .call(move |c| {
             let now = now();
             c.execute(
                 "INSERT INTO stored_credentials (user_id, host, bundle, key_fp, protocol,
-                 address, port, metrics, ignore_mounts, created, updated)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?9, ?9)
+                 address, port, metrics, ignore_mounts, created, updated,
+                 containers, main_mount, watch_paths, status_secs)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?9, ?9, ?11, ?12, ?13, ?14)
                  ON CONFLICT (user_id, host) DO UPDATE SET bundle = excluded.bundle,
                  key_fp = excluded.key_fp, protocol = excluded.protocol,
                  address = excluded.address, port = excluded.port,
                  metrics = excluded.metrics, updated = excluded.updated,
-                 ignore_mounts = COALESCE(excluded.ignore_mounts, ignore_mounts)",
+                 ignore_mounts = COALESCE(excluded.ignore_mounts, ignore_mounts),
+                 containers = COALESCE(excluded.containers, containers),
+                 main_mount = COALESCE(excluded.main_mount, main_mount),
+                 watch_paths = COALESCE(excluded.watch_paths, watch_paths),
+                 status_secs = COALESCE(excluded.status_secs, status_secs)",
                 params![
                     uid,
                     host.to_string(),
@@ -147,7 +153,11 @@ pub async fn put(
                     port,
                     metrics,
                     now,
-                    ignore
+                    ignore,
+                    extras.containers,
+                    extras.main_mount,
+                    extras.watch_paths,
+                    extras.status_secs
                 ],
             )?;
             // Metrics off: the server stops checking the host, so an alert
@@ -196,15 +206,30 @@ pub async fn put_scope(
         .as_ref()
         .map(|l| serde_json::to_string(l).map_err(AppError::internal))
         .transpose()?;
+    let extras = Cols::of(&req.monitor)?;
     let (uid, metrics) = (user.uid.clone(), req.metrics);
     let ended = state
         .db
         .call(move |c| {
             let n = c.execute(
                 "UPDATE stored_credentials SET metrics = COALESCE(?3, metrics),
-                 ignore_mounts = COALESCE(?4, ignore_mounts), updated = ?5
+                 ignore_mounts = COALESCE(?4, ignore_mounts), updated = ?5,
+                 containers = COALESCE(?6, containers),
+                 main_mount = COALESCE(?7, main_mount),
+                 watch_paths = COALESCE(?8, watch_paths),
+                 status_secs = COALESCE(?9, status_secs)
                  WHERE user_id = ?1 AND host = ?2",
-                params![uid, host.to_string(), metrics, ignore, now()],
+                params![
+                    uid,
+                    host.to_string(),
+                    metrics,
+                    ignore,
+                    now(),
+                    extras.containers,
+                    extras.main_mount,
+                    extras.watch_paths,
+                    extras.status_secs
+                ],
             )?;
             if n == 0 {
                 return Ok(false);
@@ -338,6 +363,55 @@ pub(crate) async fn open(state: &State, uid: &str, host: Uuid) -> Result<Target,
         .map_err(|_| AppError::internal("a kept credential could not be opened"))
 }
 
+/// Most watched paths one host may have, and the longest one.
+const MAX_WATCH_PATHS: usize = 32;
+const MAX_PATH_LEN: usize = 512;
+/// The status check intervals the server runs (seconds); `0` is off.
+pub(crate) const MIN_STATUS_SECS: u32 = 30;
+pub(crate) const MAX_STATUS_SECS: u32 = 3600;
+
+/// The Monitoring settings as stored: `None` leaves the column alone.
+struct Cols {
+    containers: Option<bool>,
+    main_mount: Option<String>,
+    watch_paths: Option<String>,
+    status_secs: Option<u32>,
+}
+
+impl Cols {
+    fn of(m: &opnterm_proto::level2::MonitorExtras) -> Result<Cols, AppError> {
+        let watch_paths = m
+            .watch_paths
+            .as_ref()
+            .map(|l| {
+                let clean: Vec<&String> = l
+                    .iter()
+                    .filter(|p| p.starts_with('/') && p.len() <= MAX_PATH_LEN)
+                    .filter(|p| !p.chars().any(char::is_control))
+                    .take(MAX_WATCH_PATHS)
+                    .collect();
+                serde_json::to_string(&clean).map_err(AppError::internal)
+            })
+            .transpose()?;
+        Ok(Cols {
+            containers: m.containers,
+            main_mount: m
+                .main_mount
+                .as_ref()
+                .map(|p| p.chars().take(MAX_PATH_LEN).collect()),
+            watch_paths,
+            // Anything but off is kept within the range the server runs.
+            status_secs: m.status_check_secs.map(|s| {
+                if s == 0 {
+                    0
+                } else {
+                    s.clamp(MIN_STATUS_SECS, MAX_STATUS_SECS)
+                }
+            }),
+        })
+    }
+}
+
 /// A host whose credential the server keeps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Kept {
@@ -347,6 +421,45 @@ pub(crate) struct Kept {
     pub metrics: bool,
     /// Mounts and filesystem types its disk alerts skip.
     pub ignore_mounts: Vec<String>,
+    /// Container alerts on.
+    pub containers: bool,
+    /// The mount the DISK ring shows (only for the apps; alerts ignore it).
+    pub main_mount: Option<String>,
+    /// Extra paths the probe reports.
+    pub watch_paths: Vec<String>,
+    /// Seconds between status checks; `None`: off (the host is only
+    /// checked for answering).
+    pub status_secs: Option<u32>,
+}
+
+/// The status check interval of a host that never had one sent.
+pub(crate) const DEFAULT_STATUS_SECS: u32 = 60;
+
+impl Kept {
+    /// Reads the stored Monitoring columns (`NULL` is "never sent").
+    pub(crate) fn scope_from(
+        ignore: Option<String>,
+        containers: Option<bool>,
+        main_mount: Option<String>,
+        watch: Option<String>,
+        status: Option<u32>,
+    ) -> (Vec<String>, bool, Option<String>, Vec<String>, Option<u32>) {
+        let list = |j: Option<String>| -> Vec<String> {
+            j.and_then(|j| serde_json::from_str(&j).ok())
+                .unwrap_or_default()
+        };
+        (
+            list(ignore),
+            containers.unwrap_or(true),
+            main_mount.filter(|m| !m.is_empty()),
+            list(watch),
+            match status {
+                None => Some(DEFAULT_STATUS_SECS),
+                Some(0) => None,
+                Some(s) => Some(s),
+            },
+        )
+    }
 }
 
 /// Every host whose credential the server keeps.
@@ -355,7 +468,8 @@ pub(crate) async fn all(state: &State) -> Result<Vec<Kept>, AppError> {
         .db
         .call(|c| {
             let mut st = c.prepare(
-                "SELECT user_id, host, protocol, metrics, ignore_mounts FROM stored_credentials",
+                "SELECT user_id, host, protocol, metrics, ignore_mounts, containers, main_mount,
+                 watch_paths, status_secs FROM stored_credentials",
             )?;
             let rows = st.query_map([], |r| {
                 Ok((
@@ -364,20 +478,28 @@ pub(crate) async fn all(state: &State) -> Result<Vec<Kept>, AppError> {
                     r.get::<_, String>(2)?,
                     r.get::<_, bool>(3)?,
                     r.get::<_, Option<String>>(4)?,
+                    r.get::<_, Option<bool>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<u32>>(8)?,
                 ))
             })?;
             let mut out = Vec::new();
             for row in rows {
-                let (user, h, p, metrics, ignore) = row?;
+                let (user, h, p, metrics, ignore, containers, main_mount, watch, status) = row?;
+                let (ignore_mounts, containers, main_mount, watch_paths, status_secs) =
+                    Kept::scope_from(ignore, containers, main_mount, watch, status);
                 if let Ok(host) = Uuid::parse_str(&h) {
                     out.push(Kept {
                         user,
                         host,
                         protocol: protocol_of(&p),
                         metrics,
-                        ignore_mounts: ignore
-                            .and_then(|j| serde_json::from_str(&j).ok())
-                            .unwrap_or_default(),
+                        ignore_mounts,
+                        containers,
+                        main_mount,
+                        watch_paths,
+                        status_secs,
                     });
                 }
             }

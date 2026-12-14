@@ -219,6 +219,75 @@ pub fn ignore_mounts(host: &Host, folders: &[Folder], defaults: &HostSettings) -
         .unwrap_or_default()
 }
 
+/// What monitoring does for one host, as resolved from the host, its
+/// folders, the workspace defaults and the app (the "Monitoring" section).
+/// The server gets the same values (`PUT .../stored/{host}/scope`), so a
+/// host is judged the same wherever it is checked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorScope {
+    pub metrics: bool,
+    pub ignore_mounts: Vec<String>,
+    /// Container alerts.
+    pub containers: bool,
+    /// The mount the DISK ring shows; `None` is the fullest.
+    pub main_mount: Option<String>,
+    /// Extra paths whose usage is reported (host-only).
+    pub watch_paths: Vec<String>,
+    /// Seconds between status checks; `None` is off.
+    pub status_check_secs: Option<u32>,
+}
+
+/// [`MonitorScope`] of `host`: each setting is the host's own, else the
+/// nearest folder's, else `defaults` (the workspace's), else the app's.
+pub fn monitor_scope(host: &Host, folders: &[Folder], defaults: &HostSettings) -> MonitorScope {
+    let chain = folder_chain(folders, host.folder);
+    let app = HostSettings::app_defaults();
+    let layers: Vec<(&HostSettings, Source)> = std::iter::once((&host.settings, Source::Host))
+        .chain(chain.iter().map(|f| (&f.defaults, Source::Folder(f.id))))
+        .chain(std::iter::once((defaults, Source::Workspace)))
+        .chain(std::iter::once((&app, Source::App)))
+        .collect();
+    MonitorScope {
+        metrics: pick(&layers, |s| &s.metrics).value,
+        ignore_mounts: pick(&layers, |s| &s.ignore_mounts).value,
+        containers: pick(&layers, |s| &s.container_alerts).value,
+        main_mount: pick(&layers, |s| &s.main_mount).value,
+        watch_paths: host.settings.watch_paths.clone(),
+        status_check_secs: pick(&layers, |s| &s.status_check_secs).value,
+    }
+}
+
+/// The scope to tell the server for each host that keeps its credential
+/// there (server sessions resolve to Stored), after a folder's Host
+/// settings or the workspace's Host defaults changed. `within`: only the
+/// hosts inside that folder (any depth); `None`: every host (the
+/// workspace defaults changed). Hosts the server keeps nothing for are
+/// included when they resolve to Stored: the server ignores them.
+pub fn kept_scopes(
+    hosts: &[Host],
+    folders: &[Folder],
+    defaults: &HostSettings,
+    within: Option<FolderId>,
+) -> Vec<(HostId, MonitorScope)> {
+    let app = HostSettings::app_defaults();
+    hosts
+        .iter()
+        .filter(|h| match within {
+            None => true,
+            Some(f) => folder_chain(folders, h.folder).iter().any(|c| c.id == f),
+        })
+        .filter(|h| {
+            let chain = folder_chain(folders, h.folder);
+            let layers: Vec<(&HostSettings, Source)> = std::iter::once((&h.settings, Source::Host))
+                .chain(chain.iter().map(|f| (&f.defaults, Source::Folder(f.id))))
+                .chain([(defaults, Source::Workspace), (&app, Source::App)])
+                .collect();
+            pick(&layers, |s| &s.server_sessions).value == ServerSessions::Stored
+        })
+        .map(|h| (h.id, monitor_scope(h, folders, defaults)))
+        .collect()
+}
+
 /// Whether Collect metrics is on for `host`: its own setting, else the
 /// nearest folder's, else the app default (on). The host's Metrics
 /// feature switch only picks the phone's list (#109), so it plays no

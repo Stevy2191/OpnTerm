@@ -97,6 +97,7 @@ pub async fn keep_for_checks(net: &Net, plan: &ConnectPlan) -> Result<(), String
         &target,
         true,
         plan.ignore_mounts.clone(),
+        opnterm_sync::level2::extras_of(&plan.monitor),
     )
     .await
 }
@@ -107,17 +108,13 @@ pub async fn keep_for_checks(net: &Net, plan: &ConnectPlan) -> Result<(), String
 pub async fn push_scope(
     net: &Net,
     host: Uuid,
-    metrics: bool,
-    ignore_mounts: Vec<String>,
+    scope: &opnterm_core::inherit::MonitorScope,
 ) -> Result<(), String> {
     opnterm_sync::level2::set_scope(
         &net.client,
         &net.shared,
         host,
-        &opnterm_proto::level2::ScopeRequest {
-            metrics: Some(metrics),
-            ignore_mounts: Some(ignore_mounts),
-        },
+        &opnterm_sync::level2::scope_request(scope),
     )
     .await
     .map_err(|e| e.user_message())
@@ -157,6 +154,7 @@ pub async fn start(
                 level: plan.level(),
                 metrics: plan.metrics,
                 ignore_mounts: plan.ignore_mounts.clone(),
+                monitor: opnterm_sync::level2::extras_of(&plan.monitor),
                 approval,
             },
         )

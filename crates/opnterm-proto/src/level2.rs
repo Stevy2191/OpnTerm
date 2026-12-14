@@ -14,6 +14,30 @@ use uuid::Uuid;
 
 use crate::server_sessions::{Protocol, SealedBundle};
 
+/// The Monitoring settings of a host beyond Collect metrics and the ignore
+/// list, as resolved on the device. Every field is optional and left out
+/// when `None`, so an older app (which sends none of them) changes nothing
+/// the server has kept, and an older server ignores them.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MonitorExtras {
+    /// Container alerts. Left out: what the server has stays (on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub containers: Option<bool>,
+    /// The mount the Dashboard's DISK ring shows; an empty string is "the
+    /// fullest". Alerts do not use it: it travels so every device shows
+    /// the same ring for the server's samples.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_mount: Option<String>,
+    /// Extra paths whose usage the probe reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_paths: Option<Vec<String>>,
+    /// Seconds between the server's status checks of the host (30 to
+    /// 3600); `0` is off: it only checks that the host answers, and never
+    /// signs in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_check_secs: Option<u32>,
+}
+
 /// `PUT /v1/server-sessions/stored/{host}`: keep (or replace) the host's
 /// credential, sealed at level 2.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,6 +51,8 @@ pub struct StoreRequest {
     /// the server has kept stays.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignore_mounts: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub monitor: MonitorExtras,
 }
 
 /// `PUT /v1/server-sessions/stored/{host}/scope`: changes only what the
@@ -39,6 +65,8 @@ pub struct ScopeRequest {
     pub metrics: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ignore_mounts: Option<Vec<String>>,
+    #[serde(flatten)]
+    pub monitor: MonitorExtras,
 }
 
 /// One kept credential, without anything secret.

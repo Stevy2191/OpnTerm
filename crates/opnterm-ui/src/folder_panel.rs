@@ -139,7 +139,17 @@ impl FolderPanel {
             r
         });
         match r {
-            Ok(()) => cx.emit(Dismissed),
+            Ok(()) => {
+                // Hosts below inherit this folder's Monitoring settings: the
+                // server learns what they resolve to now.
+                crate::level2_dialogs::push_workspace_scopes(
+                    &self.data,
+                    self.workspace,
+                    Some(self.folder.id),
+                    cx,
+                );
+                cx.emit(Dismissed)
+            }
             Err(e) => {
                 self.error = Some(format!("Could not save: {e}"));
                 cx.notify();

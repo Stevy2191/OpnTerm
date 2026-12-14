@@ -2,7 +2,7 @@
 use opnterm_core::ids::HostId;
 use opnterm_metrics::{
     AlertScope, Attention, Container, ContainerState, Disk, DockerState, HostSample, HostStatus,
-    Mem, ProbeResult, SampleSource, attention, attention_in, mount_ignored,
+    Mem, ProbeResult, SampleSource, attention, attention_in, mount_ignored, ring_disk,
 };
 use uuid::Uuid;
 
@@ -322,6 +322,8 @@ fn down_needs_two_failures() {
 const NO_PROBE: AlertScope<'static> = AlertScope {
     probe: false,
     ignore_mounts: &[],
+    containers: true,
+    main_mount: None,
 };
 
 #[test]
@@ -365,6 +367,7 @@ fn ignored_mount_never_alerts() {
     let scope = AlertScope {
         probe: true,
         ignore_mounts: &ignore,
+        ..AlertScope::ALL
     };
     let s = with_probe(
         NOW,
@@ -386,6 +389,7 @@ fn ignore_matches_fs_type_case_insensitively() {
     let scope = AlertScope {
         probe: true,
         ignore_mounts: &ignore,
+        ..AlertScope::ALL
     };
     let mut p = disks(&[("/rom", 10_000, 10_000), ("/data", 9600, 10_000)]);
     p.disks[0].fs_type = Some("squashfs".into());
@@ -407,4 +411,72 @@ fn path_entry_is_not_a_prefix_of_siblings() {
     assert!(mount_ignored("/rom", None, &["/rom///".to_string()]));
     assert!(!mount_ignored("/", None, &rom));
     assert!(!mount_ignored("/rom", None, &[String::new()]));
+}
+
+fn with_containers() -> HostSample {
+    with_probe(
+        NOW,
+        ProbeResult {
+            docker: DockerState::Containers(vec![Container {
+                name: "db".into(),
+                state: ContainerState::Unhealthy,
+            }]),
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn containers_off_no_container_alerts() {
+    let s = with_containers();
+    assert_eq!(
+        attention(&s, &[], NOW),
+        vec![Attention::Container {
+            name: "db".into(),
+            state: ContainerState::Unhealthy
+        }]
+    );
+    let off = AlertScope {
+        containers: false,
+        ..AlertScope::ALL
+    };
+    assert!(attention_in(&s, &[], NOW, &off).is_empty());
+}
+
+#[test]
+fn watched_path_alerts_like_a_disk() {
+    let mut p = disks(&[("/", 1000, 10_000)]);
+    p.watched = vec![Disk {
+        mount: "/srv/media".into(),
+        total_kib: 10_000,
+        used_kib: 9700,
+        fs_type: None,
+    }];
+    let s = with_probe(NOW, p);
+    assert_eq!(
+        attention(&s, &[], NOW),
+        vec![Attention::DiskHigh {
+            mount: "/srv/media".into(),
+            percent: 97,
+            critical: true
+        }]
+    );
+    // The ignore list covers a watched path too.
+    let ignore = vec!["/srv".to_string()];
+    let scope = AlertScope {
+        ignore_mounts: &ignore,
+        ..AlertScope::ALL
+    };
+    assert!(attention_in(&s, &[], NOW, &scope).is_empty());
+}
+
+#[test]
+fn ring_disk_prefers_the_main_mount() {
+    let p = disks(&[("/", 9000, 10_000), ("/data", 3000, 10_000)]);
+    let ring = |ign: &[String], main: Option<&str>| ring_disk(&p.disks, ign, main);
+    assert_eq!(ring(&[], None), Some(("/".into(), 90)));
+    assert_eq!(ring(&[], Some("/data/")), Some(("/data".into(), 30)));
+    assert_eq!(ring(&[], Some("/nope")), Some(("/".into(), 90)));
+    assert_eq!(ring(&["/".into()], None), None, "\"/\" hides every mount");
+    assert_eq!(ring(&["/data".into()], None), Some(("/".into(), 90)));
 }

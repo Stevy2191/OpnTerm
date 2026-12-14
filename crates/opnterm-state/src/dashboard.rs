@@ -44,7 +44,7 @@ use opnterm_core::model::{Protocol, WorkspaceKind};
 use opnterm_core::order::{NodeRef, sorted_children};
 use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_metrics::{
-    AlertScope, ContainerState, DockerState, ProbeResult, attention_in, mount_ignored,
+    AlertScope, ContainerState, DockerState, ProbeResult, attention_in, ring_disk,
 };
 pub use opnterm_metrics::{Attention, HostSample, HostStatus, MetricsIssue};
 use serde_json::{Value, json};
@@ -105,6 +105,10 @@ pub struct HostView {
     /// Mounts and filesystem types that never raise a disk alert (#127),
     /// resolved host, folder, workspace, app.
     pub ignore_mounts: Vec<String>,
+    /// Container alerts on (the host's "Container alerts" setting).
+    pub container_alerts: bool,
+    /// The host's "Main disk": the mount the DISK ring shows.
+    pub main_mount: Option<String>,
     /// The first host, in another workspace, that is the same machine
     /// (#59): in a scope with both, this one folds into that one's row.
     pub same_as: Option<HostId>,
@@ -1031,19 +1035,11 @@ pub fn build_from_history_with(
                 });
                 (total > 0).then_some((used, total))
             }),
-            disk_worst: figures.and_then(|p| {
-                p.disks
-                    .iter()
-                    // An ignored mount (a read-only /rom) is not the host's
-                    // fullest disk: no full ring, no disk sort, no alert.
-                    .filter(|d| !mount_ignored(&d.mount, d.fs_type.as_deref(), &h.ignore_mounts))
-                    .filter_map(|d| {
-                        percent(d.used_kib, d.total_kib)
-                            .map(|pc| (d.mount.clone(), pc, d.total_kib))
-                    })
-                    .max_by_key(|(_, pc, total)| (*pc, *total))
-                    .map(|(mount, pc, _)| (mount, pc))
-            }),
+            // An ignored mount (a read-only /rom) is not the host's fullest
+            // disk: no full ring, no disk sort, no alert. The host's main
+            // mount, when set and reported, is the ring instead.
+            disk_worst: figures
+                .and_then(|p| ring_disk(&p.disks, &h.ignore_mounts, h.main_mount.as_deref())),
             docker: figures.and_then(docker_counts),
             uptime: figures.and_then(|p| p.uptime_secs),
             load: figures.and_then(|p| p.load),
@@ -1084,6 +1080,8 @@ pub fn build_from_history_with(
                 let scope = AlertScope {
                     probe: coverage == Coverage::Metrics,
                     ignore_mounts: &h.ignore_mounts,
+                    containers: h.container_alerts,
+                    main_mount: h.main_mount.as_deref(),
                 };
                 match verdicts.get(&h.host) {
                     Some(v) => v.clone(),
@@ -1503,6 +1501,7 @@ fn walk(
                 let Some(h) = snap.hosts.iter().find(|h| h.id == hid) else {
                     continue;
                 };
+                let scope = opnterm_core::inherit::monitor_scope(h, &snap.folders, &ws.defaults);
                 out.push(HostView {
                     host: h.id,
                     workspace: ws.id,
@@ -1513,11 +1512,9 @@ fn walk(
                     address: h.address.clone(),
                     protocol: h.protocol,
                     coverage: coverage_of(h, snap, ws),
-                    ignore_mounts: opnterm_core::inherit::ignore_mounts(
-                        h,
-                        &snap.folders,
-                        &ws.defaults,
-                    ),
+                    ignore_mounts: scope.ignore_mounts,
+                    container_alerts: scope.containers,
+                    main_mount: scope.main_mount,
                     same_as: None,
                     also_in: Vec::new(),
                 });

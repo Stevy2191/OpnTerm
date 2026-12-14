@@ -42,6 +42,7 @@ pub use network::{
 };
 pub use never_prompt::{
     NeverPrompt, detail_output, exec_error, probe_error, probe_output, run_detail, run_probe,
+    run_probe_watching,
 };
 use tokio::sync::mpsc;
 pub use tunnel::{Fetched, TargetSource, TunnelHandle, tunnel};

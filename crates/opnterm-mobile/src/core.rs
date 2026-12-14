@@ -146,6 +146,9 @@ pub struct Core {
     pub(crate) approvals: Mutex<crate::approvals::Approvals>,
     /// Tunnels this phone started (#109), by host id.
     pub(crate) tunnels: Mutex<crate::tunnels::Tunnels>,
+    /// The scopes handed to the server after a host save, for tests.
+    #[cfg(test)]
+    pub(crate) scope_log: Mutex<Vec<(uuid::Uuid, opnterm_proto::level2::ScopeRequest)>>,
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
@@ -176,6 +179,50 @@ pub(crate) fn parse_id(id: &str) -> Result<Uuid, MobileError> {
 }
 
 impl Core {
+    /// Tells the server what it should alert on and how often to check
+    /// `host` (every Monitoring setting, as resolved here), when the host's
+    /// credential is kept there (#127). Best effort and off the caller's
+    /// thread: a phone that is not signed in, or a server that keeps
+    /// nothing for the host, changes nothing.
+    pub(crate) fn push_host_scope(&self, host: &Host) {
+        let req = {
+            let data = self.data();
+            let (Some(snap), Some(w)) = (
+                data.snapshot(host.workspace),
+                data.workspace(host.workspace),
+            ) else {
+                return;
+            };
+            opnterm_core::inherit::kept_scopes(
+                std::slice::from_ref(host),
+                &snap.folders,
+                &w.defaults,
+                None,
+            )
+            .pop()
+            .map(|(_, scope)| opnterm_sync::level2::scope_request(&scope))
+        };
+        let Some(req) = req else {
+            return;
+        };
+        let id = host.id.0;
+        #[cfg(test)]
+        self.scope_log
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, req.clone()));
+        let Ok((client, shared)) = self.host_account(&id.to_string()) else {
+            return;
+        };
+        self.runtime.spawn(async move {
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(8),
+                opnterm_sync::level2::set_scope(&client, &shared, id, &req),
+            )
+            .await;
+        });
+    }
+
     pub(crate) fn runs_state(&self) -> MutexGuard<'_, crate::runs::Runs> {
         self.runs.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -342,6 +389,8 @@ impl Core {
             inboxes: Mutex::default(),
             approvals: Mutex::default(),
             tunnels: Mutex::default(),
+            #[cfg(test)]
+            scope_log: Mutex::default(),
         }))
     }
 
@@ -460,9 +509,13 @@ impl Core {
 
     /// Saves a host; returns its id.
     pub fn save_host(&self, input: HostInput) -> Result<String, MobileError> {
-        let mut data = self.data();
-        let host = Self::host_from_input(&data, input)?;
-        data.save_host(&host)?;
+        let host = {
+            let mut data = self.data();
+            let host = Self::host_from_input(&data, input)?;
+            data.save_host(&host)?;
+            host
+        };
+        self.push_host_scope(&host);
         Ok(host.id.0.to_string())
     }
 
@@ -963,6 +1016,7 @@ impl Core {
             level: level_of(plan.settings.server_sessions.value),
             metrics: plan.metrics,
             ignore_mounts: plan.ignore_mounts.clone(),
+            monitor: opnterm_sync::level2::extras_of(&plan.monitor),
             automatic: opnterm_state::server_route::automatic_check(&plan),
             // An approved request for this terminal (#110), when a rule
             // held it.
@@ -1109,6 +1163,36 @@ mod tests {
             credential_id: None,
             sections: None,
         }
+    }
+
+    #[test]
+    fn saving_a_host_on_the_phone_tells_the_server_its_scope() {
+        use opnterm_core::model::{Inheritable, ServerSessions};
+        let (_dir, core) = core();
+        core.create_vault("correct horse".into()).unwrap();
+        // A host the server does not keep: nothing to tell.
+        core.save_host(input("plain")).unwrap();
+        assert!(core.scope_log.lock().unwrap().is_empty());
+        // The workspace's Host defaults keep hosts on the server, with
+        // container alerts off.
+        {
+            let mut data = core.data();
+            let ws = data.workspaces()[0].id;
+            let mut d = data.workspace(ws).unwrap().defaults.clone();
+            d.server_sessions = Inheritable::Value(ServerSessions::Stored);
+            d.container_alerts = Inheritable::Value(false);
+            data.save_workspace_defaults(ws, &d).unwrap();
+        }
+        let id = core.save_host(input("nas")).unwrap();
+        let log = core.scope_log.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        let (host, req) = &log[0];
+        assert_eq!(host.to_string(), id);
+        assert_eq!(req.metrics, Some(true));
+        assert_eq!(req.monitor.containers, Some(false));
+        // 60 s is the app default interval; no main mount is an empty string.
+        assert_eq!(req.monitor.status_check_secs, Some(60));
+        assert_eq!(req.monitor.main_mount.as_deref(), Some(""));
     }
 
     #[test]

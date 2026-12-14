@@ -86,6 +86,8 @@ pub struct ConnectPlan {
     pub metrics: bool,
     /// Mounts and filesystem types the server's disk alerts skip.
     pub ignore_mounts: Vec<String>,
+    /// The rest of the Monitoring settings, as resolved.
+    pub monitor: opnterm_core::inherit::MonitorScope,
     /// The host's own terminal theme (#112); `None`: the page's.
     pub terminal_theme: Option<String>,
 }
@@ -218,6 +220,11 @@ pub(crate) fn ignore_mounts_of(ws: &WorkspaceView, host: &Host) -> Vec<String> {
     opnterm_core::inherit::ignore_mounts(host, &ws.folders, &ws.workspace_ref().defaults)
 }
 
+/// [`MonitorScope`](opnterm_core::inherit::MonitorScope) of `host`.
+pub(crate) fn monitor_of(ws: &WorkspaceView, host: &Host) -> opnterm_core::inherit::MonitorScope {
+    opnterm_core::inherit::monitor_scope(host, &ws.folders, &ws.workspace_ref().defaults)
+}
+
 fn login(host: &Host, eff: &EffectiveSettings) -> Result<Login, PlanError> {
     Ok(match &eff.credential.value {
         ResolvedCredential::MissingSaved(_) => {
@@ -341,6 +348,7 @@ pub fn plan(
         },
         metrics: eff.metrics.value,
         ignore_mounts: ignore_mounts_of(ws, host),
+        monitor: monitor_of(ws, host),
         terminal_theme: host.settings.about.terminal_theme.clone(),
     })
 }
@@ -359,13 +367,25 @@ pub fn wants_monitoring(ws: &WorkspaceView, host: &Host) -> bool {
     eff.server_sessions.value == ServerSessions::Stored && eff.metrics.value
 }
 
-/// What the server should alert on for `host` when its credential is kept
-/// there: Collect metrics and the ignored mounts, as resolved here (#127).
-/// `None` when the host is not kept on the server.
-pub fn server_scope(ws: &WorkspaceView, host: &Host) -> Option<(bool, Vec<String>)> {
-    let eff = settings(ws, host);
-    (eff.server_sessions.value == ServerSessions::Stored)
-        .then(|| (eff.metrics.value, ignore_mounts_of(ws, host)))
+/// What the server should alert on and how often it checks `host` when its
+/// credential is kept there: every Monitoring setting, as resolved here
+/// (#127). `None` when the host is not kept on the server.
+pub fn server_scope(
+    ws: &WorkspaceView,
+    host: &Host,
+) -> Option<opnterm_core::inherit::MonitorScope> {
+    (settings(ws, host).server_sessions.value == ServerSessions::Stored)
+        .then(|| monitor_of(ws, host))
+}
+
+/// [`server_scope`] of every host of `ws` that a change of a folder's Host
+/// settings (`within`) or of the workspace's Host defaults (`None`) can
+/// affect.
+pub fn server_scopes(
+    ws: &WorkspaceView,
+    within: Option<opnterm_core::ids::FolderId>,
+) -> Vec<(HostId, opnterm_core::inherit::MonitorScope)> {
+    opnterm_core::inherit::kept_scopes(&ws.hosts, &ws.folders, &ws.workspace_ref().defaults, within)
 }
 
 /// The trusted keys for one hop.

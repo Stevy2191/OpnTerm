@@ -552,6 +552,16 @@ CREATE TABLE approval_held (
     "
 ALTER TABLE stored_credentials ADD COLUMN ignore_mounts TEXT;
 ",
+    // The rest of a host's Monitoring settings (page 3 of the layout
+    // redesign). All NULL until an app sends them: container alerts on, no
+    // main mount, no watched paths, a status check every 60 s.
+    // `watch_paths` is a JSON list; `status_secs` 0 is off.
+    "
+ALTER TABLE stored_credentials ADD COLUMN containers INTEGER;
+ALTER TABLE stored_credentials ADD COLUMN main_mount TEXT;
+ALTER TABLE stored_credentials ADD COLUMN watch_paths TEXT;
+ALTER TABLE stored_credentials ADD COLUMN status_secs INTEGER;
+",
 ];
 
 /// The newest schema version this server knows.

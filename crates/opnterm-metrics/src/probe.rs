@@ -18,12 +18,39 @@ echo '@@uptime'; cat /proc/uptime 2>/dev/null
 echo '@@load'; cat /proc/loadavg 2>/dev/null
 echo '@@cpu'; head -n1 /proc/stat 2>/dev/null; sleep 1; head -n1 /proc/stat 2>/dev/null
 echo '@@mem'; grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null
-echo '@@df'; $T df -P -k 2>/dev/null
+echo '@@df'; $T df -P -k -T 2>/dev/null || { echo '@@df'; $T df -P -k 2>/dev/null; }
 echo '@@docker'; if command -v docker >/dev/null 2>&1; then $T docker ps -a --format '{{.Names}}|{{.Status}}' 2>&1 | head -n 300; else echo 'absent'; fi
 echo '@@nproc'; nproc 2>/dev/null
 echo '@@osrel'; grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null
 echo '@@end'
 "#;
+
+/// [`PROBE_COMMAND`] plus the usage of each of `watch_paths` (the host's
+/// "Also watch paths"), one `@@watch` section per path. A path that is not
+/// absolute or holds a control character is left out, and the rest is
+/// single-quoted, so nothing in a setting can run as a command.
+pub fn probe_command(watch_paths: &[String]) -> String {
+    let mut cmd = PROBE_COMMAND.to_owned();
+    let paths: Vec<&str> = watch_paths
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| p.starts_with('/') && !p.chars().any(char::is_control))
+        .collect();
+    if paths.is_empty() {
+        return cmd;
+    }
+    // Before the closing marker: the parser stops reading at `@@end`.
+    let at = cmd.rfind("echo '@@end'").unwrap_or(cmd.len());
+    let mut extra = String::new();
+    for p in paths {
+        let quoted = p.replace('\'', "'\\''");
+        extra.push_str(&format!(
+            "echo '@@watch'; echo '{quoted}'; $T df -P -k -- '{quoted}' 2>/dev/null | tail -n 1\n"
+        ));
+    }
+    cmd.insert_str(at, &extra);
+    cmd
+}
 
 /// Everything one probe run reported. Missing sections are `None` / empty.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -41,6 +68,11 @@ pub struct ProbeResult {
     pub cpu_counters: Option<CpuCounters>,
     pub mem: Option<Mem>,
     pub disks: Vec<Disk>,
+    /// The usage of the host's "Also watch paths", each under the path as
+    /// set (not the mount `df` found it on). Missing in older samples:
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watched: Vec<Disk>,
     pub docker: DockerState,
     /// `nproc`: CPU cores, to judge the load against. `None` from older
     /// probes (and samples stored before it).
@@ -142,7 +174,15 @@ pub fn parse_probe(output: &str) -> ProbeResult {
                     .map(|(total, idle)| CpuCounters { total, idle });
             }
             "mem" => result.mem = parse_mem(&lines),
-            "df" => result.disks = parse_df(&lines),
+            "df" => {
+                // A host without `-T` prints nothing in the first section
+                // and the untyped rows in the second: the first section
+                // with rows wins.
+                if result.disks.is_empty() {
+                    result.disks = parse_df(&lines);
+                }
+            }
+            "watch" => result.watched.extend(parse_watch(&lines)),
             "docker" => result.docker = parse_docker(&lines),
             "nproc" => {
                 result.cores = first_line(&lines)
@@ -157,7 +197,7 @@ pub fn parse_probe(output: &str) -> ProbeResult {
 }
 
 const SECTIONS: &[&str] = &[
-    "os", "uptime", "load", "cpu", "mem", "df", "docker", "nproc", "osrel", "end",
+    "os", "uptime", "load", "cpu", "mem", "df", "watch", "docker", "nproc", "osrel", "end",
 ];
 
 /// Splits the output at its `@@name` marker lines. Lines before the first marker
@@ -285,6 +325,22 @@ pub(crate) fn parse_mem(lines: &[&str]) -> Option<Mem> {
         used_kib: used,
         swap_total_kib: swap_total,
         swap_used_kib: swap_used,
+    })
+}
+
+/// One `@@watch` section: the path as set, then its `df -P -k` row.
+fn parse_watch(lines: &[&str]) -> Option<Disk> {
+    let mut it = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty());
+    let path = it.next()?;
+    let row = df_row(it.next()?)?;
+    if row.total_kib == 0 {
+        return None;
+    }
+    Some(Disk {
+        mount: path.to_owned(),
+        total_kib: row.total_kib,
+        used_kib: row.used_kib,
+        fs_type: None,
     })
 }
 

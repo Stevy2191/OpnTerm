@@ -481,7 +481,11 @@ fn app_defaults_of_the_new_fields() {
     assert_eq!(e.on_exit.value, OnExit::CloseTab);
     assert_eq!(e.startup_snippet.value, None);
     assert!(!e.su_autofill.value);
-    assert_eq!(e.status_check_secs.value, None);
+    assert_eq!(
+        e.status_check_secs.value,
+        Some(60),
+        "on, every 60 s, as before"
+    );
     assert_eq!(e.main_mount.value, None);
     assert!(e.container_alerts.value);
     assert!(!e.job_alerts.value);
@@ -594,4 +598,87 @@ fn old_record_reads_new_fields_as_inherit() {
     for key in ["env", "quick_actions", "watch_paths"] {
         assert_eq!(json[key], serde_json::json!([]), "{key}");
     }
+}
+
+#[test]
+fn monitor_scope_resolves_host_folder_defaults_app() {
+    let w = ws();
+    let mut f = folder(&w, "Lab", None);
+    f.defaults.container_alerts = Inheritable::Value(false);
+    f.defaults.main_mount = Inheritable::Value(Some("/data".into()));
+    f.defaults.status_check_secs = Inheritable::Value(Some(900));
+    let mut h = host(&w, Some(f.id));
+    h.settings.watch_paths = vec!["/srv".into()];
+    let s = monitor_scope(&h, std::slice::from_ref(&f), &w.defaults);
+    assert!(s.metrics, "app default");
+    assert!(!s.containers);
+    assert_eq!(s.main_mount.as_deref(), Some("/data"));
+    assert_eq!(s.status_check_secs, Some(900));
+    assert_eq!(s.watch_paths, ["/srv"]);
+    // The host's own value beats the folder's; workspace defaults sit
+    // between the folders and the app.
+    h.settings.status_check_secs = Inheritable::Value(None);
+    assert_eq!(monitor_scope(&h, &[f], &w.defaults).status_check_secs, None);
+    let mut w2 = w.clone();
+    w2.defaults.status_check_secs = Inheritable::Value(Some(30));
+    let plain = host(&w2, None);
+    assert_eq!(
+        monitor_scope(&plain, &[], &w2.defaults).status_check_secs,
+        Some(30)
+    );
+    assert_eq!(
+        monitor_scope(&plain, &[], &w.defaults).status_check_secs,
+        Some(60),
+        "the app default is on, every 60 s"
+    );
+}
+
+#[test]
+fn folder_and_defaults_changes_reach_the_hosts_the_server_keeps() {
+    let w = ws();
+    let lab = folder(&w, "Lab", None);
+    let inner = folder(&w, "Inner", Some(lab.id));
+    let other = folder(&w, "Other", None);
+    let kept = |f: Option<FolderId>| {
+        let mut h = host(&w, f);
+        h.settings.server_sessions = Inheritable::Value(ServerSessions::Stored);
+        h
+    };
+    let (a, b, c) = (
+        kept(Some(lab.id)),
+        kept(Some(inner.id)),
+        kept(Some(other.id)),
+    );
+    // Not kept on the server: never sent.
+    let mut local = host(&w, Some(lab.id));
+    local.settings.server_sessions = Inheritable::Value(ServerSessions::Off);
+    let hosts = vec![a.clone(), b.clone(), c.clone(), local];
+    let folders = vec![lab.clone(), inner, other];
+    let ids = |v: Vec<(HostId, MonitorScope)>| v.into_iter().map(|(h, _)| h).collect::<Vec<_>>();
+    // A folder's Host settings changed: the hosts below it, at any depth.
+    assert_eq!(
+        ids(kept_scopes(&hosts, &folders, &w.defaults, Some(lab.id))),
+        [a.id, b.id]
+    );
+    // The workspace's Host defaults changed: every kept host, with what it
+    // resolves to now.
+    let mut defaults = w.defaults.clone();
+    defaults.container_alerts = Inheritable::Value(false);
+    let all = kept_scopes(&hosts, &folders, &defaults, None);
+    assert_eq!(ids(all.clone()), [a.id, b.id, c.id]);
+    assert!(all.iter().all(|(_, s)| !s.containers));
+    // A host inheriting server sessions from a folder counts too.
+    let mut folders = folders;
+    folders[0].defaults.server_sessions = Inheritable::Value(ServerSessions::Stored);
+    let mut inherits = host(&w, Some(lab.id));
+    inherits.settings.server_sessions = Inheritable::Inherit;
+    assert_eq!(
+        ids(kept_scopes(
+            &[inherits.clone()],
+            &folders,
+            &w.defaults,
+            None
+        )),
+        [inherits.id]
+    );
 }

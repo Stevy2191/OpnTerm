@@ -51,6 +51,31 @@ pub async fn store_credential<T: Transport>(
     Ok(())
 }
 
+/// The Monitoring settings the server needs beyond Collect metrics and the
+/// ignore list, as resolved here: what a session start or a credential
+/// store sends along (see [`scope_request`] for the whole scope).
+pub fn extras_of(m: &opnterm_core::inherit::MonitorScope) -> opnterm_proto::level2::MonitorExtras {
+    opnterm_proto::level2::MonitorExtras {
+        containers: Some(m.containers),
+        main_mount: Some(m.main_mount.clone().unwrap_or_default()),
+        watch_paths: Some(m.watch_paths.clone()),
+        // 0 is off on the wire.
+        status_check_secs: Some(m.status_check_secs.unwrap_or(0)),
+    }
+}
+
+/// What to tell the server about a host's alerts and checks: every
+/// Monitoring setting, as resolved here.
+pub fn scope_request(
+    m: &opnterm_core::inherit::MonitorScope,
+) -> opnterm_proto::level2::ScopeRequest {
+    opnterm_proto::level2::ScopeRequest {
+        metrics: Some(m.metrics),
+        ignore_mounts: Some(m.ignore_mounts.clone()),
+        monitor: extras_of(m),
+    }
+}
+
 /// Tells the server the host's metrics flag and ignore list (what it alerts
 /// on) without sending the credential again. Does nothing when the server
 /// keeps nothing for the host.

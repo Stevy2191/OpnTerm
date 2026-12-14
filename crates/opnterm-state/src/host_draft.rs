@@ -157,6 +157,9 @@ pub struct ConnectPlan {
     pub metrics: bool,
     /// Mounts and filesystem types the host's disk alerts skip.
     pub ignore_mounts: Vec<String>,
+    /// The rest of the Monitoring settings, as resolved (what the server
+    /// is told when it keeps the host).
+    pub monitor: opnterm_core::inherit::MonitorScope,
     /// The hosts to connect through, first hop first, or why not.
     pub jumps: Result<Vec<JumpHop>, JumpError>,
     /// The WireGuard network the first connection is set to go through.
@@ -311,6 +314,7 @@ pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> Co
         sudo_autofill: settings.sudo_autofill.value,
         metrics: settings.metrics.value,
         ignore_mounts: opnterm_core::inherit::ignore_mounts(host, &snap.folders, &ws.defaults),
+        monitor: opnterm_core::inherit::monitor_scope(host, &snap.folders, &ws.defaults),
         jumps: jump_hops(host, snap, ws),
         network: match network_route(settings.network.value, &snap.networks) {
             NetworkRoute::None => NetworkPlan::Direct,

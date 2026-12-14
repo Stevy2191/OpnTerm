@@ -159,6 +159,7 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
                         level: Level::PerSession,
                         metrics: false,
                         ignore_mounts: Vec::new(),
+                        monitor: Default::default(),
                         approval: None,
                     },
                 )
@@ -288,6 +289,7 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
                 level: Level::PerSession,
                 metrics: false,
                 ignore_mounts: Vec::new(),
+                monitor: Default::default(),
                 approval: None,
             },
         )
@@ -395,6 +397,7 @@ fn level_2_end_to_end_with_the_apps_client() {
                         level,
                         metrics: true,
                         ignore_mounts: Vec::new(),
+                        monitor: Default::default(),
                         approval: None,
                     },
                 )
@@ -508,6 +511,7 @@ fn commands_run_on_a_files_session() {
                         level: Level::PerSession,
                         metrics: false,
                         ignore_mounts: Vec::new(),
+                        monitor: Default::default(),
                         approval: None,
                     },
                 )
@@ -694,6 +698,7 @@ fn level_1_writes_nothing_of_a_session_to_disk() {
                 level: Level::PerSession,
                 metrics: false,
                 ignore_mounts: Vec::new(),
+                monitor: Default::default(),
                 approval: None,
             },
         )
