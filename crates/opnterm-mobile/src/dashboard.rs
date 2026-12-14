@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use opnterm_core::ids::HostId;
 use opnterm_metrics::api::{HostMetrics, ServerMetrics};
-use opnterm_metrics::{AlertScope, Attention, HostStatus, mount_ignored};
+use opnterm_metrics::{AlertScope, Attention, HostStatus};
 use opnterm_state::appdata::AppData;
 use opnterm_state::dashboard::{
     Coverage, DashboardView, HostRow, HostView, Options, attention_first, build_from_history_with,
@@ -102,23 +102,7 @@ pub(crate) fn scoped_attention(h: &HostMetrics, scopes: &Scopes) -> Vec<Attentio
         probe: s.probe,
         ignore_mounts: &s.ignore_mounts,
     };
-    h.attention
-        .iter()
-        .filter(|a| match a {
-            Attention::Down | Attention::HostKeyChanged | Attention::NeedsSignIn => true,
-            Attention::DiskHigh { mount, .. } => {
-                let fs_type = h
-                    .latest
-                    .probe
-                    .as_ref()
-                    .and_then(|p| p.disks.iter().find(|d| d.mount == *mount))
-                    .and_then(|d| d.fs_type.as_deref());
-                scope.probe && !mount_ignored(mount, fs_type, scope.ignore_mounts)
-            }
-            Attention::CpuHigh | Attention::MemHigh | Attention::Container { .. } => scope.probe,
-        })
-        .cloned()
-        .collect()
+    h.attention_in_scope(&scope)
 }
 
 /// Builds the Dashboard for `view` ("blocks", "list" or "attention") from

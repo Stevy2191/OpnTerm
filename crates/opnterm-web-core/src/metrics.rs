@@ -165,7 +165,13 @@ pub fn dashboard(ws: &WorkspaceView, m: &ServerMetrics, filter: &str, now_ms: i6
         {
             continue;
         }
-        let row = row(h.id, h.name.clone(), address, hm, now_ms);
+        // The host's own scope (#127): metrics off, ignored mounts.
+        let ignore = crate::connect::ignore_mounts_of(ws, h);
+        let scope = opnterm_metrics::AlertScope {
+            probe: crate::connect::settings(ws, h).metrics.value,
+            ignore_mounts: &ignore,
+        };
+        let row = row(h.id, h.name.clone(), address, hm, &scope, now_ms);
         if row.badge != Badge::Down && row.badge != Badge::Unknown {
             d.online += 1;
         }
@@ -190,6 +196,7 @@ fn row(
     name: String,
     address: String,
     hm: &opnterm_metrics::api::HostMetrics,
+    scope: &opnterm_metrics::AlertScope,
     now_ms: i64,
 ) -> Row {
     let s = &hm.latest;
@@ -206,6 +213,10 @@ fn row(
     let fullest = p.and_then(|p| {
         p.disks
             .iter()
+            // An ignored mount (a read-only /rom) is not the fullest disk.
+            .filter(|d| {
+                !opnterm_metrics::mount_ignored(&d.mount, d.fs_type.as_deref(), scope.ignore_mounts)
+            })
             .filter_map(|d| {
                 Some((
                     d.mount.clone(),
@@ -225,8 +236,8 @@ fn row(
         )),
         _ => None,
     });
-    let attention = hm
-        .attention
+    let kinds = hm.attention_in_scope(scope);
+    let attention = kinds
         .iter()
         .map(|a| attention_text(a, p.and_then(|p| p.cpu_percent), mem))
         .collect();
@@ -246,7 +257,7 @@ fn row(
         at_ms: s.at_ms,
         stale: now_ms - s.at_ms > STALE_AFTER_MS,
         attention,
-        kinds: hm.attention.clone(),
+        kinds,
         alert_since_ms: hm.alert_since_ms,
         issue: s.issue.map(issue_text),
         sample: s.clone(),
@@ -1274,6 +1285,63 @@ mod tests {
         assert_eq!(db.address, "db.lan");
         // The filter matches names and addresses.
         assert_eq!(dashboard(&w, &m, "WEB.l", now).rows.len(), 1);
+    }
+
+    #[test]
+    fn metrics_off_and_ignored_mounts_scope_the_alerts_and_the_disk_ring() {
+        use opnterm_core::model::Inheritable;
+        let now = 10_000_000;
+        let full = |mount: &str, fs: Option<&str>| Disk {
+            fs_type: fs.map(Into::into),
+            mount: mount.into(),
+            total_kib: 100,
+            used_kib: 100,
+        };
+        let p = ProbeResult {
+            disks: vec![
+                full("/rom", Some("squashfs")),
+                Disk {
+                    fs_type: None,
+                    mount: "/".into(),
+                    total_kib: 100,
+                    used_kib: 40,
+                },
+            ],
+            ..probe(5.0)
+        };
+        let disk_alert = Attention::DiskHigh {
+            mount: "/rom".into(),
+            percent: 100,
+            critical: true,
+        };
+        let mut quiet = host(1, "quiet");
+        quiet.settings.metrics = Inheritable::Value(false);
+        let mut router = host(2, "router");
+        router.settings.ignore_mounts = Inheritable::Value(vec!["/rom".into()]);
+        let busy = host(3, "busy");
+        let w = ws(vec![quiet, router, busy]);
+        let m = ServerMetrics {
+            hosts: (1..=3)
+                .map(|n| HostMetrics {
+                    latest: sample(n, now, HostStatus::Up, Some(p.clone())),
+                    attention: vec![disk_alert.clone(), Attention::CpuHigh],
+                    alert_since_ms: Some(now - 1),
+                })
+                .collect(),
+            ..ServerMetrics::default()
+        };
+        let d = dashboard(&w, &m, "", now);
+        let row = |n: &str| d.rows.iter().find(|r| r.name == n).unwrap();
+        // Metrics off: no alert (the server has not heard yet).
+        assert!(row("quiet").attention.is_empty());
+        // An ignored mount: the CPU alert stays, the /rom one goes, and
+        // the DISK ring is the fullest of the rest.
+        assert_eq!(row("router").attention, ["CPU 5 % for 5 min"]);
+        assert_eq!(row("router").fullest, Some(("/".into(), 40)));
+        // Nothing ignored: as the server said.
+        assert_eq!(row("busy").attention.len(), 2);
+        assert_eq!(row("busy").fullest, Some(("/rom".into(), 100)));
+        assert_eq!(d.attention, 2);
     }
 
     #[test]

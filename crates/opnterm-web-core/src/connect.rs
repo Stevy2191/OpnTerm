@@ -206,13 +206,13 @@ impl std::fmt::Display for PlanError {
     }
 }
 
-fn settings(ws: &WorkspaceView, host: &Host) -> EffectiveSettings {
+pub(crate) fn settings(ws: &WorkspaceView, host: &Host) -> EffectiveSettings {
     let chain = folder_chain(&ws.folders, host.folder);
     resolve(host, &chain, ws.workspace_ref(), &ws.credentials)
 }
 
 /// The mounts and filesystem types `host`'s disk alerts skip.
-fn ignore_mounts_of(ws: &WorkspaceView, host: &Host) -> Vec<String> {
+pub(crate) fn ignore_mounts_of(ws: &WorkspaceView, host: &Host) -> Vec<String> {
     opnterm_core::inherit::ignore_mounts(host, &ws.folders, &ws.workspace_ref().defaults)
 }
 

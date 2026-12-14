@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Attention, HostSample};
+use crate::{AlertScope, Attention, HostSample, mount_ignored};
 use opnterm_core::ids::HostId;
 
 /// How long the server keeps samples.
@@ -24,6 +24,34 @@ pub struct HostMetrics {
     /// Since when (Unix ms) it has needed attention, if it does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alert_since_ms: Option<i64>,
+}
+
+impl HostMetrics {
+    /// What the server flagged, kept to what the host's own settings allow
+    /// (#127): with metrics off only up/down and sign-in problems stay, and
+    /// a disk alert on an ignored mount goes. The server's verdict is not
+    /// recomputed, so rules that need minutes of readings (CPU high) hold.
+    pub fn attention_in_scope(&self, scope: &AlertScope) -> Vec<Attention> {
+        self.attention
+            .iter()
+            .filter(|a| match a {
+                Attention::Down | Attention::HostKeyChanged | Attention::NeedsSignIn => true,
+                Attention::DiskHigh { mount, .. } => {
+                    let fs_type = self
+                        .latest
+                        .probe
+                        .as_ref()
+                        .and_then(|p| p.disks.iter().find(|d| d.mount == *mount))
+                        .and_then(|d| d.fs_type.as_deref());
+                    scope.probe && !mount_ignored(mount, fs_type, scope.ignore_mounts)
+                }
+                Attention::CpuHigh | Attention::MemHigh | Attention::Container { .. } => {
+                    scope.probe
+                }
+            })
+            .cloned()
+            .collect()
+    }
 }
 
 /// Why the server checks none of an account's hosts (#73).

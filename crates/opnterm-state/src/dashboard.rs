@@ -1090,8 +1090,8 @@ pub fn build_from_history_with(
                     None => attention_in(sample, history, now_ms, &scope),
                 }
                 .into_iter()
-                    .filter(|a| !matches!(a, Attention::Down))
-                    .collect()
+                .filter(|a| !matches!(a, Attention::Down))
+                .collect()
             } else {
                 Vec::new()
             };
