@@ -271,7 +271,7 @@ impl Ctx {
         self.error.set(None);
         self.editor_tab.set_value(match fix {
             PlanFix::Credential(_) => 0,
-            PlanFix::ConnectThrough(_) => 4,
+            PlanFix::ConnectThrough(_) => 5,
         });
         crate::frame::open_in(
             self,

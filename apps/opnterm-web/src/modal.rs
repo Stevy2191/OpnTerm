@@ -393,13 +393,20 @@ pub(crate) fn modal(p: Parts) -> impl IntoView {
 /// Puts the keyboard in the first field of `root` (else in the panel, so
 /// Esc still reaches it).
 fn focus_first(root: &web_sys::HtmlFormElement) {
+    // A dialog can name its first field (`data-first`), when a search box or
+    // a nav comes before it.
     let pick = root
-        .query_selector(
-            ".modal-body input:not([type=hidden]):not([disabled]), .modal-body select, \
-             .modal-body textarea",
-        )
+        .query_selector(".modal-body [data-first]")
         .ok()
         .flatten()
+        .or_else(|| {
+            root.query_selector(
+                ".modal-body input:not([type=hidden]):not([disabled]), .modal-body select, \
+                 .modal-body textarea",
+            )
+            .ok()
+            .flatten()
+        })
         .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
     let _ = match pick {
         Some(el) => el.focus(),

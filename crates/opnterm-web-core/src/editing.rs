@@ -6,9 +6,11 @@
 use crate::view::WorkspaceView;
 use opnterm_core::credentials::{credential_usage, signs_in_with, used_by_label};
 use opnterm_core::ids::{CredentialId, FolderId, HostId};
-use opnterm_core::inherit::{ResolvedCredential, Sourced, folder_chain, resolve, source_label};
+use opnterm_core::inherit::{
+    EffectiveSettings, ResolvedCredential, Sourced, folder_chain, resolve, source_label,
+};
 use opnterm_core::jump::jump_chain;
-use opnterm_core::model::{Host, HostSettings, Protocol, Workspace};
+use opnterm_core::model::{Host, HostSettings, Inheritable, Protocol, Workspace};
 use opnterm_core::order::{NodeRef, OrderKey, natural_cmp, sorted_children};
 
 /// Where a setting is edited, for what it would inherit.
@@ -129,8 +131,14 @@ fn credential_text(c: &Sourced<ResolvedCredential>, from: String) -> String {
     }
 }
 
-/// What `at` inherits.
-pub fn inherited(ws: &WorkspaceView, at: Layer) -> Inherited {
+/// Everything `at` would resolve to with nothing set on it: what it
+/// inherits from the folders above, the workspace's Host defaults and the
+/// app's. The host editor's "from X" notes read this.
+pub fn effective_above(ws: &WorkspaceView, at: Layer) -> EffectiveSettings {
+    resolve_above(ws, at).0
+}
+
+fn resolve_above(ws: &WorkspaceView, at: Layer) -> (EffectiveSettings, HostId) {
     let (id, folder) = match at {
         Layer::Host { id, folder } => (id, folder),
         Layer::Folder { parent } => (HostId(uuid::Uuid::nil()), parent),
@@ -158,7 +166,12 @@ pub fn inherited(ws: &WorkspaceView, at: Layer) -> Inherited {
         }
         _ => (folder_chain(&ws.folders, folder), ws.workspace_ref()),
     };
-    let e = resolve(&probe, &chain, workspace, &ws.credentials);
+    (resolve(&probe, &chain, workspace, &ws.credentials), id)
+}
+
+/// What `at` inherits.
+pub fn inherited(ws: &WorkspaceView, at: Layer) -> Inherited {
+    let (e, id) = resolve_above(ws, at);
     let from = |s| source_label(s, &ws.folders);
     let jump_name = match e.jump_host.value {
         Some(j) if j != id => ws
@@ -212,6 +225,45 @@ pub fn inherited(ws: &WorkspaceView, at: Layer) -> Inherited {
         log_session: on_off(e.log_session.value, from(&e.log_session.source)),
         sudo_autofill: on_off(e.sudo_autofill.value, from(&e.sudo_autofill.source)),
     }
+}
+
+/// The main disk the text says: a mount, or what was set before when the
+/// text is empty (an explicit "the fullest" stays; nothing new is written).
+pub fn main_mount_setting(text: &str, kept_none: bool) -> Inheritable<Option<String>> {
+    let mount = text.trim();
+    if !mount.is_empty() {
+        Inheritable::Value(Some(mount.to_string()))
+    } else if kept_none {
+        Inheritable::Value(None)
+    } else {
+        Inheritable::Inherit
+    }
+}
+
+/// `NAME=value` as an environment variable, or what is wrong with it.
+pub fn parse_env(text: &str) -> Result<(String, String), &'static str> {
+    let Some((name, value)) = text.trim().split_once('=') else {
+        return Err("Write a variable as NAME=value.");
+    };
+    let name = name.trim();
+    let valid = !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
+        return Err("A variable name has letters, digits and underscores only.");
+    }
+    Ok((name.to_string(), value.to_string()))
+}
+
+/// "SHA256:q3FhZ1...T8xw": a long fingerprint keeps its ends.
+pub fn short_fingerprint(fp: &str) -> String {
+    let chars: Vec<char> = fp.chars().collect();
+    if chars.len() <= 24 {
+        return fp.to_string();
+    }
+    let head: String = chars[..14].iter().collect();
+    let tail: String = chars[chars.len() - 6..].iter().collect();
+    format!("{head}\u{2026}{tail}")
 }
 
 /// Every folder as a path ("Servers / Web"), in tree order, leaving out
@@ -438,6 +490,60 @@ mod tests {
             known_hosts: Vec::new(),
             snippets: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_main_disk_keeps_what_was_set_and_writes_nothing_new() {
+        assert_eq!(main_mount_setting("", false), Inheritable::Inherit);
+        assert_eq!(main_mount_setting("  ", false), Inheritable::Inherit);
+        assert_eq!(main_mount_setting("", true), Inheritable::Value(None));
+        assert_eq!(
+            main_mount_setting(" /data ", true),
+            Inheritable::Value(Some("/data".into()))
+        );
+    }
+
+    #[test]
+    fn an_environment_variable_is_name_equals_value() {
+        assert_eq!(parse_env("LANG=C"), Ok(("LANG".into(), "C".into())));
+        assert_eq!(parse_env(" A_1 = x y "), Ok(("A_1".into(), " x y".into())));
+        assert!(parse_env("nope").is_err());
+        assert!(parse_env("1A=x").is_err());
+        assert!(parse_env("A-B=x").is_err());
+    }
+
+    #[test]
+    fn a_long_fingerprint_keeps_its_ends() {
+        assert_eq!(short_fingerprint("SHA256:abc"), "SHA256:abc");
+        let fp = "SHA256:q3FhZ1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxT8xw";
+        let short = short_fingerprint(fp);
+        assert!(short.starts_with("SHA256:q3FhZ1"));
+        assert!(short.contains('\u{2026}'));
+        assert!(short.ends_with("xT8xw"));
+        assert!(short.chars().count() < fp.chars().count());
+    }
+
+    #[test]
+    fn effective_above_resolves_what_a_layer_inherits() {
+        use opnterm_core::inherit::Source;
+        let w = ws();
+        let lab = FolderId(Uuid::from_u128(1));
+        let web = FolderId(Uuid::from_u128(2));
+        // A new host in "Web" inherits tmux from "Lab", two levels up.
+        let e = effective_above(
+            &w,
+            Layer::Host {
+                id: HostId(Uuid::from_u128(99)),
+                folder: Some(web),
+            },
+        );
+        assert!(e.tmux.value);
+        assert_eq!(e.tmux.source, Source::Folder(lab));
+        // The workspace's own layer inherits only the app defaults.
+        let e = effective_above(&w, Layer::Workspace);
+        assert_eq!(e.tmux.source, Source::App);
+        // The new synced field resolves to its app default, 60 s.
+        assert_eq!(e.status_check_secs.value, Some(60));
     }
 
     #[test]

@@ -3,9 +3,9 @@
 by the app's code (tests/web/fixtures/dead-ends.opnbackup): a host whose
 saved credential was deleted offers Choose a credential, which opens its
 editor there; a changed host key is replaced from the page; a custom SSH
-algorithm set made in the app is edited in the Advanced tab (and checked:
-one of each kind); the Terminal tab's settings are edited and kept; and
-the Forwarding tab shows the server's tunnels for the host, with New
+algorithm set made in the app is edited in the Security section (and
+checked: one of each kind); the Terminal section's settings are edited and
+kept; and the Forwarding section shows the server's tunnels for the host, with New
 tunnel."""
 import json
 import os
@@ -114,9 +114,9 @@ with Browser(1300, 900) as b:
     b.shot("w17-1-deleted-credential.png")
     b.js("document.querySelector('.banner.err .fix').click()")
     b.dialog("cred-gone", "the host editor")
-    assert b.js("window.__top().querySelector('.modal-tab.current').innerText.trim()") == "General"
+    assert b.js("window.__top().querySelector('.modal-tab.current').innerText.trim()") == "Connection"
     assert not b.js("!!document.querySelector('.banner.err')")
-    b.js("window.__seg('Credential', 'Saved credential')")
+    b.js("window.__seg('Sign in as', 'Saved credential')")
     b.wait("!!window.__label('Saved credential')", "the credential choice")
     b.js("window.__pick('Saved credential', 'Fixture login')")
     b.save()
@@ -143,8 +143,8 @@ with Browser(1300, 900) as b:
     connect(b, "old-switch")
     wait_screen(b, "in common", "no key exchange in common")
     assert "OpnTerm app" not in b.js(ACTIVE + ".querySelector('.xterm-rows').innerText")
-    edit(b, "old-switch", "Advanced")
-    assert chosen(b, "SSH algorithms") == "Choose each one", chosen(b, "SSH algorithms")
+    edit(b, "old-switch", "Security")
+    assert b.js("window.__segval('Algorithms')") == "Override", b.js("window.__segval('Algorithms')")
     assert b.js("document.getElementById('alg-legacy').checked")
     assert checked(b, "diffie-hellman-group1-sha1") and not checked(b, "curve25519-sha256")
     assert checked(b, "ssh-ed25519") and checked(b, "hmac-sha1")
@@ -157,7 +157,7 @@ with Browser(1300, 900) as b:
     b.js("document.getElementById('alg-curve25519-sha256').click()")
     b.save()
     closed(b, "the set saved")
-    edit(b, "old-switch", "Advanced")
+    edit(b, "old-switch", "Security")
     assert checked(b, "curve25519-sha256") and not checked(b, "diffie-hellman-group1-sha1")
     # Legacy off: the legacy ones are off and can't be ticked.
     b.js("document.getElementById('alg-legacy').click()")
@@ -168,33 +168,33 @@ with Browser(1300, 900) as b:
     connect(b, "old-switch")
     trust_if_asked(b)
     wait_screen(b, "$", "the prompt")
-    print("4 a custom algorithm set made in the app, edited in the Advanced tab, connects")
+    print("4 a custom algorithm set made in the app, edited in the Security section, connects")
 
-    # The Terminal tab.
+    # The Terminal section.
     edit(b, "old-key", "Terminal")
-    b.js("window.__set('Scrollback (lines)', 'lots')")
+    b.js("window.__set('Scrollback', 'lots')")
     b.save()
     b.wait("window.__top().querySelector('.err')?.innerText.startsWith('Scrollback must be')", "a bad number")
-    b.js("window.__set('Scrollback (lines)', '4000'); window.__set('Font size (pt)', '15')")
-    b.js("window.__seg('Session logging', 'On'); window.__seg('Fill the sudo password', 'Off')")
+    b.js("window.__set('Scrollback', '4000'); window.__set('Font size', '15')")
+    b.js("window.__flip('Session logging'); window.__flip('Fill sudo')")
     b.save()
     closed(b, "the terminal settings saved")
     edit(b, "old-key", "Terminal")
-    assert b.js("window.__label('Scrollback (lines)').querySelector('input').value") == "4000"
-    assert b.js("window.__label('Font size (pt)').querySelector('input').value") == "15"
-    assert b.js("window.__segval('Session logging')") == "On"
-    assert b.js("window.__segval('Fill the sudo password')") == "Off"
+    assert b.js("window.__label('Scrollback').querySelector('input').value") == "4000"
+    assert b.js("window.__label('Font size').querySelector('input').value") == "15"
+    assert b.js("window.__switch('Session logging').checked") is True
+    assert b.js("window.__switch('Fill sudo').checked") is False
     b.shot("w17-4-terminal.png")
     b.cancel()
     closed(b, "the editor closed")
     print("5 scrollback, font size, logging and sudo filling edited in the browser")
 
-    # The Forwarding tab: tunnels on the server need the credential kept
+    # The Forwarding section: tunnels on the server need the credential kept
     # there; then New tunnel.
     edit(b, "cred-gone", "Forwarding")
     b.wait("window.__top().innerText.includes('A tunnel needs this host')", "what a tunnel needs")
-    b.js("window.__tab('Advanced')")
-    b.js("window.__pick('Run sessions on the server', 'Credential kept on the server')")
+    b.js("window.__tab('Routing')")
+    b.js("window.__pick('Server sessions', 'Credential kept on the server')")
     b.save()
     closed(b, "kept on the server")
     # The server's sessions key was pinned at sign-in (#75): the session runs
@@ -219,7 +219,7 @@ with Browser(1300, 900) as b:
     b.wait("document.querySelectorAll('.host-tunnels .tunnel').length == 0", "the tunnel removed", 30)
     b.cancel()
     closed(b, "the editor closed")
-    print("6 the Forwarding tab: a tunnel on the server added and removed")
+    print("6 the Forwarding section: a tunnel on the server added and removed")
 
     # The Server page (#76): the sidebar shows only hosts, each with a marker
     # when something of it runs or is kept on the server; the title bar's

@@ -27,7 +27,7 @@ with Browser(1300, 860) as b:
         b.wait("!document.querySelector('.modal')", what)
 
     def docker_switch():
-        b.js("window.__tab('About')")
+        b.js("window.__tab('Look & features')")
         b.wait("!!document.querySelector('.feature-row')", "the features")
         b.js("[...window.__top().querySelectorAll('.feature-row')]"
              ".find(r => r.innerText.includes('Docker')).querySelector('input').click()")

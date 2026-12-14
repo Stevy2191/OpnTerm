@@ -51,8 +51,8 @@ with Browser(1300, 900) as b:
 
     b.row_menu("modern", "Edit…")
     b.dialog("modern")
-    b.js("window.__tab('Advanced')")
-    b.js("window.__pick('Run sessions on the server', 'Credential kept on the server')")
+    b.js("window.__tab('Routing')")
+    b.js("window.__pick('Server sessions', 'Credential kept on the server')")
     b.save()
     b.wait("!document.querySelector('.modal')", "kept on the server")
     b.js("window.__row('modern').querySelector('.files-btn').click()")

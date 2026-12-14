@@ -79,10 +79,14 @@ with Browser(1440, 1000) as b:
     # The server monitors the host once its credential is kept there.
     b.row_menu(HOST, "Edit…")
     b.dialog(HOST)
-    b.js("window.__tab('Advanced')")
+    b.js("window.__tab('Monitoring')")
     b.js("window.__autoconfirm = true")
-    b.js("window.__seg('Collect metrics (Dashboard)', 'On')")
-    b.wait("window.__label('Run sessions on the server').querySelector('select').selectedOptions[0]?.text"
+    # On unless something says otherwise: off and on again sets it, and asks
+    # for the credential to be kept on the server.
+    b.js("if (window.__switch('Collect metrics').checked) window.__flip('Collect metrics');"
+         " window.__flip('Collect metrics')")
+    b.js("window.__tab('Routing')")
+    b.wait("window.__label('Server sessions').querySelector('select').selectedOptions[0]?.text"
            " == 'Credential kept on the server'", "kept on the server")
     b.save()
     b.wait("!document.querySelector('.modal')", "the host saved")

@@ -71,7 +71,7 @@ with Browser(1300, 900) as a:
     a.js("document.querySelector('.ws-head .plus').click()")
     heading(a, "New folder", "the folder editor")
     a.js("window.__set('Name', 'Web lab')")
-    a.js("window.__seg('Credential', 'Saved credential')")
+    a.js("window.__seg('Sign in as', 'Saved credential')")
     a.wait("!!window.__label('Saved credential')", "the credential choice")
     a.js("window.__pick('Saved credential', 'Fixture · Password')")
     submit(a)
@@ -89,7 +89,7 @@ with Browser(1300, 900) as a:
     inherited = a.wait("window.__top().querySelector('.inherit-card')?.innerText.includes('Web lab') && "
                        "window.__top().querySelector('.inherit-card').innerText", "the inherited credential")
     assert "Fixture" in inherited and "Web lab" in inherited, inherited
-    assert a.js("window.__segval('Credential')") == "Inherit from folder"
+    assert a.js("window.__segval('Sign in as')") == "Inherit from folder"
     submit(a)
     closed(a, "the host saved")
     expand(a, "Web lab")
@@ -127,7 +127,7 @@ with Browser(1300, 900) as a:
     # The host uses it now; it signs in with the key.
     a.row_menu("made-in-web", "Edit\u2026")
     heading(a, "made-in-web", "the host editor")
-    a.js("window.__seg('Credential', 'Saved credential')")
+    a.js("window.__seg('Sign in as', 'Saved credential')")
     a.wait("!!window.__label('Saved credential')", "the credential choice")
     a.js("window.__pick('Saved credential', 'Ops key')")
     submit(a)
@@ -207,21 +207,21 @@ with Browser(1300, 900) as a:
     section(a, "Workspace")
     a.wait("!!document.querySelector('.ws-defaults')", "the defaults")
     a.js("window.__tab('Terminal')")
-    a.js("window.__seg('Start in tmux (SSH)', 'Off')")
+    a.js("window.__flip('Start in tmux')")
     a.click(".ws-defaults button", "Save")
     a.wait("!!document.querySelector('.ws-defaults .ok')", "the defaults saved")
     a.close_settings()
     section(a, "Workspace")
     a.wait("!!document.querySelector('.ws-defaults')", "the defaults again")
-    assert a.js("window.__segval('Start in tmux (SSH)')") == "Off", a.js("window.__segval('Start in tmux (SSH)')")
+    assert a.js("window.__switch('Start in tmux').checked") is True
     # Done saves a change not saved yet, instead of dropping it (#80).
     a.js("window.__tab('Terminal')")
-    a.js("window.__seg('Start in tmux (SSH)', 'On')")
+    a.js("window.__flip('Start in tmux')")
     a.close_settings()
     section(a, "Workspace")
     a.wait("!!document.querySelector('.ws-defaults')", "the defaults once more")
     a.js("window.__tab('Terminal')")
-    assert a.js("window.__segval('Start in tmux (SSH)')") == "On", a.js("window.__segval('Start in tmux (SSH)')")
+    assert a.js("window.__switch('Start in tmux').checked") is False
     a.open_settings("General")
     a.wait("document.querySelector('.modal.settings')?.innerText.includes('Everything is synced.')", "synced", 15)
     a.close_settings()
@@ -283,7 +283,7 @@ with Browser(1300, 900) as a:
     a.click(".modal button", "Create folder")
     a.wait("window.__label('Folder').querySelector('select').selectedOptions[0]?.text.endsWith('Inline lab')",
            "the new folder chosen")
-    a.js("window.__seg('Credential', 'Saved credential')")
+    a.js("window.__seg('Sign in as', 'Saved credential')")
     a.click(".modal button", "+ New credential…")
     a.wait("!!window.__label('Credential name')", "the new credential fields")
     a.js("window.__set('Credential name', 'Inline cred')")
@@ -295,14 +295,18 @@ with Browser(1300, 900) as a:
     assert heading_text(a) == "New host", heading_text(a)
     assert a.js("window.__label('Name').querySelector('input').value") == "inline-made"
     assert a.js("window.__label('Address').querySelector('input').value") == "127.0.0.1"
-    a.js("window.__tab('Advanced')")
-    a.js("window.__pick('SSH algorithms', 'Also older ones')")
+    a.js("window.__tab('Security')")
+    a.js("window.__flip('Legacy algorithms')")
+    a.js("window.__tab('Monitoring')")
     a.js("window.__asked = []")
-    a.js("window.__seg('Collect metrics (Dashboard)', 'On')")
+    # On unless something says otherwise: off and on again sets it.
+    a.js("if (window.__switch('Collect metrics').checked) window.__flip('Collect metrics');"
+         " window.__flip('Collect metrics')")
     # Metrics need the credential kept on the server: asked, and switched.
     asked = a.wait("window.__asked[0]", "the question about metrics")
     assert asked.startswith("Collect metrics needs the credential kept on the server"), asked
-    a.wait("window.__label('Run sessions on the server').querySelector('select').selectedOptions[0]?.text"
+    a.js("window.__tab('Routing')")
+    a.wait("window.__label('Server sessions').querySelector('select').selectedOptions[0]?.text"
            " == 'Credential kept on the server'", "kept on the server")
     submit(a)
     closed(a, "the host saved")
@@ -312,9 +316,12 @@ with Browser(1300, 900) as a:
     # The settings the apps used to own are kept and shown again.
     a.row_menu("inline-made", "Edit\u2026")
     heading(a, "inline-made", "the host editor again")
-    assert chosen(a, "SSH algorithms").startswith("Also older ones"), chosen(a, "SSH algorithms")
-    assert a.js("window.__segval('Collect metrics (Dashboard)')") == "On"
-    assert chosen(a, "Run sessions on the server") == "Credential kept on the server"
+    a.js("window.__tab('Security')")
+    assert a.js("window.__switch('Legacy algorithms').checked") is True
+    a.js("window.__tab('Monitoring')")
+    assert a.js("window.__switch('Collect metrics').checked") is True
+    a.js("window.__tab('Routing')")
+    assert chosen(a, "Server sessions") == "Credential kept on the server"
     a.cancel()
     closed(a, "the editor closed")
     print("11 folder and credential made inside the host editor, typed fields kept; algorithms and metrics saved")
@@ -323,8 +330,8 @@ with Browser(1300, 900) as a:
     # them, a tag searches, and the host sits under its parent.
     a.row_menu("inline-made", "Edit\u2026")
     heading(a, "inline-made", "the host editor for About")
-    a.js("window.__tab('About')")
-    a.wait("!!window.__label('Tags')", "the About tab")
+    a.js("window.__tab('Look & features')")
+    a.wait("!!window.__label('Tags')", "the Look & features section")
     a.js("""(() => { const i = window.__label('Tags').querySelector('input');
         i.value = 'prod, web'; i.dispatchEvent(new Event('input', {bubbles: true}));
         i.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); })()""")

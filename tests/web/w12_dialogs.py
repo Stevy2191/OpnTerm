@@ -46,32 +46,33 @@ with Browser(1400, 900) as b:
     b.dialog("modern", "the host editor")
     sub = b.js("window.__top().querySelector('.modal-subtitle').innerText")
     assert sub == "SSH · Lab", sub
-    assert texts(b, ".modal-tab") == ["General", "About", "Terminal", "Forwarding", "Advanced"], texts(b, ".modal-tab")
+    assert texts(b, ".modal-tab") == ["Connection", "Look & features", "Terminal", "Monitoring", "Forwarding",
+                                      "Routing", "Security"], texts(b, ".modal-tab")
     assert texts(b, ".modal-foot button") == ["Delete…", "Cancel", "Save"], texts(b, ".modal-foot button")
-    assert rect(b, ".modal.host-editor")[0] == 640, rect(b, ".modal.host-editor")
+    assert rect(b, ".modal.host-editor")[0] == 900, rect(b, ".modal.host-editor")
     protos = b.js("[...window.__field('Protocol').querySelectorAll('.segment')].map(s => [s.innerText, s.disabled])")
     assert [p for p, off in protos if not off] == ["SSH", "Telnet"], protos
     assert [p for p, off in protos if off] == ["RDP", "VNC", "Serial"], protos
     assert b.js("window.__segval('Protocol')") == "SSH"
-    assert b.js("window.__segval('Credential')") == "Saved credential"
+    assert b.js("window.__segval('Sign in as')") == "Saved credential"
     assert b.js("document.activeElement?.closest('label')?.firstChild.textContent.trim()") == "Name", \
         "the keyboard is not in the first field"
     height = rect(b, ".modal.host-editor")[1]
-    b.js("window.__tab('Advanced')")
-    b.wait("!!window.__label('Connect through')?.offsetParent", "the Advanced tab")
-    assert rect(b, ".modal.host-editor")[1] == height, "switching tabs moved the dialog"
-    b.js("window.__tab('General')")
+    b.js("window.__tab('Routing')")
+    b.wait("!!window.__label('Connect through')?.offsetParent", "the Routing section")
+    assert rect(b, ".modal.host-editor")[1] == height, "switching sections moved the dialog"
+    b.js("window.__tab('Connection')")
     b.shot("w12-1-host-editor.png")
     escape(b)
     b.wait("!document.querySelector('.modal')", "Esc to close the editor")
-    print("1 the host editor: title, subtitle, tabs, segments, footer; Esc closes it")
+    print("1 the host editor: title, subtitle, section nav, segments, footer; Esc closes it")
 
     # A folder whose hosts sign in with Fixture, and a host in it.
     b.js("document.querySelector('.ws-head .plus').click()")
     b.dialog("New folder", "the folder editor")
     assert texts(b, ".modal-foot button") == ["Cancel", "Create folder"], texts(b, ".modal-foot button")
     b.js("window.__set('Name', 'Racks')")
-    b.js("window.__seg('Credential', 'Saved credential')")
+    b.js("window.__seg('Sign in as', 'Saved credential')")
     b.wait("!!window.__label('Saved credential')", "the credential choice")
     b.js("window.__pick('Saved credential', 'Fixture')")
     b.save()
@@ -225,8 +226,8 @@ with Browser(1400, 900) as b:
 
     # Workspace: the defaults and the conflicts; a server section; Esc.
     b.open_settings("Workspace")
-    assert texts(b, ".ws-defaults .modal-tab") == ["General", "Terminal", "Advanced"]
-    assert b.js("window.__segval('Credential')"), "no credential choice"
+    assert texts(b, ".ws-defaults .modal-tab") == ["Connection", "Terminal", "Monitoring", "Routing", "Security"]
+    assert b.js("window.__segval('Sign in as')"), "no credential choice"
     assert b.js("document.querySelector('.conflicts-group')?.innerText.includes('No conflicts.')")
     b.admin("Server and updates")
     b.wait("document.querySelector('#server-version')?.innerText.startsWith('OpnTerm server')", "the version")

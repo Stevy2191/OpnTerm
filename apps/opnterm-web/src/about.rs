@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A host's About (#103): the editor's About tab (tags, colour and icon,
-//! Listed under, Features, notes), its sudo password, the jump hosts after
-//! the first and Connect from Automatic; and the marks in the host list.
+//! A host's About (#103): the host editor's rows for tags, colour and icon,
+//! Listed under, Features, Files open in, the terminal theme, notes, the
+//! sudo password and the jump hosts after the first; and the marks in the
+//! host list.
 
 use crate::app::Ctx;
 use leptos::html;
@@ -112,11 +113,11 @@ pub(crate) fn look_picker(look: Signal<Look>, set: Callback<Look>) -> impl IntoV
 #[derive(Clone, Copy)]
 pub(crate) struct AboutForm {
     pub about: RwSignal<HostAbout>,
-    tag: RwSignal<String>,
-    notes: RwSignal<String>,
+    pub tag: RwSignal<String>,
+    pub notes: RwSignal<String>,
     /// "Files open in" (#103).
-    files_path: RwSignal<String>,
-    sudo: NodeRef<html::Input>,
+    pub files_path: RwSignal<String>,
+    pub sudo: NodeRef<html::Input>,
 }
 
 impl AboutForm {
@@ -130,7 +131,7 @@ impl AboutForm {
         }
     }
 
-    fn add_typed_tag(&self) {
+    pub fn add_typed_tag(&self) {
         let typed = self.tag.get_untracked();
         if typed.trim().is_empty() {
             return;
@@ -168,14 +169,8 @@ impl AboutForm {
     }
 }
 
-/// The About tab.
-pub(crate) fn about_tab(
-    ctx: Ctx,
-    f: AboutForm,
-    me: HostId,
-    protocol: Signal<Protocol>,
-    has: Signal<HostHas>,
-) -> impl IntoView {
+/// The tags row: chips and a field.
+pub(crate) fn tags_row(f: AboutForm) -> impl IntoView {
     let tags = move || {
         f.about
             .with(|a| a.tags.clone())
@@ -198,6 +193,31 @@ pub(crate) fn about_tab(
             })
             .collect_view()
     };
+    view! {
+        <div class="field-group">
+            <div class="chips">{tags}</div>
+            <label class="bare">
+                <span class="sr-only">"Tags"</span>
+                <input
+                    type="text"
+                    autocomplete="off"
+                    placeholder="Type a tag and press Enter"
+                    prop:value=move || f.tag.get()
+                    on:input=move |ev| f.tag.set(event_target_value(&ev))
+                    on:keydown=move |ev: web_sys::KeyboardEvent| {
+                        if ev.key() == "Enter" || ev.key() == "," {
+                            ev.prevent_default();
+                            f.add_typed_tag();
+                        }
+                    }
+                />
+            </label>
+        </div>
+    }
+}
+
+/// "Listed under": a host to put this one under.
+pub(crate) fn listed_under_row(ctx: Ctx, f: AboutForm, me: HostId) -> impl IntoView {
     let parents = move || {
         let mut v: Vec<(String, String)> = ctx
             .with_ws(|w| {
@@ -216,7 +236,40 @@ pub(crate) fn about_tab(
             .with(|a| a.parent.map(|p| p.0.to_string()))
             .unwrap_or_default()
     };
-    let features = Feature::ALL
+    view! {
+        <label class="bare">
+            <span class="sr-only">"Listed under"</span>
+            <select
+                prop:value=parent_now
+                on:change=move |ev| {
+                    let v = event_target_value(&ev);
+                    let p = uuid::Uuid::parse_str(&v).ok().map(HostId);
+                    f.about.update(|a| a.parent = p);
+                }
+            >
+                <option value="" selected=move || parent_now().is_empty()>"Its folder"</option>
+                {move || {
+                    let now = parent_now();
+                    parents()
+                        .into_iter()
+                        .map(|(v, n)| {
+                            let selected = v == now;
+                            view! { <option value=v selected=selected>{n}</option> }
+                        })
+                        .collect_view()
+                }}
+            </select>
+        </label>
+    }
+}
+
+/// The buttons on the host's row (Features): a switch each, lit or not.
+pub(crate) fn features_row(
+    f: AboutForm,
+    protocol: Signal<Protocol>,
+    has: Signal<HostHas>,
+) -> impl IntoView {
+    Feature::ALL
         .into_iter()
         .map(|ft| {
             let possible = move || ft.possible(protocol.get());
@@ -228,6 +281,7 @@ pub(crate) fn about_tab(
                         <input
                             type="checkbox"
                             role="switch"
+                            class="switch"
                             prop:checked=on
                             prop:disabled=move || !possible()
                             on:change=move |_| {
@@ -264,67 +318,14 @@ pub(crate) fn about_tab(
                 </div>
             }
         })
-        .collect_view();
+        .collect_view()
+}
+
+/// "Files open in".
+pub(crate) fn files_row(f: AboutForm) -> impl IntoView {
     view! {
-        <div class="field-group">
-            <label>
-                "Tags"
-                <div class="chips">{tags}</div>
-                <input
-                    type="text"
-                    autocomplete="off"
-                    placeholder="Type a tag and press Enter"
-                    prop:value=move || f.tag.get()
-                    on:input=move |ev| f.tag.set(event_target_value(&ev))
-                    on:keydown=move |ev: web_sys::KeyboardEvent| {
-                        if ev.key() == "Enter" || ev.key() == "," {
-                            ev.prevent_default();
-                            f.add_typed_tag();
-                        }
-                    }
-                />
-            </label>
-        </div>
-        {look_picker(Signal::derive(move || f.about.with(|a| a.look.clone())), Callback::new(move |l| f.about.update(|a| a.look = l)))}
-        <div class="field-group">
-            <label>
-                "Listed under"
-                <select
-                    prop:value=parent_now
-                    on:change=move |ev| {
-                        let v = event_target_value(&ev);
-                        let p = uuid::Uuid::parse_str(&v).ok().map(HostId);
-                        f.about.update(|a| a.parent = p);
-                    }
-                >
-                    <option value="" selected=move || parent_now().is_empty()>"Its folder"</option>
-                    {move || {
-                        let now = parent_now();
-                        parents()
-                            .into_iter()
-                            .map(|(v, n)| {
-                                let selected = v == now;
-                                view! { <option value=v selected=selected>{n}</option> }
-                            })
-                            .collect_view()
-                    }}
-                </select>
-            </label>
-            <p class="caption">
-                "Put it under a host instead of straight in its folder, e.g. virtual machines \
-                 under their hypervisor."
-            </p>
-        </div>
-        <div class="field-group">
-            <span class="field-label">"Features"</span>
-            <p class="caption">
-                "What the host offers. Each shows as a pill on its row, with its action; off \
-                 hides them."
-            </p>
-            {features}
-        </div>
-        <label>
-            "Files open in"
+        <label class="bare">
+            <span class="sr-only">"Files open in"</span>
             <input
                 type="text"
                 class="mono"
@@ -335,9 +336,14 @@ pub(crate) fn about_tab(
                 on:input=move |ev| f.files_path.set(event_target_value(&ev))
             />
         </label>
-        <p class="caption">"The folder Files shows first on this host, e.g. /var/log."</p>
-        <label>
-            "Terminal theme"
+    }
+}
+
+/// "Terminal theme".
+pub(crate) fn terminal_theme_row(f: AboutForm) -> impl IntoView {
+    view! {
+        <label class="bare">
+            <span class="sr-only">"Terminal theme"</span>
             <select
                 id="host-terminal-theme"
                 on:change=move |ev| {
@@ -364,11 +370,14 @@ pub(crate) fn about_tab(
                     .collect_view()}
             </select>
         </label>
-        <p class="caption">
-            "This host\u{2019}s terminals use these colours, e.g. red for production."
-        </p>
-        <label>
-            "Notes"
+    }
+}
+
+/// "Notes".
+pub(crate) fn notes_row(f: AboutForm) -> impl IntoView {
+    view! {
+        <label class="bare">
+            <span class="sr-only">"Notes"</span>
             <textarea
                 rows="5"
                 placeholder="Anything worth knowing about this host"
@@ -379,52 +388,39 @@ pub(crate) fn about_tab(
     }
 }
 
-/// The sudo password (General tab, SSH).
-pub(crate) fn sudo_field(f: AboutForm, protocol: Signal<Protocol>) -> impl IntoView {
+/// The sudo password field and its Remove.
+pub(crate) fn sudo_password_field(f: AboutForm) -> impl IntoView {
     let saved = move || f.about.with(|a| a.sudo_password.is_some());
     view! {
-        <Show when=move || protocol.get() == Protocol::Ssh>
-            <div class="field-group">
-                <label>
-                    "Sudo password"
-                    <span class="inline-row">
-                        <input
-                            type="password"
-                            autocomplete="new-password"
-                            node_ref=f.sudo
-                            placeholder=move || {
-                                if saved() { "Leave empty to keep the saved one" } else { "Sudo password" }
-                            }
-                        />
-                        <Show when=saved>
-                            <button
-                                type="button"
-                                class="secondary"
-                                on:click=move |_| f.about.update(|a| a.sudo_password = None)
-                            >
-                                "Remove"
-                            </button>
-                        </Show>
-                    </span>
-                </label>
-                <p class="caption">
-                    "Typed into sudo prompts when \u{201c}Fill the sudo password\u{201d} is on \
-                     (Terminal tab), for a host that signs in with a key. Empty: the login \
-                     password."
-                </p>
-            </div>
+        <label class="bare">
+            <span class="sr-only">"Sudo password"</span>
+            <input
+                type="password"
+                autocomplete="new-password"
+                node_ref=f.sudo
+                placeholder=move || {
+                    if saved() { "Leave empty to keep the saved one" } else { "Sudo password" }
+                }
+            />
+        </label>
+        <Show when=saved>
+            <button
+                type="button"
+                class="secondary"
+                on:click=move |_| f.about.update(|a| a.sudo_password = None)
+            >
+                "Remove"
+            </button>
         </Show>
     }
 }
 
-/// The jump hosts after the first, and Connect from Automatic (Advanced
-/// tab).
-pub(crate) fn route_fields(
+/// The jump hosts after the first.
+pub(crate) fn then_through_row(
     ctx: Ctx,
     f: AboutForm,
     me: HostId,
     has_first: Signal<bool>,
-    server_on: Signal<bool>,
 ) -> impl IntoView {
     let name_of = move |id: HostId| {
         ctx.with_ws(|w| w.host(id).map(|h| h.name.clone()))
@@ -490,24 +486,6 @@ pub(crate) fn route_fields(
                             .collect_view()
                     }}
                 </select>
-            </div>
-        </Show>
-        <Show when=move || server_on.get()>
-            <div class="field-group">
-                <label class="switch-row">
-                    <input
-                        type="checkbox"
-                        role="switch"
-                        prop:checked=move || f.about.with(|a| a.automatic)
-                        on:change=move |_| f.about.update(|a| a.automatic = !a.automatic)
-                    />
-                    "Connect from: Automatic"
-                </label>
-                <p class="caption">
-                    "In the apps: connect from the device itself when it reaches the host (or its \
-                     first jump host) within 1.5 s; only otherwise run the session on the server. \
-                     A browser can\u{2019}t check that, so here sessions run on this tab."
-                </p>
             </div>
         </Show>
     }

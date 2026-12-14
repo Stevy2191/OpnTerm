@@ -83,6 +83,18 @@ window.__tab = (name) => {
   if (!t) throw new Error('no tab ' + name);
   t.click();
 };
+// A host editor row by its label (the top dialog's, else the page's), its
+// switch, and flipping that switch.
+window.__hrow = (text) => {
+  const find = (root) => [...root.querySelectorAll('.he-row')]
+      .find(r => r.querySelector('.he-name')?.textContent.trim() === text);
+  const top = window.__top();
+  const r = (top && find(top)) || find(document);
+  if (!r) throw new Error('no row ' + text);
+  return r;
+};
+window.__switch = (text) => window.__hrow(text).querySelector('input[role=switch]');
+window.__flip = (text) => window.__switch(text).click();
 window.__set = (text, value) => {
   const el = window.__label(text).querySelector('input,select,textarea');
   el.value = value;

@@ -127,7 +127,7 @@ with Browser(1300, 900) as b:
     # cfg-db connects through cfg-web, and both ask for the password.
     b.row_menu("cfg-db", "Edit…")
     b.dialog("cfg-db")
-    b.js("window.__tab('Advanced')")
+    b.js("window.__tab('Routing')")
     through = b.js("window.__label('Connect through').querySelector('select').selectedOptions[0].text")
     assert through.startswith("cfg-web"), through
     b.cancel()
@@ -254,7 +254,7 @@ with Browser(1300, 900) as b:
     b.js("window.__set('Name', 'web-again')")
     b.js("window.__set('Address', '10.30.0.5')")
     b.js("window.__set('Port', '2200')")
-    b.js("window.__seg('Credential', 'Just this host')")
+    b.js("window.__seg('Sign in as', 'Just this host')")
     b.js("window.__seg('Signs in with', 'Ask every time')")
     b.js("window.__set('Username', 'deploy')")
     b.save()
