@@ -15,5 +15,9 @@ mod tmux;
 mod update;
 
 fn main() {
+    // Decide off the UI thread whether Touch ID can be kept at all.
+    std::thread::spawn(|| {
+        let _ = opnterm_vault::biometric::supported();
+    });
     app::run();
 }

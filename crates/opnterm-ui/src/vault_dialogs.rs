@@ -747,6 +747,9 @@ impl UnlockDialog {
     /// Refused (an unsigned build, no fingerprint enrolled): logged once,
     /// nothing is kept, and the password keeps working.
     fn enroll_touch_id(&mut self, pw: &Secret) {
+        if !opnterm_vault::biometric::supported() {
+            return;
+        }
         match opnterm_vault::biometric::store(self.workspace.0, pw.expose()) {
             Ok(()) => self.touch_id_enrolled = true,
             Err(e) => {
@@ -897,7 +900,10 @@ impl Render for UnlockDialog {
                         self.name
                     )))
                     .child(field("Master password", self.password.clone(), &theme));
-                if cfg!(target_os = "macos") && !self.touch_id_enrolled {
+                if cfg!(target_os = "macos")
+                    && !self.touch_id_enrolled
+                    && opnterm_vault::biometric::supported()
+                {
                     body = body.child(
                         checkbox(
                             "touch-id-next-time",

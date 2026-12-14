@@ -1630,7 +1630,7 @@ impl SettingsView {
     /// item; turning it on is offered in the unlock dialog, which has the
     /// password.
     fn touch_id_rows(&self, cx: &mut Context<Self>, theme: &Theme) -> Vec<gpui::AnyElement> {
-        if !cfg!(target_os = "macos") {
+        if !cfg!(target_os = "macos") || !opnterm_vault::biometric::supported() {
             return Vec::new();
         }
         let enrolled: Vec<(WorkspaceId, String)> = self

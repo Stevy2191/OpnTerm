@@ -78,9 +78,26 @@ pub fn store(workspace: Uuid, password: &str) -> Result<(), BioError> {
     imp::store(SERVICE, &account(workspace), password)
 }
 
+/// Test-only service and account of the capability probe.
+const PROBE_SERVICE: &str = "io.github.stevy2191.opnterm.vault.probe-test";
+const PROBE_ACCOUNT: &str = "capability-probe-test";
+
+/// Whether this build can keep a biometric-protected item at all (a signed
+/// build with the keychain entitlement). Decided once per launch by storing
+/// a throwaway item and deleting it right away; storing never prompts for a
+/// fingerprint. Every Touch ID control is hidden when this is false.
+pub fn supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let ok = imp::store(PROBE_SERVICE, PROBE_ACCOUNT, "probe").is_ok();
+        imp::forget(PROBE_SERVICE, PROBE_ACCOUNT);
+        ok
+    })
+}
+
 /// Whether a Touch ID item is kept for `workspace`. Never prompts.
 pub fn has(workspace: Uuid) -> bool {
-    imp::has(SERVICE, &account(workspace))
+    supported() && imp::has(SERVICE, &account(workspace))
 }
 
 /// Reads the password after a Touch ID check. `Invalidated` has already
@@ -100,7 +117,8 @@ pub fn unlock(workspace: Uuid, _reason: &str) -> Result<Zeroizing<String>, BioEr
     }
 }
 
-/// Deletes the item (Settings turned it off, or the password changed).
+/// Deletes the item (Settings turned it off, the password changed, or the
+/// workspace went away). Idempotent: nothing stored is not an error.
 pub fn forget(workspace: Uuid) {
     imp::forget(SERVICE, &account(workspace));
 }
@@ -150,6 +168,7 @@ mod imp {
         // Attributes only: reading them does not ask for a fingerprint.
         ItemSearchOptions::new()
             .class(ItemClass::generic_password())
+            .ignore_legacy_keychains()
             .service(service)
             .account(account)
             .load_attributes(true)
@@ -205,6 +224,20 @@ mod tests {
     }
 
     #[test]
+    fn forget_with_nothing_stored_is_harmless_and_repeatable() {
+        let id = Uuid::new_v4();
+        forget(id);
+        forget(id);
+        assert!(!has(id));
+    }
+
+    #[test]
+    fn the_probe_never_leaves_an_item_behind() {
+        let _ = supported();
+        assert!(!imp::has(PROBE_SERVICE, PROBE_ACCOUNT));
+    }
+
+    #[test]
     fn nothing_stored_means_no_touch_id_and_no_prompt() {
         // A workspace that never enrolled: `has` is false, `forget` is a
         // no-op, and `unlock` ends with the password as the fallback.
@@ -230,6 +263,7 @@ mod tests {
         let r = imp::store(service, &account, "correct horse");
         eprintln!("store: {r:?}");
         if r.is_ok() {
+            // I1: the search must look in the same keychain `store` used.
             assert!(imp::has(service, &account));
             assert_eq!(&*imp::read(service, &account).unwrap(), "correct horse");
         }
