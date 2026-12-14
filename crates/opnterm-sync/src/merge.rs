@@ -49,11 +49,13 @@ impl Merged {
 /// Fields taken whole even though they are objects (`path`: the keys from
 /// the payload's top).
 fn atomic_path(kind: &str, path: &[String]) -> bool {
-    const SETTINGS: [&str; 5] = [
+    const SETTINGS: [&str; 7] = [
         "credential",
         "jump_host",
         "forwards",
         "remote_forwards",
+        "forwards_off",
+        "remote_forwards_off",
         "network",
     ];
     let settings_field = |rest: &[String]| rest.len() == 1 && SETTINGS.contains(&rest[0].as_str());
@@ -477,6 +479,34 @@ mod tests {
             );
         }
         assert_eq!(payload(&m)["settings"]["scrollback"], json!({"Value": 2}));
+    }
+
+    #[test]
+    fn a_save_from_a_0_5_client_keeps_forwards_off() {
+        // The newer device switched a forward off (stored under
+        // `forwards_off`). A 0.5 device, which has no such key, saves the
+        // host (a rename): the forward stays off.
+        let off = json!([{"kind": "Socks", "local_port": 1080, "allow_others": false}]);
+        let b = env(
+            "host",
+            1,
+            json!({"name": "a", "settings": {"forwards": [], "forwards_off": off}}),
+        );
+        let l = env(
+            "host",
+            2,
+            json!({"name": "b", "settings": {"forwards": []}}),
+        );
+        let r = env(
+            "host",
+            3,
+            json!({"name": "a", "settings": {"forwards": [], "forwards_off": off}}),
+        );
+        let m = merge(Some(&b), &l, &r);
+        assert!(matches!(m, Merged::Clean(_)));
+        assert_eq!(payload(&m)["name"], json!("b"));
+        assert_eq!(payload(&m)["settings"]["forwards_off"], off);
+        assert_eq!(payload(&m)["settings"]["forwards"], json!([]));
     }
 
     #[test]

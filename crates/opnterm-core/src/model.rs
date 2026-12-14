@@ -398,6 +398,15 @@ pub struct HostSettingsRecord {
     /// ever means an app version that does not know the field.
     #[serde(default)]
     pub remote_forwards: Vec<RemoteForwardRecord>,
+    /// Forwards switched off, kept apart from `forwards`: an older client
+    /// rewrites `forwards` without knowing the on/off switch, which would
+    /// turn them back on (and start them). Under a key it does not know it
+    /// leaves them alone, and never starts them. Always written.
+    #[serde(default)]
+    pub forwards_off: Vec<PortForward>,
+    /// Remote forwards switched off (see `forwards_off`). Always written.
+    #[serde(default)]
+    pub remote_forwards_off: Vec<RemoteForwardRecord>,
     #[serde(default)]
     pub start_tunnels: bool,
     #[serde(default = "inherit")]
@@ -421,19 +430,24 @@ pub struct RemoteForwardRecord {
     pub port: u16,
     #[serde(default)]
     pub allow_others: bool,
-    /// Off: kept, never started.
-    #[serde(default = "crate::forward::enabled_by_default")]
-    pub enabled: bool,
 }
 
 impl From<HostSettingsRecord> for HostSettings {
     fn from(r: HostSettingsRecord) -> Self {
+        let remote = |off: bool| {
+            move |f: RemoteForwardRecord| PortForward {
+                allow_others: f.allow_others,
+                enabled: !off,
+                ..PortForward::remote(f.server_port, f.host, f.port)
+            }
+        };
         let mut forwards = r.forwards;
-        forwards.extend(r.remote_forwards.into_iter().map(|f| PortForward {
-            allow_others: f.allow_others,
-            enabled: f.enabled,
-            ..PortForward::remote(f.server_port, f.host, f.port)
+        forwards.extend(r.remote_forwards.into_iter().map(remote(false)));
+        forwards.extend(r.forwards_off.into_iter().map(|f| PortForward {
+            enabled: false,
+            ..f
         }));
+        forwards.extend(r.remote_forwards_off.into_iter().map(remote(true)));
         Self {
             credential: r.credential,
             device_profile: r.device_profile,
@@ -477,16 +491,26 @@ impl From<HostSettings> for HostSettingsRecord {
     fn from(s: HostSettings) -> Self {
         let mut forwards = Vec::new();
         let mut remote_forwards = Vec::new();
+        let mut forwards_off = Vec::new();
+        let mut remote_forwards_off = Vec::new();
         for f in s.forwards {
+            let on = f.enabled;
             match f.kind {
-                ForwardKind::Remote { host, port } => remote_forwards.push(RemoteForwardRecord {
-                    server_port: f.listen_port,
-                    host,
-                    port,
-                    allow_others: f.allow_others,
-                    enabled: f.enabled,
-                }),
-                _ => forwards.push(f),
+                ForwardKind::Remote { host, port } => {
+                    let r = RemoteForwardRecord {
+                        server_port: f.listen_port,
+                        host,
+                        port,
+                        allow_others: f.allow_others,
+                    };
+                    if on {
+                        remote_forwards.push(r);
+                    } else {
+                        remote_forwards_off.push(r);
+                    }
+                }
+                _ if on => forwards.push(f),
+                _ => forwards_off.push(f),
             }
         }
         Self {
@@ -519,6 +543,8 @@ impl From<HostSettings> for HostSettingsRecord {
             watch_paths: s.watch_paths,
             forwards,
             remote_forwards,
+            forwards_off,
+            remote_forwards_off,
             start_tunnels: s.start_tunnels,
             jump_host: s.jump_host,
             proxy_command: s.proxy_command,
@@ -732,14 +758,14 @@ mod tests {
         assert_eq!(
             json["forwards"],
             serde_json::json!([
-                {"kind": {"Local": {"host": "db", "port": 5432}}, "local_port": 5433, "allow_others": false, "enabled": true},
-                {"kind": "Socks", "local_port": 1080, "allow_others": false, "enabled": true},
+                {"kind": {"Local": {"host": "db", "port": 5432}}, "local_port": 5433, "allow_others": false},
+                {"kind": "Socks", "local_port": 1080, "allow_others": false},
             ])
         );
         assert_eq!(
             json["remote_forwards"],
             serde_json::json!([
-                {"server_port": 8080, "host": "localhost", "port": 3000, "allow_others": true, "enabled": true},
+                {"server_port": 8080, "host": "localhost", "port": 3000, "allow_others": true},
             ])
         );
         let back: HostSettings = serde_json::from_value(json).unwrap();
@@ -750,18 +776,71 @@ mod tests {
     }
 
     #[test]
-    fn a_disabled_remote_forward_stays_off_through_the_record() {
+    fn forwards_that_are_off_are_stored_under_keys_older_clients_skip() {
         let s = HostSettings {
-            forwards: vec![PortForward {
-                enabled: false,
-                ..PortForward::remote(8080, "localhost", 3000)
-            }],
+            forwards: vec![
+                PortForward::socks(1080),
+                PortForward {
+                    enabled: false,
+                    ..PortForward::socks(1081)
+                },
+                PortForward {
+                    enabled: false,
+                    ..PortForward::remote(8080, "localhost", 3000)
+                },
+                PortForward::remote(8081, "localhost", 3001),
+            ],
             ..HostSettings::default()
         };
         let json = serde_json::to_value(&s).unwrap();
-        assert_eq!(json["remote_forwards"][0]["enabled"], false);
+        // What an older OpnTerm starts: only the forwards that are on, and
+        // nothing in the arrays says "off".
+        assert_eq!(
+            json["forwards"],
+            serde_json::json!([{"kind": "Socks", "local_port": 1080, "allow_others": false}])
+        );
+        assert_eq!(json["remote_forwards"].as_array().unwrap().len(), 1);
+        assert_eq!(json["forwards_off"][0]["local_port"], 1081);
+        assert_eq!(json["remote_forwards_off"][0]["server_port"], 8080);
+        assert!(!json.to_string().contains("enabled"));
         let back: HostSettings = serde_json::from_value(json).unwrap();
-        assert_eq!(back.forwards, s.forwards);
+        assert_eq!(back.forwards.len(), 4);
+        let mut off: Vec<u16> = back
+            .forwards
+            .iter()
+            .filter(|f| !f.enabled)
+            .map(|f| f.listen_port)
+            .collect();
+        off.sort();
+        assert_eq!(off, vec![1081, 8080]);
+        assert_eq!(PortForward::active(&back.forwards).len(), 2);
+    }
+
+    #[test]
+    fn an_old_record_reads_with_nothing_off() {
+        let mut json = serde_json::to_value(HostSettings {
+            forwards: vec![PortForward::socks(1080)],
+            ..HostSettings::default()
+        })
+        .unwrap();
+        let obj = json.as_object_mut().unwrap();
+        obj.remove("forwards_off");
+        obj.remove("remote_forwards_off");
+        let s: HostSettings = serde_json::from_value(json).unwrap();
+        assert!(s.forwards.iter().all(|f| f.enabled));
+    }
+
+    #[test]
+    fn a_forward_off_is_never_started() {
+        let s = HostSettings {
+            forwards: vec![PortForward {
+                enabled: false,
+                ..PortForward::socks(1081)
+            }],
+            ..HostSettings::default()
+        };
+        let back: HostSettings = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
+        assert!(PortForward::active(&back.forwards).is_empty());
     }
 
     #[test]
@@ -776,6 +855,8 @@ mod tests {
             "jump_host",
             "forwards",
             "remote_forwards",
+            "forwards_off",
+            "remote_forwards_off",
             "start_tunnels",
         ] {
             obj.remove(key);

@@ -455,6 +455,8 @@ fn synced_models_never_skip_fields() {
         "jump_host",
         "forwards",
         "remote_forwards",
+        "forwards_off",
+        "remote_forwards_off",
         "proxy_command",
         "start_tunnels",
     ] {

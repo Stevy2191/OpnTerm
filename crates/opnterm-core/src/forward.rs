@@ -34,9 +34,11 @@ pub struct PortForward {
     #[serde(default)]
     pub allow_others: bool,
     /// Off keeps the forward in the host's settings but never starts it.
-    /// Records without the key (older clients) are on. Always written, like
-    /// every synced field (none is left out when written).
-    #[serde(default = "enabled_by_default")]
+    /// Not a key of the forward itself: a forward that is off is stored in
+    /// the record's `forwards_off` lists (see `HostSettingsRecord`), so an
+    /// older client, which rewrites `forwards` without knowing this flag,
+    /// can neither start it nor turn it back on.
+    #[serde(skip, default = "enabled_by_default")]
     pub enabled: bool,
 }
 
@@ -433,25 +435,18 @@ mod tests {
     }
 
     #[test]
-    fn old_records_are_on_and_are_written_with_the_key() {
+    fn the_flag_is_not_a_key_of_the_forward() {
         let json = r#"{"kind":"Socks","local_port":1080}"#;
         let f: PortForward = serde_json::from_str(json).unwrap();
         assert!(f.enabled);
-        assert_eq!(
-            serde_json::to_string(&f).unwrap(),
-            r#"{"kind":"Socks","local_port":1080,"allow_others":false,"enabled":true}"#
-        );
-    }
-
-    #[test]
-    fn off_round_trips() {
-        let f = PortForward {
+        let off = PortForward {
             enabled: false,
-            ..PortForward::local(5433, "db", 5432)
+            ..f
         };
-        let json = serde_json::to_string(&f).unwrap();
-        assert!(json.contains(r#""enabled":false"#));
-        assert_eq!(serde_json::from_str::<PortForward>(&json).unwrap(), f);
+        assert_eq!(
+            serde_json::to_string(&off).unwrap(),
+            r#"{"kind":"Socks","local_port":1080,"allow_others":false}"#
+        );
     }
 
     #[test]
