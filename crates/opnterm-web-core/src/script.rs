@@ -278,7 +278,7 @@ pub async fn run_device_script(
         for e in got {
             match e {
                 Event::Data(b) => steps.extend(run.feed(&b, now())),
-                Event::Closed(_) => closed = true,
+                Event::Closed(..) => closed = true,
             }
         }
         steps.extend(run.tick(now()));

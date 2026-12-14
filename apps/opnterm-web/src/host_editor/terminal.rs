@@ -110,20 +110,34 @@ pub(super) fn control(id: RowId, p: Props) -> AnyView {
         )
         .into_any(),
         RowId::StartupSnippet => startup(p).into_any(),
-        RowId::FillSudo => switch_ctl(env, "Fill sudo", sudo_choice(p), on, None).into_any(),
-        RowId::FillSu => switch_ctl(
-            env,
-            "Fill su",
-            Choice::new(f.su, |e| {
-                (on_off(e.su_autofill.value), e.su_autofill.source)
-            }),
-            on,
-            None,
-        )
-        .into_any(),
+        RowId::FillSudo => {
+            apps_only(switch_ctl(env, "Fill sudo", sudo_choice(p), on, None).into_any())
+        }
+        RowId::FillSu => apps_only(
+            switch_ctl(
+                env,
+                "Fill su",
+                Choice::new(f.su, |e| {
+                    (on_off(e.su_autofill.value), e.su_autofill.source)
+                }),
+                on,
+                None,
+            )
+            .into_any(),
+        ),
         RowId::QuickActions => quick_actions(p).into_any(),
         _ => ().into_any(),
     }
+}
+
+/// A control with the note that the browser's terminal does not use it.
+fn apps_only(c: AnyView) -> AnyView {
+    view! {
+        <div class="he-stack">
+            {c} <span class="caption">{opnterm_web_core::host_editor::FILL_NEEDS_THE_APPS}</span>
+        </div>
+    }
+    .into_any()
 }
 
 fn startup(p: Props) -> impl IntoView {

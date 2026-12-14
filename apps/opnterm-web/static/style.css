@@ -605,6 +605,18 @@ button.small { padding: 4px 10px; font-size: calc(13px * var(--z)); }
   border-bottom: 1px solid var(--border); background: var(--card);
 }
 .term-bar .muted { flex: 1; }
+/* The host's quick actions: a strip over the terminal, chips on its card. */
+.term-quick {
+  display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 12px;
+  border-bottom: 1px solid var(--border); background: var(--card);
+}
+.quick-chip {
+  height: 24px; padding: 0 10px; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--input); color: var(--text); font-size: calc(12px * var(--z)); cursor: pointer;
+}
+.quick-chip:hover { background: var(--hover); }
+.hc-quick { display: flex; flex-wrap: wrap; gap: 4px; }
+.host-cards.compact .host-card.blocks .hc-quick { display: none; }
 
 /* Questions while a session starts. */
 .overlay {

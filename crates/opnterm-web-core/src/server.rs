@@ -14,7 +14,7 @@ use std::rc::Rc;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use opnterm_core::repo::KnownHostEntry;
-use opnterm_core::session::TermSize;
+use opnterm_core::session::{CloseReason, TermSize};
 use opnterm_proto::paths;
 use opnterm_proto::server_sessions::{
     Control, Kind, Notice, Purpose, Running, RunningList, Size, TicketRequest, close,
@@ -350,7 +350,7 @@ pub async fn attach(
     wasm_bindgen_futures::spawn_local(async move {
         let _handlers = handlers;
         let mut ended: Option<String> = None;
-        let why = loop {
+        let (why, reason) = loop {
             match rx.next().await {
                 Some(Incoming::Binary(b)) => events(Event::Data(b)),
                 Some(Incoming::Text(t)) => {
@@ -360,25 +360,40 @@ pub async fn attach(
                 }
                 Some(Incoming::Closed(code, reason)) => {
                     break if *detached.borrow() {
-                        "Detached. The session keeps running on the server.".to_string()
+                        (
+                            "Detached. The session keeps running on the server.".to_string(),
+                            CloseReason::RemoteClosed,
+                        )
                     } else if code == close::ENDED {
+                        // The server says why, not with what status.
                         let r = ended.take().unwrap_or(reason);
-                        format!(
-                            "The session on the server ended: {}.",
-                            r.trim_end_matches('.')
+                        (
+                            format!(
+                                "The session on the server ended: {}.",
+                                r.trim_end_matches('.')
+                            ),
+                            CloseReason::RemoteClosed,
                         )
                     } else {
-                        format!(
-                            "Lost the connection to the server ({}). The session may still \
-                             be running there: Reconnect to attach again.",
-                            close_text(code, &reason)
+                        let text = close_text(code, &reason);
+                        (
+                            format!(
+                                "Lost the connection to the server ({text}). The session may \
+                                 still be running there: Reconnect to attach again."
+                            ),
+                            CloseReason::Error(text),
                         )
                     };
                 }
-                None => break "Lost the connection to the server.".to_string(),
+                None => {
+                    break (
+                        "Lost the connection to the server.".to_string(),
+                        CloseReason::Error("the connection closed".into()),
+                    );
+                }
             }
         };
-        events(Event::Closed(why));
+        events(Event::Closed(why, reason));
     });
     let session = Session::new(input_tx).on_server(net.clone(), running.id);
     Ok((session, running))

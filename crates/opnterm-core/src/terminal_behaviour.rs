@@ -55,6 +55,14 @@ impl AutoReconnect {
     }
 }
 
+/// Whether a session ended because the connection dropped (the network, a
+/// keepalive that went unanswered): the case "When the connection drops"
+/// applies to. A shell that exited, or a server that closed the session, is
+/// not one.
+pub fn connection_lost(reason: &CloseReason) -> bool {
+    matches!(reason, CloseReason::Timeout | CloseReason::Error(_))
+}
+
 /// Shown when a shell exited and the tab is kept.
 pub const SESSION_ENDED_KEEP: &str = "Session ended. Press Enter to reconnect";
 
@@ -258,6 +266,15 @@ mod tests {
             );
             assert!(t.message().is_some());
         }
+    }
+
+    #[test]
+    fn only_timeouts_and_errors_are_lost_connections() {
+        assert!(connection_lost(&CloseReason::Timeout));
+        assert!(connection_lost(&CloseReason::Error("reset".into())));
+        assert!(!connection_lost(&CloseReason::RemoteClosed));
+        assert!(!connection_lost(&CloseReason::Exited(None)));
+        assert!(!connection_lost(&CloseReason::Exited(Some(0))));
     }
 
     #[test]

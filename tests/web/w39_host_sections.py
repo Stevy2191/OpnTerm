@@ -4,11 +4,13 @@ exits" set to Keep the tab is saved and shown again when the editor is
 reopened (and "Use inherited" takes it back); saving a host without
 touching a setting writes no override of it; the search finds a setting
 under its section."""
+import json
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cdp import Browser  # noqa: E402
+from cdp import VISIBLE, Browser  # noqa: E402
 
 HOST = "modern"
 EXIT = "When the shell exits"
@@ -82,4 +84,29 @@ with Browser(1400, 900) as b:
     closed(b, "the editor closed")
     print("4 search finds settings across sections, and says when none match")
 
-    b.assert_clean(5)
+    # The terminal follows it: with Keep the tab, a shell that exits leaves
+    # the tab with a note, and Enter reconnects (the scrollback stays).
+    edit(b)
+    b.js("window.__seg(%r, 'Keep the tab')" % EXIT)
+    b.save()
+    closed(b, "the host saved with Keep the tab")
+    b.js("window.__row(%s).querySelector('.term-btn').click()" % json.dumps(HOST))
+    b.wait("document.querySelector('.dialog')?.innerText.includes('First connection') || "
+           "%s[0]?.querySelector('.xterm-rows')?.innerText.includes('$')" % VISIBLE, "the host key question or the shell", 30)
+    if b.js("!!document.querySelector('.dialog')"):
+        b.click(".dialog button", "Trust and connect")
+    b.wait("%s[0]?.querySelector('.xterm-rows')?.innerText.includes('$')" % VISIBLE, "the shell prompt", 30)
+    b.type("echo before-$((6*7))")
+    b.wait("%s[0]?.querySelector('.xterm-rows')?.innerText.includes('before-42')" % VISIBLE, "the first command")
+    b.type("exit")
+    b.wait("%s[0]?.querySelector('.xterm-rows')?.innerText.includes('Press Enter to reconnect')" % VISIBLE,
+           "the kept tab's note", 20)
+    assert b.js("document.querySelectorAll('.tab-close').length") >= 1, "the tab closed"
+    b.type("")
+    time.sleep(3)
+    b.type("echo after-$((6*8))")
+    b.wait("%s[0]?.querySelector('.xterm-rows')?.innerText.includes('after-48')" % VISIBLE, "the reconnected shell", 30)
+    assert "before-42" in b.screen(), "the scrollback was lost on reconnect"
+    print("5 Keep the tab: the exited shell stays, Enter reconnects, the scrollback is kept")
+
+    b.assert_clean(6)

@@ -145,8 +145,20 @@ with Browser(1300, 800) as b:
     time.sleep(0.5)
     b.type("kill -HUP $PPID 2>/dev/null; tmux detach")
     bar = "[...document.querySelectorAll('.tabview:not(.hidden) .term-bar button')]"
-    b.wait(bar + ".some(x => x.innerText == 'Reconnect')", "the Reconnect bar", 20)
-    b.js(bar + ".find(x => x.innerText == 'Reconnect').click()")
+    # `tmux detach` ends the session command cleanly: with the default
+    # "Close the tab" the tab closes (a signal or a server close keeps it
+    # with Reconnect). Either way the same tmux session comes back.
+    ended = b.wait(
+        "(" + bar + ".some(x => x.innerText == 'Reconnect') ? 'bar' : "
+        "(!document.querySelector('.tabview:not(.hidden) .xterm-rows') ? 'closed' : ''))",
+        "the Reconnect bar or the tab closing", 20)
+    if ended == "bar":
+        b.js(bar + ".find(x => x.innerText == 'Reconnect').click()")
+    else:
+        hosts()
+        connect("tmux-box")
+        b.wait("!!document.querySelector('%s .tmux-connect')" % tmux_tab, "the running session", 30)
+        b.js("document.querySelector('%s .tmux-connect').click()" % tmux_tab)
     time.sleep(3)
     b.type("echo $MARK")
     wait_screen("kept-42", "the same tmux session")

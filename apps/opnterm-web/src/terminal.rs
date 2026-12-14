@@ -17,13 +17,18 @@ use futures::channel::oneshot;
 use futures::future::LocalBoxFuture;
 use leptos::prelude::*;
 use opnterm_web_core::browser;
-use opnterm_web_core::connect::{ConnectPlan, PlanError, plan, plan_quick};
+use opnterm_web_core::connect::{ConnectPlan, PlanError, TerminalPlan, plan, plan_quick};
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::core::repo::KnownHostEntry;
 use opnterm_web_core::core::secret::Secret;
+use opnterm_web_core::core::session::CloseReason;
 use opnterm_web_core::core::session::TermSize;
 use opnterm_web_core::core::tabs::{
     LayoutPreset, PaneId, SplitDir, TabId, TabKind, TabStatus, Workbench,
+};
+use opnterm_web_core::core::terminal_behaviour::{
+    AutoReconnect, ExitOutcome, KeepTab, SESSION_ENDED_KEEP, StartupOnce, connection_lost,
+    history_gate, quick_action_bytes,
 };
 use opnterm_web_core::keys::{self, Button, Mods};
 use opnterm_web_core::look::Lines;
@@ -281,6 +286,29 @@ pub struct Terms {
     /// snippets panel asks for the file name.
     pub save_snippet: RwSignal<Option<opnterm_web_core::core::ids::SnippetId>>,
     captures: StoredValue<HashMap<u32, Capturing>, LocalStorage>,
+    /// What each terminal tab does on its own (page 3, Terminal).
+    behaviour: StoredValue<HashMap<u32, TabBehaviour>, LocalStorage>,
+    /// The automatic reconnect try each closed tab is waiting for.
+    pub retrying: RwSignal<HashMap<u32, u32>>,
+    /// Each terminal tab's host's quick actions (the strip over it).
+    pub quick: RwSignal<HashMap<u32, Vec<opnterm_web_core::core::model::QuickAction>>>,
+}
+
+/// What a terminal tab does on its own, kept for the tab's life (so the
+/// startup snippet is typed once per tab, not per connection). The logic is
+/// `opnterm_core::terminal_behaviour`'s, as in the apps.
+struct TabBehaviour {
+    plan: TerminalPlan,
+    /// "When the shell exits" and Enter reconnecting a kept tab.
+    keep: KeepTab,
+    /// The startup snippet is typed once, when a prompt shows.
+    startup: StartupOnce,
+    startup_bytes: Option<Vec<u8>>,
+    /// Waiting to look at the screen for a prompt.
+    checking: bool,
+    /// "Reconnect on its own": the tries since the connection dropped.
+    retry: AutoReconnect,
+    timer: Option<TimeoutHandle>,
 }
 
 /// A tab's session-limit banner (#116).
@@ -337,7 +365,184 @@ impl Terms {
             next: StoredValue::new(1),
             questions: RwSignal::new(Vec::new()),
             replies: StoredValue::new_local(HashMap::new()),
+            behaviour: StoredValue::new_local(HashMap::new()),
+            retrying: RwSignal::new(HashMap::new()),
+            quick: RwSignal::new(HashMap::new()),
         }
+    }
+
+    /// Notes the Terminal settings of tab `id`'s (re)connection. What the
+    /// tab did so far (the startup snippet typed, a kept tab) stays.
+    fn note_plan(&self, id: u32, plan: &TerminalPlan) {
+        self.behaviour.update_value(|b| match b.get_mut(&id) {
+            Some(t) => t.plan = plan.clone(),
+            None => {
+                b.insert(
+                    id,
+                    TabBehaviour {
+                        plan: plan.clone(),
+                        keep: KeepTab::default(),
+                        startup: StartupOnce::default(),
+                        startup_bytes: plan.startup.clone(),
+                        checking: false,
+                        retry: AutoReconnect::default(),
+                        timer: None,
+                    },
+                );
+            }
+        });
+        self.quick.update(|q| {
+            q.insert(id, plan.quick_actions.clone());
+        });
+    }
+
+    /// Whether commands typed in tab `id` are kept: the host's "Command
+    /// history" and the page's own switch.
+    fn history_on(&self, id: u32) -> bool {
+        let host = self
+            .behaviour
+            .with_value(|b| b.get(&id).is_none_or(|t| t.plan.history));
+        history_gate(host, crate::history::enabled())
+    }
+
+    /// Stops a tab's pending automatic try.
+    fn stop_retry(&self, id: u32) {
+        let timer = self
+            .behaviour
+            .try_update_value(|b| b.get_mut(&id).and_then(|t| t.timer.take()))
+            .flatten();
+        if let Some(h) = timer {
+            h.clear();
+        }
+        self.retrying.update(|r| {
+            r.remove(&id);
+        });
+    }
+
+    /// The connection came back: the next drop starts from the first try.
+    fn connected(&self, id: u32) {
+        self.stop_retry(id);
+        self.behaviour.update_value(|b| {
+            if let Some(t) = b.get_mut(&id) {
+                t.retry.connected();
+            }
+        });
+    }
+
+    /// Tab `id` ended with `reason` and is shown closed. "When the
+    /// connection drops" tries again by itself, when set; a shell that
+    /// exited closes the tab only when it exited cleanly and "Close the
+    /// tab" is set, else the tab stays and Enter reconnects.
+    fn ended(&self, ctx: Ctx, id: u32, reason: &CloseReason) {
+        let plan = self
+            .behaviour
+            .with_value(|b| b.get(&id).map(|t| t.plan.clone()));
+        let Some(plan) = plan else { return };
+        if connection_lost(reason) {
+            if plan.on_drop == opnterm_web_core::core::model::OnDrop::Reconnect {
+                self.schedule_retry(ctx, id);
+            }
+            return;
+        }
+        let outcome = self
+            .behaviour
+            .try_update_value(|b| b.get_mut(&id).map(|t| t.keep.on_exit(plan.on_exit, reason)))
+            .flatten();
+        match outcome {
+            Some(ExitOutcome::Close) => self.close(id),
+            Some(ExitOutcome::Keep) => self.with_term(id, |t| t.say(SESSION_ENDED_KEEP)),
+            None => {}
+        }
+    }
+
+    /// Waits for the next automatic try (2, 4, 8, 16, 32, then 60 s, ten in
+    /// all); the tab's Reconnect stays when they are used up. Closing the
+    /// tab stops it.
+    fn schedule_retry(&self, ctx: Ctx, id: u32) {
+        let next = self
+            .behaviour
+            .try_update_value(|b| b.get_mut(&id).and_then(|t| t.retry.next_try()))
+            .flatten();
+        let Some((n, wait)) = next else {
+            self.retrying.update(|r| {
+                r.remove(&id);
+            });
+            return;
+        };
+        self.retrying.update(|r| {
+            r.insert(id, n);
+        });
+        let terms = *self;
+        let handle = set_timeout_with_handle(
+            move || {
+                let waiting = terms.tabs.with_untracked(|t| {
+                    t.iter()
+                        .any(|t| t.id == id && matches!(t.state, TabState::Closed(_)))
+                });
+                if waiting && terms.retrying.with_untracked(|r| r.contains_key(&id)) {
+                    reconnect_as(ctx, terms, id, false);
+                }
+            },
+            wait,
+        );
+        if let Ok(h) = handle {
+            self.behaviour.update_value(|b| {
+                if let Some(t) = b.get_mut(&id) {
+                    t.timer = Some(h);
+                }
+            });
+        }
+    }
+
+    /// Keys typed in a closed, kept tab: Enter reconnects it.
+    fn enter_reconnects(&self, id: u32, bytes: &[u8]) -> bool {
+        bytes.contains(&b'\r')
+            && self
+                .behaviour
+                .try_update_value(|b| b.get_mut(&id).is_some_and(|t| t.keep.enter()))
+                .unwrap_or(false)
+    }
+
+    /// Types the startup snippet once a prompt shows (looked for a moment
+    /// after output arrives, once xterm has parsed it).
+    fn check_startup(&self, id: u32) {
+        let wanted = self
+            .behaviour
+            .try_update_value(|b| {
+                b.get_mut(&id).is_some_and(|t| {
+                    let wanted = t.startup_bytes.is_some() && !t.checking;
+                    t.checking |= wanted;
+                    wanted
+                })
+            })
+            .unwrap_or(false);
+        if !wanted {
+            return;
+        }
+        let terms = *self;
+        set_timeout(
+            move || {
+                let mut line = String::new();
+                terms.with_term(id, |t| line = t.cursor_line());
+                let bytes = terms
+                    .behaviour
+                    .try_update_value(|b| {
+                        let t = b.get_mut(&id)?;
+                        t.checking = false;
+                        let has = t.startup_bytes.is_some();
+                        if t.startup.due(has, &line) {
+                            t.startup_bytes.take()
+                        } else {
+                            None
+                        }
+                    })
+                    .flatten();
+                if let Some(bytes) = bytes {
+                    terms.send_to(id, &bytes);
+                }
+            },
+            std::time::Duration::from_millis(150),
+        );
     }
 
     /// Asks the front terminal's host for its figures when they are due
@@ -528,6 +733,14 @@ impl Terms {
     }
 
     fn remove(&self, id: u32) {
+        self.stop_retry(id);
+        self.behaviour.update_value(|b| {
+            b.remove(&id);
+        });
+        self.quick.update(|q| {
+            q.remove(&id);
+        });
+        QUICK_FIRST.with(|m| m.borrow_mut().remove(&id));
         crate::history::closed(id);
         crate::files::close(id);
         crate::tmux::close(id);
@@ -583,7 +796,7 @@ impl Terms {
 
     /// Keys about to go to tab `id`, for its command history (#105).
     fn record_input(&self, id: u32, bytes: &[u8]) {
-        if !crate::history::enabled() {
+        if !self.history_on(id) {
             return;
         }
         let mut kept = None;
@@ -604,7 +817,7 @@ impl Terms {
 
     /// What the host sent tab `id`, for its command history (#105).
     fn record_output(&self, id: u32, bytes: &[u8]) {
-        if !crate::history::enabled() {
+        if !self.history_on(id) {
             return;
         }
         if let Some(line) = crate::history::output(id, bytes) {
@@ -939,6 +1152,28 @@ pub fn quick_connect(
     open_host(ctx, terms, ws, id, Place::Here);
 }
 
+/// Runs `command` (a quick action of the host) in `host`'s terminal: the
+/// open one when there is, else a new one that types it once connected.
+pub fn run_quick(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, command: &str) {
+    let bytes = quick_action_bytes(command);
+    let open = terms.tabs.with_untracked(|t| {
+        t.iter()
+            .filter(|t| t.host == host && t.is_terminal() && t.state == TabState::Open)
+            .map(|t| t.id)
+            .max()
+    });
+    match open {
+        Some(id) => {
+            terms.show(Some(id));
+            terms.send_to(id, &bytes);
+        }
+        None => {
+            QUICK_NEXT.with(|q| *q.borrow_mut() = Some((host, bytes)));
+            open_host(ctx, terms, workspace, host, Place::Here);
+        }
+    }
+}
+
 /// Opens a terminal to `host`. With "Start in tmux" on, the host's running
 /// tmux sessions are shown first (when there are any) to pick one or start
 /// a new one.
@@ -1016,6 +1251,12 @@ fn open_host_as(
     place: Place,
     start: Start,
 ) {
+    // A quick action picked on the host's card: typed once this tab
+    // connects.
+    let quick_first = QUICK_NEXT
+        .with(|q| q.borrow_mut().take())
+        .filter(|(h, _)| *h == host)
+        .map(|(_, bytes)| bytes);
     if !ctx.server.get_untracked().browser_terminals() {
         ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
         return;
@@ -1115,6 +1356,9 @@ fn open_host_as(
         };
         // The terminal view starts the connection once it is on the page.
         terms.add_tab(tab, place, |id| {
+            if let Some(bytes) = quick_first {
+                QUICK_FIRST.with(|m| m.borrow_mut().insert(id, bytes));
+            }
             PENDING.with(|m| m.borrow_mut().insert(id, p));
             if !approved.is_empty() {
                 APPROVED.with(|m| m.borrow_mut().insert(id, approved));
@@ -1216,6 +1460,13 @@ thread_local! {
     /// first connection only.
     static APPROVED: std::cell::RefCell<HashMap<u32, Vec<uuid::Uuid>>> =
         std::cell::RefCell::new(HashMap::new());
+    /// A quick action to type once the tab connects (one picked on a host
+    /// card whose terminal was not open): by tab.
+    static QUICK_FIRST: std::cell::RefCell<HashMap<u32, Vec<u8>>> =
+        std::cell::RefCell::new(HashMap::new());
+    /// The quick action the next terminal opened for a host types.
+    static QUICK_NEXT: std::cell::RefCell<Option<(HostId, Vec<u8>)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Connects tab `id` (again, for Reconnect) with `p`.
@@ -1244,6 +1495,7 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
         .find(|t| t.id == id)
         .map(|t| t.workspace);
     let Some(workspace) = workspace else { return };
+    terms.note_plan(id, &p.terminal);
     terms.set_state(id, TabState::Connecting);
     let colours = palette().with_terminal(p.terminal_theme.as_deref());
     let lines = Lines::new(&p.device_profile, colours.highlight);
@@ -1295,8 +1547,9 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
             terms.with_term(id, |t| t.print(&d));
             terms.record_output(id, &d);
             terms.capture_feed(id, &d);
+            terms.check_startup(id);
         }
-        Event::Closed(why) => {
+        Event::Closed(why, reason) => {
             terms.capture_finish(id, None);
             // The modes a full-screen program left on are undone, so the
             // reason shows on the main screen (#62).
@@ -1314,6 +1567,7 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
                 m.remove(&id);
             });
             terms.set_state(id, TabState::Closed(why));
+            terms.ended(ctx, id, &reason);
         }
     });
     let server = terms
@@ -1361,6 +1615,11 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
                         .any(|t| t.id == id && matches!(t.state, TabState::Closed(_)));
                     if !closed {
                         terms.set_state(id, TabState::Open);
+                        terms.connected(id);
+                        // A quick action picked on a host card.
+                        if let Some(bytes) = QUICK_FIRST.with(|m| m.borrow_mut().remove(&id)) {
+                            terms.send_to(id, &bytes);
+                        }
                     }
                 } else {
                     // The tab was closed while connecting.
@@ -1369,7 +1628,16 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
             }
             Err(e) => {
                 terms.with_term(id, |t| t.warn(&e));
-                terms.set_state(id, TabState::Closed(e));
+                terms.set_state(id, TabState::Closed(e.clone()));
+                // A try of "Reconnect on its own" that failed: the next
+                // one follows. A first connection that fails does not
+                // retry (its cause needs the user).
+                let trying = terms
+                    .behaviour
+                    .with_value(|b| b.get(&id).is_some_and(|t| t.retry.active()));
+                if trying {
+                    terms.ended(ctx, id, &CloseReason::Error(e));
+                }
             }
         }
     });
@@ -1594,6 +1862,14 @@ pub fn attach_running(
 
 /// Reconnects a closed tab, with the vault as it is now.
 fn reconnect(ctx: Ctx, terms: Terms, id: u32) {
+    // Asked for by the user: the automatic tries start over.
+    terms.stop_retry(id);
+    terms.behaviour.update_value(|b| {
+        if let Some(t) = b.get_mut(&id) {
+            t.retry = AutoReconnect::default();
+            t.keep.enter();
+        }
+    });
     reconnect_as(ctx, terms, id, false);
 }
 
@@ -2015,6 +2291,9 @@ fn TerminalView(id: u32) -> impl IntoView {
                     mods.set(m.used());
                 }
                 terms.type_shared(id, &bytes);
+            } else if terms.enter_reconnects(id, &d.to_vec()) {
+                // "Keep the tab (Enter reconnects)".
+                reconnect(ctx, terms, id);
             }
         });
         let on_resize = OnResize::new(move |cols: u16, rows: u16| {
@@ -2108,9 +2387,44 @@ fn TerminalView(id: u32) -> impl IntoView {
                     && !terms.limits.with(|l| l.contains_key(&id))
             }>
                 <div class="term-bar" role="status">
-                    <span class="muted small">"Disconnected."</span>
+                    <span class="muted small">
+                        {move || match terms.retrying.with(|r| r.get(&id).copied()) {
+                            Some(n) => format!("Reconnecting by itself (try {n})"),
+                            None => "Disconnected.".to_string(),
+                        }}
+                    </span>
                     <button on:click=move |_| reconnect(ctx, terms, id)>"Reconnect"</button>
                     <button class="secondary" on:click=move |_| terms.close(id)>"Close"</button>
+                </div>
+            </Show>
+            <Show when=move || {
+                state() == Some(TabState::Open)
+                    && terms.quick.with(|q| q.get(&id).is_some_and(|q| !q.is_empty()))
+            }>
+                <div class="term-quick" role="toolbar" aria-label="Quick actions">
+                    {move || {
+                        terms
+                            .quick
+                            .with(|q| q.get(&id).cloned().unwrap_or_default())
+                            .into_iter()
+                            .map(|a| {
+                                let command = a.command.clone();
+                                view! {
+                                    <button
+                                        type="button"
+                                        class="quick-chip"
+                                        title=a.command.clone()
+                                        on:click=move |_| {
+                                            terms.send_to(id, &quick_action_bytes(&command));
+                                            terms.with_term(id, |t| t.focus());
+                                        }
+                                    >
+                                        {a.label}
+                                    </button>
+                                }
+                            })
+                            .collect_view()
+                    }}
                 </div>
             </Show>
             <div class="term" node_ref=el></div>

@@ -450,6 +450,32 @@ fn host_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
             .collect_view()
     });
     let more = ws.map(|ws| crate::frame::card_button(ctx, ws, id, HostAction::More));
+    // The host's quick actions: a chip runs one in its terminal.
+    let quick = ws.map(|ws| {
+        let list = ctx
+            .with_workspace(ws, |w| w.host(id).map(|h| h.settings.quick_actions.clone()))
+            .flatten()
+            .unwrap_or_default();
+        list.into_iter()
+            .map(|a| {
+                let command = a.command.clone();
+                view! {
+                    <button
+                        type="button"
+                        class="quick-chip"
+                        title=a.command.clone()
+                        on:click=move |ev: web_sys::MouseEvent| {
+                            ev.stop_propagation();
+                            ctx.workspace.set(Some(ws));
+                            crate::terminal::run_quick(ctx, ctx.terms, ws, id, &command);
+                        }
+                    >
+                        {a.label}
+                    </button>
+                }
+            })
+            .collect_view()
+    });
     view! {
         <article
             class=format!("host-card blocks {tone}")
@@ -482,6 +508,7 @@ fn host_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
                 {metrics::docker_text(&r).map(|d| view! { <span class="muted small">{d}</span> })}
                 {uptime.map(|u| view! { <span class="muted small">{u}</span> })}
             </div>
+            <div class="hc-quick">{quick}</div>
             <div class="card-btns">{buttons}</div>
         </article>
     }

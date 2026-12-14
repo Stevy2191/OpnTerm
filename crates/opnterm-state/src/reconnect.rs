@@ -22,6 +22,9 @@ pub enum SessionEnd {
 }
 
 pub fn session_end(r: &CloseReason) -> SessionEnd {
+    if opnterm_core::terminal_behaviour::connection_lost(r) {
+        return SessionEnd::Lost;
+    }
     match r {
         CloseReason::Exited(Some(0)) | CloseReason::Exited(None) | CloseReason::RemoteClosed => {
             SessionEnd::Ended { error: false }

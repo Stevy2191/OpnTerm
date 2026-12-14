@@ -19,7 +19,7 @@ use futures::future::{BoxFuture, Either, LocalBoxFuture, select};
 use futures::{FutureExt, StreamExt};
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
-use opnterm_core::session::TermSize;
+use opnterm_core::session::{CloseReason, TermSize};
 use opnterm_proto::RelayProtocol;
 use opnterm_ssh::auth::{Prompter, SshAuth, SshError, authenticate};
 use opnterm_ssh::known_hosts::{HostKeyStatus, check, trusted_key_types};
@@ -73,8 +73,9 @@ pub trait Ask {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Data(Vec<u8>),
-    /// The session ended (why, in plain words). Sent once, last.
-    Closed(String),
+    /// The session ended (why, in plain words, and how, for what the tab
+    /// does next). Sent once, last.
+    Closed(String, CloseReason),
 }
 
 #[derive(Debug)]
@@ -1113,16 +1114,28 @@ async fn shell(
         let ended = lock(&conn.shared.ended).clone();
         let relay_note = note.borrow().clone();
         conn.close().await;
-        let why = match (by_page, exit) {
-            (true, _) => "Closed.".to_string(),
-            (_, Some(0)) => "The session ended.".to_string(),
-            (_, Some(n)) => format!("The session ended (exit status {n})."),
+        let (why, reason) = match (by_page, exit) {
+            (true, _) => ("Closed.".to_string(), CloseReason::RemoteClosed),
+            (_, Some(0)) => (
+                "The session ended.".to_string(),
+                CloseReason::Exited(Some(0)),
+            ),
+            (_, Some(n)) => (
+                format!("The session ended (exit status {n})."),
+                CloseReason::Exited(Some(n as i32)),
+            ),
             _ => match relay_note.or(ended) {
-                Some(r) => format!("Disconnected from {name}: {r}."),
-                None => format!("{name} closed the connection."),
+                Some(r) => (
+                    format!("Disconnected from {name}: {r}."),
+                    CloseReason::Error(r),
+                ),
+                None => (
+                    format!("{name} closed the connection."),
+                    CloseReason::RemoteClosed,
+                ),
             },
         };
-        events(Event::Closed(why));
+        events(Event::Closed(why, reason));
     });
     Ok(Session {
         input: input_tx,
@@ -1191,11 +1204,14 @@ fn telnet(
         for h in &hops {
             h.close().await;
         }
-        let why = match note.borrow().clone().or(why) {
-            Some(r) => format!("Disconnected: {r}."),
-            None => "The connection was closed.".into(),
+        let (why, reason) = match note.borrow().clone().or(why) {
+            Some(r) => (format!("Disconnected: {r}."), CloseReason::Error(r)),
+            None => (
+                "The connection was closed.".to_string(),
+                CloseReason::RemoteClosed,
+            ),
         };
-        events(Event::Closed(why));
+        events(Event::Closed(why, reason));
     });
     Session::new(input_tx)
 }

@@ -90,6 +90,25 @@ pub struct ConnectPlan {
     pub monitor: opnterm_core::inherit::MonitorScope,
     /// The host's own terminal theme (#112); `None`: the page's.
     pub terminal_theme: Option<String>,
+    /// What the host's terminal does on its own (page 3, Terminal).
+    pub terminal: TerminalPlan,
+}
+
+/// The Terminal section's settings as the browser's terminal uses them.
+/// Their logic is `opnterm_core::terminal_behaviour`'s, shared with the
+/// apps. There is no sudo or su fill in the browser, so those are not here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TerminalPlan {
+    /// "When the connection drops".
+    pub on_drop: opnterm_core::model::OnDrop,
+    /// "When the shell exits".
+    pub on_exit: opnterm_core::model::OnExit,
+    /// The startup snippet, filled in for this host and ready to type.
+    pub startup: Option<Vec<u8>>,
+    /// The host's quick actions.
+    pub quick_actions: Vec<opnterm_core::model::QuickAction>,
+    /// "Command history" for this host (the page's own switch also applies).
+    pub history: bool,
 }
 
 impl ConnectPlan {
@@ -329,6 +348,29 @@ pub fn plan(
     }
     let tmux_session = (ssh && eff.tmux.value)
         .then(|| opnterm_core::tmux::tmux_session_name(&host.name, open_sessions));
+    let username = match &target.login {
+        Login::Password { username, .. } | Login::Key { username, .. } => Some(username.as_str()),
+        Login::Ask { username } => username.as_deref(),
+    };
+    let startup = eff
+        .startup_snippet
+        .value
+        .and_then(|id| ws.snippets.iter().find(|s| s.id == id))
+        .and_then(|sn| {
+            opnterm_core::terminal_behaviour::startup_bytes(
+                &sn.body,
+                &host.name,
+                &host.address,
+                username.unwrap_or_default(),
+            )
+        });
+    let terminal = TerminalPlan {
+        on_drop: eff.on_drop.value,
+        on_exit: eff.on_exit.value,
+        startup,
+        quick_actions: host.settings.quick_actions.clone(),
+        history: eff.command_history.value,
+    };
     Ok(ConnectPlan {
         host: id,
         protocol,
@@ -350,7 +392,14 @@ pub fn plan(
         ignore_mounts: ignore_mounts_of(ws, host),
         monitor: monitor_of(ws, host),
         terminal_theme: host.settings.about.terminal_theme.clone(),
+        terminal,
     })
+}
+
+/// The sudo password saved for `host`: its own, else its nearest folder's
+/// (a folder's reaches the hosts inside it, however deep).
+pub fn sudo_password_of(ws: &WorkspaceView, host: &Host) -> Option<opnterm_core::secret::Secret> {
+    opnterm_core::inherit::sudo_password_in(host, &ws.folders)
 }
 
 /// Whether `host` is set to keep its credential on the server (level 2),
@@ -750,6 +799,53 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_settings_reach_the_plan() {
+        use opnterm_core::model::{OnDrop, OnExit, QuickAction, Snippet};
+        let mut w = ws();
+        let h = add_host(&mut w, "box", Protocol::Ssh);
+        // Defaults: show Reconnect, close on a clean exit, history on.
+        let p = plan(&w, h, &[]).unwrap().terminal;
+        assert_eq!(p.on_drop, OnDrop::ShowReconnect);
+        assert_eq!(p.on_exit, OnExit::CloseTab);
+        assert!(p.startup.is_none() && p.quick_actions.is_empty() && p.history);
+        let snippet = Snippet {
+            id: opnterm_core::ids::SnippetId::new(),
+            workspace: w.id(),
+            name: "hello".into(),
+            body: "echo {HOST} {USER}".into(),
+            profile: None,
+            order_key: OrderKey::first(),
+            hosts: Vec::new(),
+            save_output: false,
+            folder: String::new(),
+        };
+        let sid = snippet.id;
+        w.snippets.push(snippet);
+        let c = own(
+            &w,
+            CredentialKind::VaultPassword {
+                password: Secret::from("pw"),
+            },
+        );
+        let host = host_mut(&mut w, h);
+        host.settings.on_drop = Inheritable::Value(OnDrop::Reconnect);
+        host.settings.on_exit = Inheritable::Value(OnExit::KeepTab);
+        host.settings.command_history = Inheritable::Value(false);
+        host.settings.startup_snippet = Inheritable::Value(Some(sid));
+        host.settings.quick_actions = vec![QuickAction {
+            label: "Up".into(),
+            command: "uptime".into(),
+        }];
+        host.settings.credential = c;
+        let p = plan(&w, h, &[]).unwrap().terminal;
+        assert_eq!(p.on_drop, OnDrop::Reconnect);
+        assert_eq!(p.on_exit, OnExit::KeepTab);
+        assert!(!p.history);
+        assert_eq!(p.quick_actions[0].label, "Up");
+        assert_eq!(p.startup.as_deref(), Some(&b"echo box admin\r"[..]));
+    }
+
+    #[test]
     fn tmux_gets_its_own_session_per_tab() {
         let mut w = ws();
         let h = add_host(&mut w, "Web Server", Protocol::Ssh);
@@ -821,5 +917,54 @@ mod parity {
         };
         let e = settings(&view, &host);
         assert_eq!(project(&e, &host), fx["expected"]);
+    }
+
+    /// What the browser connects the fixture's host with: `plan` (the
+    /// terminal's settings), `settings` (what the editor shows and where it
+    /// comes from) and `sudo_password_of` (the run-again path's password).
+    #[test]
+    fn the_browser_connects_the_host_as_the_others_do() {
+        use opnterm_core::host_editor::from_text;
+        use opnterm_core::model::{OnDrop, OnExit};
+        let fx: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let input = &fx["input"];
+        let workspace: opnterm_core::model::Workspace =
+            serde_json::from_value(input["workspace"].clone()).unwrap();
+        let folders: Vec<opnterm_core::model::Folder> =
+            serde_json::from_value(input["folders"].clone()).unwrap();
+        let host: opnterm_core::model::Host =
+            serde_json::from_value(input["host"].clone()).unwrap();
+        let view = WorkspaceView {
+            workspace: Some(workspace),
+            folders,
+            hosts: vec![host.clone()],
+            ..Default::default()
+        };
+        let planned = plan(&view, host.id, &[]).unwrap().terminal;
+        use opnterm_core::inherit::{InheritField as F, clear_override};
+        let s = settings(&view, &host);
+        // What a row says it inherits: the host's own value cleared.
+        let inherited = |field| {
+            let mut h = host.clone();
+            clear_override(&mut h, field);
+            settings(&view, &h)
+        };
+        let f = |source| from_text(&source, &view.folders);
+        let got = serde_json::json!({
+            "sudo_autofill": s.sudo_autofill.value,
+            "su_autofill": s.su_autofill.value,
+            "sudo_password": sudo_password_of(&view, &host).map(|p| p.expose().to_string()),
+            "on_drop_reconnect": planned.on_drop == OnDrop::Reconnect,
+            "close_on_exit": planned.on_exit == OnExit::CloseTab,
+            "from": {
+                "sudo_autofill": f(inherited(F::SudoAutofill).sudo_autofill.source),
+                "su_autofill": f(inherited(F::SuAutofill).su_autofill.source),
+                "on_exit": f(inherited(F::OnExit).on_exit.source),
+                "on_drop": f(inherited(F::OnDrop).on_drop.source),
+                "keepalive_max_misses": f(inherited(F::KeepaliveMaxMisses).keepalive_max_misses.source),
+                "command_history": f(inherited(F::CommandHistory).command_history.source),
+            },
+        });
+        assert_eq!(got, fx["paths"]);
     }
 }
