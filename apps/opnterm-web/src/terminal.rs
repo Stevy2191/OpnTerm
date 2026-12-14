@@ -22,7 +22,9 @@ use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::core::repo::KnownHostEntry;
 use opnterm_web_core::core::secret::Secret;
 use opnterm_web_core::core::session::TermSize;
-use opnterm_web_core::core::tabs::{PaneId, SplitDir, TabId, TabKind, TabStatus, Workbench};
+use opnterm_web_core::core::tabs::{
+    LayoutPreset, PaneId, SplitDir, TabId, TabKind, TabStatus, Workbench,
+};
 use opnterm_web_core::keys::{self, Button, Mods};
 use opnterm_web_core::look::Lines;
 use opnterm_web_core::panes::{self, Rect};
@@ -38,7 +40,7 @@ use opnterm_web_core::sync::server_tabs::{
 };
 use opnterm_web_core::view::WorkspaceView;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 
@@ -292,8 +294,10 @@ pub struct Limit {
     pub busy: bool,
 }
 
-/// Narrower than this is a phone: one pane at a time.
-const PHONE_QUERY: &str = "(max-width: 700px)";
+/// Narrower than 720px is a phone: one pane at a time, and the phone's
+/// own layout (no rail, title bar or pane cards). `static/style.css` uses
+/// the same width.
+const PHONE_QUERY: &str = "(max-width: 719px)";
 
 /// Whether the screen is narrow, following changes (a phone turned
 /// sideways, a window made narrower).
@@ -631,6 +635,36 @@ impl Terms {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Whether tab `id` takes what is typed in another pane of the shared
+    /// keyboard group: a terminal whose session is open and that is not
+    /// asking anything itself.
+    fn takes_shared_input(&self, id: u32) -> bool {
+        let live = self.bench.with_untracked(|b| {
+            b.tab(tab_id(id))
+                .is_some_and(opnterm_web_core::core::tabs::Tab::is_live_terminal)
+        });
+        let open = self.tabs.with_untracked(|t| {
+            t.iter()
+                .any(|t| t.id == id && t.is_terminal() && t.state == TabState::Open)
+        });
+        let asking = self
+            .questions
+            .with_untracked(|q| q.iter().any(|(t, _)| *t == id));
+        live && open && !asking
+    }
+
+    /// Keys typed (or pasted) in tab `from`, already sent there: the
+    /// other panes of the shared keyboard group get them too, when `from`
+    /// is in it. Each gets the same bytes.
+    fn type_shared(&self, from: u32, bytes: &[u8]) {
+        let targets = self.bench.with_untracked(|b| b.input_targets(tab_id(from)));
+        for t in targets.into_iter().map(|t| t.0 as u32) {
+            if t != from && self.takes_shared_input(t) {
+                self.send_to(t, bytes);
+            }
         }
     }
 
@@ -1637,24 +1671,271 @@ fn reconnect_as(ctx: Ctx, terms: Terms, id: u32, direct: bool) {
 
 /// Places a box at `r` (percent of the area); panes side by side are
 /// parted by a 1 px line, as in the apps.
-fn place_style(r: Rect) -> (String, String, String, String) {
-    let gap = |start: f32| if start > 0.0 { 1.0 } else { 0.0 };
-    (
-        format!("calc({}% + {}px)", r.x, gap(r.x)),
-        format!("calc({}% + {}px)", r.y, gap(r.y)),
-        format!("calc({}% - {}px)", r.w, gap(r.x)),
-        format!("calc({}% - {}px)", r.h, gap(r.y)),
-    )
+/// The tabs whose terminal is live (connected or connecting).
+fn live_terminals(b: &Workbench) -> HashSet<TabId> {
+    b.tabs()
+        .filter(|t| t.is_live_terminal())
+        .map(|t| t.id)
+        .collect()
+}
+
+/// Keeps the shared keyboard honest: off on a phone (one pane), and off
+/// once fewer than two of its panes show a live terminal.
+pub(crate) fn watch_sharing(terms: Terms) {
+    Effect::new(move |_| {
+        let phone = terms.phone.get();
+        let stale = terms
+            .bench
+            .with(|b| b.shared_on() && (phone || b.shared_live_count() < 2));
+        if stale {
+            terms.bench.update(|b| b.set_shared(false, &|_| false));
+        }
+    });
+}
+
+/// Turns the shared keyboard on (every pane showing a live terminal) or
+/// off.
+fn toggle_shared(terms: Terms) {
+    terms.bench.update(|b| {
+        if b.shared_on() {
+            b.set_shared(false, &|_| false);
+        } else {
+            let live = live_terminals(b);
+            b.set_shared(true, &|t| live.contains(&t));
+        }
+    });
+}
+
+/// The tab row's Shared keyboard button: shown when two or more panes show
+/// a terminal, and while it is on (to turn it off).
+#[component]
+pub fn SharedButton() -> impl IntoView {
+    let terms = expect_context::<Terms>();
+    let shown = move || {
+        !terms.phone.get()
+            && terms.bench.with(|b| {
+                b.shared_on() || {
+                    let live = live_terminals(b);
+                    b.shared_available(&|t| live.contains(&t))
+                }
+            })
+    };
+    let on = move || terms.bench.with(Workbench::shared_on);
+    let label = move || {
+        let n = terms.bench.with(Workbench::shared_live_count);
+        if on() {
+            format!("Shared keyboard \u{b7} {n}")
+        } else {
+            "Shared keyboard".to_string()
+        }
+    };
+    view! {
+        <Show when=shown>
+            <button
+                type="button"
+                class="row-btn shared-toggle"
+                class:on=on
+                aria-pressed=move || on().to_string()
+                title=move || {
+                    if on() {
+                        "Typing goes to every pane in the group: click to turn off"
+                    } else {
+                        "Type into every terminal pane at once"
+                    }
+                }
+                on:click=move |_| toggle_shared(terms)
+            >
+                <span class="mask-ico i-keyboard" aria-hidden="true"></span>
+                {label}
+            </button>
+        </Show>
+    }
+}
+
+/// The layout picker: Side by side, Stacked, Grid and One big with the
+/// rest stacked; only with two or more panes.
+#[component]
+pub fn LayoutPicker() -> impl IntoView {
+    let terms = expect_context::<Terms>();
+    let shown = move || !terms.phone.get() && terms.bench.with(|b| b.pane_count() > 1);
+    let current = move || terms.bench.with(Workbench::current_preset);
+    view! {
+        <Show when=shown>
+            <div class="layout-picker" role="group" aria-label="Layout">
+                {LayoutPreset::ALL
+                    .into_iter()
+                    .map(|p| {
+                        let icon = match p {
+                            LayoutPreset::SideBySide => "mask-ico i-side-by-side",
+                            LayoutPreset::Stacked => "mask-ico i-stacked",
+                            LayoutPreset::Grid => "mask-ico i-grid",
+                            LayoutPreset::OneBigRest => "mask-ico i-one-big",
+                        };
+                        view! {
+                            <button
+                                type="button"
+                                class="layout-btn"
+                                class:current=move || current() == Some(p)
+                                aria-pressed=move || (current() == Some(p)).to_string()
+                                title=p.label()
+                                aria-label=p.label()
+                                on:click=move |_| {
+                                    terms.bench.update(|b| b.apply_preset(p));
+                                    terms.show_sessions();
+                                }
+                            >
+                                <span class=icon aria-hidden="true"></span>
+                            </button>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+        </Show>
+    }
+}
+
+/// The reminder over the panes while the shared keyboard is on.
+#[component]
+pub fn SharedStrip() -> impl IntoView {
+    let terms = expect_context::<Terms>();
+    let on = move || !terms.phone.get() && terms.bench.with(Workbench::shared_on);
+    let n = move || terms.bench.with(Workbench::shared_live_count);
+    view! {
+        <Show when=on>
+            <div class="shared-strip" role="status">
+                <span class="mask-ico i-keyboard" aria-hidden="true"></span>
+                <span>{move || format!("Shared keyboard is on \u{b7} typing goes to {} panes", n())}</span>
+                <span class="spacer"></span>
+                <button
+                    type="button"
+                    class="link"
+                    on:click=move |_| terms.bench.update(|b| b.set_shared(false, &|_| false))
+                >
+                    "Turn off"
+                </button>
+            </div>
+        </Show>
+    }
+}
+
+/// A pane's card frame (several panes): its border and its header, with
+/// the shown tab's title and its close button, and the shared keyboard
+/// badge. The tab's
+/// view sits inside it ([`panes::body_box`]).
+fn pane_card(terms: Terms, pane: PaneId) -> impl IntoView {
+    let place = move || {
+        terms.bench.with(|b| {
+            panes::rects(b.layout())
+                .into_iter()
+                .find(|(p, _)| *p == pane)
+                .map_or(Rect::FULL, |(_, r)| r)
+        })
+    };
+    let boxed = move || panes::card_box(place());
+    let shown = move || {
+        terms
+            .bench
+            .with(|b| b.pane(pane).and_then(|(_, a)| a))
+            .map(|t| t.0 as u32)
+    };
+    let focused = move || terms.bench.with(|b| b.focused() == pane);
+    let in_group = move || terms.bench.with(|b| b.shared_panes().contains(&pane));
+    let tab = move || {
+        let id = shown()?;
+        terms.tabs.with(|t| t.iter().find(|t| t.id == id).cloned())
+    };
+    // The badge: sharing is on, more than two panes show a terminal, and
+    // this one shows a live one.
+    let badge = move || {
+        terms.bench.with(|b| {
+            let live = live_terminals(b);
+            b.shared_on()
+                && b.terminal_panes_shown(&|t| live.contains(&t)).len() > 2
+                && b.pane(pane)
+                    .and_then(|(_, a)| a)
+                    .is_some_and(|t| live.contains(&t))
+        })
+    };
+    let dot = move || match tab().map(|t| t.state) {
+        Some(TabState::Open) => "dot ok",
+        Some(TabState::Connecting) => "dot busy",
+        _ => "dot off",
+    };
+    view! {
+        <div
+            class="pane-card"
+            class:focused=focused
+            class:shared=in_group
+            style:left=move || boxed()[0].clone()
+            style:top=move || boxed()[1].clone()
+            style:width=move || boxed()[2].clone()
+            style:height=move || boxed()[3].clone()
+        >
+            <div
+                class="pane-head"
+                on:mousedown=move |_| {
+                    if let Some(id) = shown() {
+                        terms.show(Some(id));
+                    }
+                }
+            >
+                <Show when=badge>
+                    <button
+                        type="button"
+                        class="pane-kbd"
+                        class:on=in_group
+                        title=move || {
+                            if in_group() {
+                                "Receiving shared keyboard (click to leave out)"
+                            } else {
+                                "Left out of shared keyboard (click to include)"
+                            }
+                        }
+                        aria-pressed=move || in_group().to_string()
+                        on:click=move |_| terms.bench.update(|b| b.toggle_shared_pane(pane))
+                    >
+                        <span class="mask-ico i-keyboard" aria-hidden="true"></span>
+                    </button>
+                </Show>
+                <span class=dot></span>
+                <span class="pane-title">{move || tab().map(|t| t.title).unwrap_or_default()}</span>
+                <button
+                    type="button"
+                    class="pane-close"
+                    title="Close tab"
+                    aria-label="Close tab"
+                    on:click=move |_| {
+                        if let Some(id) = shown() {
+                            terms.close(id);
+                        }
+                    }
+                >
+                    "\u{d7}"
+                </button>
+            </div>
+        </div>
+    }
 }
 
 /// The sessions: every tab's view placed in its pane (all stay mounted,
 /// so sessions and scrollback survive; only the tab a pane shows is
-/// visible). The focused pane's tabs are in the title bar.
+/// visible). With several panes each is a card with a header. The focused
+/// pane's tabs are in the tab row.
 #[component]
 pub fn Bench() -> impl IntoView {
     let terms = expect_context::<Terms>();
-    let multi =
-        move || !terms.phone.get() && terms.bench.with(|b| panes::rects(b.layout()).len() > 1);
+    let cards = move || terms.bench.with(|b| panes::cards(b, terms.phone.get()));
+    let card_panes = move || {
+        if !cards() {
+            return Vec::new();
+        }
+        terms.bench.with(|b| {
+            panes::rects(b.layout())
+                .into_iter()
+                .map(|(p, _)| p.0)
+                .collect::<Vec<_>>()
+        })
+    };
     // A new skin: every terminal's colours.
     let look = expect_context::<Look>();
     Effect::new(move |first: Option<()>| {
@@ -1664,13 +1945,15 @@ pub fn Bench() -> impl IntoView {
         }
     });
     view! {
-        <div class="bench" class:multi=multi>
+        <div class="bench" class:multi=cards>
+            <div class="bench-area">
+            <For each=card_panes key=|p| *p children=move |p| pane_card(terms, PaneId(p)) />
             <For
                 each=move || terms.tabs.get()
                 key=|t| t.id
                 children=move |t| {
                     let id = t.id;
-                    let style = move || place_style(terms.rect(id));
+                    let style = move || panes::body_box(terms.rect(id), cards());
                     let focused = move || {
                         terms.bench.with(|b| b.pane_of(tab_id(id)) == Some(b.focused()))
                     };
@@ -1679,10 +1962,10 @@ pub fn Bench() -> impl IntoView {
                             class="tabview"
                             class:hidden=move || !terms.on_screen(id)
                             class:focused=focused
-                            style:left=move || style().0
-                            style:top=move || style().1
-                            style:width=move || style().2
-                            style:height=move || style().3
+                            style:left=move || style()[0].clone()
+                            style:top=move || style()[1].clone()
+                            style:width=move || style()[2].clone()
+                            style:height=move || style()[3].clone()
                             on:mousedown=move |_| {
                                 if terms.active.get_untracked() != Some(id) {
                                     terms.show(Some(id));
@@ -1705,6 +1988,7 @@ pub fn Bench() -> impl IntoView {
                 }
             />
             <crate::frame::PaneDrops />
+            </div>
         </div>
     }
 }
@@ -1726,10 +2010,11 @@ fn TerminalView(id: u32) -> impl IntoView {
                 let m = mods.get_untracked();
                 let bytes = keys::with_mods(&d.to_vec(), m);
                 terms.record_input(id, &bytes);
-                s.send(bytes);
+                s.send(bytes.clone());
                 if m.any() {
                     mods.set(m.used());
                 }
+                terms.type_shared(id, &bytes);
             }
         });
         let on_resize = OnResize::new(move |cols: u16, rows: u16| {

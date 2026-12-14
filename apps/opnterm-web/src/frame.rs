@@ -17,6 +17,7 @@ use crate::text::{
 use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::core::ids::{FolderId, HostId, SnippetId, WorkspaceId};
+use opnterm_web_core::core::main_layout::{HostAction, RailItem, fit_actions};
 use opnterm_web_core::core::tabs::{PaneId, SplitDir, TabId};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::metrics;
@@ -75,6 +76,8 @@ pub(crate) enum Target {
     Snippet(WorkspaceId, SnippetId),
     /// The Settings button's menu.
     Settings,
+    /// The title bar's workspace picker.
+    Workspaces,
 }
 
 /// An open menu: what it is for and where (the page's coordinates); `up`
@@ -121,7 +124,7 @@ fn select_target(ctx: Ctx, target: Target) {
         }
         Target::Workspace(ws) => ctx.workspace.set(Some(ws)),
         Target::Snippet(ws, _) => ctx.workspace.set(Some(ws)),
-        Target::Tab(_) | Target::Settings => {}
+        Target::Tab(_) | Target::Settings | Target::Workspaces => {}
     }
 }
 
@@ -179,28 +182,58 @@ pub(crate) fn show_page(ctx: Ctx, pane: Pane) {
     }
     ctx.pane.set(pane);
     ctx.terms.show(None);
-    leave_drawer(ctx);
+    close_drawer(ctx);
 }
 
-/// On a phone the sidebar is a drawer: it closes once something is opened.
+/// On a phone the sidebar is a drawer: it closes once something is opened
+/// (a dialog too). On a wider screen dialogs keep it open.
 pub(crate) fn leave_drawer(ctx: Ctx) {
     if ctx.terms.phone.get_untracked() {
         ctx.side_open.set(false);
     }
 }
 
+/// A tab or page was opened: the drawer over it closes, on any screen.
+pub(crate) fn close_drawer(ctx: Ctx) {
+    ctx.side_open.set(false);
+}
+
 pub(crate) fn open_terminal(ctx: Ctx, ws: WorkspaceId, host: HostId) {
     ctx.workspace.set(Some(ws));
     ctx.selected.set(Some(Sel::Host(host)));
     open_host(ctx, ctx.terms, ws, host, Place::Here);
-    leave_drawer(ctx);
+    close_drawer(ctx);
 }
 
 fn open_files(ctx: Ctx, ws: WorkspaceId, host: HostId) {
     ctx.workspace.set(Some(ws));
     ctx.selected.set(Some(Sel::Host(host)));
     crate::files::open_files(ctx, ctx.terms, ws, host, Place::Here);
-    leave_drawer(ctx);
+    close_drawer(ctx);
+}
+
+/// Opens one of a host's tool tabs (tmux, Services, Docker) and closes
+/// the drawer.
+fn open_tool(ctx: Ctx, ws: WorkspaceId, host: HostId, a: HostAction) {
+    ctx.workspace.set(Some(ws));
+    ctx.selected.set(Some(Sel::Host(host)));
+    let terms = ctx.terms;
+    match a {
+        HostAction::Tmux => {
+            crate::tmux::open(
+                ctx,
+                terms,
+                ws,
+                host,
+                crate::tmux::Mode::Monitor,
+                Place::Here,
+            );
+        }
+        HostAction::Services => crate::services::open(ctx, terms, ws, host, Place::Here),
+        HostAction::Docker => crate::docker::open(ctx, terms, ws, host, Place::Here),
+        _ => return,
+    }
+    close_drawer(ctx);
 }
 
 /// A host's or folder's name, for confirmations.
@@ -423,6 +456,10 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
 
 fn split(ctx: Ctx, id: u32, dir: SplitDir) {
     let terms = ctx.terms;
+    // At most four panes (`MAX_PANES`).
+    if !terms.bench.with_untracked(|b| b.can_split()) {
+        return;
+    }
     let Some(t) = terms.tabs.get_untracked().into_iter().find(|t| t.id == id) else {
         return;
     };
@@ -458,6 +495,14 @@ enum Item {
     Act {
         label: String,
         danger: bool,
+        act: Rc<dyn Fn()>,
+    },
+    /// Shown, but can't be picked now.
+    Off(String),
+    /// One of a list to pick from, the current one ticked.
+    Pick {
+        label: String,
+        on: bool,
         act: Rc<dyn Fn()>,
     },
     Line,
@@ -497,27 +542,17 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             if d.has_files && terminals {
                 out.push(act("Open files", move || open_files(ctx, ws, h)));
                 out.push(act("tmux sessions", move || {
-                    ctx.workspace.set(Some(ws));
-                    ctx.selected.set(Some(Sel::Host(h)));
-                    let mode = crate::tmux::Mode::Monitor;
-                    crate::tmux::open(ctx, ctx.terms, ws, h, mode, Place::Here);
-                    leave_drawer(ctx);
+                    open_tool(ctx, ws, h, HostAction::Tmux)
                 }));
             }
             if d.has_services && terminals {
                 out.push(act("Services", move || {
-                    ctx.workspace.set(Some(ws));
-                    ctx.selected.set(Some(Sel::Host(h)));
-                    crate::services::open(ctx, ctx.terms, ws, h, Place::Here);
-                    leave_drawer(ctx);
+                    open_tool(ctx, ws, h, HostAction::Services)
                 }));
             }
             if d.has_docker && terminals {
                 out.push(act("Docker", move || {
-                    ctx.workspace.set(Some(ws));
-                    ctx.selected.set(Some(Sel::Host(h)));
-                    crate::docker::open(ctx, ctx.terms, ws, h, Place::Here);
-                    leave_drawer(ctx);
+                    open_tool(ctx, ws, h, HostAction::Docker)
                 }));
             }
             let running = ctx
@@ -685,12 +720,17 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
         Target::Tab(id) => {
             let mut out = Vec::new();
             if !terms.phone.get_untracked() {
-                out.push(act("Split right", move || {
-                    split(ctx, id, SplitDir::Horizontal)
-                }));
-                out.push(act("Split down", move || {
-                    split(ctx, id, SplitDir::Vertical)
-                }));
+                if terms.bench.with_untracked(|b| b.can_split()) {
+                    out.push(act("Split right", move || {
+                        split(ctx, id, SplitDir::Horizontal)
+                    }));
+                    out.push(act("Split down", move || {
+                        split(ctx, id, SplitDir::Vertical)
+                    }));
+                } else {
+                    out.push(Item::Off("Split right".into()));
+                    out.push(Item::Off("Split down".into()));
+                }
             }
             // A quick-connect tab whose host is not saved yet.
             let quick = terms
@@ -723,6 +763,30 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 }));
             }
             out
+        }
+        Target::Workspaces => {
+            let shown = shown_workspace(ctx);
+            let mut v: Vec<Item> = ctx
+                .with_vault(|v| {
+                    v.workspaces
+                        .iter()
+                        .map(|w| (w.id(), w.name().to_string()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(id, name)| Item::Pick {
+                    label: name,
+                    on: shown == Some(id),
+                    act: Rc::new(move || pick_workspace(ctx, Some(id))),
+                })
+                .collect();
+            v.push(Item::Line);
+            v.push(act("+ New workspace\u{2026}", move || add_workspace(ctx)));
+            v.push(act("Manage\u{2026}", move || {
+                ctx.settings(Section::Workspace)
+            }));
+            v
         }
         Target::Settings => vec![
             act(format!("{}\u{2026}", word_now("settings")), move || {
@@ -799,6 +863,28 @@ pub(crate) fn MenuView() -> impl IntoView {
                     </button>
                 }
                 .into_any(),
+                Item::Pick { label, on, act } => view! {
+                    <button
+                        type="button"
+                        role="menuitemradio"
+                        class="menu-item pick"
+                        aria-checked=on.to_string()
+                        on:click=move |_| {
+                            close();
+                            act();
+                        }
+                    >
+                        <span class="menu-check" aria-hidden="true">{if on { "\u{2713}" } else { "" }}</span>
+                        {label}
+                    </button>
+                }
+                .into_any(),
+                Item::Off(label) => view! {
+                    <button type="button" role="menuitem" class="menu-item" disabled=true>
+                        {label}
+                    </button>
+                }
+                .into_any(),
                 Item::Line => view! { <div class="menu-line" role="separator"></div> }.into_any(),
             })
             .collect_view();
@@ -853,23 +939,25 @@ pub(crate) fn Sidebar() -> impl IntoView {
     crate::discovery::watch(ctx);
     crate::server_page::watch(ctx);
     let terms = ctx.terms;
-    // On a phone, the drawer lists one workspace at a time (#99).
-    let kept = RwSignal::new(kept_drawer_choice());
+    // The drawer lists one workspace at a time (#99): the title bar's
+    // picker chooses it; on a phone the drawer's own, which can also show
+    // every workspace.
     let picking = RwSignal::new(false);
-    let choice = move || {
-        let ids = ctx
-            .with_vault(|v| v.workspaces.iter().map(|w| w.id()).collect::<Vec<_>>())
-            .unwrap_or_default();
-        view::drawer_choice(kept.get().as_deref(), &ids)
-    };
+    let choice = move || drawer_choice(ctx);
     let sections = move || {
         let filter = ctx.filter.get();
         let expanded = ctx.expanded.get();
-        let (chosen, phone) = (choice(), terms.phone.get());
+        let chosen = if terms.phone.get() {
+            choice()
+        } else {
+            shown_workspace(ctx)
+        };
         ctx.with_vault(|v| {
             v.workspaces
                 .iter()
-                .filter(|w| view::drawer_shows(w.id(), chosen, phone, &filter))
+                // As on a phone: the chosen workspace, every one while
+                // searching.
+                .filter(|w| view::drawer_shows(w.id(), chosen, true, &filter))
                 .map(|w| {
                     (
                         w.id(),
@@ -904,21 +992,28 @@ pub(crate) fn Sidebar() -> impl IntoView {
             <div class="side-backdrop" on:click=move |_| ctx.side_open.set(false)></div>
         </Show>
         <aside class="sidebar" class:hidden=move || !ctx.side_open.get() aria-label="Hosts">
-            <div class="side-title">
-                <span class="brand">"OpnTerm"</span>
-                <crate::admin::VersionBadge />
-                <span class="spacer"></span>
-                <crate::notices::Bell />
-                <button
-                    type="button"
-                    class="icon-btn hide-side"
-                    title="Hide the sidebar"
-                    aria-label="Hide the sidebar"
-                    on:click=move |_| ctx.side_open.set(false)
-                >
-                    {sidebar_icon()}
-                </button>
-            </div>
+            // The title bar has the version and notifications on a wider
+            // screen.
+            <Show
+                when=move || terms.phone.get()
+                fallback=move || view! { <div class="drawer-head">"Hosts"</div> }
+            >
+                <div class="side-title">
+                    <span class="brand">"OpnTerm"</span>
+                    <crate::admin::VersionBadge />
+                    <span class="spacer"></span>
+                    <crate::notices::Bell />
+                    <button
+                        type="button"
+                        class="icon-btn hide-side"
+                        title="Hide the sidebar"
+                        aria-label="Hide the sidebar"
+                        on:click=move |_| ctx.side_open.set(false)
+                    >
+                        {sidebar_icon()}
+                    </button>
+                </div>
+            </Show>
             <div class="side-search">
                 <input
                     id="host-search"
@@ -938,7 +1033,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 />
             </div>
             <Show when=move || terms.phone.get() && ctx.with_vault(|_| ()).is_some()>
-                <WorkspacePicker kept picking choice=Signal::derive(choice) />
+                <WorkspacePicker picking choice=Signal::derive(choice) />
             </Show>
             <div class="side-tree" role="tree">
                 {move || {
@@ -1010,8 +1105,12 @@ pub(crate) fn Sidebar() -> impl IntoView {
                     type="button"
                     class="new-host"
                     on:click=move |_| {
-                        // On a phone, into the workspace the drawer shows.
-                        let shown = choice().filter(|_| terms.phone.get_untracked());
+                        // Into the workspace the drawer shows.
+                        let shown = if terms.phone.get_untracked() {
+                            choice()
+                        } else {
+                            untrack(|| shown_workspace(ctx))
+                        };
                         match shown {
                             Some(ws) if untrack(|| ctx.workspace_id()) != Some(ws) => {
                                 open_in(ctx, ws, Dialog::Host { id: None, folder: None });
@@ -1025,6 +1124,8 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 >
                     {move || format!("+ {}", look.word("new_host"))}
                 </button>
+                // On a wider screen Credentials and Settings are on the rail.
+                <Show when=move || terms.phone.get()>
                 <button
                     type="button"
                     class="ghost"
@@ -1051,15 +1152,46 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 >
                     {gear_icon()}
                 </button>
+                </Show>
             </div>
         </aside>
     }
 }
 
-/// Where the phone drawer's workspace choice is kept between visits.
+/// Where the drawer's workspace choice is kept between visits.
 const DRAWER_KEY: &str = "opnterm.drawer-workspace";
 
-fn kept_drawer_choice() -> Option<String> {
+/// The drawer's workspace as kept (`None`: every workspace, on a phone).
+fn drawer_choice(ctx: Ctx) -> Option<WorkspaceId> {
+    let ids = ctx
+        .with_vault(|v| v.workspaces.iter().map(|w| w.id()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    view::drawer_choice(ctx.drawer_ws.get().as_deref(), &ids)
+}
+
+/// The one workspace the title bar's picker shows and the drawer lists:
+/// the kept choice, else the one last used (or the first).
+pub(crate) fn shown_workspace(ctx: Ctx) -> Option<WorkspaceId> {
+    drawer_choice(ctx).or_else(|| ctx.workspace_id())
+}
+
+/// Shows workspace `c` in the drawer (`None`: all, on a phone), kept for
+/// the next visit; new hosts and editors go there.
+fn pick_workspace(ctx: Ctx, c: Option<WorkspaceId>) {
+    let key = view::drawer_key(c);
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = s.set_item(DRAWER_KEY, &key);
+    }
+    ctx.drawer_ws.set(Some(key));
+    if let Some(ws) = c {
+        if untrack(|| ctx.workspace_id()) != Some(ws) {
+            ctx.selected.set(None);
+        }
+        ctx.workspace.set(Some(ws));
+    }
+}
+
+pub(crate) fn kept_drawer_choice() -> Option<String> {
     web_sys::window()
         .and_then(|w| w.local_storage().ok().flatten())
         .and_then(|s| s.get_item(DRAWER_KEY).ok().flatten())
@@ -1068,11 +1200,7 @@ fn kept_drawer_choice() -> Option<String> {
 /// The phone drawer's workspace button and its list: All workspaces, then
 /// each workspace, the shown one checked (#99).
 #[component]
-fn WorkspacePicker(
-    kept: RwSignal<Option<String>>,
-    picking: RwSignal<bool>,
-    choice: Signal<Option<WorkspaceId>>,
-) -> impl IntoView {
+fn WorkspacePicker(picking: RwSignal<bool>, choice: Signal<Option<WorkspaceId>>) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let names = move || {
         ctx.with_vault(|v| {
@@ -1091,18 +1219,8 @@ fn WorkspacePicker(
             .map_or_else(|| "All workspaces".to_string(), |(_, n)| n)
     };
     let pick = move |c: Option<WorkspaceId>| {
-        let key = view::drawer_key(c);
-        if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = s.set_item(DRAWER_KEY, &key);
-        }
-        kept.set(Some(key));
         picking.set(false);
-        if let Some(ws) = c {
-            if untrack(|| ctx.workspace_id()) != Some(ws) {
-                ctx.selected.set(None);
-            }
-            ctx.workspace.set(Some(ws));
-        }
+        pick_workspace(ctx, c);
     };
     view! {
         <div class="ws-picker">
@@ -1201,11 +1319,13 @@ fn quick_connect_typed(ctx: Ctx) {
     }
     ctx.filter.set(String::new());
     crate::terminal::quick_connect(ctx, ctx.terms, ws, &t);
-    leave_drawer(ctx);
+    close_drawer(ctx);
 }
 
+/// A folder row's indent; host cards are indented as much
+/// (`view::CARD_INDENT` per level).
 fn indent(depth: u8) -> String {
-    format!("{}px", 8 + 18 * u32::from(depth))
+    format!("{}px", 8.0 + view::CARD_INDENT * f32::from(depth))
 }
 
 /// A workspace's heading and its tree.
@@ -1384,19 +1504,24 @@ fn host_row(
     let menu = context_menu(ctx, Target::Host(ws, id));
     let selected = move || ctx.selected.get() == Some(Sel::Host(id));
     let connectable = terminals && (protocol == "SSH" || protocol == "Telnet");
-    let files = terminals && protocol == "SSH";
-    // The Services (#107) and Docker (#106) tools, for hosts with them
-    // turned on.
-    let (services, docker) = ctx
+    let (proto, features) = ctx
         .with_workspace(ws, |w| {
-            w.host(id).map_or((false, false), |h| {
-                let f = &h.settings.about.features;
-                (f.services == Some(true), f.docker == Some(true))
-            })
+            w.host(id)
+                .map(|h| (h.protocol, h.settings.about.features.clone()))
         })
-        .unwrap_or((false, false));
-    let (services, docker) = (files && services, files && docker);
+        .flatten()
+        .unzip();
     let monitored = move || tones.with(|t| t.contains_key(&id));
+    // The card's buttons, in the locked order, as many as fit.
+    let buttons = move || {
+        let (Some(proto), Some(features)) = (proto, features.as_ref()) else {
+            return Vec::new();
+        };
+        fit_actions(
+            view::card_buttons(proto, features, monitored(), terminals),
+            view::card_button_room(depth),
+        )
+    };
     // One dot: the server's view of the host (amber when it needs
     // attention). What runs on the server is on the Server page.
     let dot = move || {
@@ -1410,14 +1535,15 @@ fn host_row(
         })
     };
     let title = format!("{name}\n{address}");
+    let sub = format!("{address} \u{b7} {protocol}");
     view! {
         <li
-            class="host-row"
+            class="host-row host-card"
             role="treeitem"
             tabindex="0"
             class:selected=selected
             title=title
-            style:padding-left=indent(depth)
+            style:margin-left=format!("{}px", view::CARD_INDENT * f32::from(depth))
             on:click=move |_| {
                 ctx.workspace.set(Some(ws));
                 ctx.selected.set(Some(Sel::Host(id)));
@@ -1448,108 +1574,232 @@ fn host_row(
                         {b}
                     </span>
                 })}
-                <span class="proto">{protocol}</span>
                 {dot}
             </div>
             <div class="line sub">
-                <div class="addr">{address}</div>
+                <div class="addr">{sub}</div>
                 <span class="row-tags">{tags}</span>
-                <div class="row-btns">
-                    {connectable.then(|| view! {
-                        <button
-                            type="button"
-                            class="rb term-btn"
-                            tabindex="-1"
-                            title="Open a terminal"
-                            aria-label="Open a terminal"
-                            on:click=move |ev| {
-                                ev.stop_propagation();
-                                open_terminal(ctx, ws, id);
-                            }
-                        >
-                            ">_"
-                        </button>
-                    })}
-                    {files.then(|| view! {
-                        <button
-                            type="button"
-                            class="rb files-btn"
-                            tabindex="-1"
-                            title="Open files (SFTP)"
-                            aria-label="Open files"
-                            on:click=move |ev| {
-                                ev.stop_propagation();
-                                open_files(ctx, ws, id);
-                            }
-                        >
-                            <span class="glyph-folder"></span>
-                        </button>
-                    })}
-                    {files.then(|| view! {
-                        <button
-                            type="button"
-                            class="rb tmux-btn"
-                            tabindex="-1"
-                            title="tmux sessions"
-                            aria-label="tmux sessions"
-                            on:click=move |ev| {
-                                ev.stop_propagation();
-                                let mode = crate::tmux::Mode::Monitor;
-                                crate::tmux::open(ctx, ctx.terms, ws, id, mode, Place::Here);
-                            }
-                        >
-                            "\u{29c9}"
-                        </button>
-                    })}
-                    {docker.then(|| view! {
-                        <button
-                            type="button"
-                            class="rb docker-btn"
-                            tabindex="-1"
-                            title="Docker"
-                            aria-label="Docker"
-                            on:click=move |ev| {
-                                ev.stop_propagation();
-                                crate::docker::open(ctx, ctx.terms, ws, id, Place::Here);
-                            }
-                        >
-                            "\u{25a6}"
-                        </button>
-                    })}
-                    {services.then(|| view! {
-                        <button
-                            type="button"
-                            class="rb services-btn"
-                            tabindex="-1"
-                            title="Services"
-                            aria-label="Services"
-                            on:click=move |ev| {
-                                ev.stop_propagation();
-                                crate::services::open(ctx, ctx.terms, ws, id, Place::Here);
-                            }
-                        >
-                            "\u{25ce}"
-                        </button>
-                    })}
-                    <Show when=monitored>
-                        <button
-                            type="button"
-                            class="rb metrics-btn"
-                            tabindex="-1"
-                            title="Open metrics"
-                            aria-label="Open metrics"
-                            on:click=move |ev| {
-                                ev.stop_propagation();
-                                ctx.workspace.set(Some(ws));
-                                show_page(ctx, Pane::Metrics(id));
-                            }
-                        >
-                            <span class="glyph-metrics"></span>
-                        </button>
-                    </Show>
-                </div>
+            </div>
+            <div class="card-btns">
+                {move || {
+                    buttons()
+                        .into_iter()
+                        .map(|a| card_button(ctx, ws, id, a))
+                        .collect_view()
+                }}
             </div>
         </li>
+    }
+}
+
+/// A host card's button: its icon in the text colour, its name as the
+/// tooltip (the HostButtons board).
+fn card_button(ctx: Ctx, ws: WorkspaceId, id: HostId, a: HostAction) -> impl IntoView {
+    let (tip, icon) = match a {
+        HostAction::Terminal => ("Open a terminal", "i-terminal"),
+        HostAction::Files => ("Open files (SFTP)", "i-files"),
+        HostAction::Tmux => ("tmux sessions", "i-tmux"),
+        HostAction::Metrics => ("Open metrics", "i-metrics"),
+        HostAction::Docker => ("Docker", "i-docker"),
+        HostAction::Services => ("Services", "i-services"),
+        HostAction::Tunnels => ("Start tunnels", "i-tunnels"),
+        HostAction::More => ("More", "i-more"),
+    };
+    view! {
+        <button
+            type="button"
+            class="rb"
+            tabindex="-1"
+            title=tip
+            aria-label=tip
+            aria-haspopup=(a == HostAction::More).then_some("menu")
+            on:click=move |ev: web_sys::MouseEvent| {
+                ev.stop_propagation();
+                match a {
+                    HostAction::Terminal => open_terminal(ctx, ws, id),
+                    HostAction::Files => open_files(ctx, ws, id),
+                    HostAction::Metrics => {
+                        ctx.workspace.set(Some(ws));
+                        show_page(ctx, Pane::Metrics(id));
+                    }
+                    HostAction::Tmux | HostAction::Docker | HostAction::Services => {
+                        open_tool(ctx, ws, id, a)
+                    }
+                    // A page can't listen on ports (not offered here).
+                    HostAction::Tunnels => {}
+                    // The host's menu, under the button; the drawer stays.
+                    HostAction::More => {
+                        select_target(ctx, Target::Host(ws, id));
+                        let (x, y) = below(&ev);
+                        ctx.menu.set(Some(Menu { target: Target::Host(ws, id), x, y, up: false }));
+                    }
+                }
+            }
+        >
+            <span class=format!("mask-ico {icon}") aria-hidden="true"></span>
+        </button>
+    }
+}
+
+/// The bottom-left corner of the clicked element (a menu opens below it).
+fn below(ev: &web_sys::MouseEvent) -> (f64, f64) {
+    use wasm_bindgen::JsCast;
+    ev.current_target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+        .map(|e| {
+            let r = e.get_bounding_client_rect();
+            (r.left(), r.bottom() + 4.0)
+        })
+        .unwrap_or((0.0, 0.0))
+}
+
+/// The title bar: the workspace picker, the connect box (the palette,
+/// which connects to `user@host` too) and, on the right, notifications and
+/// the version.
+#[component]
+pub(crate) fn TitleBar() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let name = move || {
+        shown_workspace(ctx)
+            .and_then(|ws| ctx.with_workspace(ws, |w| w.name().to_string()))
+            .unwrap_or_else(|| "Workspace".into())
+    };
+    let key = if browser::is_mac() {
+        "\u{2318}K"
+    } else {
+        "Ctrl K"
+    };
+    view! {
+        <header class="appbar">
+            <button
+                type="button"
+                class="ws-switch"
+                title="Switch workspace"
+                aria-haspopup="menu"
+                on:click=move |ev: web_sys::MouseEvent| {
+                    ev.stop_propagation();
+                    let (x, y) = below(&ev);
+                    ctx.menu.set(Some(Menu { target: Target::Workspaces, x, y, up: false }));
+                }
+            >
+                <span class="ws-switch-name">{name}</span>
+                <span class="ws-pick-arrow" aria-hidden="true">"\u{25be}"</span>
+            </button>
+            <div class="connect-wrap">
+                <button
+                    type="button"
+                    class="connect-box"
+                    title="Connect to a host or user@host, or open a tab or page"
+                    on:click=move |_| crate::palette::open(ctx)
+                >
+                    <span class="mask-ico i-search" aria-hidden="true"></span>
+                    <span class="connect-text">"Connect to a host or user@host"</span>
+                    <kbd class="connect-key">{key}</kbd>
+                </button>
+            </div>
+            <div class="appbar-end">
+                <crate::notices::Bell />
+                <crate::admin::VersionBadge />
+            </div>
+        </header>
+    }
+}
+
+/// What a rail button does: the drawer follows `Drawer::on_rail` (Hosts
+/// toggles it, the others close it).
+fn rail_pick(ctx: Ctx, item: RailItem, ev: &web_sys::MouseEvent) {
+    let mut drawer = opnterm_web_core::core::main_layout::Drawer {
+        open: ctx.side_open.get_untracked(),
+    };
+    drawer.on_rail(item);
+    ctx.side_open.set(drawer.open);
+    match item {
+        RailItem::Hosts => {}
+        RailItem::Dashboard => show_page(ctx, Pane::Dashboard),
+        RailItem::Discovery => match shown_workspace(ctx) {
+            Some(ws) if ctx.disc.open.get_untracked().is_none() => {
+                crate::discovery::open(ctx, ws, None)
+            }
+            _ => show_page(ctx, Pane::Discovery),
+        },
+        RailItem::Credentials => ctx.open(Dialog::Credentials),
+        RailItem::Settings => {
+            // Its menu (Settings, Lock, Sign out), beside the rail.
+            use wasm_bindgen::JsCast;
+            let (x, y) = ev
+                .current_target()
+                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+                .map(|e| {
+                    let r = e.get_bounding_client_rect();
+                    (r.right() + 6.0, r.bottom())
+                })
+                .unwrap_or((0.0, 0.0));
+            ctx.menu.set(Some(Menu {
+                target: Target::Settings,
+                x,
+                y,
+                up: true,
+            }));
+        }
+    }
+}
+
+/// The icon rail: Hosts (the drawer), Dashboard, Discovery, Credentials,
+/// and Settings at the bottom.
+#[component]
+pub(crate) fn Rail() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let terms = ctx.terms;
+    let look = expect_context::<Look>();
+    let page = move |p: fn(Pane) -> bool| {
+        !ctx.side_open.get() && terms.active.get().is_none() && p(ctx.pane.get())
+    };
+    let current = move |item: RailItem| match item {
+        RailItem::Hosts => ctx.side_open.get(),
+        RailItem::Dashboard => page(|p| matches!(p, Pane::Empty | Pane::Dashboard)),
+        RailItem::Discovery => page(|p| p == Pane::Discovery),
+        RailItem::Credentials => ctx.dialogs.with(|d| d.contains(&Dialog::Credentials)),
+        RailItem::Settings => false,
+    };
+    let button = move |item: RailItem| {
+        let (tip, icon) = match item {
+            RailItem::Hosts => ("Hosts (Ctrl+Shift+B)", "i-rail-hosts"),
+            RailItem::Dashboard => ("Dashboard (Ctrl+Shift+0)", "i-rail-dashboard"),
+            RailItem::Discovery => ("Discovery", "i-rail-discovery"),
+            RailItem::Credentials => ("Credentials", "i-rail-credentials"),
+            RailItem::Settings => ("", "i-rail-settings"),
+        };
+        let tip = move || {
+            if item == RailItem::Settings {
+                look.word("settings").to_string()
+            } else {
+                tip.to_string()
+            }
+        };
+        view! {
+            <button
+                type="button"
+                class="rail-btn"
+                class:current=move || current(item)
+                title=tip
+                aria-label=tip
+                aria-pressed=move || current(item).to_string()
+                aria-haspopup=(item == RailItem::Settings).then_some("menu")
+                on:click=move |ev: web_sys::MouseEvent| {
+                    ev.stop_propagation();
+                    rail_pick(ctx, item, &ev);
+                }
+            >
+                <span class=format!("mask-ico {icon}") aria-hidden="true"></span>
+            </button>
+        }
+    };
+    view! {
+        <nav class="rail" aria-label="Main">
+            {RailItem::TOP.into_iter().map(button).collect_view()}
+            <span class="spacer"></span>
+            {button(RailItem::Settings)}
+        </nav>
     }
 }
 
@@ -1569,10 +1819,12 @@ fn page_title(ctx: Ctx) -> String {
     }
 }
 
-/// The title bar: the page's tab, the focused pane's session tabs, the
-/// new-tab button, and Snippets.
+/// The tab row: the page's tab, the focused pane's session tabs, the
+/// new-tab button, then the Server button, Shared keyboard, the layout
+/// picker and Snippets. On a phone it is the whole title bar, with the
+/// drawer's button first.
 #[component]
-pub(crate) fn TitleBar() -> impl IntoView {
+pub(crate) fn TabRow() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let terms = ctx.terms;
     let tabs = move || {
@@ -1605,8 +1857,8 @@ pub(crate) fn TitleBar() -> impl IntoView {
         });
     });
     view! {
-        <div class="titlebar">
-            <Show when=move || !ctx.side_open.get() || terms.phone.get()>
+        <div class="titlebar tabrow">
+            <Show when=move || terms.phone.get()>
                 <button
                     type="button"
                     class="icon-btn show-side"
@@ -1655,6 +1907,8 @@ pub(crate) fn TitleBar() -> impl IntoView {
                 </button>
             </nav>
             <crate::server_page::ServerButton />
+            <crate::terminal::SharedButton />
+            <crate::terminal::LayoutPicker />
             <button
                 type="button"
                 class="titlebar-btn snippets-toggle"
@@ -1798,9 +2052,7 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool) -> impl IntoView
             <button
                 type="button"
                 class="tab-name"
-                on:click=move |ev: web_sys::MouseEvent| {
-                    terms.show(Some(id));
-                }
+                on:click=move |_| terms.show(Some(id))
             >
                 <span class=dot></span>
                 <span class="tab-title">{t.title.clone()}</span>

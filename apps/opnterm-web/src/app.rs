@@ -187,8 +187,12 @@ pub(crate) struct Ctx {
     pub(crate) pane: RwSignal<Pane>,
     /// The open dialogs (editors), the newest on top.
     pub(crate) dialogs: RwSignal<Vec<crate::modal::Dialog>>,
-    /// The sidebar is shown (on a phone: the drawer is open).
+    /// The host drawer is open (over the sessions; on a phone, over
+    /// everything).
     pub(crate) side_open: RwSignal<bool>,
+    /// The workspace the drawer shows, as kept in the browser ("all" on a
+    /// phone for every workspace; see `view::drawer_choice`).
+    pub(crate) drawer_ws: RwSignal<Option<String>>,
     /// An open menu (right-click, or the Settings button).
     pub(crate) menu: RwSignal<Option<crate::frame::Menu>>,
     /// Counts sync requests, so only the latest one's timer syncs.
@@ -309,6 +313,7 @@ impl Ctx {
             pane: RwSignal::new(Pane::Empty),
             dialogs: RwSignal::new(Vec::new()),
             side_open: RwSignal::new(true),
+            drawer_ws: RwSignal::new(crate::frame::kept_drawer_choice()),
             menu: RwSignal::new(None),
             sync_ticket: StoredValue::new(0),
             secret_copies: RwSignal::new(0),
@@ -876,18 +881,42 @@ pub fn App() -> impl IntoView {
     leptos::task::spawn_local(resume(ctx));
     crate::join::watch_server(ctx);
     recheck_server(ctx);
-    // On a phone the sidebar is a drawer, closed until asked for.
+    // On a phone the drawer is closed until asked for; on a wider screen
+    // it starts open, over the Dashboard.
     Effect::new(move |_| ctx.side_open.set(!terms.phone.get()));
+    crate::terminal::watch_sharing(terms);
     let in_vault = move || ctx.screen.get() == Screen::Vault;
+    let wide = move || in_vault() && !terms.phone.get();
     let page_shown = move || in_vault() && terms.active.get().is_none();
     let terminal_shown = move || in_vault() && terms.active.get().is_some();
     view! {
-        <div class="window" class:signed-in=in_vault class:side-closed=move || !ctx.side_open.get()>
+        <div
+            class="window"
+            class:signed-in=in_vault
+            class:phone=move || terms.phone.get()
+            class:side-closed=move || !ctx.side_open.get()
+        >
+            <Show when=wide>
+                <crate::frame::TitleBar />
+            </Show>
+            <div class="frame-body" class:hidden=move || !in_vault()>
+            <Show when=wide>
+                <crate::frame::Rail />
+            </Show>
             <Show when=in_vault>
                 <crate::frame::Sidebar />
             </Show>
-            <div class="main" class:hidden=move || !in_vault()>
-                <crate::frame::TitleBar />
+            // A click in the tabs, sessions or status bar closes the drawer
+            // over them (menus and dialogs are outside, and keep it open).
+            <div
+                class="main"
+                on:mousedown=move |_| {
+                    if !terms.phone.get_untracked() && ctx.side_open.get_untracked() {
+                        ctx.side_open.set(false);
+                    }
+                }
+            >
+                <crate::frame::TabRow />
                 <div class="content">
                     <Show when=move || ctx.error.get().is_some()>
                         <p class="banner err" role="alert">
@@ -918,6 +947,7 @@ pub fn App() -> impl IntoView {
                         // Mounted for as long as the tabs are open (locked too), so
                         // sessions and scrollback survive; shown only on their tab.
                         <div class="sessions" class:hidden=move || !terminal_shown()>
+                            <crate::terminal::SharedStrip />
                             <Bench />
                         </div>
                         <Show when=move || terms.snippets_open.get()>
@@ -926,6 +956,7 @@ pub fn App() -> impl IntoView {
                     </div>
                 </div>
                 <crate::frame::StatusBar />
+            </div>
             </div>
             <Show when=move || !in_vault()>
                 <div class="screen">

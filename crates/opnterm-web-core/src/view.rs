@@ -7,6 +7,7 @@ use crate::cache::ItemCache;
 use opnterm_core::about::{RowLook, host_matches, parent_of_host};
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::{ResolvedCredential, folder_chain, resolve, source_label};
+use opnterm_core::main_layout::{CardHas, DRAWER, HostAction, card_actions};
 use opnterm_core::model::{
     Credential, CredentialKind, Folder, Host, HostSettings, Protocol, Snippet, SortMode, Workspace,
     WorkspaceKind,
@@ -674,6 +675,103 @@ pub fn drawer_shows(
     filter: &str,
 ) -> bool {
     !phone || !filter.trim().is_empty() || choice.is_none_or(|c| c == ws)
+}
+
+/// The buttons a host's card in the drawer shows on this page: the apps'
+/// ([`card_actions`](opnterm_core::main_layout::card_actions)), less what a
+/// browser can't do. Tunnels never (a page can't listen on ports); with
+/// browser terminals off (`terminals`), none that open a session.
+/// `monitored`: the server checks the host (it has metrics).
+pub fn card_buttons(
+    protocol: Protocol,
+    features: &opnterm_core::about::Features,
+    monitored: bool,
+    terminals: bool,
+) -> Vec<HostAction> {
+    let has = CardHas {
+        forwards: false,
+        tunnel_running: false,
+        metrics: monitored,
+    };
+    card_actions(protocol, features, has)
+        .into_iter()
+        .filter(|a| match a {
+            HostAction::Tunnels => false,
+            // Serial needs the apps.
+            HostAction::Terminal => terminals && protocol != Protocol::Serial,
+            HostAction::Files | HostAction::Tmux | HostAction::Docker | HostAction::Services => {
+                terminals
+            }
+            HostAction::Metrics | HostAction::More => true,
+        })
+        .collect()
+}
+
+/// A host card's button and the gap after it, and the drawer's padding
+/// and a card's (each side), in px (`static/style.css`).
+const CARD_BUTTON: f32 = 24.0;
+const CARD_BUTTON_GAP: f32 = 4.0;
+const DRAWER_PAD: f32 = 8.0;
+const CARD_PAD: f32 = 10.0;
+/// A card's indent per folder level, in px.
+pub const CARD_INDENT: f32 = 12.0;
+
+/// How many buttons fit on a card `depth` folders deep in the drawer (for
+/// [`fit_actions`](opnterm_core::main_layout::fit_actions)).
+pub fn card_button_room(depth: u8) -> usize {
+    let inner = DRAWER - 2.0 * (DRAWER_PAD + CARD_PAD) - 2.0 - CARD_INDENT * f32::from(depth);
+    ((inner + CARD_BUTTON_GAP) / (CARD_BUTTON + CARD_BUTTON_GAP)).max(0.0) as usize
+}
+
+#[cfg(test)]
+mod card_tests {
+    use super::*;
+    use opnterm_core::about::Features;
+
+    #[test]
+    fn cards_show_what_works_in_a_browser() {
+        let on = Features {
+            docker: Some(true),
+            services: Some(true),
+            tunnels: Some(true),
+            ..Features::default()
+        };
+        let all = card_buttons(Protocol::Ssh, &on, true, true);
+        assert_eq!(
+            all,
+            vec![
+                HostAction::Terminal,
+                HostAction::Files,
+                HostAction::Tmux,
+                HostAction::Metrics,
+                HostAction::Docker,
+                HostAction::Services,
+                HostAction::More,
+            ]
+        );
+        // Telnet: a terminal and More, never Files.
+        assert_eq!(
+            card_buttons(Protocol::Telnet, &Features::default(), false, true),
+            vec![HostAction::Terminal, HostAction::More]
+        );
+        // RDP and VNC open in the apps: More only.
+        assert_eq!(
+            card_buttons(Protocol::Rdp, &Features::default(), false, true),
+            vec![HostAction::More]
+        );
+        // Browser terminals off: nothing that opens a session.
+        assert_eq!(
+            card_buttons(Protocol::Ssh, &on, true, false),
+            vec![HostAction::Metrics, HostAction::More]
+        );
+    }
+
+    #[test]
+    fn every_button_fits_at_the_top_and_fewer_deeper_down() {
+        assert!(card_button_room(0) >= HostAction::ORDER.len());
+        assert!(card_button_room(4) < card_button_room(0));
+        assert_eq!(card_button_room(40), 0);
+    }
 }
 
 #[cfg(test)]

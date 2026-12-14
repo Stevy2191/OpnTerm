@@ -6,6 +6,11 @@
 //! On a narrow screen (`one`) the page draws only the focused pane, over the
 //! whole area, and its strip lists every tab; the layout stays as it is, so
 //! a wider window shows the splits again.
+//!
+//! With several panes each is a card ([`card_box`]): a gap around it, a
+//! border and a header, and the tab's view below the header
+//! ([`body_box`]). The sizes are the page's CSS variables, which match
+//! `opnterm_core::main_layout`.
 
 use opnterm_core::tabs::{Layout, PaneId, SplitDir, TabId, Workbench};
 
@@ -114,6 +119,51 @@ pub fn rect_of(wb: &Workbench, tab: TabId, one: bool) -> Option<Rect> {
         .map(|(_, r)| r)
 }
 
+/// A box on the page: CSS `left`, `top`, `width` and `height`.
+pub type CssBox = [String; 4];
+
+/// Where a pane's card goes: its place, less half the gap all round (the
+/// area itself is inset by the other half, so cards are a gap apart and a
+/// gap from the edges).
+pub fn card_box(r: Rect) -> CssBox {
+    [
+        format!("calc({}% + var(--pane-gap) / 2)", r.x),
+        format!("calc({}% + var(--pane-gap) / 2)", r.y),
+        format!("calc({}% - var(--pane-gap))", r.w),
+        format!("calc({}% - var(--pane-gap))", r.h),
+    ]
+}
+
+/// Where a tab's view goes: inside its card's border, under its header
+/// (`cards`), or its whole place (one pane, a phone).
+pub fn body_box(r: Rect, cards: bool) -> CssBox {
+    if !cards {
+        return [
+            format!("{}%", r.x),
+            format!("{}%", r.y),
+            format!("{}%", r.w),
+            format!("{}%", r.h),
+        ];
+    }
+    [
+        format!("calc({}% + var(--pane-gap) / 2 + 1px)", r.x),
+        format!(
+            "calc({}% + var(--pane-gap) / 2 + var(--pane-header-h) + 1px)",
+            r.y
+        ),
+        format!("calc({}% - var(--pane-gap) - 2px)", r.w),
+        format!(
+            "calc({}% - var(--pane-gap) - var(--pane-header-h) - 2px)",
+            r.h
+        ),
+    ]
+}
+
+/// Whether panes are drawn as cards: more than one pane, on a wide screen.
+pub fn cards(wb: &Workbench, one: bool) -> bool {
+    !one && wb.pane_count() > 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +243,43 @@ mod tests {
         wb.move_tab(c, p1, usize::MAX);
         assert_eq!(rects(wb.layout()).len(), 2);
         assert_eq!(Rect::FULL.key(), [0, 0, 10000, 10000]);
+    }
+
+    #[test]
+    fn several_panes_are_cards_with_the_body_under_the_header() {
+        let mut wb = Workbench::new();
+        let h = TabKind::Host(HostId(uuid::Uuid::from_u128(1)));
+        let a = wb.open(h, "a".into());
+        assert!(!cards(&wb, false));
+        let p1 = wb.pane_of(a).unwrap();
+        wb.split_with(p1, SplitDir::Horizontal, h, "b".into())
+            .unwrap();
+        assert!(cards(&wb, false));
+        // A phone draws one pane: no cards.
+        assert!(!cards(&wb, true));
+        let r = Rect {
+            x: 50.0,
+            y: 0.0,
+            w: 50.0,
+            h: 100.0,
+        };
+        assert_eq!(
+            card_box(r),
+            [
+                "calc(50% + var(--pane-gap) / 2)",
+                "calc(0% + var(--pane-gap) / 2)",
+                "calc(50% - var(--pane-gap))",
+                "calc(100% - var(--pane-gap))",
+            ]
+        );
+        assert_eq!(
+            body_box(r, true)[1],
+            "calc(0% + var(--pane-gap) / 2 + var(--pane-header-h) + 1px)"
+        );
+        assert_eq!(
+            body_box(r, true)[3],
+            "calc(100% - var(--pane-gap) - var(--pane-header-h) - 2px)"
+        );
+        assert_eq!(body_box(Rect::FULL, false), ["0%", "0%", "100%", "100%"]);
     }
 }

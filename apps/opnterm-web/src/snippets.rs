@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The snippets panel beside the sessions (phase W6), as in the apps: a
-//! "Send to" switch (this tab, the shared keyboard's panes, all tabs) and a card per snippet of the tab's workspace.
+//! "Send to" switch (this pane, the shared keyboard's panes, all tabs) and a card per snippet of the tab's workspace.
 //! Sending asks for `{variables}` first and before reaching more than one
 //! tab; each line is typed followed by Enter. The + makes a snippet and
 //! each card's menu edits or deletes it, in the snippet dialog.
@@ -383,7 +383,8 @@ pub fn SnippetsPanel() -> impl IntoView {
         }
         out
     };
-    let shared = move || terms.bench.with(|b| b.shared_panes().len());
+    // The panes typing reaches, as the strip and the tab row count them.
+    let shared = move || terms.bench.with(|b| b.shared_live_count());
     // The shown terminal's device type, beside the title (as the app's).
     let profile_label = move || {
         let id = terms.active.get()?;
@@ -502,7 +503,7 @@ pub fn SnippetsPanel() -> impl IntoView {
         });
         if plan.send_to.is_empty() {
             say(match target.get_untracked() {
-                SendTarget::ThisTab => "This tab is not a connected terminal.".into(),
+                SendTarget::ThisTab => "This pane is not a connected terminal.".into(),
                 _ => "No connected terminal to send to.".into(),
             });
             return;
@@ -645,9 +646,9 @@ pub fn SnippetsPanel() -> impl IntoView {
                 class="segments send-to"
                 role="radiogroup"
                 aria-label="Send to"
-                title="Ctrl-click (Cmd-click) tabs to select them"
+                title="This pane, the panes of the shared keyboard, or every terminal tab"
             >
-                {segment(SendTarget::ThisTab, "This tab")}
+                {segment(SendTarget::ThisTab, "This pane")}
                 {segment(SendTarget::Shared, "Shared")}
                 {segment(SendTarget::All, "All")}
             </div>

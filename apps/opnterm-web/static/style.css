@@ -33,6 +33,16 @@
   --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
   --display: var(--ui);
   --radius: 8px;
+  /* The chrome's sizes, the apps' (opnterm_core::main_layout; a test
+     checks they match). */
+  --titlebar-h: 40px;
+  --rail-w: 52px;
+  --drawer-w: 280px;
+  --tabrow-h: 36px;
+  --statusbar-h: 24px;
+  --pane-gap: 6px;
+  --pane-radius: 8px;
+  --pane-header-h: 24px;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
@@ -88,10 +98,13 @@ button:disabled { opacity: 0.6; cursor: default; }
 .banner.warn { color: var(--warn); border: 1px solid var(--warn); }
 .note { color: var(--ok); }
 
-/* The window, as in the apps: sidebar, title bar with the tabs, the page or
-   the sessions, and the status bar. */
-.window { height: 100vh; height: 100dvh; display: flex; }
+/* The window, as in the apps: the title bar, then the icon rail and the
+   host drawer (over the rest), the tab row, the page or the sessions, and
+   the status bar. A phone has no title bar or rail: its tab row is the
+   title bar and the drawer slides in over everything. */
+.window { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
 .window:not(.signed-in) { display: block; }
+.frame-body { flex: 1; min-height: 0; display: flex; position: relative; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .content > .banner { margin: 12px 16px 0; display: flex; align-items: center; gap: 8px; }
@@ -202,9 +215,6 @@ button:disabled { opacity: 0.6; cursor: default; }
   flex: 1; min-width: 0;
   font-size: calc(11px * var(--z)); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.row-btns { display: none; flex: none; align-items: center; gap: 2px; }
-.row-btns:empty { display: none !important; }
-.host-row:hover .row-btns, .host-row.selected .row-btns, .host-row:focus-within .row-btns { display: flex; }
 .host-row .rb { width: calc(22px * var(--z)); height: calc(22px * var(--z)); }
 .rb {
   width: 26px; height: 26px; padding: 0; border: 0; border-radius: 5px; background: transparent;
@@ -299,7 +309,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 
 /* The status bar. */
 .statusbar {
-  height: 26px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 14px;
+  height: var(--statusbar-h); flex: none; display: flex; align-items: center; gap: 16px; padding: 0 14px;
   border-top: 1px solid var(--border); background: var(--titlebar); color: var(--muted);
   font-size: calc(11.5px * var(--z)); white-space: nowrap; overflow: hidden;
 }
@@ -476,8 +486,9 @@ button.small { padding: 4px 10px; font-size: calc(13px * var(--z)); }
 /* Sessions: split panes, parted by a 1 px line; the views are placed over
    them by the page (positions set through the CSSOM). */
 .hidden { display: none !important; }
-.sessions { flex: 1; min-height: 0; display: flex; }
-.bench { position: relative; flex: 1; min-width: 0; background: var(--border); }
+.sessions { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.bench { position: relative; flex: 1; min-width: 0; min-height: 0; background: var(--term-bg); }
+.bench-area { position: absolute; inset: 0; }
 .tabview { position: absolute; display: flex; flex-direction: column; min-height: 0; background: var(--term-bg); }
 .tabview > * { flex: 1; min-height: 0; }
 .pane-drop { position: absolute; z-index: 4; border: 2px dashed transparent; }
@@ -852,7 +863,7 @@ button.link:hover { text-decoration: underline; }
 /* Phones (W7): one pane at a time (the page draws only the focused one),
    the snippets panel as a sheet over the sessions, and room for the
    keyboard (the viewport shrinks with it: see index.html). */
-@media (max-width: 700px) {
+@media (max-width: 719px) {
   .sidebar {
     position: fixed; left: 0; top: 0; bottom: 0; z-index: 30; width: min(300px, 86vw);
     box-shadow: 4px 0 24px rgba(0, 0, 0, 0.35);
@@ -1649,7 +1660,6 @@ button.version-badge.newer:hover { background: var(--accent); color: var(--accen
 .ico.host-ico { width: calc(14px * var(--z)); height: calc(14px * var(--z)); flex: none; }
 .host-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .row-tags { display: flex; gap: 6px; flex: none; }
-.host-row:hover .row-tags, .host-row.selected .row-tags, .host-row:focus-within .row-tags { display: none; }
 .row-tag {
   background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer;
   font-size: calc(11px * var(--z));
@@ -1858,3 +1868,162 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 .history .hist-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .history .hist-cmd { font-family: var(--mono, ui-monospace, monospace); font-size: calc(12px * var(--z)); white-space: pre-wrap; word-break: break-all; }
 .history .hist-when { color: var(--muted); font-size: calc(10.5px * var(--z)); }
+
+/* Page 1 on a wider screen: title bar, icon rail, host drawer, tab row,
+   pane cards and the shared keyboard. Colours are the skin's. */
+.mask-ico {
+  display: inline-block; width: 16px; height: 16px; flex: none; background: currentColor;
+  -webkit-mask: var(--i) center / contain no-repeat; mask: var(--i) center / contain no-repeat;
+}
+.i-terminal { --i: url(icons/host/terminal.svg); }
+.i-files { --i: url(icons/host/files.svg); }
+.i-tmux { --i: url(icons/host/tmux.svg); }
+.i-metrics { --i: url(icons/host/metrics.svg); }
+.i-docker { --i: url(icons/host/docker.svg); }
+.i-services { --i: url(icons/host/services.svg); }
+.i-tunnels { --i: url(icons/host/tunnels.svg); }
+.i-more { --i: url(icons/host/more.svg); }
+.i-rail-hosts { --i: url(icons/rail/hosts.svg); }
+.i-rail-dashboard { --i: url(icons/rail/dashboard.svg); }
+.i-rail-discovery { --i: url(icons/rail/discovery.svg); }
+.i-rail-credentials { --i: url(icons/rail/credentials.svg); }
+.i-rail-settings { --i: url(icons/rail/settings.svg); }
+.i-side-by-side { --i: url(icons/layout/side-by-side.svg); }
+.i-stacked { --i: url(icons/layout/stacked.svg); }
+.i-grid { --i: url(icons/layout/grid.svg); }
+.i-one-big { --i: url(icons/layout/one-big.svg); }
+.i-keyboard { --i: url(icons/keyboard.svg); }
+.i-search { --i: url(icons/search.svg); }
+
+/* The title bar: workspace picker, connect box, notifications and version. */
+.appbar {
+  height: var(--titlebar-h); flex: none; display: flex; align-items: center; gap: 14px;
+  padding: 0 12px; background: var(--titlebar); border-bottom: 1px solid var(--border);
+}
+.ws-switch {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 260px; padding: 4px 8px;
+  border: 0; border-radius: 6px; background: transparent; color: var(--text); font-weight: 600;
+}
+.ws-switch:hover { background: var(--input); }
+.ws-switch-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connect-wrap { flex: 1; min-width: 0; display: flex; justify-content: center; }
+.connect-box {
+  width: min(420px, 100%); height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--input); color: var(--muted);
+  font-size: calc(13px * var(--z)); text-align: left;
+}
+.connect-box:hover { color: var(--text); }
+.connect-box .mask-ico { width: 14px; height: 14px; }
+.connect-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connect-key {
+  font: inherit; font-size: calc(11px * var(--z)); padding: 1px 5px;
+  border: 1px solid var(--border); border-radius: 4px;
+}
+.appbar-end { min-width: 120px; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.menu-item.pick { display: flex; align-items: center; gap: 6px; }
+.menu-check { width: 14px; flex: none; color: var(--accent); }
+
+/* The icon rail. */
+.rail {
+  width: var(--rail-w); flex: none; display: flex; flex-direction: column; align-items: center;
+  gap: 6px; padding: 10px 0; background: var(--sidebar); border-right: 1px solid var(--border);
+}
+.rail-btn {
+  width: 36px; height: 36px; flex: none; padding: 0; border: 0; border-radius: 8px;
+  background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center;
+}
+.rail-btn .mask-ico { width: 18px; height: 18px; }
+.rail-btn:hover { color: var(--text); background: var(--input); }
+.rail-btn.current { color: var(--accent); background: var(--selected); }
+
+/* The host drawer, over the tabs, sessions and status bar. */
+.window:not(.phone) .sidebar {
+  position: absolute; z-index: 20; top: 0; bottom: 0; left: var(--rail-w); width: var(--drawer-w);
+}
+.drawer-head {
+  height: 40px; flex: none; display: flex; align-items: center; padding: 0 16px;
+  font-weight: 600; border-bottom: 1px solid var(--border);
+}
+/* Host cards: name, then address and type, then the buttons that apply. */
+.host-card {
+  min-height: 0; margin: 0 0 6px; padding: 8px 10px; gap: 2px; justify-content: flex-start;
+  border: 1px solid var(--border); border-radius: var(--pane-radius);
+}
+.host-card.selected { border-color: var(--accent); }
+.host-card .sub { min-height: 0; }
+.card-btns { display: flex; gap: 4px; margin-top: 6px; }
+.card-btns:empty { display: none; }
+.host-card .card-btns .rb {
+  width: 24px; height: 24px; border: 1px solid var(--border); border-radius: 6px; color: var(--text);
+}
+.card-btns .rb .mask-ico { width: 14px; height: 14px; }
+
+/* The tab row: tabs, then Server, Shared keyboard, the layout picker and
+   Snippets. */
+.window:not(.phone) .tabrow { height: var(--tabrow-h); background: var(--sidebar); }
+.window:not(.phone) .tabrow .tab { height: 30px; }
+.window:not(.phone) .tabrow .tab.current { background: var(--bg); }
+.window:not(.phone) .tabrow .titlebar-btn {
+  height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px;
+  font-size: calc(12px * var(--z));
+}
+.window:not(.phone) .statusbar { background: var(--sidebar); }
+.row-btn {
+  align-self: center; flex: none; height: 28px; display: inline-flex; align-items: center; gap: 6px;
+  padding: 0 10px; border: 1px solid var(--border); border-radius: 7px; background: transparent;
+  color: var(--muted); font-size: calc(12px * var(--z)); white-space: nowrap;
+}
+.row-btn:hover { color: var(--text); }
+.row-btn .mask-ico { width: 14px; height: 14px; }
+.shared-toggle.on {
+  color: var(--warn); border-color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+}
+.layout-picker {
+  align-self: center; flex: none; display: flex; gap: 2px; padding: 2px;
+  border: 1px solid var(--border); border-radius: 7px;
+}
+.layout-btn {
+  width: 26px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: transparent;
+  color: var(--muted); display: flex; align-items: center; justify-content: center;
+}
+.layout-btn:hover { color: var(--text); }
+.layout-btn.current { color: var(--accent); background: var(--selected); }
+.layout-btn .mask-ico { width: 14px; height: 14px; }
+
+/* Split panes: each a card a gap apart on the sidebar's colour, with a
+   header (the shown tab's title and close); the focused one has an
+   accent border. */
+.bench.multi { background: var(--sidebar); }
+.bench.multi > .bench-area { inset: calc(var(--pane-gap) / 2); }
+.pane-card {
+  position: absolute; display: flex; flex-direction: column; overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--pane-radius); background: var(--term-bg);
+}
+.pane-card.shared { border-color: color-mix(in srgb, var(--warn) 55%, transparent); }
+.pane-card.focused { border-color: var(--accent); }
+.pane-head {
+  height: var(--pane-header-h); flex: none; display: flex; align-items: center; gap: 6px;
+  padding: 0 4px 0 8px; background: var(--bg); color: var(--muted);
+  font-size: calc(11.5px * var(--z)); border-bottom: 1px solid var(--border); user-select: none;
+}
+.pane-card.focused .pane-head { background: var(--card); color: var(--text); }
+.pane-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pane-close, .pane-kbd {
+  width: 18px; height: 18px; flex: none; padding: 0; border: 0; border-radius: 4px;
+  background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center;
+}
+.pane-close:hover, .pane-kbd:hover { color: var(--text); background: var(--input); }
+.pane-kbd.on { color: var(--warn); }
+.pane-kbd .mask-ico { width: 14px; height: 14px; }
+.bench.multi .tabview {
+  z-index: 1; overflow: hidden;
+  border-radius: 0 0 calc(var(--pane-radius) - 1px) calc(var(--pane-radius) - 1px);
+}
+.shared-strip {
+  flex: none; height: 26px; display: flex; align-items: center; gap: 8px; padding: 0 12px;
+  background: color-mix(in srgb, var(--warn) 14%, transparent); color: var(--warn);
+  font-size: calc(12px * var(--z)); border-bottom: 1px solid var(--border);
+}
+.shared-strip .mask-ico { width: 14px; height: 14px; }
+.shared-strip button.link { color: var(--warn); text-decoration: underline; }
