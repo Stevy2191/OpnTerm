@@ -409,8 +409,9 @@ impl Form {
             .map_err(|_| "Font size must be a number from 6 to 72.")?;
         out.keepalive_secs = parse_inheritable::<u32>(&self.keepalive.get_untracked())
             .map_err(|_| "Keepalive must be a whole number of seconds.")?;
-        out.keepalive_max_misses = parse_inheritable::<u32>(&self.misses.get_untracked())
-            .map_err(|_| "Give up after must be a whole number of missed keepalives.")?;
+        out.keepalive_max_misses =
+            opnterm_web_core::core::forms::parse_misses(&self.misses.get_untracked())
+                .map_err(|_| opnterm_web_core::core::forms::MISSES_INVALID)?;
         out.main_mount = main_mount_setting(
             &self.main_mount.get_untracked(),
             self.main_none.get_untracked(),

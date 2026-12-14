@@ -262,18 +262,7 @@ fn on_exit_text(d: OnExit) -> &'static str {
 
 /// `NAME=value` as an environment variable.
 fn parse_env(text: &str) -> Result<(String, String), MobileError> {
-    let bad = || MobileError::Invalid("Write each variable as NAME=value.".into());
-    let (name, value) = text.trim().split_once('=').ok_or_else(bad)?;
-    let name = name.trim();
-    let valid = !name.is_empty()
-        && !name.starts_with(|c: char| c.is_ascii_digit())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !valid {
-        return Err(MobileError::Invalid(
-            "A variable name has letters, digits and underscores only.".into(),
-        ));
-    }
-    Ok((name.to_string(), value.to_string()))
+    opnterm_core::forms::parse_env(text).map_err(|e| MobileError::Invalid(e.into()))
 }
 
 pub(crate) fn forward_info(f: &PortForward) -> ForwardInfo {
@@ -530,8 +519,8 @@ pub(crate) fn apply_sections(
     settings.command_history = opt(input.command_history);
     settings.container_alerts = opt(input.container_alerts);
     settings.job_alerts = opt(input.job_alerts);
-    settings.keepalive_max_misses = parse_inheritable::<u32>(&input.keepalive_max_misses)
-        .map_err(|_| bad("how many keepalives may be missed"))?;
+    settings.keepalive_max_misses = opnterm_core::forms::parse_misses(&input.keepalive_max_misses)
+        .map_err(|_| MobileError::Invalid(opnterm_core::forms::MISSES_INVALID.into()))?;
     settings.on_drop = match input.on_drop.as_str() {
         "" => Inheritable::Inherit,
         "show_reconnect" => Inheritable::Value(OnDrop::ShowReconnect),
@@ -695,6 +684,11 @@ impl Core {
     /// What the agent switches say on the phone, which has no SSH agent.
     pub fn host_editor_agent_hint(&self) -> String {
         opnterm_core::host_editor::AGENT_FORWARDING_NEEDS_AGENT.into()
+    }
+
+    /// What the editor says when a search for `term` matches nothing.
+    pub fn host_editor_no_match(&self, term: String) -> String {
+        opnterm_core::host_editor::no_settings_match(&term)
     }
 
     /// The ids of the rows whose label or help match `term` (empty: all).
@@ -1050,5 +1044,72 @@ mod parity {
         let chain = folder_chain(&folders, host.folder);
         let e = resolve(&host, &chain, &workspace, &[]);
         assert_eq!(project(&e, &host), fx["expected"]);
+    }
+
+    /// The part of "On (from Linux)" in the brackets.
+    fn from_of(text: &str) -> String {
+        let open = text.rfind(" (").expect("a source in brackets");
+        text[open + 2..text.len() - 1].to_string()
+    }
+
+    /// What the phone connects the fixture's host with, built in a real
+    /// `Core` (the folders two deep, as saved) and read through the
+    /// functions the screens call: `host_sections` (what the editor shows
+    /// and its "from" text), `behaviour_of` (what the terminal does) and
+    /// `target` (what the session signs in with, with the folder's sudo
+    /// password).
+    #[test]
+    fn the_phone_connects_the_host_as_the_others_do() {
+        let fx: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let input = &fx["input"];
+        let fx_ws: opnterm_core::model::Workspace =
+            serde_json::from_value(input["workspace"].clone()).unwrap();
+        let folders: Vec<opnterm_core::model::Folder> =
+            serde_json::from_value(input["folders"].clone()).unwrap();
+        let mut host: opnterm_core::model::Host =
+            serde_json::from_value(input["host"].clone()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let core = crate::Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+        core.create_vault("correct horse".into()).unwrap();
+        let ws = core.data().workspaces()[0].id;
+        {
+            let mut data = core.data();
+            data.save_workspace_defaults(ws, &fx_ws.defaults).unwrap();
+            for mut f in folders {
+                f.workspace = ws;
+                data.save_folder(&f).unwrap();
+            }
+            host.workspace = ws;
+            data.save_host(&host).unwrap();
+        }
+        let id = host.id.0.to_string();
+        let info = core
+            .host_sections(
+                Some(id.clone()),
+                ws.0.to_string(),
+                host.folder.unwrap().0.to_string(),
+            )
+            .unwrap();
+        let behaviour = core.behaviour_of(&id).unwrap();
+        let (target, ..) = core.target(&id, None).unwrap();
+        let opnterm_connect::Target::Remote { host: planned, .. } = target else {
+            panic!("not a remote target")
+        };
+        let got = serde_json::json!({
+            "sudo_autofill": !behaviour.sudo_off,
+            "su_autofill": behaviour.su_on,
+            "sudo_password": planned.settings.about.sudo_password.as_ref().map(|p| p.expose().to_string()),
+            "on_drop_reconnect": behaviour.auto_reconnect,
+            "close_on_exit": behaviour.close_on_exit,
+            "from": {
+                "sudo_autofill": from_of(&info.sudo_autofill.inherited),
+                "su_autofill": from_of(&info.su_autofill.inherited),
+                "on_exit": from_of(&info.on_exit.inherited),
+                "on_drop": from_of(&info.on_drop.inherited),
+                "keepalive_max_misses": from_of(&info.keepalive_max_misses.inherited),
+                "command_history": from_of(&info.command_history.inherited),
+            },
+        });
+        assert_eq!(got, fx["paths"]);
     }
 }

@@ -500,15 +500,13 @@ impl HostEditor {
             Ok(v) => self.form.settings.keepalive_secs = v,
             Err(_) => errs.push("Keepalive must be a whole number of seconds.".into()),
         }
-        match parse_inheritable::<u32>(self.keepalive_misses.read(cx).text()) {
-            Ok(Inheritable::Value(0)) | Err(_) => {
-                errs.push("Give up after must be a whole number of 1 or more.".into())
-            }
+        match opnterm_core::forms::parse_misses(self.keepalive_misses.read(cx).text()) {
             Ok(v) => self.form.settings.keepalive_max_misses = v,
+            Err(_) => errs.push(opnterm_core::forms::MISSES_INVALID.into()),
         }
-        self.form.settings.main_mount = main_mount_setting(
+        self.form.settings.main_mount = opnterm_core::forms::main_mount_setting(
             self.main_mount.read(cx).text(),
-            &self.form.settings.main_mount,
+            matches!(self.form.settings.main_mount, Inheritable::Value(None)),
         );
         match parse_proxy_command(self.proxy_mode, self.proxy_command.read(cx).text()) {
             Ok(v) => self.form.settings.proxy_command = v,
@@ -774,7 +772,7 @@ impl HostEditor {
                 if typed.is_empty() {
                     return;
                 }
-                let (name, value) = match parse_env(&typed) {
+                let (name, value) = match opnterm_core::forms::parse_env(&typed) {
                     Ok(v) => v,
                     Err(msg) => return fail(self, msg, cx),
                 };
@@ -819,37 +817,6 @@ impl HostEditor {
             preview: preview_host(&self.form, self.base.as_ref(), self.workspace),
         })
     }
-}
-
-/// The main disk setting from its text: empty inherits, except that an
-/// explicit "the fullest mount" (`Value(None)`) stays.
-fn main_mount_setting(
-    text: &str,
-    current: &Inheritable<Option<String>>,
-) -> Inheritable<Option<String>> {
-    let mount = text.trim();
-    if !mount.is_empty() {
-        Inheritable::Value(Some(mount.to_string()))
-    } else if matches!(current, Inheritable::Value(None)) {
-        Inheritable::Value(None)
-    } else {
-        Inheritable::Inherit
-    }
-}
-
-/// `NAME=value` as an environment variable, or what is wrong with it.
-fn parse_env(text: &str) -> Result<(String, String), &'static str> {
-    let Some((name, value)) = text.trim().split_once('=') else {
-        return Err("Write a variable as NAME=value.");
-    };
-    let name = name.trim();
-    let valid = !name.is_empty()
-        && !name.starts_with(|c: char| c.is_ascii_digit())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !valid {
-        return Err("A variable name has letters, digits and underscores only.");
-    }
-    Ok((name.to_string(), value.to_string()))
 }
 
 /// Which list row an "add" field belongs to.
@@ -1177,14 +1144,17 @@ mod tests {
     #[test]
     fn environment_variables_are_name_equals_value() {
         assert_eq!(
-            parse_env(" LANG=en_US.UTF-8 "),
+            opnterm_core::forms::parse_env(" LANG=en_US.UTF-8 "),
             Ok(("LANG".into(), "en_US.UTF-8".into()))
         );
-        assert_eq!(parse_env("EMPTY="), Ok(("EMPTY".into(), String::new())));
-        assert!(parse_env("novalue").is_err());
-        assert!(parse_env("1A=x").is_err());
-        assert!(parse_env("A-B=x").is_err());
-        assert!(parse_env("=x").is_err());
+        assert_eq!(
+            opnterm_core::forms::parse_env("EMPTY="),
+            Ok(("EMPTY".into(), String::new()))
+        );
+        assert!(opnterm_core::forms::parse_env("novalue").is_err());
+        assert!(opnterm_core::forms::parse_env("1A=x").is_err());
+        assert!(opnterm_core::forms::parse_env("A-B=x").is_err());
+        assert!(opnterm_core::forms::parse_env("=x").is_err());
     }
 
     #[test]

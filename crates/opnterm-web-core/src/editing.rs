@@ -10,7 +10,7 @@ use opnterm_core::inherit::{
     EffectiveSettings, ResolvedCredential, Sourced, folder_chain, resolve, source_label,
 };
 use opnterm_core::jump::jump_chain;
-use opnterm_core::model::{Host, HostSettings, Inheritable, Protocol, Workspace};
+use opnterm_core::model::{Host, HostSettings, Protocol, Workspace};
 use opnterm_core::order::{NodeRef, OrderKey, natural_cmp, sorted_children};
 
 /// Where a setting is edited, for what it would inherit.
@@ -227,33 +227,7 @@ pub fn inherited(ws: &WorkspaceView, at: Layer) -> Inherited {
     }
 }
 
-/// The main disk the text says: a mount, or what was set before when the
-/// text is empty (an explicit "the fullest" stays; nothing new is written).
-pub fn main_mount_setting(text: &str, kept_none: bool) -> Inheritable<Option<String>> {
-    let mount = text.trim();
-    if !mount.is_empty() {
-        Inheritable::Value(Some(mount.to_string()))
-    } else if kept_none {
-        Inheritable::Value(None)
-    } else {
-        Inheritable::Inherit
-    }
-}
-
-/// `NAME=value` as an environment variable, or what is wrong with it.
-pub fn parse_env(text: &str) -> Result<(String, String), &'static str> {
-    let Some((name, value)) = text.trim().split_once('=') else {
-        return Err("Write a variable as NAME=value.");
-    };
-    let name = name.trim();
-    let valid = !name.is_empty()
-        && !name.starts_with(|c: char| c.is_ascii_digit())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !valid {
-        return Err("A variable name has letters, digits and underscores only.");
-    }
-    Ok((name.to_string(), value.to_string()))
-}
+pub use opnterm_core::forms::{main_mount_setting, parse_env};
 
 /// "SHA256:q3FhZ1...T8xw": a long fingerprint keeps its ends.
 pub fn short_fingerprint(fp: &str) -> String {

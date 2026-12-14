@@ -293,3 +293,75 @@ pub fn parse_font_size(text: &str) -> Result<Inheritable<f32>, InvalidNumber> {
         v => Ok(v),
     }
 }
+
+/// "Give up after": missed keepalive replies, 1 or more (0 would silently
+/// mean the library's own default).
+pub fn parse_misses(text: &str) -> Result<Inheritable<u32>, InvalidNumber> {
+    match parse_inheritable::<u32>(text)? {
+        Inheritable::Value(0) => Err(InvalidNumber),
+        v => Ok(v),
+    }
+}
+
+/// What an invalid "Give up after" says, on every client.
+pub const MISSES_INVALID: &str = "Give up after must be a whole number of 1 or more.";
+
+/// Whether `name` is a valid environment variable name.
+pub fn valid_env_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `NAME=value` as an environment variable, or what is wrong with it.
+pub fn parse_env(text: &str) -> Result<(String, String), &'static str> {
+    let Some((name, value)) = text.trim().split_once('=') else {
+        return Err("Write a variable as NAME=value.");
+    };
+    let name = name.trim();
+    if !valid_env_name(name) {
+        return Err("A variable name has letters, digits and underscores only.");
+    }
+    Ok((name.to_string(), value.to_string()))
+}
+
+/// The main disk the text says: a mount, or what was set before when the
+/// text is empty (`kept_none`: an explicit "the fullest" stays; nothing new
+/// is written).
+pub fn main_mount_setting(text: &str, kept_none: bool) -> Inheritable<Option<String>> {
+    let mount = text.trim();
+    if !mount.is_empty() {
+        Inheritable::Value(Some(mount.to_string()))
+    } else if kept_none {
+        Inheritable::Value(None)
+    } else {
+        Inheritable::Inherit
+    }
+}
+
+#[cfg(test)]
+mod editor_text_tests {
+    use super::*;
+
+    #[test]
+    fn give_up_after_needs_one_or_more() {
+        assert_eq!(parse_misses(""), Ok(Inheritable::Inherit));
+        assert_eq!(parse_misses("3"), Ok(Inheritable::Value(3)));
+        assert!(parse_misses("0").is_err());
+        assert!(parse_misses("x").is_err());
+    }
+
+    #[test]
+    fn env_names_are_checked() {
+        assert_eq!(parse_env(" A_1 = v "), Ok(("A_1".into(), " v".into())));
+        assert!(parse_env("1A=v").is_err());
+        assert!(parse_env("A B=v").is_err());
+        assert!(parse_env("novalue").is_err());
+        assert_eq!(main_mount_setting(" ", true), Inheritable::Value(None));
+        assert_eq!(main_mount_setting("", false), Inheritable::Inherit);
+        assert_eq!(
+            main_mount_setting(" /d ", false),
+            Inheritable::Value(Some("/d".into()))
+        );
+    }
+}
