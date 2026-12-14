@@ -39,6 +39,13 @@ with Browser(1300, 900) as a:
     def heading(t, text, what):
         t.dialog(text, what)
 
+    def view_menu(t, item):
+        """Picks `item` in the Dashboard's View menu (opened if closed)."""
+        if not t.js("!!document.querySelector('#dash-view-menu')"):
+            t.js("document.querySelector('#dash-view').click()")
+            t.wait("!!document.querySelector('#dash-view-menu')", "the View menu")
+        t.click("#dash-view-menu .dash-view-item", item)
+
     def closed(t, what):
         t.wait("!document.querySelector('.modal')", what)
 
@@ -359,26 +366,30 @@ with Browser(1300, 900) as a:
     closed(a, "the editor closed")
     print("12 the Dashboard; unchecked hosts say why and open their editor:", why)
 
-    # Grouped by folder (#100): a header per group with its counts; Collapse
-    # all and Expand all, a click on a header, and No groups.
+    # Grouped by folder (#100): a header per group with its counts; the View
+    # menu's Collapse all and Expand all, a click on a header, and Group by
+    # None.
     a.wait("!!document.querySelector('.dash-group')", "the Dashboard's groups")
     head = a.js("document.querySelector('.dash-group').innerText")
     assert "online" in head, head
-    a.js("document.querySelector('#dash-collapse-all').click()")
+    view_menu(a, "Collapse all")
     a.wait("!document.querySelector('.unchecked-row') && "
            "[...document.querySelectorAll('.dash-group')].every(g => g.getAttribute('aria-expanded') == 'false')",
            "every group collapsed")
     assert json.loads(a.js("localStorage.getItem('opnterm.dashboard-folds')"))["collapsed"]
     a.js("document.querySelector('.dash-group').click()")
     a.wait("document.querySelector('.dash-group').getAttribute('aria-expanded') == 'true'", "a group opened")
-    a.js("document.querySelector('#dash-expand-all').click()")
+    view_menu(a, "Expand all")
     a.wait("!!document.querySelector('.unchecked-row')", "every group open")
-    a.click(".dash-grouping .seg", "No groups")
+    view_menu(a, "None")
     a.wait("!document.querySelector('.dash-group') && !!document.querySelector('.unchecked-row')", "no groups")
     assert a.js("localStorage.getItem('opnterm.dashboard-group')") == "none"
-    a.click(".dash-grouping .seg", "By folder")
+    view_menu(a, "Folder")
     a.wait("!!document.querySelector('.dash-group')", "grouped again")
-    print("12b the Dashboard grouped by folder, with counts; collapse, expand and no groups")
+    # The View button closes the menu again (its shield covers the page).
+    a.js("document.querySelector('#dash-view').click()")
+    a.wait("!document.querySelector('#dash-view-menu')", "the View menu closed")
+    print("12b the Dashboard grouped by folder, with counts; the View menu collapses, expands and ungroups")
 
     # Add workspace, Rename and Delete workspace (#96), reaching the second tab.
     WS_NAMES = "[...document.querySelectorAll('.ws-name')].map(n => n.textContent)"

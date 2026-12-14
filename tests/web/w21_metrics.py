@@ -19,6 +19,14 @@ GIB = 1024 * 1024
 HOST = "modern"
 
 
+def view_menu(b, item):
+    """Picks `item` in the Dashboard's View menu (opened if closed)."""
+    if not b.js("!!document.querySelector('#dash-view-menu')"):
+        b.js("document.querySelector('#dash-view').click()")
+        b.wait("!!document.querySelector('#dash-view-menu')", "the View menu")
+    b.click("#dash-view-menu .dash-view-item", item)
+
+
 def probe(cpu):
     """What a busy media server's probe says."""
     disks = [
@@ -163,15 +171,46 @@ with Browser(1440, 1000) as b:
     # sideways with the Host column pinned, Uptime included.
     b.call("Emulation.setDeviceMetricsOverride", width=420, height=900, deviceScaleFactor=1, mobile=False)
     b.js("document.querySelector('.page-tab').click()")
-    # Cards first (#67, as in the app): one per host, with its meters.
+    # Blocks first (#67, as in the app): one card per host, with its rings.
     b.wait("!!document.querySelector('.host-cards .host-card')", "the host cards")
     card = b.js("[...document.querySelectorAll('.host-cards .host-card')].find(c => c.innerText.includes('modern')).innerText")
-    for part in ("CPU", "Memory", "Disk", "fullest: /mnt/media", "Docker 14/17 healthy"):
+    for part in ("CPU", "MEM", "DISK", "Docker 14", "Container down"):
         assert part in card, (part, card)
+    notes = b.js("[...[...document.querySelectorAll('.host-cards .host-card')].find(c => c.innerText.includes('modern'))"
+                 ".querySelectorAll('.ring')].map(r => r.title)")
+    assert any(n.startswith("Disk /mnt/media 92") for n in notes), notes
+    # The fullest disk's ring is red above 90 % (warning, then danger).
+    assert b.js("!![...document.querySelectorAll('.host-cards .host-card')].find(c => c.innerText.includes('modern'))"
+                ".querySelector('.ring-arc.warn, .ring-arc.err')")
+    summary = b.js("document.querySelector('#dash-summary').innerText")
+    assert " hosts online \u00b7 " in summary and "attention" in summary, summary
     b.shot("w21-3-cards.png")
-    print("7a the Dashboard's host cards: meters, fullest disk, Docker")
-    b.js("window.__click('.dash-layout .seg', 'Table')")
-    assert b.js("localStorage.getItem('opnterm.dashboard-layout')") == "table"
+    print("7a the Dashboard's host cards: rings, status, Docker; the summary line:", summary)
+
+    # Attention first: the host that needs attention is above the groups,
+    # as a large card with its worst reason, and not among the small tiles
+    # (a container is worse than the disk's 92 %, so the card says Docker).
+    view_menu(b, "Attention first")
+    assert b.js("localStorage.getItem('opnterm.dashboard-view')") == "attention"
+    b.wait("!!document.querySelector('.attn-urgent .attn-card')", "the hosts needing attention")
+    urgent = b.js("document.querySelector('.attn-urgent').innerText")
+    # Its worst reason (a container) in words, and the two others counted.
+    assert "modern" in urgent and "Docker" in urgent and "Container " in urgent, urgent
+    assert "+2 more" in urgent, urgent
+    title = b.js("document.querySelector('.attn-title').innerText")
+    assert title in ("1 host needs attention",) or title.endswith(" hosts need attention"), title
+    assert not b.js("[...document.querySelectorAll('.attn-tile')].some(t => t.innerText.includes('modern'))")
+    above = b.js("(() => { const u = document.querySelector('.attn-urgent');"
+                 " const g = document.querySelector('.dash-group-box');"
+                 " return !g || !!(u.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING); })()")
+    assert above, "Attention first lists the host below the groups"
+    b.shot("w21-3b-attention.png")
+    print("7b Attention first: %r above the groups (%s)" % (urgent.replace("\n", " "), title))
+
+    view_menu(b, "List")
+    assert b.js("localStorage.getItem('opnterm.dashboard-view')") == "list"
+    b.js("document.querySelector('#dash-view').click()")
+    b.wait("!document.querySelector('#dash-view-menu')", "the View menu closed")
     b.wait("!!document.querySelector('.dash-table tbody tr')", "the Dashboard's hosts")
     heads = texts(b, ".dash-table thead th")
     assert "Uptime" in heads, heads

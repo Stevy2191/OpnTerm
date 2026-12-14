@@ -15,9 +15,8 @@ use opnterm_web_core::core::main_layout::HostAction;
 use opnterm_web_core::metrics::ServerMetrics;
 use opnterm_web_core::metrics::{
     self, Badge, DashGroup, DashSort, DashView, Dashboard, Figure, History, Row, Span, Unchecked,
-    age_text,
-    container_text, folds_from_json, folds_to_json, group_by_folder, percent_text, size_text,
-    uptime_text,
+    age_text, container_text, folds_from_json, folds_to_json, group_by_folder, percent_text,
+    size_text, uptime_text,
 };
 use opnterm_web_core::session::Net;
 use opnterm_web_core::view;
@@ -413,9 +412,8 @@ fn card_tone(r: &Row) -> &'static str {
 fn card_actions(ctx: Ctx, id: HostId) -> Vec<HostAction> {
     let terminals = ctx.server.get().browser_terminals();
     ctx.with_ws(|w| {
-        w.host(id).map(|h| {
-            view::card_buttons(h.protocol, &h.settings.about.features, true, terminals)
-        })
+        w.host(id)
+            .map(|h| view::card_buttons(h.protocol, &h.settings.about.features, true, terminals))
     })
     .flatten()
     .unwrap_or_default()
@@ -441,7 +439,8 @@ fn host_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
     let title = if needs {
         format!("{}\n{}", r.name, r.attention.join("\n"))
     } else {
-        r.issue.map_or_else(|| r.name.clone(), |why| format!("{}\n{why}", r.name))
+        r.issue
+            .map_or_else(|| r.name.clone(), |why| format!("{}\n{why}", r.name))
     };
     let uptime = r.uptime_secs.map(metrics::short_uptime);
     let buttons = ws.map(|ws| {
@@ -594,7 +593,11 @@ fn tile(ctx: Ctx, r: Row) -> impl IntoView {
 /// big figure and in words, how many more there are, and Open.
 fn urgent_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
     let id = r.host;
-    let tone = if metrics::is_critical(&r) { "err" } else { "warn" };
+    let tone = if metrics::is_critical(&r) {
+        "err"
+    } else {
+        "warn"
+    };
     let (big, small, n) = metrics::reason_parts(&r);
     let more = if n > 1 {
         format!(" \u{b7} +{} more", n - 1)
@@ -718,9 +721,8 @@ pub(crate) fn DashboardTable() -> impl IntoView {
     let view_choice = RwSignal::new(stored_view());
     // Grouped by folder unless chosen otherwise, as in the app.
     let by_folder = RwSignal::new(stored(GROUP_KEY).as_deref() != Some("none"));
-    let sort = RwSignal::new(stored(SORT_KEY).map_or_else(DashSort::default, |k| {
-        DashSort::from_key(&k)
-    }));
+    let sort =
+        RwSignal::new(stored(SORT_KEY).map_or_else(DashSort::default, |k| DashSort::from_key(&k)));
     let compact = RwSignal::new(stored(COMPACT_KEY).as_deref() == Some("1"));
     let menu_open = RwSignal::new(false);
     let folds =

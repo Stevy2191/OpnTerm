@@ -838,7 +838,12 @@ pub fn reason_parts(r: &Row) -> (String, String, usize) {
 /// The line under the Dashboard's title: "14 / 16 hosts online \u{b7} 2 need
 /// attention \u{b7} 12 s since last update" (`since_ms`: how long ago the
 /// newest figures were taken).
-pub fn summary_line(online: usize, total: usize, attention: usize, since_ms: Option<i64>) -> String {
+pub fn summary_line(
+    online: usize,
+    total: usize,
+    attention: usize,
+    since_ms: Option<i64>,
+) -> String {
     let verb = if attention == 1 { "needs" } else { "need" };
     let mut out = format!("{online} / {total} hosts online \u{b7} {attention} {verb} attention");
     if let Some(ms) = since_ms {
@@ -1612,7 +1617,12 @@ mod tests {
         assert!(is_critical(&nas) && !is_critical(&db) && !is_critical(&web));
         assert_eq!(docker_text(&web), None);
         assert_eq!(
-            [ring_tone(None), ring_tone(Some(89)), ring_tone(Some(90)), ring_tone(Some(95))],
+            [
+                ring_tone(None),
+                ring_tone(Some(89)),
+                ring_tone(Some(90)),
+                ring_tone(Some(95))
+            ],
             ["accent", "accent", "warn", "err"]
         );
 
