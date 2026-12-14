@@ -266,6 +266,7 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                 // The panel takes the keyboard's place.
                 if (plusOpen) { view.hideKeyboard(); keyboardShown = false } else { view.showKeyboard(); keyboardShown = true }
             },
+            onMenu = { menu = true },
         )
         if (plusOpen) {
             // At most 360dp, and half the room, so the terminal keeps room in landscape.

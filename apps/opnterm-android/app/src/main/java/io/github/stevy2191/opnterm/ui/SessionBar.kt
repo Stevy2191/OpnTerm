@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.KeyboardHide
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -84,6 +85,7 @@ fun SessionBar(
     onToggleKeyboard: () -> Unit,
     plusOpen: Boolean,
     onTogglePlus: () -> Unit,
+    onMenu: () -> Unit,
 ) {
     val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
     var list by remember { mutableStateOf(false) }
@@ -158,5 +160,7 @@ fun SessionBar(
         }
         BarButton(if (keyboardShown) Icons.Filled.KeyboardHide else Icons.Filled.Keyboard, if (keyboardShown) "Hide keyboard" else "Show keyboard", onClick = onToggleKeyboard)
         BarButton(if (plusOpen) Icons.Filled.Remove else Icons.Filled.Add, "Keys, snippets and history", active = plusOpen, onClick = onTogglePlus)
+        // The session menu (also on a long press in the terminal).
+        BarButton(Icons.Filled.MoreVert, "Session menu", onClick = onMenu)
     }
 }

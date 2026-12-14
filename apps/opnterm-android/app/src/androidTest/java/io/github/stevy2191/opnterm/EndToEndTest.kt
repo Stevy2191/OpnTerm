@@ -8,8 +8,6 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
@@ -205,9 +203,9 @@ class EndToEndTest {
         // Closing the panel brings the key row back.
         rule.onNodeWithContentDescription("Keys, snippets and history").performClick()
 
-        // Files, from the terminal's menu (long-press), lists the home folder.
+        // Files, from the session menu, lists the home folder.
         session.sendText("mkdir -p ~/phone-files-test\n")
-        rule.onNode(hasTestTag("terminal")).performTouchInput { longClick() }
+        rule.onNodeWithContentDescription("Session menu").performClick()
         rule.onNodeWithText("Files").performClick()
         waitForText("phone-files-test")
         shot("3b-files")

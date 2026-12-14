@@ -1962,7 +1962,6 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
    Snippets. */
 .window:not(.phone) .tabrow { height: var(--tabrow-h); background: var(--sidebar); }
 .window:not(.phone) .tabrow .tab { height: 30px; }
-.window:not(.phone) .tabrow .tab.current { background: var(--bg); }
 .window:not(.phone) .tabrow .titlebar-btn {
   height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px;
   font-size: calc(12px * var(--z));
