@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Connection section: protocol, name and folder, address and port,
+//! how the host signs in, the sudo password, the device type and the SSH
+//! options (keepalive, agent forwarding, environment).
+
+use opnterm_state::{device_choices_in, device_label_in, inherited_credential_card};
+
+use super::controls::{acc, chip, chips, select_ctl, small, switch_ctl};
+use super::rows::{Ctx, line};
+use super::*;
+
+impl HostEditor {
+    pub(super) fn protocol_ctl(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let coming = theme.strings.get("coming_later", false).to_string();
+        let mut picker = segments(theme).w(px(330.0));
+        for p in [
+            Protocol::Ssh,
+            Protocol::Telnet,
+            Protocol::Rdp,
+            Protocol::Vnc,
+            Protocol::Serial,
+        ] {
+            let enabled = p.available_in_this_release();
+            let seg = segment(
+                SharedString::from(format!("proto-{}", protocol_name(p))),
+                protocol_name(p),
+                self.form.protocol == p,
+                enabled,
+                theme,
+            );
+            picker = picker.child(if enabled {
+                seg.on_click(cx.listener(move |this, _, _, cx| {
+                    this.sync_form(cx);
+                    this.form.set_protocol(p);
+                    let port = this.form.port.clone();
+                    this.port.update(cx, |f, cx| f.set_text(&port, cx));
+                    cx.notify();
+                }))
+            } else {
+                seg.tooltip(tooltip(coming.clone()))
+            });
+        }
+        picker.into_any_element()
+    }
+
+    pub(super) fn name_folder_ctl(
+        &mut self,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (ws, snap) = (&ctx.ws, &ctx.snap);
+        let folder_value = folder_path(snap, &ws.name, self.form.folder);
+        let mut folder_items = vec![DropdownItem::new(
+            ws.name.clone(),
+            self.form.folder.is_none(),
+            cx.listener(|this, _, _, cx| {
+                this.form.folder = None;
+                this.set_dropdown(None, cx);
+            }),
+        )];
+        for (id, path) in folder_choices(snap) {
+            folder_items.push(DropdownItem::new(
+                format!("{} \u{203a} {path}", ws.name),
+                self.form.folder == Some(id),
+                cx.listener(move |this, _, _, cx| {
+                    this.form.folder = Some(id);
+                    this.set_dropdown(None, cx);
+                }),
+            ));
+        }
+        folder_items.push(DropdownItem::new(
+            match self.form.folder {
+                Some(_) => format!("+ New folder in \u{201c}{folder_value}\u{201d}\u{2026}"),
+                None => "+ New folder\u{2026}".to_string(),
+            },
+            false,
+            cx.listener(|this, _, _, cx| this.create_folder(cx)),
+        ));
+        let weak = cx.weak_entity();
+        let folder_dd = dropdown(
+            "folder",
+            folder_value,
+            self.open_dropdown == Some("folder"),
+            true,
+            folder_items,
+            cx.listener(|this, _, _, cx| this.set_dropdown(Some("folder"), cx)),
+            move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
+            },
+            theme,
+        );
+        line()
+            .flex_nowrap()
+            .child(div().flex_1().min_w(px(120.0)).child(self.name.clone()))
+            .child(div().w(px(190.0)).child(folder_dd))
+            .into_any_element()
+    }
+
+    pub(super) fn address_ctl(&mut self, _theme: &Theme) -> AnyElement {
+        line()
+            .flex_nowrap()
+            .child(div().flex_1().min_w(px(120.0)).child(self.address.clone()))
+            .child(div().w(px(90.0)).child(self.port.clone()))
+            .into_any_element()
+    }
+
+    /// "Sign in as": the folder's credential, a saved one, or one for this
+    /// host alone.
+    pub(super) fn sign_in_ctl(
+        &mut self,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (ws, snap) = (&ctx.ws, &ctx.snap);
+        let mode = CredentialMode::of(&self.form.settings.credential);
+        let mut modes = segments(theme).max_w_full();
+        for m in CredentialMode::ALL {
+            modes = modes.child(
+                segment(
+                    SharedString::from(format!("cred-{m:?}")),
+                    m.label(),
+                    mode == m,
+                    true,
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.set_credential_mode(m, cx))),
+            );
+        }
+        let body: AnyElement = match mode {
+            CredentialMode::Inherit => {
+                let card = inherited_credential_card(&ctx.preview, snap, ws);
+                let folder = card.folder;
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .px(px(12.0))
+                    .py(px(10.0))
+                    .rounded(px(9.0))
+                    .bg(theme.bg_panel)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(card.title),
+                            )
+                            .child(caption(card.detail, theme)),
+                    )
+                    .children(folder.map(|f| {
+                        button("edit-folder", "Edit folder", ButtonKind::Ghost, theme)
+                            .text_size(px(12.0))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                FolderPanel::show(
+                                    this.data.clone(),
+                                    this.modals.clone(),
+                                    this.workspace,
+                                    f,
+                                    cx,
+                                );
+                            }))
+                    }))
+                    .into_any_element()
+            }
+            CredentialMode::Saved => {
+                let current = match &self.form.settings.credential {
+                    CredentialChoice::Saved(id) => Some(*id),
+                    _ => None,
+                };
+                let value = current
+                    .and_then(|id| snap.credentials.iter().find(|c| c.id == id))
+                    .map_or("Choose a credential".to_string(), |c| c.name.clone());
+                let items = snap
+                    .credentials
+                    .iter()
+                    .map(|c| {
+                        let id = c.id;
+                        DropdownItem::new(
+                            format!("{} \u{b7} {}", c.name, opnterm_state::signs_in_with(c)),
+                            current == Some(id),
+                            cx.listener(move |this, _, _, cx| {
+                                this.form.settings.credential = CredentialChoice::Saved(id);
+                                this.set_dropdown(None, cx);
+                            }),
+                        )
+                    })
+                    .collect();
+                let weak = cx.weak_entity();
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().child(dropdown(
+                        "saved-cred",
+                        value,
+                        self.open_dropdown == Some("saved-cred"),
+                        !snap.credentials.is_empty(),
+                        items,
+                        cx.listener(|this, _, _, cx| this.set_dropdown(Some("saved-cred"), cx)),
+                        move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
+                        },
+                        theme,
+                    )))
+                    .child(
+                        button(
+                            "manage-creds",
+                            format!("{}\u{2026}", theme.strings.get("credentials", false)),
+                            ButtonKind::Secondary,
+                            theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let (data, modals, w) =
+                                (this.data.clone(), this.modals.clone(), this.workspace);
+                            let view =
+                                cx.new(|cx| CredentialsView::new(data, modals.clone(), w, cx));
+                            this.modals.update(cx, |m, cx| m.show(view, cx));
+                        })),
+                    )
+                    .into_any_element()
+            }
+            CredentialMode::JustThisHost => {
+                let mut kinds = segments(theme).w(px(300.0));
+                for k in [SignInKind::Password, SignInKind::AskEveryTime] {
+                    kinds = kinds.child(
+                        segment(
+                            SharedString::from(format!("own-{k:?}")),
+                            k.label(),
+                            self.own_sign_in == k,
+                            true,
+                            theme,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.own_sign_in = k;
+                            cx.notify();
+                        })),
+                    );
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(kinds)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(12.0))
+                            .child(div().flex_1().child(field(
+                                "Username",
+                                self.own_user.clone(),
+                                theme,
+                            )))
+                            .when(self.own_sign_in == SignInKind::Password, |d| {
+                                d.child(div().flex_1().child(field(
+                                    "Password",
+                                    self.own_password.clone(),
+                                    theme,
+                                )))
+                            }),
+                    )
+                    .into_any_element()
+            }
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(modes)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// "Try the SSH agent first".
+    pub(super) fn use_agent_ctl(
+        &mut self,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let cur = self.form.settings.use_agent.clone();
+        switch_ctl(acc!(UseAgent, use_agent), &cur, true, ctx, theme, cx)
+    }
+
+    /// The sudo password (host only) and the Fill sudo switch.
+    pub(super) fn sudo_ctl(
+        &mut self,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let set = self.form.settings.about.sudo_password.is_some();
+        let fill = self.fill_sudo_ctl(ctx, theme, cx);
+        line()
+            .child(div().w(px(240.0)).child(self.sudo.clone()))
+            .when(set, |d| {
+                d.child(
+                    button("sudo-clear", "Remove", ButtonKind::Secondary, theme).on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.form.settings.about.sudo_password = None;
+                            this.sudo.update(cx, |f, cx| f.set_text("", cx));
+                            cx.notify();
+                        }),
+                    ),
+                )
+            })
+            .child(small("Fill sudo prompts", theme))
+            .child(fill)
+            .into_any_element()
+    }
+
+    /// The Fill sudo switch (here and in Terminal).
+    pub(super) fn fill_sudo_ctl(
+        &mut self,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let cur = self.form.settings.sudo_autofill.clone();
+        switch_ctl(
+            acc!(SudoAutofill, sudo_autofill),
+            &cur,
+            true,
+            ctx,
+            theme,
+            cx,
+        )
+    }
+
+    pub(super) fn device_ctl(
+        &mut self,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let profiles = crate::Profiles::lib(cx);
+        let options: Vec<_> = device_choices_in(&profiles)
+            .into_iter()
+            .map(|d| (device_label_in(&profiles, &d), d))
+            .collect();
+        let cur = self.form.settings.device_profile.clone();
+        select_ctl(
+            acc!(DeviceProfile, device_profile),
+            &cur,
+            self.open_dropdown,
+            options,
+            ctx,
+            theme,
+            cx,
+        )
+    }
+
+    pub(super) fn keepalive_ctl(
+        &mut self,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let a = acc!(Keepalive, keepalive_secs);
+        let hint = format!("{}", (a.pick)(&ctx.resolved(a.field)).value);
+        self.number_ctl(self.keepalive.clone(), a, hint, "seconds", ctx, theme, cx)
+    }
+
+    pub(super) fn misses_ctl(
+        &mut self,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let a = acc!(KeepaliveMaxMisses, keepalive_max_misses);
+        let hint = format!("{}", (a.pick)(&ctx.resolved(a.field)).value);
+        self.number_ctl(
+            self.keepalive_misses.clone(),
+            a,
+            hint,
+            "missed keepalives",
+            ctx,
+            theme,
+            cx,
+        )
+    }
+
+    /// Agent forwarding (here and in Forwarding): one switch, one setting.
+    pub(super) fn agent_forwarding_ctl(
+        &mut self,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let cur = self.form.settings.agent_forwarding.clone();
+        switch_ctl(
+            acc!(AgentForwarding, agent_forwarding),
+            &cur,
+            true,
+            ctx,
+            theme,
+            cx,
+        )
+    }
+
+    /// Environment variables sent when the session starts (host only).
+    pub(super) fn env_ctl(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = chips();
+        for (i, (name, value)) in self.form.settings.env.iter().enumerate() {
+            list = list.child(chip(
+                format!("env-x-{i}"),
+                format!("{name}={value}"),
+                true,
+                theme,
+                cx.listener(move |this, _, _, cx| {
+                    if i < this.form.settings.env.len() {
+                        this.form.settings.env.remove(i);
+                    }
+                    this.test = TestState::Idle;
+                    cx.notify();
+                }),
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(list)
+            .child(
+                line()
+                    .child(div().w(px(260.0)).child(self.env_input.clone()))
+                    .child(
+                        button("env-add", "+ Variable", ButtonKind::Secondary, theme).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.take_list_input(super::ListInput::Env, cx)
+                            }),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+}

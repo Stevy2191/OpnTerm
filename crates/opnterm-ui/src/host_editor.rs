@@ -1,30 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The host editor (mockups `HostEditor.dc.html` and `HostAdvanced.dc.html`):
-//! General, Terminal, Forwarding and Advanced tabs, "Test connection", Save.
-//! Form handling lives in `opnterm-state` (`HostForm`, `host_draft`,
-//! `forwards`).
+//! The host editor (mockups `page3/HostEditor*.dc.html`): a section nav with
+//! search on the left, rows of label, help and control on the right, and
+//! "Test connection" with its result, Cancel and Save in the footer. The
+//! sections and their rows come from `opnterm_core::host_editor`; each
+//! section's controls are in `host_editor/<section>.rs`. Form handling
+//! lives in `opnterm-state` (`HostForm`, `host_draft`, `forwards`).
+
+use std::time::Instant;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
+    Size, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px, size,
 };
-use opnterm_core::algorithms::{AlgKind, AlgorithmPolicy, SshAlgorithm};
+use opnterm_core::host_editor::{Section, from_text, search, section_rows};
 use opnterm_core::ids::{CredentialId, FolderId, HostId, WorkspaceId};
-use opnterm_core::inherit::{InheritField, source_label};
+use opnterm_core::inherit::{EffectiveSettings, InheritField, clear_override};
 use opnterm_core::model::{
-    Credential, CredentialChoice, DeviceProfile, Host, Inheritable, Protocol, ServerSessions,
-    Workspace, WorkspaceKind,
+    Credential, CredentialChoice, Folder, Host, HostSettings, Inheritable, Protocol, Workspace,
+    WorkspaceKind,
 };
 use opnterm_core::repo::WorkspaceSnapshot;
-use opnterm_ssh::policy::{UNSUPPORTED_NOTE, is_supported};
-use opnterm_state::networks::{network_choices, network_label, network_outcome};
 use opnterm_state::{
     AppData, CredentialDraft, CredentialMode, DraftKind, FieldError, ForwardDraft, HostForm,
-    ProxyMode, SignInKind, connect_plan, device_choices_in, device_label_in, effective,
-    finalize_host, folder_choices, folder_path, inheritable_text, inherited_credential_card,
-    inherited_hint, jump_preview, new_folder, parse_font_size, parse_forwards, parse_proxy_command,
-    parse_scrollback, preview_host,
+    ProxyMode, SignInKind, connect_plan, effective, finalize_host, folder_choices, folder_path,
+    inheritable_text, jump_preview, new_folder, parse_font_size, parse_forwards, parse_inheritable,
+    parse_proxy_command, parse_scrollback, preview_host,
 };
 
 use crate::connector::ConnectorHandle;
@@ -36,18 +37,28 @@ use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::widgets::{
     ButtonKind, DropdownItem, button, caption, checkbox, dropdown, error_text, field, modal_footer,
-    modal_panel, pill, segment, segments, switch, tooltip,
+    pill, segment, segments, switch, tooltip,
 };
+use controls::Editing;
 
 mod about;
+mod connection;
+pub(crate) mod controls;
+mod forwarding;
+mod monitoring;
+mod routing;
+mod rows;
+mod security;
+mod terminal;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EditorTab {
-    General,
-    About,
-    Terminal,
-    Forwarding,
-    Advanced,
+/// The editor's size in `window`: 900 by 640, but never closer than 24 px
+/// to the window's edges.
+pub fn modal_size(window: Size<Pixels>) -> Size<Pixels> {
+    let margin = px(24.0);
+    size(
+        px(900.0).min((window.width - margin * 2.0).max(px(320.0))),
+        px(640.0).min((window.height - margin * 2.0).max(px(320.0))),
+    )
 }
 
 /// One row of the Forwarding tab.
@@ -75,7 +86,8 @@ impl ForwardFields {
 enum TestState {
     Idle,
     Running,
-    Ok,
+    /// Connected, in this many milliseconds.
+    Ok(u128),
     Failed(String),
 }
 
@@ -88,12 +100,24 @@ pub struct HostEditor {
     workspace: WorkspaceId,
     base: Option<Host>,
     form: HostForm,
-    tab: EditorTab,
+    section: Section,
+    /// "Search settings" above the nav.
+    search: Entity<TextField>,
     name: Entity<TextField>,
     address: Entity<TextField>,
     port: Entity<TextField>,
     scrollback: Entity<TextField>,
     font_size: Entity<TextField>,
+    keepalive: Entity<TextField>,
+    keepalive_misses: Entity<TextField>,
+    /// Main disk (empty: inherit).
+    main_mount: Entity<TextField>,
+    /// The "add" fields of the list rows.
+    ignore_input: Entity<TextField>,
+    watch_input: Entity<TextField>,
+    env_input: Entity<TextField>,
+    action_label: Entity<TextField>,
+    action_command: Entity<TextField>,
     own_user: Entity<TextField>,
     own_password: Entity<TextField>,
     own_sign_in: SignInKind,
@@ -111,6 +135,7 @@ pub struct HostEditor {
     /// "Add anyway" was chosen for a machine already in another workspace.
     dup_ok: bool,
     test: TestState,
+    test_started: Option<Instant>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -130,15 +155,6 @@ fn protocol_name(p: Protocol) -> &'static str {
         Protocol::Rdp => "RDP",
         Protocol::Vnc => "VNC",
         Protocol::Serial => "Serial",
-    }
-}
-
-fn kind_title(k: AlgKind) -> &'static str {
-    match k {
-        AlgKind::Kex => "Key exchange",
-        AlgKind::HostKey => "Host key",
-        AlgKind::Cipher => "Ciphers",
-        AlgKind::Mac => "MACs",
     }
 }
 
@@ -219,6 +235,30 @@ impl HostEditor {
             cx.new(|cx| TextField::new(&inheritable_text(&form.settings.scrollback), cx).mono());
         let font_size =
             cx.new(|cx| TextField::new(&inheritable_text(&form.settings.font_size), cx).mono());
+        let keepalive = cx
+            .new(|cx| TextField::new(&inheritable_text(&form.settings.keepalive_secs), cx).mono());
+        let keepalive_misses = cx.new(|cx| {
+            TextField::new(&inheritable_text(&form.settings.keepalive_max_misses), cx).mono()
+        });
+        let main_mount = cx.new(|cx| {
+            let text = match &form.settings.main_mount {
+                Inheritable::Value(Some(m)) => m.clone(),
+                _ => String::new(),
+            };
+            TextField::new(&text, cx)
+                .mono()
+                .placeholder("/ or the fullest mount")
+        });
+        let ignore_input = cx.new(|cx| {
+            TextField::new("", cx)
+                .mono()
+                .placeholder("/rom or squashfs")
+        });
+        let watch_input = cx.new(|cx| TextField::new("", cx).mono().placeholder("/config"));
+        let env_input = cx.new(|cx| TextField::new("", cx).mono().placeholder("NAME=value"));
+        let action_label = cx.new(|cx| TextField::new("", cx).placeholder("Label"));
+        let action_command = cx.new(|cx| TextField::new("", cx).mono().placeholder("df -h"));
+        let search = cx.new(|cx| TextField::new("", cx).placeholder("Search settings"));
         let own_user = cx.new(|cx| {
             TextField::new(own.as_ref().map_or("", |d| d.username.as_str()), cx)
                 .placeholder("Username")
@@ -266,6 +306,31 @@ impl HostEditor {
         });
         let mut subs = Vec::new();
         subs.push(
+            cx.subscribe(&search, |this: &mut Self, _, ev, cx| match ev {
+                TextFieldEvent::Cancel => {
+                    if this.search.read(cx).text().is_empty() {
+                        cx.emit(Dismissed);
+                    } else {
+                        this.search.update(cx, |f, cx| f.set_text("", cx));
+                    }
+                }
+                _ => cx.notify(),
+            }),
+        );
+        for (f, kind) in [
+            (&ignore_input, ListInput::Ignore),
+            (&watch_input, ListInput::Watch),
+            (&env_input, ListInput::Env),
+            (&action_label, ListInput::Action),
+            (&action_command, ListInput::Action),
+        ] {
+            subs.push(cx.subscribe(f, move |this: &mut Self, _, ev, cx| match ev {
+                TextFieldEvent::Submit => this.take_list_input(kind, cx),
+                TextFieldEvent::Cancel => cx.emit(Dismissed),
+                TextFieldEvent::Changed => cx.notify(),
+            }));
+        }
+        subs.push(
             cx.subscribe(&tag_input, |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Submit => this.take_tag_input(cx),
                 TextFieldEvent::Cancel => cx.emit(Dismissed),
@@ -284,6 +349,9 @@ impl HostEditor {
             &port,
             &scrollback,
             &font_size,
+            &keepalive,
+            &keepalive_misses,
+            &main_mount,
             &own_user,
             &own_password,
             &proxy_command,
@@ -316,12 +384,21 @@ impl HostEditor {
             base,
             own_sign_in: own.as_ref().map_or(SignInKind::Password, |d| d.sign_in),
             form,
-            tab: EditorTab::General,
+            section: Section::Connection,
+            search,
             name,
             address,
             port,
             scrollback,
             font_size,
+            keepalive,
+            keepalive_misses,
+            main_mount,
+            ignore_input,
+            watch_input,
+            env_input,
+            action_label,
+            action_command,
             own_user,
             own_password,
             forwards,
@@ -335,6 +412,7 @@ impl HostEditor {
             errors: Vec::new(),
             dup_ok: false,
             test: TestState::Idle,
+            test_started: None,
             focus: cx.focus_handle(),
             _subs: subs,
         }
@@ -371,12 +449,6 @@ impl HostEditor {
             host,
             port,
         }
-    }
-
-    fn add_forward(&mut self, cx: &mut Context<Self>) {
-        let row = Self::forward_fields(&ForwardDraft::default(), &mut self._subs, cx);
-        self.forwards.push(row);
-        cx.notify();
     }
 
     fn workspace<'a>(&self, cx: &'a App) -> Option<(&'a Workspace, &'a WorkspaceSnapshot)> {
@@ -421,6 +493,20 @@ impl HostEditor {
             Ok(v) => self.form.settings.font_size = v,
             Err(_) => errs.push("Font size must be a number from 6 to 72.".into()),
         }
+        match parse_inheritable::<u32>(self.keepalive.read(cx).text()) {
+            Ok(v) => self.form.settings.keepalive_secs = v,
+            Err(_) => errs.push("Keepalive must be a whole number of seconds.".into()),
+        }
+        match parse_inheritable::<u32>(self.keepalive_misses.read(cx).text()) {
+            Ok(Inheritable::Value(0)) | Err(_) => {
+                errs.push("Give up after must be a whole number of 1 or more.".into())
+            }
+            Ok(v) => self.form.settings.keepalive_max_misses = v,
+        }
+        self.form.settings.main_mount = main_mount_setting(
+            self.main_mount.read(cx).text(),
+            &self.form.settings.main_mount,
+        );
         match parse_proxy_command(self.proxy_mode, self.proxy_command.read(cx).text()) {
             Ok(v) => self.form.settings.proxy_command = v,
             Err(e) => errs.push(e),
@@ -544,6 +630,7 @@ impl HostEditor {
         };
         let plan = connect_plan(&host, snap, ws);
         self.test = TestState::Running;
+        self.test_started = Some(Instant::now());
         cx.notify();
         let this = cx.weak_entity();
         ConnectorHandle::test(
@@ -551,8 +638,9 @@ impl HostEditor {
             cx,
             Box::new(move |result, cx| {
                 let _ = this.update(cx, |e, cx| {
+                    let ms = e.test_started.map_or(0, |t| t.elapsed().as_millis());
                     e.test = match result {
-                        Ok(()) => TestState::Ok,
+                        Ok(()) => TestState::Ok(ms),
                         Err(m) => TestState::Failed(m),
                     };
                     cx.notify();
@@ -639,1397 +727,148 @@ impl HostEditor {
         cx.notify();
     }
 
-    // ----- tabs -----
-
-    fn general(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let s = &theme.strings;
-        let coming = s.get("coming_later", false).to_string();
-        let mut picker = segments(theme).w(px(380.0));
-        for p in [
-            Protocol::Ssh,
-            Protocol::Telnet,
-            Protocol::Rdp,
-            Protocol::Vnc,
-            Protocol::Serial,
-        ] {
-            let enabled = p.available_in_this_release();
-            let seg = segment(
-                SharedString::from(format!("proto-{}", protocol_name(p))),
-                protocol_name(p),
-                self.form.protocol == p,
-                enabled,
-                theme,
-            );
-            picker = picker.child(if enabled {
-                seg.on_click(cx.listener(move |this, _, _, cx| {
-                    this.sync_form(cx);
-                    this.form.set_protocol(p);
-                    let port = this.form.port.clone();
-                    this.port.update(cx, |f, cx| f.set_text(&port, cx));
-                    cx.notify();
-                }))
-            } else {
-                seg.tooltip(tooltip(coming.clone()))
-            });
-        }
-
-        let (ws, snap) = match self.workspace(cx) {
-            Some((w, s)) => (w.clone(), s.clone()),
-            None => return div().child("The workspace is locked.").into_any_element(),
-        };
-
-        // Folder picker.
-        let folder_value = folder_path(&snap, &ws.name, self.form.folder);
-        let mut folder_items = vec![DropdownItem::new(
-            ws.name.clone(),
-            self.form.folder.is_none(),
-            cx.listener(|this, _, _, cx| {
-                this.form.folder = None;
-                this.set_dropdown(None, cx);
-            }),
-        )];
-        for (id, path) in folder_choices(&snap) {
-            folder_items.push(DropdownItem::new(
-                format!("{} \u{203a} {path}", ws.name),
-                self.form.folder == Some(id),
-                cx.listener(move |this, _, _, cx| {
-                    this.form.folder = Some(id);
-                    this.set_dropdown(None, cx);
-                }),
-            ));
-        }
-        folder_items.push(DropdownItem::new(
-            match self.form.folder {
-                Some(_) => format!("+ New folder in \u{201c}{folder_value}\u{201d}\u{2026}"),
-                None => "+ New folder\u{2026}".to_string(),
-            },
-            false,
-            cx.listener(|this, _, _, cx| this.create_folder(cx)),
-        ));
-        let folder_dd = dropdown(
-            "folder",
-            folder_value,
-            self.open_dropdown == Some("folder"),
-            true,
-            folder_items,
-            cx.listener(|this, _, _, cx| this.set_dropdown(Some("folder"), cx)),
-            {
-                let weak = cx.weak_entity();
-                move |_, cx| {
-                    let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
-                }
-            },
-            theme,
-        );
-
-        let preview = preview_host(&self.form, self.base.as_ref(), self.workspace);
-        let mode = CredentialMode::of(&self.form.settings.credential);
-        let mut modes = segments(theme).w(px(420.0));
-        for m in CredentialMode::ALL {
-            modes = modes.child(
-                segment(
-                    SharedString::from(format!("cred-{m:?}")),
-                    m.label(),
-                    mode == m,
-                    true,
-                    theme,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.set_credential_mode(m, cx))),
-            );
-        }
-        let cred_body: AnyElement = match mode {
-            CredentialMode::Inherit => {
-                let card = inherited_credential_card(&preview, &snap, &ws);
-                let folder = card.folder;
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(12.0))
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .rounded(px(9.0))
-                    .bg(theme.bg_panel)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .child(card.title),
-                            )
-                            .child(caption(card.detail, theme)),
-                    )
-                    .children(folder.map(|f| {
-                        button("edit-folder", "Edit folder", ButtonKind::Ghost, theme)
-                            .text_size(px(12.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                FolderPanel::show(
-                                    this.data.clone(),
-                                    this.modals.clone(),
-                                    this.workspace,
-                                    f,
-                                    cx,
-                                );
-                            }))
-                    }))
-                    .into_any_element()
-            }
-            CredentialMode::Saved => {
-                let current = match &self.form.settings.credential {
-                    CredentialChoice::Saved(id) => Some(*id),
-                    _ => None,
-                };
-                let value = current
-                    .and_then(|id| snap.credentials.iter().find(|c| c.id == id))
-                    .map_or("Choose a credential".to_string(), |c| c.name.clone());
-                let items = snap
-                    .credentials
-                    .iter()
-                    .map(|c| {
-                        let id = c.id;
-                        DropdownItem::new(
-                            format!("{} \u{b7} {}", c.name, opnterm_state::signs_in_with(c)),
-                            current == Some(id),
-                            cx.listener(move |this, _, _, cx| {
-                                this.form.settings.credential = CredentialChoice::Saved(id);
-                                this.set_dropdown(None, cx);
-                            }),
-                        )
-                    })
-                    .collect();
-                let weak = cx.weak_entity();
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(div().flex_1().child(dropdown(
-                        "saved-cred",
-                        value,
-                        self.open_dropdown == Some("saved-cred"),
-                        !snap.credentials.is_empty(),
-                        items,
-                        cx.listener(|this, _, _, cx| this.set_dropdown(Some("saved-cred"), cx)),
-                        move |_, cx| {
-                            let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
-                        },
-                        theme,
-                    )))
-                    .child(
-                        button(
-                            "manage-creds",
-                            format!("{}\u{2026}", s.get("credentials", false)),
-                            ButtonKind::Secondary,
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let (data, modals, w) =
-                                (this.data.clone(), this.modals.clone(), this.workspace);
-                            let view =
-                                cx.new(|cx| CredentialsView::new(data, modals.clone(), w, cx));
-                            this.modals.update(cx, |m, cx| m.show(view, cx));
-                        })),
-                    )
-                    .into_any_element()
-            }
-            CredentialMode::JustThisHost => {
-                let mut kinds = segments(theme).w(px(300.0));
-                for k in [SignInKind::Password, SignInKind::AskEveryTime] {
-                    kinds = kinds.child(
-                        segment(
-                            SharedString::from(format!("own-{k:?}")),
-                            k.label(),
-                            self.own_sign_in == k,
-                            true,
-                            theme,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.own_sign_in = k;
-                            cx.notify();
-                        })),
-                    );
-                }
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .child(kinds)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(12.0))
-                            .child(div().flex_1().child(field(
-                                "Username",
-                                self.own_user.clone(),
-                                theme,
-                            )))
-                            .when(self.own_sign_in == SignInKind::Password, |d| {
-                                d.child(div().flex_1().child(field(
-                                    "Password",
-                                    self.own_password.clone(),
-                                    theme,
-                                )))
-                            }),
-                    )
-                    .into_any_element()
-            }
-        };
-
-        // Device type and route.
-        let profiles = crate::Profiles::lib(cx);
-        let e = effective(&preview, &snap, &ws);
-        let inherit_device = format!(
-            "Inherit \u{2014} {} ({})",
-            device_label_in(&profiles, &e.device_profile.value),
-            source_label(&e.device_profile.source, &snap.folders)
-        );
-        let device_value = match &self.form.settings.device_profile {
-            Inheritable::Inherit => inherit_device.clone(),
-            Inheritable::Value(d) => device_label_in(&profiles, d),
-        };
-        let mut device_items = vec![DropdownItem::new(
-            inherit_device,
-            matches!(self.form.settings.device_profile, Inheritable::Inherit),
-            cx.listener(|this, _, _, cx| {
-                this.form.settings.device_profile = Inheritable::Inherit;
-                this.set_dropdown(None, cx);
-            }),
-        )];
-        for d in device_choices_in(&profiles) {
-            let selected = self.form.settings.device_profile == Inheritable::Value(d.clone());
-            let label = device_label_in(&profiles, &d);
-            device_items.push(DropdownItem::new(
-                label,
-                selected,
-                cx.listener(move |this, _, _, cx| {
-                    this.form.settings.device_profile =
-                        Inheritable::<DeviceProfile>::Value(d.clone());
-                    this.set_dropdown(None, cx);
-                }),
-            ));
-        }
-        let weak = cx.weak_entity();
-        let device_dd = dropdown(
-            "device",
-            device_value,
-            self.open_dropdown == Some("device"),
-            true,
-            device_items,
-            cx.listener(|this, _, _, cx| this.set_dropdown(Some("device"), cx)),
-            move |_, cx| {
-                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
-            },
-            theme,
-        );
-        let sudo = self.sudo_row(theme, cx);
-        let needs_server = s.get("needs_server", false).to_string();
-        let route = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .h(px(34.0))
-            .child(switch("route", false, false, theme).tooltip(tooltip(needs_server.clone())))
-            .child(
-                div()
-                    .text_color(theme.text_muted)
-                    .child("Route through a server"),
-            )
-            .child(caption(format!("({needs_server})"), theme));
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(caption("Protocol", theme))
-                    .child(picker)
-                    .child(caption(format!("RDP, VNC and Serial: {coming}"), theme)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(field("Name", self.name.clone(), theme)),
-                    )
-                    .child(div().flex_1().child(field("Folder", folder_dd, theme))),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex_grow_1()
-                            .flex_basis(gpui::relative(0.75))
-                            .min_w_0()
-                            .child(field("Address", self.address.clone(), theme)),
-                    )
-                    .child(
-                        div()
-                            .w(px(120.0))
-                            .child(field("Port", self.port.clone(), theme)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.0))
-                    .child(caption("Credential", theme))
-                    .child(modes)
-                    .child(cred_body),
-            )
-            .children(sudo)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(12.0))
-                    .child(div().flex_1().child(field(
-                        "Device type (highlighting)",
-                        device_dd,
-                        theme,
-                    )))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(field("Connection route", route, theme)),
-                    ),
-            )
-            .into_any_element()
-    }
-
-    fn terminal(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some((ws, snap)) = self.workspace(cx).map(|(w, s)| (w.clone(), s.clone())) else {
-            return div().into_any_element();
-        };
-        let preview = preview_host(&self.form, self.base.as_ref(), self.workspace);
-        let e = effective(&preview, &snap, &ws);
-        let hint = |field: InheritField| {
-            let mut h = preview.clone();
-            opnterm_core::inherit::clear_override(&mut h, field);
-            inherited_hint(&h, field, &snap.folders, &ws, &snap.credentials)
-        };
-        // Placeholders show what an empty field inherits.
-        let mut inherit_e = preview.clone();
-        inherit_e.settings.scrollback = Inheritable::Inherit;
-        inherit_e.settings.font_size = Inheritable::Inherit;
-        inherit_e.settings.log_session = Inheritable::Inherit;
-        inherit_e.settings.tmux = Inheritable::Inherit;
-        inherit_e.settings.sudo_autofill = Inheritable::Inherit;
-        inherit_e.settings.metrics = Inheritable::Inherit;
-        let ie = effective(&inherit_e, &snap, &ws);
-        let sb_hint = format!(
-            "{} lines \u{2014} {}",
-            ie.scrollback.value,
-            hint(InheritField::Scrollback)
-        );
-        let fs_hint = if ie.font_size.source == opnterm_core::inherit::Source::App {
-            format!("Skin default \u{2014} {}", hint(InheritField::FontSize))
-        } else {
-            format!(
-                "{} pt \u{2014} {}",
-                ie.font_size.value,
-                hint(InheritField::FontSize)
-            )
-        };
-        self.scrollback
-            .update(cx, |f, cx| f.set_placeholder(sb_hint, cx));
-        self.font_size
-            .update(cx, |f, cx| f.set_placeholder(fs_hint, cx));
-
-        let log = &self.form.settings.log_session;
-        let log_inherit = format!(
-            "Inherit ({}, {})",
-            if ie.log_session.value { "on" } else { "off" },
-            hint(InheritField::LogSession)
-        );
-        let mut log_seg = segments(theme).w(px(460.0));
-        for (i, (label, value)) in [
-            (log_inherit, Inheritable::Inherit),
-            ("On".to_string(), Inheritable::Value(true)),
-            ("Off".to_string(), Inheritable::Value(false)),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let selected = *log == value;
-            log_seg = log_seg.child(segment(("log", i), label, selected, true, theme).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.form.settings.log_session = value.clone();
-                    cx.notify();
-                }),
-            ));
-        }
-        let tmux = &self.form.settings.tmux;
-        let tmux_inherit = format!(
-            "Inherit ({}, {})",
-            if ie.tmux.value { "on" } else { "off" },
-            hint(InheritField::Tmux)
-        );
-        let mut tmux_seg = segments(theme).w(px(460.0));
-        for (i, (label, value)) in [
-            (tmux_inherit, Inheritable::Inherit),
-            ("On".to_string(), Inheritable::Value(true)),
-            ("Off".to_string(), Inheritable::Value(false)),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let selected = *tmux == value;
-            tmux_seg = tmux_seg.child(segment(("tmux", i), label, selected, true, theme).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.form.settings.tmux = value.clone();
-                    cx.notify();
-                }),
-            ));
-        }
-        let sudo = &self.form.settings.sudo_autofill;
-        let sudo_inherit = format!(
-            "Inherit ({}, {})",
-            if ie.sudo_autofill.value { "on" } else { "off" },
-            hint(InheritField::SudoAutofill)
-        );
-        let mut sudo_seg = segments(theme).w(px(460.0));
-        for (i, (label, value)) in [
-            (sudo_inherit, Inheritable::Inherit),
-            ("On".to_string(), Inheritable::Value(true)),
-            ("Off".to_string(), Inheritable::Value(false)),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let selected = *sudo == value;
-            sudo_seg = sudo_seg.child(segment(("sudo", i), label, selected, true, theme).on_click(
-                cx.listener(move |this, _, _, cx| {
-                    this.form.settings.sudo_autofill = value.clone();
-                    cx.notify();
-                }),
-            ));
-        }
-        let _ = e;
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(12.0))
-                    .child(div().flex_1().child(field(
-                        "Scrollback (lines)",
-                        self.scrollback.clone(),
-                        theme,
-                    )))
-                    .child(div().flex_1().child(field(
-                        "Font size (pt)",
-                        self.font_size.clone(),
-                        theme,
-                    ))),
-            )
-            .child(caption("Leave a field empty to inherit it.", theme))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .child(caption("Session logging", theme))
-                    .child(log_seg)
-                    .child(caption("Logs go to ~/OpnTerm Logs, as plain text.", theme))
-                    .child(div().h(px(10.0)))
-                    .child(caption("Start in tmux (SSH)", theme))
-                    .child(tmux_seg)
-                    .child(caption(
-                        "Each tab attaches to its own tmux session, or makes one, so programs keep running after a disconnect and Reconnect brings you back. Without tmux on the server you get the normal shell. GNU screen is not supported.",
-                        theme,
-                    ))
-                    .child(div().h(px(10.0)))
-                    .child(caption("Fill sudo password (SSH)", theme))
-                    .child(sudo_seg)
-                    .child(caption(
-                        "When sudo asks for a password, the terminal offers the password this host signs in with: press Enter to fill it, Esc to type it yourself. Only for hosts that sign in with a password.",
-                        theme,
-                    ))
-            )
-            .into_any_element()
-    }
-
-    fn forwarding(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        if self.form.protocol != Protocol::Ssh && self.forwards.is_empty() {
-            return div()
-                .text_color(theme.text_muted)
-                .child("Port forwarding applies to SSH hosts.")
-                .into_any_element();
-        }
-        let mut col = div().flex().flex_col().gap(px(12.0)).child(caption(
-            "Forwards start when a terminal tab to this host connects and stop when it \
-             closes, or run as a tunnel without a tab (the host\u{2019}s menu in the sidebar: \
-             Start tunnels). Local and SOCKS forwards listen on this computer only \
-             (127.0.0.1), and remote forwards on the server only, unless you allow other \
-             computers.",
-            theme,
-        ));
-        if self.form.protocol != Protocol::Ssh {
-            col = col.child(error_text(
-                "These forwards only run for SSH hosts. Change the protocol to SSH or remove them.",
-                theme,
-            ));
-        }
-        for (i, f) in self.forwards.iter().enumerate() {
-            let mut kind = segments(theme).w(px(285.0));
-            for (j, (label, k)) in [
-                ("Local (-L)", DraftKind::Local),
-                ("SOCKS (-D)", DraftKind::Socks),
-                ("Remote (-R)", DraftKind::Remote),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                kind = kind.child(
-                    segment(("fwd-kind", i * 3 + j), label, f.kind == k, true, theme).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if let Some(f) = this.forwards.get_mut(i) {
-                                f.kind = k;
-                                if k == DraftKind::Socks {
-                                    f.allow_others = false;
-                                }
-                            }
-                            cx.notify();
-                        }),
-                    ),
-                );
-            }
-            let remote = f.kind == DraftKind::Remote;
-            let first = div()
-                .flex()
-                .flex_row()
-                .items_end()
-                .gap(px(12.0))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(caption("Type", theme))
-                        .child(kind),
-                )
-                .child(div().w(px(140.0)).child(field(
-                    if remote {
-                        "Port on the server"
-                    } else {
-                        "Port on this computer"
-                    },
-                    f.listen_port.clone(),
-                    theme,
-                )))
-                .child(div().flex_1())
-                .child(
-                    button(("fwd-remove", i), "Remove", ButtonKind::Ghost, theme).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if i < this.forwards.len() {
-                                this.forwards.remove(i);
-                            }
-                            cx.notify();
-                        }),
-                    ),
-                );
-            let mut card = div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .px(px(14.0))
-                .py(px(12.0))
-                .rounded(px(9.0))
-                .bg(theme.bg_panel)
-                .border_1()
-                .border_color(if f.allow_others && f.kind != DraftKind::Socks {
-                    theme.warning
-                } else {
-                    theme.border
-                })
-                .child(first);
-            if f.kind == DraftKind::Socks {
-                let port = f.listen_port.read(cx).text().trim().to_string();
-                let port = if port.is_empty() {
-                    "PORT".to_string()
-                } else {
-                    port
-                };
-                card = card.child(caption(
-                    format!(
-                        "A SOCKS5 proxy at 127.0.0.1:{port}. Programs set to use it reach \
-                         whatever the server can reach, and the server looks up the names. It \
-                         only listens on this computer."
-                    ),
-                    theme,
-                ));
-            } else {
-                card = card
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(12.0))
-                            .child(div().flex_1().child(field(
-                                if remote {
-                                    "Destination host (as this computer sees it)"
-                                } else {
-                                    "Destination host (as the server sees it)"
-                                },
-                                f.host.clone(),
-                                theme,
-                            )))
-                            .child(
-                                div()
-                                    .w(px(100.0))
-                                    .child(field("Port", f.port.clone(), theme)),
-                            ),
-                    )
-                    .child(
-                        checkbox(
-                            ("fwd-others", i),
-                            f.allow_others,
-                            true,
-                            div().child("Allow other computers to connect"),
-                            theme,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(f) = this.forwards.get_mut(i) {
-                                f.allow_others = !f.allow_others;
-                            }
-                            cx.notify();
-                        })),
-                    )
-                    .when(remote, |d| {
-                        d.child(caption(
-                            "Connections to this port on the server come back to this \
-                             computer, which connects to the destination (localhost is this \
-                             computer).",
-                            theme,
-                        ))
-                    })
-                    .when(f.allow_others && !remote, |d| {
-                        d.child(div().text_size(px(12.0)).text_color(theme.warning).child(
-                            "\u{26a0} Listens on every network this computer is on: \
-                                     anyone who can reach it can use this forward, with no \
-                                     sign-in (like OpenSSH\u{2019}s GatewayPorts).",
-                        ))
-                    })
-                    .when(f.allow_others && remote, |d| {
-                        d.child(div().text_size(px(12.0)).text_color(theme.warning).child(
-                            "\u{26a0} Listens on every network the server is on: anyone who \
-                                     can reach the server can use this forward, with no \
-                                     sign-in. The server must allow it (GatewayPorts \
-                                     clientspecified); otherwise it listens on the server only.",
-                        ))
-                    });
-            }
-            col = col.child(card);
-        }
-        col = col.child(
-            div().flex().flex_row().child(
-                button("fwd-add", "Add forward", ButtonKind::Secondary, theme)
-                    .on_click(cx.listener(|this, _, _, cx| this.add_forward(cx))),
-            ),
-        );
-        if !self.forwards.is_empty() && self.form.protocol == Protocol::Ssh {
-            col = col.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        checkbox(
-                            "fwd-autostart",
-                            self.form.settings.start_tunnels,
-                            true,
-                            div().child("Start as a tunnel when OpnTerm opens"),
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.form.settings.start_tunnels = !this.form.settings.start_tunnels;
-                            cx.notify();
-                        })),
-                    )
-                    .child(caption(
-                        "It starts once the vault is unlocked and reconnects by itself when \
-                         the connection drops. Importing a host always turns this off.",
-                        theme,
-                    )),
-            );
-        }
-        col.into_any_element()
-    }
-
-    fn advanced(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some((ws, snap)) = self.workspace(cx).map(|(w, s)| (w.clone(), s.clone())) else {
-            return div().into_any_element();
-        };
-        let metrics = self.metrics_section(&ws, &snap, theme, cx);
-        let server = self.server_sessions_section(&ws, &snap, theme, cx);
-        let through = self.connect_through(&ws, &snap, theme, cx);
-        let network = self.network_section(&ws, &snap, theme, cx);
-        let proxy = self.proxy_command_section(&ws, &snap, theme, cx);
-        let rest = if self.form.protocol == Protocol::Ssh {
-            self.algorithms(&ws, &snap, theme, cx)
-        } else {
-            div()
-                .text_color(theme.text_muted)
-                .child("Algorithm settings apply to SSH hosts.")
-                .into_any_element()
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(20.0))
-            .child(metrics)
-            .children(server)
-            .child(through)
-            .child(network)
-            .child(proxy)
-            .child(rest)
-            .into_any_element()
-    }
-
-    /// "Collect metrics" (Dashboard): inherited from the folder and the
-    /// workspace unless set here. Off stops every sign-in for metrics.
-    fn metrics_section(
-        &mut self,
-        ws: &Workspace,
-        snap: &WorkspaceSnapshot,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut preview = preview_host(&self.form, self.base.as_ref(), self.workspace);
-        preview.settings.metrics = Inheritable::Inherit;
-        let ie = effective(&preview, snap, ws);
-        let hint = inherited_hint(
-            &preview,
-            InheritField::Metrics,
-            &snap.folders,
-            ws,
-            &snap.credentials,
-        );
-        let inherit_label = format!(
-            "Inherit ({}, {})",
-            if ie.metrics.value { "on" } else { "off" },
-            hint
-        );
-        let current = self.form.settings.metrics.clone();
-        let mut seg = segments(theme).w(px(460.0));
-        for (i, (label, value)) in [
-            (inherit_label, Inheritable::Inherit),
-            ("On".to_string(), Inheritable::Value(true)),
-            ("Off".to_string(), Inheritable::Value(false)),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let selected = current == value;
-            seg = seg.child(
-                segment(("metrics", i), label, selected, true, theme).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.form.settings.metrics = value.clone();
-                        cx.notify();
-                    },
-                )),
-            );
-        }
-        let note = if self.form.protocol == Protocol::Ssh {
-            "The Dashboard signs in with this host\u{2019}s saved credential (never asking) and reads CPU, memory, disk and Docker once a minute. Off: up/down only."
-        } else {
-            "Metrics apply to SSH hosts; this host gets up/down only."
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(caption("Collect metrics (Dashboard)", theme))
-            .child(seg)
-            .child(caption(note, theme))
-            .into_any_element()
-    }
-
-    /// "Server sessions" (server workspaces only): whether the OpnTerm
-    /// server may connect to this host by itself. Turning it on asks first.
-    fn server_sessions_section(
-        &mut self,
-        ws: &Workspace,
-        snap: &WorkspaceSnapshot,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if !matches!(ws.kind, WorkspaceKind::Server { .. }) {
-            return None;
-        }
-        let mut preview = preview_host(&self.form, self.base.as_ref(), self.workspace);
-        preview.settings.server_sessions = Inheritable::Inherit;
-        let inherited = effective(&preview, snap, ws).server_sessions.value;
-        let hint = inherited_hint(
-            &preview,
-            InheritField::ServerSessions,
-            &snap.folders,
-            ws,
-            &snap.credentials,
-        );
-        let current = self.form.settings.server_sessions.clone();
-        let now = match &current {
-            Inheritable::Inherit => inherited,
-            Inheritable::Value(v) => *v,
-        };
-        let automatic = now.is_on().then(|| self.automatic_row(theme, cx));
-        let mut seg = segments(theme).w(px(620.0));
-        for (i, (label, value)) in [
-            (
-                format!("Inherit ({}, {hint})", inherited.label()),
-                Inheritable::Inherit,
-            ),
-            ("Off".to_string(), Inheritable::Value(ServerSessions::Off)),
-            (
-                ServerSessions::PerSession.label().to_string(),
-                Inheritable::Value(ServerSessions::PerSession),
-            ),
-            (
-                ServerSessions::Stored.label().to_string(),
-                Inheritable::Value(ServerSessions::Stored),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let selected = current == value;
-            seg = seg.child(
-                segment(("server-sessions", i), label, selected, true, theme).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.choose_server_sessions(value.clone(), inherited, cx)
-                    }),
-                ),
-            );
-        }
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(caption("Server sessions", theme))
-                .child(seg)
-                .child(caption(now.explanation(), theme))
-                .children(automatic)
-                .into_any_element(),
-        )
-    }
-
-    /// Sets the server-sessions choice; one that hands the server more than
-    /// before asks first.
-    fn choose_server_sessions(
-        &mut self,
-        value: Inheritable<ServerSessions>,
-        inherited: ServerSessions,
-        cx: &mut Context<Self>,
-    ) {
-        let before = match &self.form.settings.server_sessions {
-            Inheritable::Inherit => inherited,
-            Inheritable::Value(v) => *v,
-        };
-        let after = match &value {
-            Inheritable::Inherit => inherited,
-            Inheritable::Value(v) => *v,
-        };
-        let more = after.hands_over_more(before);
-        let Some((title, body, action)) = after.confirmation(false).filter(|_| more) else {
-            self.form.settings.server_sessions = value;
+    /// What a list row's "add" field adds.
+    fn take_list_input(&mut self, kind: ListInput, cx: &mut Context<Self>) {
+        let fail = |this: &mut Self, msg: &str, cx: &mut Context<Self>| {
+            this.errors = vec![msg.to_string()];
             cx.notify();
-            return;
         };
-        let editor = cx.weak_entity();
-        let view = cx.new(|cx| {
-            ConfirmDialog::new(
-                title,
-                body,
-                action,
-                move |cx| {
-                    let value = value.clone();
-                    let _ = editor.update(cx, |this, cx| {
-                        this.form.settings.server_sessions = value;
-                        cx.notify();
-                    });
-                    Ok(())
-                },
-                cx,
-            )
-        });
-        self.modals.update(cx, |m, cx| m.show(view, cx));
-    }
-
-    /// "Proxy command": a command on this computer that carries the
-    /// connection (like ProxyCommand), inherited from the folder unless set
-    /// here.
-    fn proxy_command_section(
-        &mut self,
-        ws: &Workspace,
-        snap: &WorkspaceSnapshot,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut preview = preview_host(&self.form, self.base.as_ref(), self.workspace);
-        preview.settings.proxy_command = Inheritable::Inherit;
-        let ie = effective(&preview, snap, ws);
-        let inherited = match &ie.proxy_command.value {
-            Some(c) => c.clone(),
-            None => "none".to_string(),
-        };
-        let mut modes = segments(theme).w(px(300.0));
-        for (j, (label, mode)) in [
-            ("Inherit", ProxyMode::Inherit),
-            ("None", ProxyMode::Off),
-            ("Command", ProxyMode::Command),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            modes = modes.child(
-                segment(
-                    ("proxy-mode", j),
-                    label,
-                    self.proxy_mode == mode,
-                    true,
-                    theme,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.proxy_mode = mode;
-                    this.test = TestState::Idle;
-                    cx.notify();
-                })),
-            );
-        }
-        // A host reached through a jump host does not use its own command.
-        let through_jump = jump_preview(
-            &preview_host(&self.form, self.base.as_ref(), self.workspace),
-            snap,
-            ws,
-        )
-        .is_ok_and(|v| !v.is_empty());
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Proxy command"),
-            )
-            .child(caption(
-                "Reach this host through a command run on this computer, whose input and \
-                 output carry the connection (like ProxyCommand). %h is the address, %p the \
-                 port and %r the user name. A command runs only after you approve it on this \
-                 computer.",
-                theme,
-            ))
-            .child(modes);
-        col = match self.proxy_mode {
-            ProxyMode::Inherit => col.child(caption(
-                format!(
-                    "Inherit: {inherited} ({})",
-                    source_label(&ie.proxy_command.source, &snap.folders)
-                ),
-                theme,
-            )),
-            ProxyMode::Off => col,
-            ProxyMode::Command => col.child(self.proxy_command.clone()),
-        };
-        let uses_one = match self.proxy_mode {
-            ProxyMode::Inherit => ie.proxy_command.value.is_some(),
-            ProxyMode::Off => false,
-            ProxyMode::Command => true,
-        };
-        if uses_one && through_jump {
-            col = col.child(caption(
-                "Not used while this host connects through a jump host: the first jump host \
-                 uses its own proxy command instead.",
-                theme,
-            ));
-        }
-        col.into_any_element()
-    }
-
-    /// "Connect through": a jump host, or a direct connection, inherited
-    /// from the folder unless set here.
-    fn connect_through(
-        &mut self,
-        ws: &Workspace,
-        snap: &WorkspaceSnapshot,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let preview = preview_host(&self.form, self.base.as_ref(), self.workspace);
-        let me = preview.id;
-        let mut inherited = preview.clone();
-        inherited.settings.jump_host = Inheritable::Inherit;
-        let ie = effective(&inherited, snap, ws);
-        let name_of = |id: Option<HostId>| -> String {
-            match id {
-                Some(id) if id != me => snap
-                    .hosts
-                    .iter()
-                    .find(|h| h.id == id)
-                    .map_or_else(|| "a deleted host".to_string(), |h| h.name.clone()),
-                _ => "direct connection".to_string(),
-            }
-        };
-        let inherit_label = format!(
-            "Inherit: {} ({})",
-            name_of(ie.jump_host.value),
-            source_label(&ie.jump_host.source, &snap.folders)
-        );
-        let value = match &self.form.settings.jump_host {
-            Inheritable::Inherit => inherit_label.clone(),
-            Inheritable::Value(None) => "Direct connection".to_string(),
-            Inheritable::Value(Some(id)) => name_of(Some(*id)),
-        };
-        let mut items = vec![
-            DropdownItem::new(
-                inherit_label,
-                self.form.settings.jump_host == Inheritable::Inherit,
-                cx.listener(|this, _, _, cx| {
-                    this.form.settings.jump_host = Inheritable::Inherit;
-                    this.test = TestState::Idle;
-                    this.set_dropdown(None, cx);
-                }),
-            ),
-            DropdownItem::new(
-                "Direct connection",
-                self.form.settings.jump_host == Inheritable::Value(None),
-                cx.listener(|this, _, _, cx| {
-                    this.form.settings.jump_host = Inheritable::Value(None);
-                    this.test = TestState::Idle;
-                    this.set_dropdown(None, cx);
-                }),
-            ),
-        ];
-        let mut hosts: Vec<&Host> = snap
-            .hosts
-            .iter()
-            .filter(|h| h.protocol == Protocol::Ssh && h.id != me)
-            .collect();
-        hosts.sort_by_key(|h| h.name.to_lowercase());
-        for h in hosts {
-            let id = h.id;
-            items.push(DropdownItem::new(
-                h.name.clone(),
-                self.form.settings.jump_host == Inheritable::Value(Some(id)),
-                cx.listener(move |this, _, _, cx| {
-                    this.form.settings.jump_host = Inheritable::Value(Some(id));
-                    this.test = TestState::Idle;
-                    this.set_dropdown(None, cx);
-                }),
-            ));
-        }
-        let weak = cx.weak_entity();
-        let dd = dropdown(
-            "jump-host",
-            value,
-            self.open_dropdown == Some("jump-host"),
-            true,
-            items,
-            cx.listener(|this, _, _, cx| this.set_dropdown(Some("jump-host"), cx)),
-            move |_, cx| {
-                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
-            },
-            theme,
-        );
-        let has_first = match &self.form.settings.jump_host {
-            Inheritable::Value(v) => v.is_some(),
-            Inheritable::Inherit => ie.jump_host.value.is_some_and(|id| id != me),
-        };
-        let then = self.then_through(snap, has_first, theme, cx);
-        let outcome = match jump_preview(&preview, snap, ws) {
-            Ok(v) if v.is_empty() => caption("Connects directly.", theme),
-            Ok(v) => caption(format!("Connects through {}.", v.join(", then ")), theme),
-            Err(e) => error_text(format!("Cannot connect this way: {e}."), theme),
-        };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Connect through"),
-            )
-            .child(caption(
-                "Reach this host through another saved SSH host (a jump host or bastion, \
-                 like ProxyJump). Each host on the way signs in with its own credential. \
-                 Set it on a folder to apply it to every host inside.",
-                theme,
-            ))
-            .child(dd)
-            .children(then)
-            .child(outcome)
-            .into_any_element()
-    }
-
-    /// "Network": a WireGuard network the first connection goes through,
-    /// inherited from the folder or the workspace unless set here.
-    fn network_section(
-        &mut self,
-        ws: &Workspace,
-        snap: &WorkspaceSnapshot,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let preview = preview_host(&self.form, self.base.as_ref(), self.workspace);
-        let mut inherited = preview.clone();
-        inherited.settings.network = Inheritable::Inherit;
-        let ie = effective(&inherited, snap, ws);
-        let inherit_label = format!(
-            "Inherit: {} ({})",
-            network_label(ie.network.value, &snap.networks),
-            source_label(&ie.network.source, &snap.folders)
-        );
-        let value = match &self.form.settings.network {
-            Inheritable::Inherit => inherit_label.clone(),
-            Inheritable::Value(id) => network_label(*id, &snap.networks),
-        };
-        let mut items = vec![DropdownItem::new(
-            inherit_label,
-            self.form.settings.network == Inheritable::Inherit,
-            cx.listener(|this, _, _, cx| {
-                this.form.settings.network = Inheritable::Inherit;
-                this.test = TestState::Idle;
-                this.set_dropdown(None, cx);
-            }),
-        )];
-        for (label, id) in network_choices(&snap.networks) {
-            items.push(DropdownItem::new(
-                label,
-                self.form.settings.network == Inheritable::Value(id),
-                cx.listener(move |this, _, _, cx| {
-                    this.form.settings.network = Inheritable::Value(id);
-                    this.test = TestState::Idle;
-                    this.set_dropdown(None, cx);
-                }),
-            ));
-        }
-        let weak = cx.weak_entity();
-        let dd = dropdown(
-            "network",
-            value,
-            self.open_dropdown == Some("network"),
-            true,
-            items,
-            cx.listener(|this, _, _, cx| this.set_dropdown(Some("network"), cx)),
-            move |_, cx| {
-                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
-            },
-            theme,
-        );
-        let outcome = network_outcome(&effective(&preview, snap, ws), &snap.networks);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child("Network"),
-            )
-            .child(caption(
-                "Reach this host through one of your WireGuard networks (Settings, \
-                 Networks), such as your home network while away.",
-                theme,
-            ))
-            .child(dd)
-            .child(caption(outcome, theme))
-            .into_any_element()
-    }
-
-    /// The SSH algorithm settings.
-    fn algorithms(
-        &mut self,
-        ws: &Workspace,
-        snap: &WorkspaceSnapshot,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (ws, snap) = (ws.clone(), snap.clone());
-        let mut inherited = preview_host(&self.form, self.base.as_ref(), self.workspace);
-        inherited.settings.algorithms = Inheritable::Inherit;
-        let ie = effective(&inherited, &snap, &ws);
-        let overriding = matches!(self.form.settings.algorithms, Inheritable::Value(_));
-        let policy: AlgorithmPolicy = match &self.form.settings.algorithms {
-            Inheritable::Value(p) => p.clone(),
-            Inheritable::Inherit => ie.algorithms.value.clone(),
-        };
-        let from = source_label(&ie.algorithms.source, &snap.folders);
-
-        let legacy_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(14.0))
-            .px(px(14.0))
-            .py(px(12.0))
-            .rounded(px(9.0))
-            .bg(theme.bg_panel)
-            .border_1()
-            .border_color(if policy.legacy_enabled { theme.warning } else { theme.border })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Allow legacy algorithms"))
-                    .child(caption(
-                        "For old switches and routers that can\u{2019}t speak modern SSH. Less secure, \
-                         so only turn it on for hosts that need it.",
-                        theme,
-                    )),
-            )
-            .child({
-                let sw = switch("legacy", policy.legacy_enabled, overriding, theme);
-                if overriding {
-                    sw.on_click(cx.listener(|this, _, _, cx| {
-                        if let Inheritable::Value(p) = &mut this.form.settings.algorithms {
-                            p.legacy_enabled = !p.legacy_enabled;
-                            if p.legacy_enabled {
-                                // Turning legacy on enables the legacy set.
-                                p.enabled.extend(SshAlgorithm::ALL.into_iter().filter(|a| a.is_legacy()));
-                            }
-                        }
-                        this.test = TestState::Idle;
-                        cx.notify();
-                    }))
-                } else {
-                    sw
+        match kind {
+            ListInput::Ignore => {
+                let typed = self.ignore_input.read(cx).text().trim().to_string();
+                if typed.is_empty() {
+                    return;
                 }
-            });
-
-        // Two rows of two groups: the wire names are too long for four columns.
-        let mut groups = div().flex().flex_row().flex_wrap().gap_y(px(14.0));
-        for kind in [
-            AlgKind::Kex,
-            AlgKind::HostKey,
-            AlgKind::Cipher,
-            AlgKind::Mac,
-        ] {
-            let mut col = div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .w(gpui::relative(0.5))
-                .min_w_0()
-                .pr(px(12.0))
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text_muted)
-                        .child(kind_title(kind).to_uppercase()),
-                );
-            for alg in SshAlgorithm::ALL.into_iter().filter(|a| a.kind() == kind) {
-                let supported = is_supported(alg);
-                let enabled =
-                    overriding && supported && (!alg.is_legacy() || policy.legacy_enabled);
-                let checked =
-                    policy.enabled.contains(&alg) && (!alg.is_legacy() || policy.legacy_enabled);
-                let label = div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(4.0))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .font_family(theme.mono_font.clone())
-                            .text_size(px(11.5))
-                            .child(alg.name().trim_end_matches("@openssh.com")),
-                    )
-                    .when(alg.is_legacy(), |d| {
-                        d.child(pill("legacy", theme.warning, theme))
-                    })
-                    .when(!supported, |d| d.child(caption(UNSUPPORTED_NOTE, theme)));
-                let cb = checkbox(
-                    SharedString::from(format!("alg-{}", alg.name())),
-                    checked,
-                    enabled,
-                    label,
-                    theme,
-                );
-                col = col.child(if enabled {
-                    cb.on_click(cx.listener(move |this, _, _, cx| {
-                        if let Inheritable::Value(p) = &mut this.form.settings.algorithms
-                            && !p.enabled.remove(&alg)
-                        {
-                            p.enabled.insert(alg);
-                        }
-                        this.test = TestState::Idle;
-                        cx.notify();
-                    }))
-                } else if !supported {
-                    cb.tooltip(tooltip(UNSUPPORTED_NOTE))
-                } else {
-                    cb
-                });
+                let mut list = match &self.form.settings.ignore_mounts {
+                    Inheritable::Value(v) => v.clone(),
+                    Inheritable::Inherit => self
+                        .inherited_effective(InheritField::IgnoreMounts, cx)
+                        .map(|e| e.ignore_mounts.value)
+                        .unwrap_or_default(),
+                };
+                if !list.contains(&typed) {
+                    list.push(typed);
+                }
+                self.form.settings.ignore_mounts = Inheritable::Value(list);
+                self.ignore_input.update(cx, |f, cx| f.set_text("", cx));
             }
-            groups = groups.child(col);
+            ListInput::Watch => {
+                let typed = self.watch_input.read(cx).text().trim().to_string();
+                if typed.is_empty() {
+                    return;
+                }
+                if !typed.starts_with('/') {
+                    return fail(self, "A watched path starts with /.", cx);
+                }
+                let list = &mut self.form.settings.watch_paths;
+                if !list.contains(&typed) {
+                    list.push(typed);
+                }
+                self.watch_input.update(cx, |f, cx| f.set_text("", cx));
+            }
+            ListInput::Env => {
+                let typed = self.env_input.read(cx).text().trim().to_string();
+                if typed.is_empty() {
+                    return;
+                }
+                let (name, value) = match parse_env(&typed) {
+                    Ok(v) => v,
+                    Err(msg) => return fail(self, msg, cx),
+                };
+                let env = &mut self.form.settings.env;
+                env.retain(|(n, _)| *n != name);
+                env.push((name, value));
+                self.env_input.update(cx, |f, cx| f.set_text("", cx));
+            }
+            ListInput::Action => {
+                let label = self.action_label.read(cx).text().trim().to_string();
+                let command = self.action_command.read(cx).text().trim().to_string();
+                if label.is_empty() && command.is_empty() {
+                    return;
+                }
+                if label.is_empty() || command.is_empty() {
+                    return fail(self, "Give the action a label and a command.", cx);
+                }
+                self.form
+                    .settings
+                    .quick_actions
+                    .push(opnterm_core::model::QuickAction { label, command });
+                self.action_label.update(cx, |f, cx| f.set_text("", cx));
+                self.action_command.update(cx, |f, cx| f.set_text("", cx));
+            }
         }
+        self.errors.clear();
+        self.test = TestState::Idle;
+        cx.notify();
+    }
 
-        let footer_note = if overriding {
-            "Set on this host. Turn the switch off to inherit again.".to_string()
-        } else {
-            format!("Inherited: {from}. Every host that inherits gets these settings.")
-        };
-        let override_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .child(caption(footer_note, theme))
-            .child(div().flex_1())
-            .child(caption("Override for this host", theme))
-            .child(
-                switch("alg-override", overriding, true, theme).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.form.settings.algorithms = match &this.form.settings.algorithms {
-                            Inheritable::Inherit => Inheritable::Value(policy.clone()),
-                            Inheritable::Value(_) => Inheritable::Inherit,
-                        };
-                        this.test = TestState::Idle;
-                        cx.notify();
-                    },
-                )),
-            );
+    /// What the form's host resolves to with `field` back to inherit.
+    fn inherited_effective(&self, field: InheritField, cx: &App) -> Option<EffectiveSettings> {
+        Some(self.ctx(cx)?.resolved(field))
+    }
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .child(legacy_row)
-            .child(groups)
-            .child(override_row)
-            .into_any_element()
+    /// The workspace and the form's host, resolved, for one render.
+    fn ctx(&self, cx: &App) -> Option<rows::Ctx> {
+        let (ws, snap) = self.workspace(cx)?;
+        Some(rows::Ctx {
+            ws: ws.clone(),
+            snap: snap.clone(),
+            preview: preview_host(&self.form, self.base.as_ref(), self.workspace),
+        })
+    }
+}
+
+/// The main disk setting from its text: empty inherits, except that an
+/// explicit "the fullest mount" (`Value(None)`) stays.
+fn main_mount_setting(
+    text: &str,
+    current: &Inheritable<Option<String>>,
+) -> Inheritable<Option<String>> {
+    let mount = text.trim();
+    if !mount.is_empty() {
+        Inheritable::Value(Some(mount.to_string()))
+    } else if matches!(current, Inheritable::Value(None)) {
+        Inheritable::Value(None)
+    } else {
+        Inheritable::Inherit
+    }
+}
+
+/// `NAME=value` as an environment variable, or what is wrong with it.
+fn parse_env(text: &str) -> Result<(String, String), &'static str> {
+    let Some((name, value)) = text.trim().split_once('=') else {
+        return Err("Write a variable as NAME=value.");
+    };
+    let name = name.trim();
+    let valid = !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
+        return Err("A variable name has letters, digits and underscores only.");
+    }
+    Ok((name.to_string(), value.to_string()))
+}
+
+/// Which list row an "add" field belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListInput {
+    Ignore,
+    Watch,
+    Env,
+    Action,
+}
+
+impl Editing for HostEditor {
+    fn settings_mut(&mut self) -> &mut HostSettings {
+        &mut self.form.settings
+    }
+
+    fn set_dd(&mut self, id: Option<&'static str>, cx: &mut Context<Self>) {
+        self.set_dropdown(id, cx);
+    }
+
+    fn edited(&mut self) {
+        self.test = TestState::Idle;
     }
 }
 
@@ -2037,137 +876,209 @@ impl Render for HostEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let s = theme.strings.clone();
+        let panel_size = modal_size(window.viewport_size());
         let title = match &self.base {
             Some(h) => h.name.clone(),
             None => s.get("new_host", false).to_string(),
         };
+        let shown_name = if self.form.name.trim().is_empty() {
+            self.name.read(cx).text().to_string()
+        } else {
+            self.form.name.clone()
+        };
+        let initials: String = shown_name
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .take(2)
+            .collect::<String>()
+            .to_uppercase();
         let subtitle = self.workspace(cx).map(|(w, snap)| {
             let path = folder_path(snap, &w.name, self.form.folder);
+            let address = self.address.read(cx).text().trim().to_string();
+            let proto = protocol_name(self.form.protocol);
             if self.base.is_some() {
-                format!("{} \u{b7} {path}", protocol_name(self.form.protocol))
+                if address.is_empty() {
+                    format!("{proto} \u{b7} {path}")
+                } else {
+                    format!("{address} \u{b7} {proto} \u{b7} {path}")
+                }
             } else {
                 format!("in {path}")
             }
         });
-        let mut tabs = div()
+        let header = div()
             .flex()
             .flex_row()
-            .gap(px(4.0))
-            .px(px(22.0))
-            .pt(px(12.0))
+            .items_center()
+            .gap(px(12.0))
+            .px(px(20.0))
+            .py(px(16.0))
             .border_b_1()
-            .border_color(theme.border);
-        for (t, label) in [
-            (EditorTab::General, "General"),
-            (EditorTab::About, "About"),
-            (EditorTab::Terminal, "Terminal"),
-            (EditorTab::Forwarding, "Forwarding"),
-            (EditorTab::Advanced, "Advanced"),
-        ] {
-            let active = self.tab == t;
-            tabs = tabs.child(
+            .border_color(theme.border)
+            .child(
                 div()
-                    .id(SharedString::from(format!("tab-{label}")))
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .border_b_2()
-                    .border_color(if active {
-                        theme.accent
-                    } else {
-                        gpui::transparent_black()
-                    })
-                    .text_color(if active { theme.text } else { theme.text_muted })
-                    .when(active, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .size(px(34.0))
+                    .rounded(px(8.0))
+                    .bg(theme.accent_soft)
+                    .text_color(theme.accent)
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(initials),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(16.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title),
+                    )
+                    .children(subtitle.map(|t| {
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(theme.text_muted)
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(t)
+                    })),
+            )
+            .child(
+                div()
+                    .id("editor-close")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(30.0))
+                    .rounded(px(8.0))
+                    .text_color(theme.text_muted)
                     .cursor_pointer()
-                    .child(label)
+                    .hover(|st| st.bg(theme.bg_input))
+                    .child("\u{d7}")
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
+            );
+
+        let searching = !self.search.read(cx).text().trim().is_empty();
+        let mut nav = div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .w(px(190.0))
+            .flex_shrink_0()
+            .p(px(12.0))
+            .border_r_1()
+            .border_color(theme.border)
+            .child(div().pb(px(8.0)).child(self.search.clone()));
+        for sec in Section::ALL {
+            let active = self.section == sec && !searching;
+            nav = nav.child(
+                div()
+                    .id(SharedString::from(format!("nav-{}", sec.label())))
+                    .flex()
+                    .items_center()
+                    .h(px(34.0))
+                    .px(px(12.0))
+                    .rounded(px(8.0))
+                    .cursor_pointer()
+                    .when(active, |d| d.bg(theme.accent_soft).text_color(theme.accent))
+                    .when(!active, |d| {
+                        d.text_color(theme.text).hover(|st| st.bg(theme.bg_input))
+                    })
+                    .child(sec.label())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sync_form(cx);
-                        this.tab = t;
+                        this.section = sec;
                         this.open_dropdown = None;
+                        this.search.update(cx, |f, cx| f.set_text("", cx));
                         cx.notify();
                     })),
             );
         }
-        let body = match self.tab {
-            EditorTab::General => self.general(&theme, cx),
-            EditorTab::About => self.about_tab(&theme, cx),
-            EditorTab::Terminal => self.terminal(&theme, cx),
-            EditorTab::Forwarding => self.forwarding(&theme, cx),
-            EditorTab::Advanced => self.advanced(&theme, cx),
+        nav = nav.child(div().flex_1()).child(
+            div()
+                .px(px(12.0))
+                .text_size(px(12.0))
+                .text_color(theme.text_muted)
+                .child(
+                    "Settings marked \u{201c}from\u{201d} are inherited. Change one to override it for this host.",
+                ),
+        );
+
+        let body = match self.ctx(cx) {
+            None => div().child("The workspace is locked.").into_any_element(),
+            Some(ctx) => {
+                if searching {
+                    let query = self.search.read(cx).text().to_string();
+                    self.search_view(&query, &ctx, &theme, cx)
+                } else {
+                    self.section_view(self.section, &ctx, &theme, cx)
+                }
+            }
         };
+
         let test_result: Option<AnyElement> = match &self.test {
             TestState::Idle => None,
             TestState::Running => Some(caption("Testing\u{2026}", &theme).into_any_element()),
-            TestState::Ok => Some(
+            TestState::Ok(ms) => Some(
                 div()
+                    .text_size(px(12.0))
                     .text_color(theme.success)
-                    .child("\u{2713} Connected")
+                    .child(format!("\u{25cf} Connected in {ms} ms"))
                     .into_any_element(),
             ),
             TestState::Failed(e) => Some(
                 div()
-                    .max_w(px(300.0))
+                    .text_size(px(12.0))
+                    .max_w(px(320.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .text_color(theme.danger)
-                    .child(format!("\u{2717} {e}"))
+                    .child(format!("\u{25cf} {e}"))
                     .into_any_element(),
             ),
         };
-        let save_label = if self.base.is_some() {
-            s.get("save", false).to_string()
-        } else {
-            "Save host".to_string()
-        };
 
         crate::widgets::backdrop().child(
-            modal_panel(640.0, &theme)
-                .max_h(crate::widgets::modal_room(window))
+            div()
+                .flex()
+                .flex_col()
+                .w(panel_size.width)
+                .h(panel_size.height)
+                .overflow_hidden()
+                .bg(theme.bg_sidebar)
+                .border_1()
+                .border_color(theme.border)
+                .rounded(px(14.0))
+                .shadow_lg()
+                .text_color(theme.text)
+                .font_family(theme.ui_font.clone())
+                .text_size(theme.ui_size)
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
                     if e.keystroke.key == "escape" {
                         cx.emit(Dismissed);
                     }
                 }))
+                .child(header)
                 .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .px(px(22.0))
-                        .pt(px(18.0))
-                        .child(
-                            div()
-                                .text_size(px(16.0))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(title),
-                        )
-                        .children(subtitle.map(|t| {
-                            div()
-                                .ml(px(10.0))
-                                .text_size(px(12.0))
-                                .text_color(theme.text_muted)
-                                .child(t)
-                        })),
-                )
-                .child(tabs)
-                .child(
-                    div()
-                        .id("editor-body")
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        .px(px(22.0))
-                        .py(px(18.0))
-                        // Fixed height: switching tabs must not move the dialog.
-                        // In a short window it shrinks (and scrolls) so the
-                        // footer stays visible.
-                        .h(px(500.0))
-                        .flex_shrink(1.0)
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(body),
+                    div().flex().flex_row().flex_1().min_h_0().child(nav).child(
+                        div()
+                            .id("editor-body")
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_y_scroll()
+                            .px(px(24.0))
+                            .pt(px(8.0))
+                            .pb(px(24.0))
+                            .child(body),
+                    ),
                 )
                 // Outside the scrolling body, so problems are always visible.
                 .when(!self.errors.is_empty(), |d| {
@@ -2210,10 +1121,72 @@ impl Render for HostEditor {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
                         )
                         .child(
-                            button("save", save_label, ButtonKind::Primary, &theme)
-                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                            button(
+                                "save",
+                                s.get("save", false).to_string(),
+                                ButtonKind::Primary,
+                                &theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                         ),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn modal_size_is_900_by_640_when_the_window_has_room() {
+        let s = modal_size(size(px(1280.0), px(800.0)));
+        assert_eq!((s.width, s.height), (px(900.0), px(640.0)));
+        // Exactly room for the margins.
+        let s = modal_size(size(px(948.0), px(688.0)));
+        assert_eq!((s.width, s.height), (px(900.0), px(640.0)));
+    }
+
+    #[test]
+    fn modal_size_keeps_24_px_from_each_edge_of_a_small_window() {
+        let s = modal_size(size(px(800.0), px(500.0)));
+        assert_eq!((s.width, s.height), (px(752.0), px(452.0)));
+        // Each dimension is clamped on its own.
+        let s = modal_size(size(px(2000.0), px(600.0)));
+        assert_eq!((s.width, s.height), (px(900.0), px(552.0)));
+    }
+
+    #[test]
+    fn main_disk_text_inherits_unless_it_names_a_mount() {
+        use Inheritable::*;
+        assert_eq!(main_mount_setting("", &Inherit), Inherit);
+        assert_eq!(
+            main_mount_setting(" ", &Value(Some("/data".into()))),
+            Inherit
+        );
+        assert_eq!(main_mount_setting("", &Value(None)), Value(None));
+        assert_eq!(
+            main_mount_setting(" /data ", &Inherit),
+            Value(Some("/data".into()))
+        );
+    }
+
+    #[test]
+    fn environment_variables_are_name_equals_value() {
+        assert_eq!(
+            parse_env(" LANG=en_US.UTF-8 "),
+            Ok(("LANG".into(), "en_US.UTF-8".into()))
+        );
+        assert_eq!(parse_env("EMPTY="), Ok(("EMPTY".into(), String::new())));
+        assert!(parse_env("novalue").is_err());
+        assert!(parse_env("1A=x").is_err());
+        assert!(parse_env("A-B=x").is_err());
+        assert!(parse_env("=x").is_err());
+    }
+
+    #[test]
+    fn modal_size_never_collapses() {
+        let s = modal_size(size(px(100.0), px(100.0)));
+        assert!(s.width >= px(320.0) && s.height >= px(320.0));
     }
 }

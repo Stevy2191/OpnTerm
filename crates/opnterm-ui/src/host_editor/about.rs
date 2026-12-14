@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The host editor's About tab (#103): tags, colour and icon, the host it
-//! is listed under, Features and notes; and, in the other tabs, the sudo
-//! password, the jump hosts after the first, and Connect from Automatic.
+//! The host editor's Look & features section (#103): the buttons on the
+//! host's card (Features), colour and icon, tags, the host it is listed
+//! under, Files open in, terminal theme and notes; and the jump hosts after
+//! the first (Routing).
 
 use opnterm_core::about::{Colour, Feature, HostHas, Icon, clean_tags};
+use opnterm_core::main_layout::HostAction;
 use opnterm_core::secret::Secret;
 
 use super::*;
@@ -48,54 +50,97 @@ impl HostEditor {
         }
     }
 
-    pub(super) fn about_tab(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some((_, snap)) = self.workspace(cx) else {
-            return div().child("The workspace is locked.").into_any_element();
-        };
-        let snap = snap.clone();
+    /// The buttons on the host's card as the page 1 icon chips: lit ones
+    /// show, dashed ones are hidden, a click turns one on or off, and one
+    /// that was set goes back to Automatic.
+    pub(super) fn features_ctl(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let about = self.form.settings.about.clone();
-
-        // Tags: chips with ×, and a field (Enter adds).
-        let mut chips = div().flex().flex_row().flex_wrap().gap(px(6.0));
-        for (i, t) in about.tags.iter().enumerate() {
-            let tag = t.clone();
-            chips = chips.child(
-                div()
-                    .id(("tag", i))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(4.0))
-                    .px(px(8.0))
-                    .h(px(24.0))
-                    .rounded(px(12.0))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.bg_input)
-                    .text_size(px(12.0))
-                    .child(t.clone())
-                    .child(
-                        div()
-                            .id(("tag-x", i))
-                            .cursor_pointer()
-                            .text_color(theme.text_muted)
-                            .child("\u{d7}")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.form.settings.about.tags.retain(|x| *x != tag);
-                                cx.notify();
-                            })),
-                    ),
-            );
+        let has = HostHas {
+            protocol: self.form.protocol,
+            tmux: matches!(self.form.settings.tmux, Inheritable::Value(true)),
+            forwards: !self.form.settings.forwards.is_empty(),
+        };
+        let mut chips = div().flex().flex_row().flex_wrap().gap(px(8.0));
+        let mut reset = Vec::new();
+        for f in Feature::ALL {
+            let possible = f.possible(self.form.protocol);
+            let on = about.features.shows(f, has) && possible;
+            let set = about.features.get(f).is_some();
+            let color = if on { theme.accent } else { theme.text_muted };
+            let action = match f {
+                Feature::Terminal => HostAction::Terminal,
+                Feature::Files => HostAction::Files,
+                Feature::Tmux => HostAction::Tmux,
+                Feature::Tunnels => HostAction::Tunnels,
+                Feature::Services => HostAction::Services,
+                Feature::Docker => HostAction::Docker,
+                Feature::Metrics => HostAction::Metrics,
+            };
+            let chip = div()
+                .id(SharedString::from(format!("feature-{}", f.key())))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .h(px(36.0))
+                .px(px(12.0))
+                .rounded(px(9.0))
+                .text_color(color)
+                .border_1()
+                .when(on, |d| d.border_color(theme.accent).bg(theme.accent_soft))
+                .when(!on, |d| d.border_dashed().border_color(theme.border))
+                .child(crate::icons::icon(
+                    crate::icons::host_action(action),
+                    14.0,
+                    color,
+                ))
+                .child(f.title());
+            chips = chips.child(if possible {
+                chip.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.form.settings.about.features.set(f, Some(!on));
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            } else {
+                crate::widgets::disabled(chip)
+                    .tooltip(tooltip("Not over Telnet"))
+                    .into_any_element()
+            });
+            if set && possible {
+                reset.push(f);
+            }
         }
-        let tags = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(caption("Tags", theme))
-            .child(chips)
-            .child(div().w(px(320.0)).child(self.tag_input.clone()));
+        let mut col = div().flex().flex_col().gap(px(8.0)).child(chips);
+        if !reset.is_empty() {
+            let mut links = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap(px(10.0));
+            links = links.child(caption("Set here:", theme));
+            for f in reset {
+                links = links.child(
+                    div()
+                        .id(SharedString::from(format!("feature-reset-{}", f.key())))
+                        .text_size(px(12.0))
+                        .text_color(theme.accent)
+                        .cursor_pointer()
+                        .child(format!("{}: Automatic", f.title()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.form.settings.about.features.set(f, None);
+                            cx.notify();
+                        })),
+                );
+            }
+            col = col.child(links);
+        }
+        col.into_any_element()
+    }
 
-        // Colour: none, then the set.
+    pub(super) fn colour_icon_ctl(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let about = self.form.settings.about.clone();
         let mut swatches = div().flex().flex_row().items_center().gap(px(8.0));
         let chosen = about.look.colour();
         swatches = swatches.child(
@@ -135,8 +180,6 @@ impl HostEditor {
                     ),
             );
         }
-
-        // Icon.
         let icon_now = about.look.icon();
         let mut icon_items = vec![DropdownItem::new(
             "No icon (initials)",
@@ -159,7 +202,7 @@ impl HostEditor {
         let weak = cx.weak_entity();
         let icon_dd = dropdown(
             "host-icon",
-            icon_now.map_or("No icon (initials)", Icon::title),
+            icon_now.map_or("Icon: initials", Icon::title),
             self.open_dropdown == Some("host-icon"),
             true,
             icon_items,
@@ -170,27 +213,54 @@ impl HostEditor {
             theme,
         );
         let preview_colour = chosen.map_or(theme.text_muted, colour_of);
-        let look = div()
-            .flex()
-            .flex_row()
-            .gap(px(24.0))
-            .items_end()
-            .child(field("Colour", swatches, theme))
+        super::rows::line()
+            .child(swatches)
             .child(
-                div().w(px(240.0)).child(field(
-                    "Icon",
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .children(icon_now.map(|i| host_icon(i, preview_colour, 18.0)))
-                        .child(div().flex_1().child(icon_dd)),
-                    theme,
-                )),
-            );
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .children(icon_now.map(|i| host_icon(i, preview_colour, 18.0)))
+                    .child(div().w(px(190.0)).child(icon_dd)),
+            )
+            .into_any_element()
+    }
 
-        // Listed under another host (nesting).
+    /// Tags: chips with a x and a field (Enter adds).
+    pub(super) fn tags_ctl(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut list = super::controls::chips();
+        for (i, t) in self.form.settings.about.tags.iter().enumerate() {
+            let tag = t.clone();
+            list = list.child(super::controls::chip(
+                format!("tag-x-{i}"),
+                t.clone(),
+                false,
+                theme,
+                cx.listener(move |this, _, _, cx| {
+                    this.form.settings.about.tags.retain(|x| *x != tag);
+                    cx.notify();
+                }),
+            ));
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .child(list)
+            .child(div().w(px(260.0)).child(self.tag_input.clone()))
+            .into_any_element()
+    }
+
+    /// Listed under another host (nesting).
+    pub(super) fn listed_under_ctl(
+        &mut self,
+        ctx: &super::rows::Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let snap = &ctx.snap;
+        let about = self.form.settings.about.clone();
         let me = self.base.as_ref().map(|h| h.id);
         let below_me = |h: &Host| {
             // Hosts listed under this one (at any depth) can't be its parent.
@@ -247,102 +317,31 @@ impl HostEditor {
             ));
         }
         let weak = cx.weak_entity();
-        let parent_dd = dropdown(
-            "host-parent",
-            parent_name,
-            self.open_dropdown == Some("host-parent"),
-            true,
-            parent_items,
-            cx.listener(|this, _, _, cx| this.set_dropdown(Some("host-parent"), cx)),
-            move |_, cx| {
-                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
-            },
-            theme,
-        );
-        let parent = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(caption("Listed under", theme))
-            .child(div().w(px(320.0)).child(parent_dd))
-            .child(caption(
-                "Put it under a host instead of straight in its folder, e.g. virtual machines \
-                 under their hypervisor.",
+        div()
+            .w(px(260.0))
+            .child(dropdown(
+                "host-parent",
+                parent_name,
+                self.open_dropdown == Some("host-parent"),
+                true,
+                parent_items,
+                cx.listener(|this, _, _, cx| this.set_dropdown(Some("host-parent"), cx)),
+                move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
+                },
                 theme,
-            ));
+            ))
+            .into_any_element()
+    }
 
-        // Features.
-        let has = HostHas {
-            protocol: self.form.protocol,
-            tmux: matches!(self.form.settings.tmux, Inheritable::Value(true)),
-            forwards: !self.form.settings.forwards.is_empty(),
-        };
-        let mut features = div().flex().flex_col().gap(px(6.0)).child(caption(
-            "Features: what the host offers. Each shows as a pill on its row in the sidebar, \
-             with its action; off hides them.",
-            theme,
-        ));
-        for f in Feature::ALL {
-            let possible = f.possible(self.form.protocol);
-            let on = about.features.shows(f, has);
-            let set = about.features.get(f).is_some();
-            features = features.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        switch(
-                            SharedString::from(format!("feature-{}", f.key())),
-                            on,
-                            possible,
-                            theme,
-                        )
-                        .when(possible, |s| {
-                            s.on_click(cx.listener(move |this, _, _, cx| {
-                                this.form.settings.about.features.set(f, Some(!on));
-                                cx.notify();
-                            }))
-                        }),
-                    )
-                    .child(div().w(px(90.0)).child(f.title()))
-                    .child(caption(
-                        {
-                            let state = if !possible {
-                                "not over Telnet"
-                            } else if set {
-                                "set here"
-                            } else {
-                                "automatic"
-                            };
-                            match f.note() {
-                                Some(n) if possible => format!("{state}, {n}"),
-                                _ => state.to_string(),
-                            }
-                        },
-                        theme,
-                    ))
-                    .when(set, |d| {
-                        d.child(
-                            div()
-                                .id(SharedString::from(format!("feature-reset-{}", f.key())))
-                                .text_size(px(12.0))
-                                .text_color(theme.accent)
-                                .cursor_pointer()
-                                .child("Automatic")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.form.settings.about.features.set(f, None);
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            );
-        }
-
-        // The terminal's theme on this host (#112).
+    /// The terminal's theme on this host (#112).
+    pub(super) fn terminal_theme_ctl(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let choices = crate::settings::every_choice(&crate::settings::UserSkins::get(cx));
-        let current = about.terminal_theme.clone();
+        let current = self.form.settings.about.terminal_theme.clone();
         let term_name = current.as_deref().map_or_else(
             || "The app\u{2019}s".to_string(),
             |k| {
@@ -372,56 +371,24 @@ impl HostEditor {
             ));
         }
         let weak = cx.weak_entity();
-        let term_dd = dropdown(
-            "host-terminal-theme",
-            term_name,
-            self.open_dropdown == Some("host-terminal-theme"),
-            true,
-            term_items,
-            cx.listener(|this, _, _, cx| this.set_dropdown(Some("host-terminal-theme"), cx)),
-            move |_, cx| {
-                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
-            },
-            theme,
-        );
-        let terminal_theme = div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(caption("Terminal theme", theme))
-            .child(div().w(px(320.0)).child(term_dd))
-            .child(caption(
-                "This host\u{2019}s terminals use these colours, e.g. red for production. \
-                 The app\u{2019}s: Settings > Terminal.",
+        super::rows::line()
+            .child(div().w(px(230.0)).child(dropdown(
+                "host-terminal-theme",
+                term_name,
+                self.open_dropdown == Some("host-terminal-theme"),
+                true,
+                term_items,
+                cx.listener(|this, _, _, cx| this.set_dropdown(Some("host-terminal-theme"), cx)),
+                move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
+                },
                 theme,
-            ));
-
-        let notes = field("Notes", div().h(px(120.0)).child(self.notes.clone()), theme);
-        let files_path = field(
-            "Files open in",
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.0))
-                .child(self.files_path.clone())
-                .child(caption(
-                    "The folder Files shows first on this host, e.g. /var/log. Empty: the home folder.",
-                    theme,
-                )),
-            theme,
-        );
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(18.0))
-            .child(tags)
-            .child(look)
-            .child(parent)
-            .child(features)
-            .child(files_path)
-            .child(terminal_theme)
-            .child(notes)
+            )))
+            .children(
+                current
+                    .is_none()
+                    .then(|| super::controls::small("from Settings \u{203a} Terminal", theme)),
+            )
             .into_any_element()
     }
 
@@ -441,46 +408,6 @@ impl HostEditor {
         };
         *look = opnterm_core::about::Look::new(c, i);
         cx.notify();
-    }
-
-    /// The sudo password row, under the credential (General tab).
-    pub(super) fn sudo_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.form.protocol != Protocol::Ssh {
-            return None;
-        }
-        let set = self.form.settings.about.sudo_password.is_some();
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.0))
-                .child(caption("Sudo password", theme))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(8.0))
-                        .child(div().w(px(320.0)).child(self.sudo.clone()))
-                        .when(set, |d| {
-                            d.child(
-                                button("sudo-clear", "Remove", ButtonKind::Secondary, theme)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.form.settings.about.sudo_password = None;
-                                        this.sudo.update(cx, |f, cx| f.set_text("", cx));
-                                        cx.notify();
-                                    })),
-                            )
-                        }),
-                )
-                .child(caption(
-                    "Typed into sudo prompts when \u{201c}Fill the sudo password\u{201d} is on \
-                     (Terminal tab), for a host that signs in with a key. Empty: the login \
-                     password.",
-                    theme,
-                ))
-                .into_any_element(),
-        )
     }
 
     /// The jump hosts after the first (Advanced tab, under Connect through).
@@ -563,29 +490,5 @@ impl HostEditor {
             theme,
         )));
         Some(out.into_any_element())
-    }
-
-    /// Connect from Automatic, under Server sessions when they are on.
-    pub(super) fn automatic_row(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.form.settings.about.automatic;
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                switch("connect-auto", on, true, theme).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        this.form.settings.about.automatic = !on;
-                        cx.notify();
-                    },
-                )),
-            )
-            .child(div().flex().flex_col().child("Automatic").child(caption(
-                "Connect from this computer when it reaches the host (or its first jump \
-                         host) within 1.5 s; only otherwise run the session on the server.",
-                theme,
-            )))
-            .into_any_element()
     }
 }

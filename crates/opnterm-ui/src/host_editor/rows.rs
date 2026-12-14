@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The rows of the host editor: the frame (label and help on the left, the
+//! control on the right), which control each row of
+//! `opnterm_core::host_editor` gets, the rows of one section, and search.
+
+use std::fmt::Display;
+
+use opnterm_core::host_editor::{Row, RowId};
+
+use super::controls::{Acc, Inherited, small};
+use super::*;
+
+/// The workspace and the form's host, for resolving what is inherited.
+pub(super) struct Ctx {
+    pub ws: Workspace,
+    pub snap: WorkspaceSnapshot,
+    pub preview: Host,
+}
+
+impl Ctx {
+    /// The host's settings with `field` back to inherit, resolved.
+    pub(super) fn resolved(&self, field: InheritField) -> EffectiveSettings {
+        let mut h = self.preview.clone();
+        clear_override(&mut h, field);
+        effective(&h, &self.snap, &self.ws)
+    }
+
+    /// The form's host as it would be saved, resolved.
+    pub(super) fn now(&self) -> EffectiveSettings {
+        effective(&self.preview, &self.snap, &self.ws)
+    }
+
+    pub(super) fn server_workspace(&self) -> bool {
+        matches!(self.ws.kind, WorkspaceKind::Server { .. })
+    }
+}
+
+impl Inherited for Ctx {
+    fn inherited(&self, field: InheritField) -> EffectiveSettings {
+        self.resolved(field)
+    }
+    fn folders(&self) -> &[Folder] {
+        &self.snap.folders
+    }
+    fn own_label(&self) -> &'static str {
+        "set on this host"
+    }
+}
+
+/// A row: its label and help on the left, `control` on the right.
+pub(super) fn frame(row: &Row, control: AnyElement, theme: &Theme) -> AnyElement {
+    div()
+        .id(SharedString::from(format!("row-{:?}", row.id)))
+        .flex()
+        .flex_row()
+        .items_start()
+        .gap(px(16.0))
+        .py(px(12.0))
+        .border_b_1()
+        .border_color(theme.border.opacity(0.55))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .w(px(190.0))
+                .flex_shrink_0()
+                .pt(px(5.0))
+                .child(row.label)
+                .when(!row.help.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.0))
+                            .line_height(px(17.0))
+                            .text_color(theme.text_muted)
+                            .child(row.help),
+                    )
+                }),
+        )
+        .child(div().flex_1().min_w_0().child(control))
+        .into_any_element()
+}
+
+/// A small heading over a group of rows ("SSH options") or, while
+/// searching, over the rows found in a section.
+pub(super) fn heading(text: &str, theme: &Theme) -> AnyElement {
+    div()
+        .mt(px(16.0))
+        .text_size(px(11.0))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(theme.text_muted)
+        .child(text.to_uppercase())
+        .into_any_element()
+}
+
+/// A wrapping row of controls.
+pub(super) fn line() -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .gap(px(10.0))
+}
+
+impl HostEditor {
+    /// The control of `row`, or `None` when the row does not apply (an SSH
+    /// option on a Telnet host).
+    fn control(
+        &mut self,
+        row: &Row,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let ssh = self.form.protocol == Protocol::Ssh;
+        let ssh_only = matches!(
+            row.id,
+            RowId::SudoPassword
+                | RowId::UseAgent
+                | RowId::Keepalive
+                | RowId::KeepaliveMaxMisses
+                | RowId::AgentForwarding
+                | RowId::AgentForwardingMirror
+                | RowId::Environment
+                | RowId::LegacyAlgorithms
+        );
+        if ssh_only && !ssh {
+            return None;
+        }
+        Some(match row.id {
+            RowId::Protocol => self.protocol_ctl(theme, cx),
+            RowId::NameFolder => self.name_folder_ctl(ctx, theme, cx),
+            RowId::Address => self.address_ctl(theme),
+            RowId::SignInAs => self.sign_in_ctl(ctx, theme, cx),
+            RowId::UseAgent => self.use_agent_ctl(ctx, theme, cx),
+            RowId::SudoPassword => self.sudo_ctl(ctx, theme, cx),
+            RowId::DeviceType => self.device_ctl(ctx, theme, cx),
+            RowId::Keepalive => self.keepalive_ctl(ctx, theme, cx),
+            RowId::KeepaliveMaxMisses => self.misses_ctl(ctx, theme, cx),
+            RowId::AgentForwarding | RowId::AgentForwardingMirror => {
+                self.agent_forwarding_ctl(ctx, theme, cx)
+            }
+            RowId::Environment => self.env_ctl(theme, cx),
+            RowId::Features => self.features_ctl(theme, cx),
+            RowId::ColourIcon => self.colour_icon_ctl(theme, cx),
+            RowId::Tags => self.tags_ctl(theme, cx),
+            RowId::ListedUnder => self.listed_under_ctl(ctx, theme, cx),
+            RowId::FilesOpenIn => self.files_path.clone().into_any_element(),
+            RowId::TerminalTheme => self.terminal_theme_ctl(theme, cx),
+            RowId::Notes => div()
+                .h(px(96.0))
+                .child(self.notes.clone())
+                .into_any_element(),
+            RowId::Scrollback => self.scrollback_ctl(ctx, theme, cx),
+            RowId::FontSize => self.font_size_ctl(ctx, theme, cx),
+            RowId::Tmux => self.tmux_ctl(ctx, theme, cx),
+            RowId::LogSession => self.log_ctl(ctx, theme, cx),
+            RowId::CommandHistory => self.history_ctl(ctx, theme, cx),
+            RowId::OnDrop => self.on_drop_ctl(ctx, theme, cx),
+            RowId::OnExit => self.on_exit_ctl(ctx, theme, cx),
+            RowId::StartupSnippet => self.startup_snippet_ctl(ctx, theme, cx),
+            RowId::FillSudo => self.fill_sudo_ctl(ctx, theme, cx),
+            RowId::FillSu => self.fill_su_ctl(ctx, theme, cx),
+            RowId::QuickActions => self.quick_actions_ctl(theme, cx),
+            RowId::Metrics => self.metrics_ctl(ctx, theme, cx),
+            RowId::StatusChecks => self.status_checks_ctl(ctx, theme, cx),
+            RowId::MainDisk => self.main_disk_ctl(ctx, theme, cx),
+            RowId::IgnoreMounts => self.ignore_mounts_ctl(ctx, theme, cx),
+            RowId::WatchPaths => self.watch_paths_ctl(theme, cx),
+            RowId::ContainerAlerts => self.container_alerts_ctl(ctx, theme, cx),
+            RowId::JobAlerts => self.job_alerts_ctl(ctx, theme, cx),
+            RowId::PortForwards => self.port_forwards_ctl(theme, cx),
+            RowId::OpenSshFrom => self.open_ssh_from_ctl(ctx, theme, cx),
+            RowId::JumpHosts => self.jump_hosts_ctl(ctx, theme, cx),
+            RowId::Network => self.network_ctl(ctx, theme, cx),
+            RowId::ProxyCommand => self.proxy_command_ctl(ctx, theme, cx),
+            RowId::ServerSessions => {
+                if !ctx.server_workspace() {
+                    return None;
+                }
+                self.server_sessions_ctl(ctx, theme, cx)
+            }
+            RowId::HostKey => self.host_key_ctl(ctx, theme, cx),
+            RowId::LegacyAlgorithms => self.legacy_ctl(ctx, theme, cx),
+            RowId::AlgorithmLists => self.algorithm_lists_ctl(ctx, theme, cx),
+        })
+    }
+
+    /// The rows of `section`.
+    pub(super) fn section_view(
+        &mut self,
+        section: Section,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut col = div().flex().flex_col();
+        let mut shown_options = false;
+        for row in section_rows(section) {
+            // The SSH options of Connection sit under their own heading.
+            if section == Section::Connection
+                && !shown_options
+                && matches!(row.id, RowId::Keepalive)
+                && self.form.protocol == Protocol::Ssh
+            {
+                shown_options = true;
+                col = col.child(heading("SSH options", theme));
+            }
+            if let Some(control) = self.control(row, ctx, theme, cx) {
+                col = col.child(frame(row, control, theme));
+            }
+        }
+        col.into_any_element()
+    }
+
+    /// Every row whose label or help contains `query`, under its section.
+    pub(super) fn search_view(
+        &mut self,
+        query: &str,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hits = search(query);
+        let mut col = div().flex().flex_col();
+        let mut any = false;
+        for section in Section::ALL {
+            let mut first = true;
+            for row in section_rows(section).filter(|r| hits.contains(&r.id)) {
+                let Some(control) = self.control(row, ctx, theme, cx) else {
+                    continue;
+                };
+                if first {
+                    col = col.child(heading(section.label(), theme));
+                    first = false;
+                }
+                any = true;
+                col = col.child(frame(row, control, theme));
+            }
+        }
+        if !any {
+            col = col.child(
+                div()
+                    .py(px(24.0))
+                    .text_color(theme.text_muted)
+                    .child(format!(
+                        "No settings match \u{201c}{}\u{201d}.",
+                        query.trim()
+                    )),
+            );
+        }
+        col.into_any_element()
+    }
+
+    /// A number field for an inheritable setting: empty inherits, with the
+    /// inherited value as its placeholder.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn number_ctl<T: Display + 'static>(
+        &mut self,
+        entity: Entity<TextField>,
+        acc: Acc<T>,
+        placeholder: String,
+        unit: &'static str,
+        ctx: &Ctx,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        entity.update(cx, |f, cx| f.set_placeholder(placeholder, cx));
+        let empty = entity.read(cx).text().trim().is_empty();
+        let note = if empty {
+            let e = ctx.resolved(acc.field);
+            small(from_text(&(acc.pick)(&e).source, &ctx.snap.folders), theme).into_any_element()
+        } else {
+            let clear = entity.clone();
+            line()
+                .gap(px(8.0))
+                .child(small(ctx.own_label(), theme))
+                .child(use_inherited_text(acc.id, theme).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        clear.update(cx, |f, cx| f.set_text("", cx));
+                        this.test = TestState::Idle;
+                        cx.notify();
+                    },
+                )))
+                .into_any_element()
+        };
+        line()
+            .child(div().w(px(130.0)).child(entity))
+            .children((!unit.is_empty()).then(|| small(unit, theme)))
+            .child(note)
+            .into_any_element()
+    }
+}
+
+/// The "Use inherited" link of a text field (the click is the caller's).
+fn use_inherited_text(id: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(SharedString::from(format!("{id}-use-inherited")))
+        .text_size(px(12.0))
+        .text_color(theme.accent)
+        .cursor_pointer()
+        .child("Use inherited")
+}

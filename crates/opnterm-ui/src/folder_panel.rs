@@ -14,8 +14,10 @@ use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::InheritField;
 use opnterm_core::model::{
-    CredentialChoice, Folder, Inheritable, Protocol, ServerSessions, WorkspaceKind,
+    CredentialChoice, Folder, HostSettings, Inheritable, OnDrop, OnExit, Protocol, ServerSessions,
+    Workspace, WorkspaceKind,
 };
+use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_state::networks::{network_choices, network_label};
 use opnterm_state::{
     AppData, ProxyMode, apply_to_own, apply_to_own_label, device_choices_in, device_label_in,
@@ -23,6 +25,7 @@ use opnterm_state::{
 };
 
 use crate::dialogs::{ConfirmDialog, Dismissed};
+use crate::host_editor::controls::{Acc, Editing, Inherited, acc, seg_ctl, select_ctl, switch_ctl};
 use crate::modal::ModalLayer;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
@@ -30,6 +33,48 @@ use crate::widgets::{
     ButtonKind, DropdownItem, backdrop, button, caption, checkbox, dropdown, error_text, field,
     modal_footer, modal_panel, segment, segments, tooltip,
 };
+
+/// What the hosts inside a folder inherit from above it, for "from X".
+struct FolderCtx {
+    ws: Workspace,
+    snap: WorkspaceSnapshot,
+    parent: Option<FolderId>,
+}
+
+impl Inherited for FolderCtx {
+    fn inherited(&self, field: InheritField) -> opnterm_core::inherit::EffectiveSettings {
+        // A host with nothing of its own, directly in the parent folder.
+        let form = opnterm_state::HostForm::new_in(self.parent);
+        let mut host = opnterm_state::preview_host(&form, None, self.ws.id);
+        opnterm_core::inherit::clear_override(&mut host, field);
+        opnterm_state::effective(&host, &self.snap, &self.ws)
+    }
+    fn folders(&self) -> &[Folder] {
+        &self.snap.folders
+    }
+    fn own_label(&self) -> &'static str {
+        "set on this folder"
+    }
+}
+
+/// "30 s", "5 min", "1 h".
+fn interval(secs: u32) -> String {
+    match secs {
+        s if s < 60 => format!("{s} s"),
+        s if s < 3600 => format!("{} min", s / 60),
+        s => format!("{} h", s / 3600),
+    }
+}
+
+impl Editing for FolderPanel {
+    fn settings_mut(&mut self) -> &mut HostSettings {
+        &mut self.folder.defaults
+    }
+
+    fn set_dd(&mut self, id: Option<&'static str>, cx: &mut Context<Self>) {
+        self.set_dropdown(id, cx);
+    }
+}
 
 pub struct FolderPanel {
     data: Entity<AppData>,
@@ -299,45 +344,6 @@ impl Render for FolderPanel {
             &theme,
         );
 
-        // Default device type.
-        let profiles = crate::Profiles::lib(cx);
-        let device_value = match &d.device_profile {
-            Inheritable::Inherit => "Inherit".to_string(),
-            Inheritable::Value(p) => device_label_in(&profiles, p),
-        };
-        let mut dev_items = vec![DropdownItem::new(
-            "Inherit",
-            matches!(d.device_profile, Inheritable::Inherit),
-            cx.listener(|this, _, _, cx| {
-                this.folder.defaults.device_profile = Inheritable::Inherit;
-                this.set_dropdown(None, cx);
-            }),
-        )];
-        for p in device_choices_in(&profiles) {
-            let selected = d.device_profile == Inheritable::Value(p.clone());
-            dev_items.push(DropdownItem::new(
-                device_label_in(&profiles, &p),
-                selected,
-                cx.listener(move |this, _, _, cx| {
-                    this.folder.defaults.device_profile = Inheritable::Value(p.clone());
-                    this.set_dropdown(None, cx);
-                }),
-            ));
-        }
-        let weak = cx.weak_entity();
-        let dev_dd = dropdown(
-            "folder-device",
-            device_value,
-            self.open_dropdown == Some("device"),
-            true,
-            dev_items,
-            cx.listener(|this, _, _, cx| this.set_dropdown(Some("device"), cx)),
-            move |_, cx| {
-                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
-            },
-            &theme,
-        );
-
         // Route: needs a server workspace (later release).
         let needs_server = s.get("needs_server", false).to_string();
         let route = segments(&theme)
@@ -373,76 +379,116 @@ impl Render for FolderPanel {
             );
         }
 
-        // Start in tmux for every SSH host inside.
-        let tmux_state = match &d.tmux {
-            Inheritable::Inherit => 0,
-            Inheritable::Value(true) => 1,
-            Inheritable::Value(false) => 2,
+        // The settings every host inside inherits, as in the host editor: the
+        // value they resolve to above this folder, with "from X".
+        let ictx = FolderCtx {
+            ws: self
+                .data
+                .read(cx)
+                .workspace(self.workspace)
+                .cloned()
+                .expect("a snapshot of the workspace exists, so the workspace does"),
+            snap: snap.clone(),
+            parent: self.folder.parent,
         };
-        let mut tmux = segments(&theme).w(px(300.0));
-        for (i, label) in ["Inherit", "On", "Off"].into_iter().enumerate() {
-            tmux = tmux.child(
-                segment(("folder-tmux", i), label, tmux_state == i, true, &theme).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.folder.defaults.tmux = match i {
-                            0 => Inheritable::Inherit,
-                            1 => Inheritable::Value(true),
-                            _ => Inheritable::Value(false),
-                        };
-                        cx.notify();
-                    }),
+        let open = self.open_dropdown;
+        let profiles = crate::Profiles::lib(cx);
+        let device_options: Vec<_> = device_choices_in(&profiles)
+            .into_iter()
+            .map(|p| (device_label_in(&profiles, &p), p))
+            .collect();
+        let snippet_options = {
+            let mut snippets: Vec<_> = snap.snippets.iter().collect();
+            snippets.sort_by_key(|s| s.name.to_lowercase());
+            let mut o = vec![("None".to_string(), None)];
+            o.extend(snippets.into_iter().map(|s| (s.name.clone(), Some(s.id))));
+            o
+        };
+        let status_options: Vec<(String, Option<u32>)> = std::iter::once(("Off".to_string(), None))
+            .chain(
+                [30u32, 60, 300, 900, 3600]
+                    .into_iter()
+                    .map(|s| (format!("Every {}", interval(s)), Some(s))),
+            )
+            .collect();
+        let dev_dd = select_ctl(
+            acc!(DeviceProfile, device_profile),
+            &d.device_profile,
+            open,
+            device_options,
+            &ictx,
+            &theme,
+            cx,
+        );
+        let flag = |cx: &mut Context<Self>, a: Acc<bool>, cur: &Inheritable<bool>| {
+            switch_ctl(a, cur, true, &ictx, &theme, cx)
+        };
+        let tmux = flag(cx, acc!(Tmux, tmux), &d.tmux);
+        let sudo = flag(cx, acc!(SudoAutofill, sudo_autofill), &d.sudo_autofill);
+        let su = flag(cx, acc!(SuAutofill, su_autofill), &d.su_autofill);
+        let metrics = flag(cx, acc!(Metrics, metrics), &d.metrics);
+        let history = flag(
+            cx,
+            acc!(CommandHistory, command_history),
+            &d.command_history,
+        );
+        let use_agent = flag(cx, acc!(UseAgent, use_agent), &d.use_agent);
+        let agent_fwd = flag(
+            cx,
+            acc!(AgentForwarding, agent_forwarding),
+            &d.agent_forwarding,
+        );
+        let containers = flag(
+            cx,
+            acc!(ContainerAlerts, container_alerts),
+            &d.container_alerts,
+        );
+        let jobs = flag(cx, acc!(JobAlerts, job_alerts), &d.job_alerts);
+        let on_drop = seg_ctl(
+            acc!(OnDrop, on_drop),
+            &d.on_drop,
+            vec![
+                ("Show Reconnect".to_string(), OnDrop::ShowReconnect),
+                ("Reconnect on its own".to_string(), OnDrop::Reconnect),
+            ],
+            true,
+            &ictx,
+            &theme,
+            cx,
+        );
+        let on_exit = seg_ctl(
+            acc!(OnExit, on_exit),
+            &d.on_exit,
+            vec![
+                ("Close the tab".to_string(), OnExit::CloseTab),
+                (
+                    "Keep the tab (Enter reconnects)".to_string(),
+                    OnExit::KeepTab,
                 ),
-            );
-        }
-
-        // Offer the SSH password at sudo prompts for every host inside.
-        let sudo_state = match &d.sudo_autofill {
-            Inheritable::Inherit => 0,
-            Inheritable::Value(true) => 1,
-            Inheritable::Value(false) => 2,
-        };
-        let mut sudo = segments(&theme).w(px(300.0));
-        for (i, label) in ["Inherit", "On", "Off"].into_iter().enumerate() {
-            sudo = sudo.child(
-                segment(("folder-sudo", i), label, sudo_state == i, true, &theme).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        this.folder.defaults.sudo_autofill = match i {
-                            0 => Inheritable::Inherit,
-                            1 => Inheritable::Value(true),
-                            _ => Inheritable::Value(false),
-                        };
-                        cx.notify();
-                    }),
-                ),
-            );
-        }
-
-        // Collect Dashboard metrics for every SSH host inside.
-        let metrics_state = match &d.metrics {
-            Inheritable::Inherit => 0,
-            Inheritable::Value(true) => 1,
-            Inheritable::Value(false) => 2,
-        };
-        let mut metrics = segments(&theme).w(px(300.0));
-        for (i, label) in ["Inherit", "On", "Off"].into_iter().enumerate() {
-            metrics = metrics.child(
-                segment(
-                    ("folder-metrics", i),
-                    label,
-                    metrics_state == i,
-                    true,
-                    &theme,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.folder.defaults.metrics = match i {
-                        0 => Inheritable::Inherit,
-                        1 => Inheritable::Value(true),
-                        _ => Inheritable::Value(false),
-                    };
-                    cx.notify();
-                })),
-            );
-        }
+            ],
+            true,
+            &ictx,
+            &theme,
+            cx,
+        );
+        let startup = select_ctl(
+            acc!(StartupSnippet, startup_snippet),
+            &d.startup_snippet,
+            open,
+            snippet_options,
+            &ictx,
+            &theme,
+            cx,
+        );
+        let status = select_ctl(
+            acc!(StatusCheckSecs, status_check_secs),
+            &d.status_check_secs,
+            open,
+            status_options,
+            &ictx,
+            &theme,
+            cx,
+        );
 
         // Server sessions, for every host inside (server workspaces only).
         let server_ws = self
@@ -680,8 +726,15 @@ impl Render for FolderPanel {
             .child(Self::row("Default device type", dev_dd, &theme))
             .child(Self::row("Default route", route, &theme))
             .child(Self::row("Legacy SSH algorithms", legacy, &theme))
+            .child(Self::row("Try the SSH agent first", use_agent, &theme))
+            .child(Self::row("Agent forwarding", agent_fwd, &theme))
             .child(Self::row("Start in tmux (SSH)", tmux, &theme))
-            .child(Self::row("Fill sudo password", sudo, &theme))
+            .child(Self::row("Command history", history, &theme))
+            .child(Self::row("When the connection drops", on_drop, &theme))
+            .child(Self::row("When the shell exits", on_exit, &theme))
+            .child(Self::row("Startup snippet", startup, &theme))
+            .child(Self::row("Fill sudo", sudo, &theme))
+            .child(Self::row("Fill su", su, &theme))
             .child(
                 Self::row("Collect metrics (SSH)", metrics, &theme).child(caption(
                     "Dashboard CPU, memory, disk and Docker for the hosts inside. Off stops \
@@ -689,6 +742,9 @@ impl Render for FolderPanel {
                     &theme,
                 )),
             )
+            .child(Self::row("Status checks", status, &theme))
+            .child(Self::row("Container alerts", containers, &theme))
+            .child(Self::row("Scheduled job alerts", jobs, &theme))
             .children(server)
             .child(Self::row("Connect through", jump_dd, &theme).child(caption(
                 "A jump host the hosts inside connect through, unless they set their \
@@ -708,7 +764,7 @@ impl Render for FolderPanel {
             .into_any_element();
 
         backdrop().child(
-            modal_panel(460.0, &theme)
+            modal_panel(520.0, &theme)
                 .max_h(crate::widgets::modal_room(window))
                 .id("folder-panel")
                 .track_focus(&self.focus)

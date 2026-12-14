@@ -1503,6 +1503,16 @@ impl AppData {
         self.write(ws, |r| r.save_known_host(k))
     }
 
+    /// Forgets the saved host key of `host`:`port` (any algorithm).
+    pub fn forget_known_host(
+        &mut self,
+        ws: WorkspaceId,
+        host: &str,
+        port: u16,
+    ) -> Result<(), DataError> {
+        self.write(ws, |r| r.forget_known_host(host, port).map(|_| ()))
+    }
+
     pub fn save_workspace_defaults(
         &mut self,
         ws: WorkspaceId,

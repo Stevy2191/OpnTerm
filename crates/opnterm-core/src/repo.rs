@@ -250,6 +250,18 @@ impl WorkspaceRepo<'_> {
             .map_or_else(Uuid::new_v4, |(id, _)| id);
         self.save(RecordKind::KnownHost, id, k)
     }
+    /// "Forget key": removes every saved host key for `host`:`port` (any
+    /// algorithm), so the next connection asks again. Returns how many.
+    pub fn forget_known_host(&self, host: &str, port: u16) -> Result<usize, StoreError> {
+        let mut n = 0;
+        for (id, e) in self.load_with_ids::<KnownHostEntry>(RecordKind::KnownHost)? {
+            if e.port == port && e.host.eq_ignore_ascii_case(host) {
+                self.delete(id)?;
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
     pub fn save_snippet(&self, s: &Snippet) -> Result<(), StoreError> {
         self.check_ws(s.workspace)?;
         self.save(RecordKind::Snippet, s.id.0, s)

@@ -81,6 +81,34 @@ fn save_and_load_host() {
 }
 
 #[test]
+fn forget_known_host_removes_every_algorithm_of_that_host() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, vault, _) = setup(&store, "A");
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    };
+    let key = |host: &str, port: u16, alg: &str| KnownHostEntry {
+        host: host.into(),
+        port,
+        algorithm: alg.into(),
+        fingerprint_sha256: "abc".into(),
+    };
+    repo.save_known_host(&key("sw01", 22, "ssh-ed25519"))
+        .unwrap();
+    repo.save_known_host(&key("sw01", 22, "ssh-rsa")).unwrap();
+    repo.save_known_host(&key("sw01", 2222, "ssh-ed25519"))
+        .unwrap();
+    repo.save_known_host(&key("other", 22, "ssh-ed25519"))
+        .unwrap();
+    assert_eq!(repo.forget_known_host("SW01", 22).unwrap(), 2);
+    let left = repo.known_hosts().unwrap();
+    assert_eq!(left.len(), 2);
+    assert!(left.iter().all(|k| !(k.host == "sw01" && k.port == 22)));
+}
+
+#[test]
 fn reopen_file_persists() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("db.sqlite");
