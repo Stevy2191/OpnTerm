@@ -4,6 +4,9 @@ package io.github.stevy2191.opnterm
 import android.Manifest
 import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -86,6 +89,36 @@ class EndToEndTest {
         waitFor { shown() }
     }
 
+    /** Taps the button `text` until `shown` is on screen (see [tapUntilField]). */
+    private fun tapUntilText(text: String, shown: String) {
+        val there = { rule.onAllNodes(hasText(shown)).fetchSemanticsNodes().isNotEmpty() }
+        repeat(5) {
+            if (there()) return
+            if (rule.onAllNodes(hasText(text)).fetchSemanticsNodes().size == 1) {
+                rule.onNodeWithText(text).performClick()
+            }
+            try {
+                waitFor(5_000) { there() }
+                return
+            } catch (_: androidx.compose.ui.test.ComposeTimeoutException) {
+                // Not open yet: tap again.
+            }
+        }
+        waitFor { there() }
+    }
+
+    /** Opens the fixture host's editor from its menu, and its Terminal section. */
+    private fun openTerminalSection() {
+        rule.onNodeWithText("fixture").performTouchInput { longClick() }
+        rule.onNodeWithText("Edit").performClick()
+        waitForText("Search settings")
+        // The section line says "N lines · ..."; the list behind has no such row.
+        val terminal = hasText("Terminal") and hasText("lines", substring = true)
+        waitFor { rule.onAllNodes(terminal).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(terminal).performClick()
+        waitForText("When the shell exits")
+    }
+
     /**
      * Fills the text field labelled `label`, once it is on screen. A dialog
      * that was just opened may not show its fields yet on a slow emulator,
@@ -145,15 +178,35 @@ class EndToEndTest {
         // An empty vault shows the first-host screen with its New host button.
         waitForText("Add your first host")
         shot("0-empty")
-        tapUntilField("New host", "Name")
+        // The editor opens on its list of sections; Connection holds the
+        // name, address and login, and Back returns to the list.
+        tapUntilText("New host", "Search settings")
+        waitForText("Connection")
+        rule.onNodeWithText("Connection").performClick()
         enter("Name", "fixture")
         enter("Address", "10.0.2.2")
         enter("Port", "2222")
         enter("Username", "opnterm")
         enter("Password (optional)", "opnterm")
+        rule.onNodeWithContentDescription("Back to the sections").performClick()
         rule.onNodeWithText("Save").performClick()
         waitForText("opnterm@10.0.2.2:2222")
         shot("1-hosts")
+
+        // Edit it: in Terminal, "Keep the tab (Enter reconnects)" is chosen,
+        // saved, and still chosen when the editor is opened again.
+        openTerminalSection()
+        rule.onNodeWithText("Keep the tab (Enter reconnects)").performClick()
+        rule.onNodeWithText("Keep the tab (Enter reconnects)").assertIsSelected()
+        rule.onNodeWithText("Save").performClick()
+        waitFor { rule.onAllNodes(hasText("Search settings")).fetchSemanticsNodes().isEmpty() }
+        openTerminalSection()
+        waitForText("Keep the tab (Enter reconnects)")
+        rule.onNodeWithText("Keep the tab (Enter reconnects)").assertIsSelected()
+        shot("1b-host-terminal")
+        rule.onNodeWithContentDescription("Back to the sections").performClick()
+        rule.onNodeWithContentDescription("Cancel").performClick()
+        waitFor { rule.onAllNodes(hasText("Search settings")).fetchSemanticsNodes().isEmpty() }
 
         // Connect, trust the key
         rule.onNodeWithText("fixture").performClick()

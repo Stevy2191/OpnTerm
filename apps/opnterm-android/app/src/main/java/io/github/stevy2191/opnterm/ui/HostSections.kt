@@ -33,7 +33,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import uniffi.opnterm_mobile.ForwardInfo
+import uniffi.opnterm_mobile.HostQuickAction
 import uniffi.opnterm_mobile.HostSectionsInfo
 import uniffi.opnterm_mobile.HostSectionsInput
 import uniffi.opnterm_mobile.ProfileChoice
@@ -43,7 +46,8 @@ data class ForHost(val workspaceId: String, val hostId: String)
 
 /**
  * What the host editor's sections hold while editing (#103): the host's own
- * values (text empty, switch null: inherited).
+ * values (text empty, switch or optional null: inherited). Saving what was
+ * not touched writes the same values back, so no new override appears.
  */
 class SectionsDraft(info: HostSectionsInfo) {
     var keepalive by mutableStateOf(info.keepalive.own)
@@ -55,6 +59,25 @@ class SectionsDraft(info: HostSectionsInfo) {
     var metrics by mutableStateOf(info.metrics.own)
     var forwards by mutableStateOf(info.forwards)
     var startTunnels by mutableStateOf(info.startTunnels)
+    var tmux by mutableStateOf(info.tmux.own)
+    var useAgent by mutableStateOf(info.useAgent.own)
+    var agentForwarding by mutableStateOf(info.agentForwarding.own)
+    var commandHistory by mutableStateOf(info.commandHistory.own)
+    var suFill by mutableStateOf(info.suAutofill.own)
+    var containerAlerts by mutableStateOf(info.containerAlerts.own)
+    var jobAlerts by mutableStateOf(info.jobAlerts.own)
+    var keepaliveMisses by mutableStateOf(info.keepaliveMaxMisses.own)
+    var onDrop by mutableStateOf(info.onDrop.own)
+    var onExit by mutableStateOf(info.onExit.own)
+    var statusChecks by mutableStateOf(info.statusChecks.own)
+    var startupSnippet by mutableStateOf(info.startupSnippet.own)
+    var mainMount by mutableStateOf(info.mainMount.own)
+    var proxyCommand by mutableStateOf(info.proxyCommand.own)
+    var ignoreMounts by mutableStateOf(info.ignoreMounts.own)
+    var watchPaths by mutableStateOf(info.watchPaths)
+    var env by mutableStateOf(info.env)
+    var quickActions by mutableStateOf(info.quickActions)
+    var legacy by mutableStateOf(info.legacyAlgorithms.own)
 
     fun input() = HostSectionsInput(
         keepalive = keepalive.trim(),
@@ -66,6 +89,25 @@ class SectionsDraft(info: HostSectionsInfo) {
         metrics = metrics,
         forwards = forwards,
         startTunnels = startTunnels,
+        tmux = tmux,
+        useAgent = useAgent,
+        agentForwarding = agentForwarding,
+        commandHistory = commandHistory,
+        suAutofill = suFill,
+        containerAlerts = containerAlerts,
+        jobAlerts = jobAlerts,
+        keepaliveMaxMisses = keepaliveMisses.trim(),
+        onDrop = onDrop,
+        onExit = onExit,
+        statusChecks = statusChecks,
+        startupSnippet = startupSnippet,
+        mainMount = mainMount,
+        proxyCommand = proxyCommand,
+        ignoreMounts = ignoreMounts,
+        watchPaths = watchPaths,
+        env = env,
+        quickActions = quickActions,
+        legacyAlgorithms = legacy,
     )
 }
 
@@ -74,56 +116,135 @@ private fun Hint(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
-/** A setting that can be inherited: Inherit, On or Off. */
+/**
+ * A setting that can be inherited, as a full-size switch. An inherited value
+ * says where it comes from ("On (from Lab)"); picking a value sets it on this
+ * host, and "Use inherited" takes it back. `note` (agent rows) shows under it.
+ */
 @Composable
-fun InheritSwitch(title: String, own: Boolean?, inherited: String, onChange: (Boolean?) -> Unit) {
+fun InheritedSwitch(own: Boolean?, inheritedOn: Boolean, inherited: String, enabled: Boolean = true, note: String? = null, onChange: (Boolean?) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (own == null) inherited else "Set on this host",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(checked = own ?: inheritedOn, enabled = enabled, onCheckedChange = { onChange(it) })
+        }
+        note?.let { Hint(it) }
+        if (own != null) TextButton(onClick = { onChange(null) }) { Text("Use inherited") }
+    }
+}
+
+/** "Use inherited" for a value the host sets itself. */
+@Composable
+fun UseInherited(set: Boolean, onClick: () -> Unit) {
+    if (set) TextButton(onClick = onClick) { Text("Use inherited") }
+}
+
+/** One of a few choices, or inherited (own empty): the inherited one says where from. */
+@Composable
+fun InheritedChoice(own: String, choices: List<Pair<String, String>>, inherited: String, onChange: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            listOf<Pair<Boolean?, String>>(null to "Inherit", true to "On", false to "Off").forEachIndexed { i, (v, l) ->
-                SegmentedButton(selected = own == v, onClick = { onChange(v) }, shape = SegmentedButtonDefaults.itemShape(i, 3)) { Text(l) }
+            choices.forEachIndexed { i, (label, key) ->
+                SegmentedButton(selected = own == key, onClick = { onChange(key) }, shape = SegmentedButtonDefaults.itemShape(i, choices.size)) {
+                    Text(label, maxLines = 2, style = MaterialTheme.typography.labelMedium)
+                }
             }
         }
-        if (own == null) Hint("Inherits: $inherited")
+        if (own.isEmpty()) Hint(inherited) else UseInherited(true) { onChange("") }
     }
 }
 
 @Composable
-private fun NumberSetting(label: String, value: String, inherited: String, onChange: (String) -> Unit) {
-    OutlinedTextField(
-        value, onChange,
-        label = { Text(label) },
-        placeholder = { Text("Inherit") },
-        supportingText = { if (value.isBlank()) Text("Inherits: $inherited") else Text("Clear it to inherit") },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+fun NumberSetting(label: String, value: String, inherited: String, onChange: (String) -> Unit) {
+    Column {
+        OutlinedTextField(
+            value, onChange,
+            label = { Text(label) },
+            placeholder = { Text("Inherit") },
+            supportingText = { if (value.isBlank()) Text(inherited) else Text("Set on this host") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        UseInherited(value.isNotBlank()) { onChange("") }
+    }
+}
+
+/**
+ * A setting that can also be "nothing" (the fullest disk, no proxy command):
+ * `own` null inherits, "" is nothing, else the text.
+ */
+@Composable
+fun OptTextSetting(label: String, own: String?, inherited: String, nothing: String, onChange: (String?) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        OutlinedTextField(
+            own.orEmpty(), { onChange(it.ifEmpty { null }) },
+            label = { Text(label) },
+            placeholder = { Text(inherited) },
+            supportingText = {
+                Text(
+                    when (own) {
+                        null -> inherited
+                        "" -> "Set on this host: $nothing"
+                        else -> "Set on this host"
+                    },
+                )
+            },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row {
+            if (own != "") TextButton(onClick = { onChange("") }) { Text(nothing) }
+            UseInherited(own != null) { onChange(null) }
+        }
+    }
+}
+
+/** A list of short texts with a field to add one. */
+@Composable
+fun TextListEditor(items: List<String>, label: String, onChange: (List<String>) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    items.forEachIndexed { i, t ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(t, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            IconButton(onClick = { onChange(items.filterIndexed { j, _ -> j != i }) }) { Icon(Icons.Filled.Close, "Remove $t") }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(text, { text = it }, label = { Text(label) }, singleLine = true, modifier = Modifier.weight(1f))
+        TextButton(enabled = text.isNotBlank(), onClick = { onChange(items + text.trim()); text = "" }) { Text("Add") }
+    }
+}
+
+/** Quick actions: a label and the command it sends. */
+@Composable
+fun QuickActionsEditor(items: List<HostQuickAction>, onChange: (List<HostQuickAction>) -> Unit) {
+    var label by remember { mutableStateOf("") }
+    var command by remember { mutableStateOf("") }
+    items.forEachIndexed { i, q ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(q.label)
+                Text(q.command, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton(onClick = { onChange(items.filterIndexed { j, _ -> j != i }) }) { Icon(Icons.Filled.Close, "Remove ${q.label}") }
+        }
+    }
+    OutlinedTextField(label, { label = it }, label = { Text("Button label") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(command, { command = it }, label = { Text("Command") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedButton(
+        enabled = label.isNotBlank() && command.isNotBlank(),
+        onClick = { onChange(items + HostQuickAction(label.trim(), command.trim())); label = ""; command = "" },
         modifier = Modifier.fillMaxWidth(),
-    )
+    ) { Text("Add quick action") }
 }
 
-/** Terminal and keepalive: keepalive, scrollback, font size, logging, device profile, sudo fill. */
-@Composable
-fun TerminalSettings(info: HostSectionsInfo, d: SectionsDraft, profiles: List<ProfileChoice>, ssh: Boolean) {
-    if (ssh) NumberSetting("Keepalive (seconds, 0: off)", d.keepalive, info.keepalive.inherited) { d.keepalive = it.filter(Char::isDigit).take(5) }
-    NumberSetting("Scrollback (lines)", d.scrollback, info.scrollback.inherited) { d.scrollback = it.filter(Char::isDigit).take(7) }
-    NumberSetting("Font size (points)", d.fontSize, info.fontSize.inherited) { d.fontSize = it.filter { c -> c.isDigit() || c == '.' }.take(5) }
-    Text("Device profile", style = MaterialTheme.typography.labelMedium)
-    val label = when (d.device) {
-        "" -> "Inherit: ${info.deviceProfile.inherited}"
-        "auto" -> "Auto-detect"
-        else -> profiles.firstOrNull { it.id == d.device }?.name ?: "${d.device} (made in the apps)"
-    }
-    Picker(label, listOf("Inherit: ${info.deviceProfile.inherited}" to "", "Auto-detect" to "auto") + profiles.map { it.name to it.id }) { d.device = it }
-    Hint("How output is highlighted, and which snippets show.")
-    InheritSwitch("Session logging", d.logSession, info.logSession.inherited) { d.logSession = it }
-    Hint("Saves a plain-text log of each session (on the desktop).")
-    if (ssh) {
-        InheritSwitch("Fill sudo password", d.sudoFill, info.sudoAutofill.inherited) { d.sudoFill = it }
-        Hint("Offers the sudo password when sudo asks for it.")
-    }
-}
-
-/** Tunnels: the host's port forwards and whether they start as tunnels. */
+/** Tunnels: the host's port forwards (each with its own on/off) and whether they start as tunnels. */
 @Composable
 fun TunnelSettings(d: SectionsDraft) {
     var adding by remember { mutableStateOf(false) }
@@ -137,9 +258,14 @@ fun TunnelSettings(d: SectionsDraft) {
                         "remote" -> "Remote (-R)"
                         "socks" -> "SOCKS proxy (-D)"
                         else -> "Local (-L)"
-                    } + if (f.allowOthers) " · other devices too" else "",
+                    } + (if (f.allowOthers) " · other devices too" else "") + (if (f.enabled) "" else " · off"),
                 )
             }
+            Switch(
+                checked = f.enabled,
+                onCheckedChange = { on -> d.forwards = d.forwards.mapIndexed { j, x -> if (j == i) x.copy(enabled = on) else x } },
+                modifier = Modifier.semantics { contentDescription = "Forward ${f.text} on" },
+            )
             IconButton(onClick = { d.forwards = d.forwards.filterIndexed { j, _ -> j != i } }) { Icon(Icons.Filled.Close, "Remove forward") }
         }
     }

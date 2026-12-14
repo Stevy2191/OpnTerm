@@ -5,13 +5,16 @@
 //! tunnels) and Metrics. Each setting is the host's own or inherited from
 //! its folder, the workspace defaults or the app, as everywhere else.
 
+use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::forms::{parse_font_size, parse_inheritable, parse_scrollback};
 use opnterm_core::forward::{ForwardKind, PortForward, validate_forwards};
-use opnterm_core::host_editor::{Section, rows, search, section_summary};
+use opnterm_core::host_editor::{Section, from_text, rows, search, section_summary};
+use opnterm_core::ids::SnippetId;
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
-use opnterm_core::inherit::{Sourced, folder_chain, resolve, source_label};
+use opnterm_core::inherit::{Source, Sourced, folder_chain, resolve};
 use opnterm_core::model::{
-    DeviceProfile, Folder, Host, HostSettings, Inheritable, Protocol, Workspace,
+    DeviceProfile, Folder, Host, HostSettings, Inheritable, OnDrop, OnExit, Protocol, QuickAction,
+    Workspace,
 };
 use opnterm_core::order::OrderKey;
 
@@ -53,6 +56,28 @@ pub struct SettingSwitch {
     pub inherited: String,
 }
 
+/// A setting whose value can be "nothing": `own` is `None` when inherited,
+/// `Some("")` when set to nothing on this host, else its text.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SettingOpt {
+    pub own: Option<String>,
+    pub inherited: String,
+}
+
+/// A list setting: the host's own list (`None`: inherited).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SettingList {
+    pub own: Option<Vec<String>>,
+    pub inherited: String,
+}
+
+/// A quick action: a button that sends `command`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HostQuickAction {
+    pub label: String,
+    pub command: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HostSectionsInfo {
     /// Seconds between keepalives (0: off).
@@ -68,6 +93,34 @@ pub struct HostSectionsInfo {
     pub metrics: SettingSwitch,
     pub forwards: Vec<ForwardInfo>,
     pub start_tunnels: bool,
+    pub tmux: SettingSwitch,
+    pub use_agent: SettingSwitch,
+    pub agent_forwarding: SettingSwitch,
+    pub command_history: SettingSwitch,
+    pub su_autofill: SettingSwitch,
+    pub container_alerts: SettingSwitch,
+    pub job_alerts: SettingSwitch,
+    /// Missed keepalive replies before the connection counts as dropped.
+    pub keepalive_max_misses: SettingText,
+    /// `own`: "" inherits, "show_reconnect" or "reconnect".
+    pub on_drop: SettingText,
+    /// `own`: "" inherits, "close_tab" or "keep_tab".
+    pub on_exit: SettingText,
+    /// `own`: "" inherits, "off" or the seconds between checks.
+    pub status_checks: SettingText,
+    /// `own`: `Some("")` runs nothing; else a snippet id.
+    pub startup_snippet: SettingOpt,
+    /// `own`: `Some("")` is "the fullest disk"; else a mount.
+    pub main_mount: SettingOpt,
+    pub proxy_command: SettingOpt,
+    pub ignore_mounts: SettingList,
+    /// Host-only: more paths to watch.
+    pub watch_paths: Vec<String>,
+    /// Host-only: `NAME=value`.
+    pub env: Vec<String>,
+    pub quick_actions: Vec<HostQuickAction>,
+    /// Legacy algorithms on or off (`own` None: inherited).
+    pub legacy_algorithms: SettingSwitch,
 }
 
 /// Changes from the sections. Text fields: empty inherits.
@@ -82,6 +135,25 @@ pub struct HostSectionsInput {
     pub metrics: Option<bool>,
     pub forwards: Vec<ForwardInfo>,
     pub start_tunnels: bool,
+    pub tmux: Option<bool>,
+    pub use_agent: Option<bool>,
+    pub agent_forwarding: Option<bool>,
+    pub command_history: Option<bool>,
+    pub su_autofill: Option<bool>,
+    pub container_alerts: Option<bool>,
+    pub job_alerts: Option<bool>,
+    pub keepalive_max_misses: String,
+    pub on_drop: String,
+    pub on_exit: String,
+    pub status_checks: String,
+    pub startup_snippet: Option<String>,
+    pub main_mount: Option<String>,
+    pub proxy_command: Option<String>,
+    pub ignore_mounts: Option<Vec<String>>,
+    pub watch_paths: Vec<String>,
+    pub env: Vec<String>,
+    pub quick_actions: Vec<HostQuickAction>,
+    pub legacy_algorithms: Option<bool>,
 }
 
 /// A device profile to choose: `(id, name)`.
@@ -105,12 +177,28 @@ fn device_text(d: &DeviceProfile) -> String {
     }
 }
 
+/// Trimmed, without blanks or repeats.
+fn clean_list(l: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for x in l.iter().map(|x| x.trim()).filter(|x| !x.is_empty()) {
+        if !out.iter().any(|o| o == x) {
+            out.push(x.to_string());
+        }
+    }
+    out
+}
+
 fn on_off(on: bool) -> &'static str {
     if on { "On" } else { "Off" }
 }
 
 fn own_text<T: std::fmt::Display>(v: &Inheritable<T>) -> String {
     opnterm_core::forms::inheritable_text(v)
+}
+
+/// "30 s (from Lab)": a value and where it comes from.
+fn with_source(text: impl std::fmt::Display, source: &Source, folders: &[Folder]) -> String {
+    format!("{text} ({})", from_text(source, folders))
 }
 
 fn switch(own: &Inheritable<bool>, got: &Sourced<bool>, folders: &[Folder]) -> SettingSwitch {
@@ -120,12 +208,72 @@ fn switch(own: &Inheritable<bool>, got: &Sourced<bool>, folders: &[Folder]) -> S
             Inheritable::Inherit => None,
         },
         inherited_on: got.value,
-        inherited: format!(
-            "{} ({})",
-            on_off(got.value),
-            source_label(&got.source, folders)
-        ),
+        inherited: with_source(on_off(got.value), &got.source, folders),
     }
+}
+
+fn opt_text(own: &Inheritable<Option<String>>) -> Option<String> {
+    match own {
+        Inheritable::Inherit => None,
+        Inheritable::Value(None) => Some(String::new()),
+        Inheritable::Value(Some(s)) => Some(s.clone()),
+    }
+}
+
+fn opt_setting(own: Option<&str>) -> Inheritable<Option<String>> {
+    match own.map(str::trim) {
+        None => Inheritable::Inherit,
+        Some("") => Inheritable::Value(None),
+        Some(s) => Inheritable::Value(Some(s.to_string())),
+    }
+}
+
+/// The intervals a status check can run at, in seconds.
+const STATUS_SECS: [u32; 5] = [30, 60, 300, 900, 3600];
+
+fn interval_text(secs: u32) -> String {
+    match secs {
+        s if s < 60 => format!("{s} s"),
+        s if s < 3600 => format!("{} min", s / 60),
+        s => format!("{} h", s / 3600),
+    }
+}
+
+fn status_text(v: Option<u32>) -> String {
+    v.map_or_else(
+        || "Off".to_string(),
+        |s| format!("Every {}", interval_text(s)),
+    )
+}
+
+fn on_drop_text(d: OnDrop) -> &'static str {
+    match d {
+        OnDrop::ShowReconnect => "Show Reconnect",
+        OnDrop::Reconnect => "Reconnect on its own",
+    }
+}
+
+fn on_exit_text(d: OnExit) -> &'static str {
+    match d {
+        OnExit::CloseTab => "Close the tab",
+        OnExit::KeepTab => "Keep the tab (Enter reconnects)",
+    }
+}
+
+/// `NAME=value` as an environment variable.
+fn parse_env(text: &str) -> Result<(String, String), MobileError> {
+    let bad = || MobileError::Invalid("Write each variable as NAME=value.".into());
+    let (name, value) = text.trim().split_once('=').ok_or_else(bad)?;
+    let name = name.trim();
+    let valid = !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if !valid {
+        return Err(MobileError::Invalid(
+            "A variable name has letters, digits and underscores only.".into(),
+        ));
+    }
+    Ok((name.to_string(), value.to_string()))
 }
 
 pub(crate) fn forward_info(f: &PortForward) -> ForwardInfo {
@@ -175,6 +323,7 @@ pub(crate) fn sections_info(
     host: &Host,
     folders: &[Folder],
     workspace: &Workspace,
+    snippets: &[opnterm_core::model::Snippet],
 ) -> HostSectionsInfo {
     // What it would get with nothing of its own.
     let bare = Host {
@@ -183,7 +332,7 @@ pub(crate) fn sections_info(
     };
     let chain = folder_chain(folders, host.folder);
     let e = resolve(&bare, &chain, workspace, &[]);
-    let from = |s| source_label(s, folders);
+    let from = |s: &Source| from_text(s, folders);
     let s = &host.settings;
     HostSectionsInfo {
         keepalive: SettingText {
@@ -234,6 +383,125 @@ pub(crate) fn sections_info(
         metrics: switch(&s.metrics, &e.metrics, folders),
         forwards: s.forwards.iter().map(forward_info).collect(),
         start_tunnels: s.start_tunnels,
+        tmux: switch(&s.tmux, &e.tmux, folders),
+        use_agent: switch(&s.use_agent, &e.use_agent, folders),
+        agent_forwarding: switch(&s.agent_forwarding, &e.agent_forwarding, folders),
+        command_history: switch(&s.command_history, &e.command_history, folders),
+        su_autofill: switch(&s.su_autofill, &e.su_autofill, folders),
+        container_alerts: switch(&s.container_alerts, &e.container_alerts, folders),
+        job_alerts: switch(&s.job_alerts, &e.job_alerts, folders),
+        keepalive_max_misses: SettingText {
+            own: own_text(&s.keepalive_max_misses),
+            inherited: with_source(
+                e.keepalive_max_misses.value,
+                &e.keepalive_max_misses.source,
+                folders,
+            ),
+        },
+        on_drop: SettingText {
+            own: match s.on_drop {
+                Inheritable::Inherit => String::new(),
+                Inheritable::Value(OnDrop::ShowReconnect) => "show_reconnect".into(),
+                Inheritable::Value(OnDrop::Reconnect) => "reconnect".into(),
+            },
+            inherited: with_source(on_drop_text(e.on_drop.value), &e.on_drop.source, folders),
+        },
+        on_exit: SettingText {
+            own: match s.on_exit {
+                Inheritable::Inherit => String::new(),
+                Inheritable::Value(OnExit::CloseTab) => "close_tab".into(),
+                Inheritable::Value(OnExit::KeepTab) => "keep_tab".into(),
+            },
+            inherited: with_source(on_exit_text(e.on_exit.value), &e.on_exit.source, folders),
+        },
+        status_checks: SettingText {
+            own: match s.status_check_secs {
+                Inheritable::Inherit => String::new(),
+                Inheritable::Value(None) => "off".into(),
+                Inheritable::Value(Some(n)) => n.to_string(),
+            },
+            inherited: with_source(
+                status_text(e.status_check_secs.value),
+                &e.status_check_secs.source,
+                folders,
+            ),
+        },
+        startup_snippet: SettingOpt {
+            own: match &s.startup_snippet {
+                Inheritable::Inherit => None,
+                Inheritable::Value(None) => Some(String::new()),
+                Inheritable::Value(Some(id)) => Some(id.0.to_string()),
+            },
+            inherited: with_source(
+                e.startup_snippet.value.map_or("None".to_string(), |id| {
+                    snippets
+                        .iter()
+                        .find(|x| x.id == id)
+                        .map_or("a deleted snippet".to_string(), |x| x.name.clone())
+                }),
+                &e.startup_snippet.source,
+                folders,
+            ),
+        },
+        main_mount: SettingOpt {
+            own: opt_text(&s.main_mount),
+            inherited: with_source(
+                e.main_mount
+                    .value
+                    .clone()
+                    .unwrap_or_else(|| "The fullest disk".into()),
+                &e.main_mount.source,
+                folders,
+            ),
+        },
+        proxy_command: SettingOpt {
+            own: opt_text(&s.proxy_command),
+            inherited: with_source(
+                e.proxy_command
+                    .value
+                    .clone()
+                    .unwrap_or_else(|| "None".into()),
+                &e.proxy_command.source,
+                folders,
+            ),
+        },
+        ignore_mounts: SettingList {
+            own: match &s.ignore_mounts {
+                Inheritable::Inherit => None,
+                Inheritable::Value(l) => Some(l.clone()),
+            },
+            inherited: with_source(
+                if e.ignore_mounts.value.is_empty() {
+                    "None".to_string()
+                } else {
+                    e.ignore_mounts.value.join(", ")
+                },
+                &e.ignore_mounts.source,
+                folders,
+            ),
+        },
+        watch_paths: s.watch_paths.clone(),
+        env: s.env.iter().map(|(k, v)| format!("{k}={v}")).collect(),
+        quick_actions: s
+            .quick_actions
+            .iter()
+            .map(|q| HostQuickAction {
+                label: q.label.clone(),
+                command: q.command.clone(),
+            })
+            .collect(),
+        legacy_algorithms: SettingSwitch {
+            own: match &s.algorithms {
+                Inheritable::Inherit => None,
+                Inheritable::Value(p) => Some(p.legacy_enabled),
+            },
+            inherited_on: e.algorithms.value.legacy_enabled,
+            inherited: with_source(
+                on_off(e.algorithms.value.legacy_enabled),
+                &e.algorithms.source,
+                folders,
+            ),
+        },
     }
 }
 
@@ -259,7 +527,92 @@ pub(crate) fn apply_sections(
         "auto" => Inheritable::Value(DeviceProfile::Auto),
         id => Inheritable::Value(DeviceProfile::Named(id.to_string())),
     };
+    settings.command_history = opt(input.command_history);
+    settings.container_alerts = opt(input.container_alerts);
+    settings.job_alerts = opt(input.job_alerts);
+    settings.keepalive_max_misses = parse_inheritable::<u32>(&input.keepalive_max_misses)
+        .map_err(|_| bad("how many keepalives may be missed"))?;
+    settings.on_drop = match input.on_drop.as_str() {
+        "" => Inheritable::Inherit,
+        "show_reconnect" => Inheritable::Value(OnDrop::ShowReconnect),
+        "reconnect" => Inheritable::Value(OnDrop::Reconnect),
+        _ => {
+            return Err(MobileError::Invalid(
+                "Unknown choice for a dropped connection".into(),
+            ));
+        }
+    };
+    settings.on_exit = match input.on_exit.as_str() {
+        "" => Inheritable::Inherit,
+        "close_tab" => Inheritable::Value(OnExit::CloseTab),
+        "keep_tab" => Inheritable::Value(OnExit::KeepTab),
+        _ => {
+            return Err(MobileError::Invalid(
+                "Unknown choice for an exited shell".into(),
+            ));
+        }
+    };
+    settings.status_check_secs = match input.status_checks.as_str() {
+        "" => Inheritable::Inherit,
+        "off" => Inheritable::Value(None),
+        n => match n.parse::<u32>() {
+            Ok(n) if STATUS_SECS.contains(&n) => Inheritable::Value(Some(n)),
+            _ => {
+                return Err(MobileError::Invalid(
+                    "Status checks run every 30 s, 1, 5, 15 or 60 min, or are off.".into(),
+                ));
+            }
+        },
+    };
+    settings.startup_snippet = match input.startup_snippet.as_deref() {
+        None => Inheritable::Inherit,
+        Some("") => Inheritable::Value(None),
+        Some(id) => Inheritable::Value(Some(SnippetId(parse_id(id)?))),
+    };
+    settings.main_mount = opt_setting(input.main_mount.as_deref());
+    settings.proxy_command = opt_setting(input.proxy_command.as_deref());
+    settings.ignore_mounts = match &input.ignore_mounts {
+        None => Inheritable::Inherit,
+        Some(l) => Inheritable::Value(clean_list(l)),
+    };
+    settings.watch_paths = clean_list(&input.watch_paths);
+    settings.env = input
+        .env
+        .iter()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| parse_env(l))
+        .collect::<Result<_, _>>()?;
+    settings.quick_actions = input
+        .quick_actions
+        .iter()
+        .filter(|q| !q.label.trim().is_empty() || !q.command.trim().is_empty())
+        .map(|q| {
+            if q.label.trim().is_empty() || q.command.trim().is_empty() {
+                Err(MobileError::Invalid(
+                    "A quick action needs a label and a command.".into(),
+                ))
+            } else {
+                Ok(QuickAction {
+                    label: q.label.trim().to_string(),
+                    command: q.command.trim().to_string(),
+                })
+            }
+        })
+        .collect::<Result<_, _>>()?;
     if protocol == Protocol::Ssh {
+        settings.tmux = opt(input.tmux);
+        settings.use_agent = opt(input.use_agent);
+        settings.agent_forwarding = opt(input.agent_forwarding);
+        settings.su_autofill = opt(input.su_autofill);
+        // A host with its own algorithm lists keeps them when the switch is untouched.
+        settings.algorithms = match (&settings.algorithms, input.legacy_algorithms) {
+            (_, None) => Inheritable::Inherit,
+            (Inheritable::Value(p), Some(on)) if p.legacy_enabled == on => {
+                Inheritable::Value(p.clone())
+            }
+            (_, Some(true)) => Inheritable::Value(AlgorithmPolicy::with_legacy()),
+            (_, Some(false)) => Inheritable::Value(AlgorithmPolicy::modern()),
+        };
         settings.sudo_autofill = opt(input.sudo_autofill);
         let forwards = input
             .forwards
@@ -300,7 +653,12 @@ impl Core {
         let (host, ws) = editor_host(&data, host_id, &workspace_id, &folder_id)?;
         let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
         let workspace = data.workspace(ws).ok_or(MobileError::NotFound)?;
-        Ok(sections_info(&host, &snap.folders, workspace))
+        Ok(sections_info(
+            &host,
+            &snap.folders,
+            workspace,
+            data.snippets(ws),
+        ))
     }
 
     /// The seven sections of the host editor with a one-line summary of
@@ -332,6 +690,11 @@ impl Core {
     /// web editors).
     pub fn host_editor_rows(&self) -> Vec<EditorRow> {
         editor_rows()
+    }
+
+    /// What the agent switches say on the phone, which has no SSH agent.
+    pub fn host_editor_agent_hint(&self) -> String {
+        opnterm_core::host_editor::AGENT_FORWARDING_NEEDS_AGENT.into()
     }
 
     /// The ids of the rows whose label or help match `term` (empty: all).
@@ -432,8 +795,165 @@ mod tests {
         assert_eq!(r.iter().find(|r| r.id == "Address").unwrap().field, "");
     }
 
+    /// The input that changes nothing: what the sections hold for `info`.
+    fn input_of(info: &HostSectionsInfo) -> HostSectionsInput {
+        HostSectionsInput {
+            keepalive: info.keepalive.own.clone(),
+            scrollback: info.scrollback.own.clone(),
+            font_size: info.font_size.own.clone(),
+            log_session: info.log_session.own,
+            device_profile: info.device_profile.own.clone(),
+            sudo_autofill: info.sudo_autofill.own,
+            metrics: info.metrics.own,
+            forwards: info.forwards.clone(),
+            start_tunnels: info.start_tunnels,
+            tmux: info.tmux.own,
+            use_agent: info.use_agent.own,
+            agent_forwarding: info.agent_forwarding.own,
+            command_history: info.command_history.own,
+            su_autofill: info.su_autofill.own,
+            container_alerts: info.container_alerts.own,
+            job_alerts: info.job_alerts.own,
+            keepalive_max_misses: info.keepalive_max_misses.own.clone(),
+            on_drop: info.on_drop.own.clone(),
+            on_exit: info.on_exit.own.clone(),
+            status_checks: info.status_checks.own.clone(),
+            startup_snippet: info.startup_snippet.own.clone(),
+            main_mount: info.main_mount.own.clone(),
+            proxy_command: info.proxy_command.own.clone(),
+            ignore_mounts: info.ignore_mounts.own.clone(),
+            watch_paths: info.watch_paths.clone(),
+            env: info.env.clone(),
+            quick_actions: info.quick_actions.clone(),
+            legacy_algorithms: info.legacy_algorithms.own,
+        }
+    }
+
+    fn bare(settings: HostSettings) -> (Host, Workspace) {
+        let ws = Workspace {
+            id: WorkspaceId::new(),
+            name: "w".into(),
+            kind: opnterm_core::model::WorkspaceKind::Local,
+            defaults: HostSettings::default(),
+        };
+        let host = Host {
+            id: HostId::new(),
+            workspace: ws.id,
+            folder: None,
+            name: "h".into(),
+            protocol: Protocol::Ssh,
+            address: "h".into(),
+            port: None,
+            order_key: OrderKey::first(),
+            settings,
+        };
+        (host, ws)
+    }
+
+    #[test]
+    fn saving_without_changes_writes_no_override() {
+        let (host, ws) = bare(HostSettings::default());
+        let info = sections_info(&host, &[], &ws, &[]);
+        let mut s = host.settings.clone();
+        apply_sections(&mut s, &input_of(&info), Protocol::Ssh).unwrap();
+        assert_eq!(s, host.settings);
+        assert_eq!(
+            info.status_checks.inherited,
+            "Every 1 min (from app default)"
+        );
+    }
+
+    #[test]
+    fn every_new_setting_round_trips() {
+        let (host, ws) = bare(HostSettings::default());
+        let info = sections_info(&host, &[], &ws, &[]);
+        let mut input = input_of(&info);
+        input.tmux = Some(true);
+        input.use_agent = Some(false);
+        input.agent_forwarding = Some(true);
+        input.command_history = Some(false);
+        input.su_autofill = Some(true);
+        input.container_alerts = Some(false);
+        input.job_alerts = Some(false);
+        input.keepalive_max_misses = "5".into();
+        input.on_drop = "reconnect".into();
+        input.on_exit = "keep_tab".into();
+        input.status_checks = "900".into();
+        input.main_mount = Some("/data".into());
+        input.proxy_command = Some(String::new());
+        input.ignore_mounts = Some(vec![" /rom ".into(), "/rom".into(), "".into()]);
+        input.watch_paths = vec!["/srv/bind".into()];
+        input.env = vec!["LANG=C".into()];
+        input.quick_actions = vec![HostQuickAction {
+            label: "Up".into(),
+            command: "uptime".into(),
+        }];
+        input.legacy_algorithms = Some(true);
+        input.forwards = vec![ForwardInfo {
+            kind: "socks".into(),
+            listen_port: 1080,
+            host: String::new(),
+            port: 0,
+            allow_others: false,
+            enabled: false,
+            text: String::new(),
+        }];
+        let mut s = host.settings.clone();
+        apply_sections(&mut s, &input, Protocol::Ssh).unwrap();
+        assert_eq!(s.on_exit, Inheritable::Value(OnExit::KeepTab));
+        assert_eq!(s.on_drop, Inheritable::Value(OnDrop::Reconnect));
+        assert_eq!(s.status_check_secs, Inheritable::Value(Some(900)));
+        assert_eq!(s.main_mount, Inheritable::Value(Some("/data".into())));
+        assert_eq!(s.proxy_command, Inheritable::Value(None));
+        assert_eq!(
+            s.ignore_mounts,
+            Inheritable::Value(vec!["/rom".to_string()])
+        );
+        assert!(!s.forwards[0].enabled);
+        assert_eq!(s.env, vec![("LANG".to_string(), "C".to_string())]);
+        // Read back and written again: nothing changes.
+        let (host2, ws2) = bare(s.clone());
+        let info2 = sections_info(&host2, &[], &ws2, &[]);
+        assert_eq!(info2.on_exit.own, "keep_tab");
+        assert_eq!(info2.status_checks.own, "900");
+        assert_eq!(info2.main_mount.own.as_deref(), Some("/data"));
+        assert_eq!(info2.proxy_command.own.as_deref(), Some(""));
+        assert_eq!(info2.legacy_algorithms.own, Some(true));
+        assert!(!info2.forwards[0].enabled);
+        let mut again = s.clone();
+        apply_sections(&mut again, &input_of(&info2), Protocol::Ssh).unwrap();
+        assert_eq!(again, s);
+
+        // Bad values are refused.
+        for bad in [
+            HostSectionsInput {
+                status_checks: "45".into(),
+                ..input.clone()
+            },
+            HostSectionsInput {
+                env: vec!["NOEQUALS".into()],
+                ..input.clone()
+            },
+            HostSectionsInput {
+                on_exit: "x".into(),
+                ..input.clone()
+            },
+            HostSectionsInput {
+                quick_actions: vec![HostQuickAction {
+                    label: "a".into(),
+                    command: String::new(),
+                }],
+                ..input.clone()
+            },
+        ] {
+            assert!(apply_sections(&mut s.clone(), &bad, Protocol::Ssh).is_err());
+        }
+    }
+
     #[test]
     fn sections_round_trip_and_check() {
+        let (host, ws) = bare(HostSettings::default());
+        let base = input_of(&sections_info(&host, &[], &ws, &[]));
         let mut s = HostSettings::default();
         let input = HostSectionsInput {
             keepalive: "30".into(),
@@ -441,7 +961,6 @@ mod tests {
             font_size: "13.5".into(),
             log_session: Some(true),
             device_profile: "auto".into(),
-            sudo_autofill: None,
             metrics: Some(false),
             forwards: vec![ForwardInfo {
                 kind: "local".into(),
@@ -453,6 +972,7 @@ mod tests {
                 text: String::new(),
             }],
             start_tunnels: true,
+            ..base
         };
         apply_sections(&mut s, &input, Protocol::Ssh).unwrap();
         assert_eq!(s.keepalive_secs, Inheritable::Value(30));
