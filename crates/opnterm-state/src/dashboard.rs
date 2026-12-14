@@ -911,6 +911,30 @@ pub fn build_from_history(
     now_ms: i64,
     opts: &Options,
 ) -> DashboardModel {
+    build_from_history_with(
+        scope,
+        hosts,
+        history,
+        &HashMap::new(),
+        activity,
+        now_ms,
+        opts,
+    )
+}
+
+/// [`build_from_history`] where a host in `verdicts` takes those alerts as
+/// they are, instead of working them out from its history. The phone has
+/// one stored sample per host, too few for the rules that need minutes of
+/// readings (CPU high), so it passes what the server already decided.
+pub fn build_from_history_with(
+    scope: &Scope,
+    hosts: &[HostView],
+    history: &HashMap<HostId, Vec<HostSample>>,
+    verdicts: &HashMap<HostId, Vec<Attention>>,
+    activity: &[Activity],
+    now_ms: i64,
+    opts: &Options,
+) -> DashboardModel {
     let empty: Vec<HostSample> = Vec::new();
     let history_of = |h: &HostView| -> &[HostSample] {
         if h.coverage == Coverage::NotChecked {
@@ -1061,8 +1085,11 @@ pub fn build_from_history(
                     probe: coverage == Coverage::Metrics,
                     ignore_mounts: &h.ignore_mounts,
                 };
-                attention_in(sample, history, now_ms, &scope)
-                    .into_iter()
+                match verdicts.get(&h.host) {
+                    Some(v) => v.clone(),
+                    None => attention_in(sample, history, now_ms, &scope),
+                }
+                .into_iter()
                     .filter(|a| !matches!(a, Attention::Down))
                     .collect()
             } else {

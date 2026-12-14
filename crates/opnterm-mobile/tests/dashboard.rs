@@ -126,3 +126,35 @@ fn dashboard_from_server_samples() {
     let a = dashboard_from(&data, &monitored, "attention", NOW);
     assert_eq!(a.cards[0].name, "nas");
 }
+
+/// The server's "CPU high" needs minutes of readings the phone does not
+/// have: the Dashboard keeps the server's verdict, like the Home card.
+#[test]
+fn server_cpu_high_alert_survives_on_the_dashboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = AppData::open(&dir.path().join("opnterm.db")).unwrap();
+    let kdf = opnterm_vault::KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    };
+    let (ws, _) = data
+        .create_workspace("Home", WorkspaceKind::Local, "correct horse battery", kdf)
+        .unwrap();
+    let w = data.workspace(ws).unwrap().clone();
+    let busy = host(&w, "busy", false);
+    let off = host(&w, "off", true);
+    data.save_hosts(ws, &[busy.clone(), off.clone()]).unwrap();
+
+    let monitored = [
+        stored(&busy, 10, vec![Attention::CpuHigh]),
+        // Metrics off since: the stale CPU alert is dropped.
+        stored(&off, 10, vec![Attention::CpuHigh]),
+    ];
+    let d = dashboard_from(&data, &monitored, "blocks", NOW);
+    assert_eq!(d.attention.len(), 1, "{:?}", d.attention);
+    assert_eq!(d.attention[0].name, "busy");
+    assert!(d.cards.iter().find(|c| c.name == "busy").unwrap().attention);
+    assert!(!d.cards.iter().find(|c| c.name == "off").unwrap().attention);
+    assert!(d.summary.contains("1 needs attention"), "{}", d.summary);
+}

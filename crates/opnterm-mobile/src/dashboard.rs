@@ -13,7 +13,7 @@ use opnterm_metrics::api::{HostMetrics, ServerMetrics};
 use opnterm_metrics::{AlertScope, Attention, HostStatus, mount_ignored};
 use opnterm_state::appdata::AppData;
 use opnterm_state::dashboard::{
-    Coverage, DashboardView, HostRow, HostView, Options, attention_first, build_from_history,
+    Coverage, DashboardView, HostRow, HostView, Options, attention_first, build_from_history_with,
     host_card, host_views, scope_of, summary_line,
 };
 use opnterm_state::sidebar::SidebarScope;
@@ -73,14 +73,18 @@ pub(crate) type Scopes = HashMap<String, HostScope>;
 /// The alert scope of every host of the unlocked workspaces, by host id.
 pub(crate) fn alert_scopes(data: &AppData) -> Scopes {
     let scope = scope_of(data, SidebarScope::All);
-    host_views(data, &scope)
-        .into_iter()
+    scopes_of(&host_views(data, &scope))
+}
+
+fn scopes_of(views: &[HostView]) -> Scopes {
+    views
+        .iter()
         .map(|v| {
             (
                 v.host.0.to_string(),
                 HostScope {
                     probe: v.coverage == Coverage::Metrics,
-                    ignore_mounts: v.ignore_mounts,
+                    ignore_mounts: v.ignore_mounts.clone(),
                 },
             )
         })
@@ -147,7 +151,23 @@ pub fn dashboard_from(
             v.coverage = Coverage::NotChecked;
         }
     }
-    let model = build_from_history(&scope, &views, &history, &[], now_ms, &Options::default());
+    // The server's verdict stands (it sees minutes of readings; the phone
+    // sees one sample), kept to what each host's own settings allow, so
+    // this tab agrees with the Home server card.
+    let scopes = scopes_of(&views);
+    let verdicts: HashMap<HostId, Vec<Attention>> = monitored
+        .iter()
+        .map(|m| (m.latest.host, scoped_attention(m, &scopes)))
+        .collect();
+    let model = build_from_history_with(
+        &scope,
+        &views,
+        &history,
+        &verdicts,
+        &[],
+        now_ms,
+        &Options::default(),
+    );
 
     let rows: Vec<HostRow> = if view == DashboardView::Attention {
         let (urgent, groups) = attention_first(&model);
