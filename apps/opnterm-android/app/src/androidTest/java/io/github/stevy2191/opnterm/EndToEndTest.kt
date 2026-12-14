@@ -229,6 +229,14 @@ class EndToEndTest {
         rule.onNodeWithContentDescription("Back").performClick()
         waitFor { rule.onAllNodes(hasText("Open sessions", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
 
+        // The Dashboard tab: the summary line (the phone has no server
+        // here, so the host is "Not checked") and the host's card.
+        rule.onNodeWithText("Dashboard").performClick()
+        waitFor { rule.onAllNodes(hasText("hosts online", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNodeWithTag("dashboard-summary").assertIsDisplayed()
+        waitForText("Not checked")
+        shot("4c-dashboard")
+
         // The bottom bar: Sessions lists it too; Snippets is under Tools,
         // Servers under Settings.
         rule.onNodeWithText("Sessions").performClick()

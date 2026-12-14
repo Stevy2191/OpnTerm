@@ -46,6 +46,7 @@ sealed interface Screen {
     data object Unlock : Screen
     /** Quick connect, open sessions and pinned hosts. */
     data object Home : Screen
+    data object Dashboard : Screen
     data object Hosts : Screen
     data object Snippets : Screen
     data object Networks : Screen
@@ -810,6 +811,27 @@ class AppState(app: Application) : AndroidViewModel(app) {
     private val _serverCards = MutableStateFlow<Map<String, ServerStatusCard>>(emptyMap())
     val serverCards: StateFlow<Map<String, ServerStatusCard>> = _serverCards.asStateFlow()
 
+    /** How the Dashboard draws its hosts: "blocks", "list" or "attention" (kept per phone). */
+    private val _dashboardView = MutableStateFlow(uiPrefs.getString(KEY_DASHBOARD_VIEW, "blocks") ?: "blocks")
+    val dashboardView: StateFlow<String> = _dashboardView.asStateFlow()
+
+    fun setDashboardView(view: String) {
+        uiPrefs.edit().putString(KEY_DASHBOARD_VIEW, view).apply()
+        _dashboardView.value = view
+        reloadDashboard()
+    }
+
+    private val _dashboard = MutableStateFlow<uniffi.opnterm_mobile.PhoneDashboard?>(null)
+    val dashboard: StateFlow<uniffi.opnterm_mobile.PhoneDashboard?> = _dashboard.asStateFlow()
+
+    /** Reads the Dashboard again from what the signed-in servers monitor. */
+    fun reloadDashboard() {
+        val view = _dashboardView.value
+        viewModelScope.launch(Dispatchers.IO) {
+            _dashboard.value = runCatching { core.dashboard(view) }.getOrNull()
+        }
+    }
+
     /** What Snippets opens filtered by, once (from Search). */
     private var snippetQuery: String? = null
 
@@ -1469,6 +1491,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
             "status" to "Status dot",
         )
         private const val KEY_SCOPE = "scope"
+        private const val KEY_DASHBOARD_VIEW = "dashboard_view"
         private const val KEY_WORKSPACE = "workspace_pick"
         const val SCOPE_ALL = "all"
         const val SCOPE_LOCAL = "local"

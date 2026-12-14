@@ -9,6 +9,7 @@
 mod approvals;
 mod core;
 mod credentials;
+mod dashboard;
 mod destinations;
 mod docker;
 mod error;
@@ -38,6 +39,7 @@ mod update;
 mod workspace_pick;
 
 pub use crate::core::{Core, DetachedSession, HostInfo, HostInput};
+pub use dashboard::{PhoneAttention, PhoneCard, PhoneDashboard, dashboard_from};
 pub use destinations::{DestinationInfo, DestinationInput, SmbUrl, destination_preview, smb_url};
 pub use docker::{
     ContainerInfo, DockerAction, DockerActionChoice, DockerFilter, DockerGroup, DockerInspect,

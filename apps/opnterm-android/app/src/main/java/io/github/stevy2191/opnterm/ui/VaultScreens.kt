@@ -118,7 +118,7 @@ fun SetupScreen(state: AppState) {
 }
 
 @Composable
-private fun ErrorAndBusyColumn(state: AppState) {
+internal fun ErrorAndBusyColumn(state: AppState) {
     val error by state.error.collectAsStateWithLifecycle()
     val busy by state.busy.collectAsStateWithLifecycle()
     error?.let { Text(it, color = MaterialTheme.colorScheme.error) }

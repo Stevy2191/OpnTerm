@@ -151,23 +151,26 @@ fn status_card(
     s: opnterm_proto::StatusResponse,
     metrics: Option<ServerMetrics>,
     names: &HashMap<String, String>,
+    scopes: &crate::dashboard::Scopes,
 ) -> ServerStatusCard {
     let monitoring = metrics
         .as_ref()
         .is_some_and(|m| m.not_checking.is_none() && !m.monitoring_off);
     let (mut up, mut down, mut alerts) = (0u32, 0u32, Vec::new());
     for h in metrics.map(|m| m.hosts).unwrap_or_default() {
+        // Metrics off and ignored mounts raise no alert (#127).
+        let attention = crate::dashboard::scoped_attention(&h, scopes);
         let host_id = h.latest.host.0.to_string();
         let name = names
             .get(&host_id)
             .cloned()
             .unwrap_or_else(|| "A host".into());
-        if h.attention.contains(&Attention::Down) {
+        if attention.contains(&Attention::Down) {
             down += 1;
         } else {
             up += 1;
         }
-        for a in &h.attention {
+        for a in &attention {
             let critical = matches!(
                 a,
                 Attention::Down
@@ -790,7 +793,8 @@ impl Core {
             .into_iter()
             .map(|h| (h.id, h.name))
             .collect();
-        Ok(status_card(id, status, metrics, &names))
+        let scopes = crate::dashboard::alert_scopes(&self.data());
+        Ok(status_card(id, status, metrics, &names, &scopes))
     }
 
     /// The unlocked workspaces (Local first), for choosing where a new
@@ -1027,7 +1031,13 @@ mod passkey_tests {
             failed_sign_ins: 3,
             failed_sign_ins_all: true,
         };
-        let card = status_card("a".into(), status.clone(), Some(metrics), &names);
+        let card = status_card(
+            "a".into(),
+            status.clone(),
+            Some(metrics),
+            &names,
+            &Default::default(),
+        );
         assert_eq!(
             (card.hosts_up, card.hosts_down, card.monitoring),
             (2, 1, true)
@@ -1041,7 +1051,7 @@ mod passkey_tests {
         assert_eq!(card.failed_sign_ins, 3);
 
         // No monitoring: the card still shows.
-        let card = status_card("a".into(), status, None, &names);
+        let card = status_card("a".into(), status, None, &names, &Default::default());
         assert!(!card.monitoring && card.alerts.is_empty());
     }
 

@@ -279,14 +279,18 @@ pub(crate) fn apply_about(
 }
 
 /// The status of each host `m` monitors.
-pub(crate) fn statuses(m: &ServerMetrics) -> Vec<HostStatusInfo> {
+pub(crate) fn statuses(
+    m: &ServerMetrics,
+    scopes: &crate::dashboard::Scopes,
+) -> Vec<HostStatusInfo> {
     m.hosts
         .iter()
-        .map(|h| HostStatusInfo {
+        .map(|h| (h, crate::dashboard::scoped_attention(h, scopes)))
+        .map(|(h, attention)| HostStatusInfo {
             host_id: h.latest.host.0.to_string(),
-            status: if h.attention.contains(&Attention::Down) {
+            status: if attention.contains(&Attention::Down) {
                 "down"
-            } else if h.attention.is_empty() {
+            } else if attention.is_empty() {
                 "up"
             } else {
                 "attention"
@@ -361,6 +365,7 @@ impl Core {
     /// does; a server that can't be reached is left out.
     pub fn host_statuses(&self) -> Vec<HostStatusInfo> {
         let live = self.servers().live_clients();
+        let scopes = crate::dashboard::alert_scopes(&self.data());
         let mut out = Vec::new();
         for (client, shared) in live {
             let m = self
@@ -369,7 +374,7 @@ impl Core {
                 .ok()
                 .and_then(|v| serde_json::from_value::<ServerMetrics>(v).ok());
             if let Some(m) = m {
-                out.extend(statuses(&m));
+                out.extend(statuses(&m, &scopes));
             }
         }
         out
@@ -569,7 +574,10 @@ mod tests {
             ],
             ..Default::default()
         };
-        let s: Vec<_> = statuses(&m).into_iter().map(|s| s.status).collect();
+        let s: Vec<_> = statuses(&m, &Default::default())
+            .into_iter()
+            .map(|s| s.status)
+            .collect();
         assert_eq!(s, ["down", "up", "attention"]);
     }
 }

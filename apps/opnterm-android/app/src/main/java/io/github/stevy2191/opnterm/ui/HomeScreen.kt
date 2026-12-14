@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
@@ -77,6 +78,7 @@ import io.github.stevy2191.opnterm.session.SessionStatus
 /** The screens on the bottom bar. */
 private val tabs: List<Triple<Screen, String, ImageVector>> = listOf(
     Triple(Screen.Home, "Home", Icons.Filled.Home),
+    Triple(Screen.Dashboard, "Dashboard", Icons.Filled.Dashboard),
     Triple(Screen.Hosts, "Hosts", Icons.AutoMirrored.Filled.List),
     Triple(Screen.Sessions, "Sessions", Icons.Filled.Terminal),
     Triple(Screen.Tools, "Tools", Icons.Filled.Build),
@@ -94,7 +96,7 @@ fun tabOf(screen: Screen): Screen? = when (screen) {
 /** Whether `screen` is drawn above the bottom bar. */
 fun isTab(screen: Screen) = tabOf(screen) != null
 
-/** The bottom bar: Home, Hosts, Sessions, Tools, Settings. */
+/** The bottom bar: Home, Dashboard, Hosts, Sessions, Tools, Settings. */
 @Composable
 fun TabBar(state: AppState, screen: Screen) {
     val current = tabOf(screen)
