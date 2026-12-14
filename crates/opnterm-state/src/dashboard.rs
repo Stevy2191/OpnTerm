@@ -38,11 +38,14 @@ use std::time::Duration;
 
 use opnterm_core::folds::{Folds, MAX_FOLD_KEY, MAX_FOLDS};
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
+use opnterm_core::main_layout::HostAction;
 use opnterm_core::metrics_store::Activity;
 use opnterm_core::model::{Protocol, WorkspaceKind};
 use opnterm_core::order::{NodeRef, sorted_children};
 use opnterm_core::repo::WorkspaceSnapshot;
-use opnterm_metrics::{AlertScope, ContainerState, DockerState, ProbeResult, attention_in};
+use opnterm_metrics::{
+    AlertScope, ContainerState, DockerState, ProbeResult, attention_in, mount_ignored,
+};
 pub use opnterm_metrics::{Attention, HostSample, HostStatus, MetricsIssue};
 use serde_json::{Value, json};
 
@@ -1007,6 +1010,9 @@ pub fn build_from_history(
             disk_worst: figures.and_then(|p| {
                 p.disks
                     .iter()
+                    // An ignored mount (a read-only /rom) is not the host's
+                    // fullest disk: no full ring, no disk sort, no alert.
+                    .filter(|d| !mount_ignored(&d.mount, d.fs_type.as_deref(), &h.ignore_mounts))
                     .filter_map(|d| {
                         percent(d.used_kib, d.total_kib)
                             .map(|pc| (d.mount.clone(), pc, d.total_kib))
@@ -1545,6 +1551,8 @@ pub struct DashboardPrefs {
     pub attention_only: bool,
     /// How groups start, and the groups opened or collapsed by hand.
     pub folds: Folds,
+    /// Blocks, List or Attention first. Per device.
+    pub view: DashboardView,
 }
 
 impl Default for DashboardPrefs {
@@ -1556,6 +1564,7 @@ impl Default for DashboardPrefs {
             sort: HostSort::Default,
             attention_only: false,
             folds: Folds::default(),
+            view: DashboardView::default(),
         }
     }
 }
@@ -1600,6 +1609,10 @@ impl DashboardPrefs {
                 collapsed: keys(o.get("collapsed")),
                 expanded: keys(o.get("expanded")),
             },
+            view: o
+                .get("view")
+                .and_then(Value::as_str)
+                .map_or(d.view, DashboardView::from_key),
         }
     }
 
@@ -1616,8 +1629,233 @@ impl DashboardPrefs {
             "groups_start": if self.folds.start_collapsed { "collapsed" } else { "open" },
             "collapsed": self.folds.collapsed,
             "expanded": self.folds.expanded,
+            "view": self.view.key(),
         })
     }
+}
+
+/// How the Dashboard draws its hosts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DashboardView {
+    /// Host cards with CPU, MEM and DISK rings.
+    #[default]
+    Blocks,
+    /// The table.
+    List,
+    /// The hosts that need attention first, then the rest.
+    Attention,
+}
+
+impl DashboardView {
+    pub const ALL: [DashboardView; 3] = [
+        DashboardView::Blocks,
+        DashboardView::List,
+        DashboardView::Attention,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DashboardView::Blocks => "Blocks",
+            DashboardView::List => "List",
+            DashboardView::Attention => "Attention first",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            DashboardView::Blocks => "blocks",
+            DashboardView::List => "list",
+            DashboardView::Attention => "attention",
+        }
+    }
+
+    /// Also reads the web's old layout keys: `cards` is Blocks and `table`
+    /// is List. Anything else is Blocks.
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "list" | "table" => DashboardView::List,
+            "attention" => DashboardView::Attention,
+            _ => DashboardView::Blocks,
+        }
+    }
+}
+
+/// One ring of a host card.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ring {
+    /// "CPU", "MEM" or "DISK".
+    pub label: &'static str,
+    /// Whole percent, floored; `None` while the host has no figure (the
+    /// ring is empty and shows "—", never 0 %).
+    pub percent: Option<u8>,
+}
+
+/// What a host card in the Blocks view shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostCard {
+    pub host: HostId,
+    pub name: String,
+    pub address: String,
+    /// CPU, MEM, DISK. DISK is the fullest mount that is not ignored.
+    pub rings: [Ring; 3],
+    /// "Up", "Not answering", or the host's worst reason to look
+    /// ("Disk full", "Memory high"…).
+    pub status_text: String,
+    pub attention: bool,
+    /// "Docker N": the containers that are up.
+    pub docker_text: Option<String>,
+    /// "11d", "5h", "20m".
+    pub uptime_text: Option<String>,
+    pub actions: Vec<HostAction>,
+}
+
+fn ring_percent(v: f32) -> u8 {
+    v.floor().clamp(0.0, 100.0) as u8
+}
+
+fn short_status(a: &Attention) -> &'static str {
+    match a {
+        Attention::Down => "Not answering",
+        Attention::CpuHigh => "CPU high",
+        Attention::MemHigh => "Memory high",
+        Attention::DiskHigh { critical: true, .. } => "Disk full",
+        Attention::DiskHigh { .. } => "Disk high",
+        Attention::Container { .. } => "Container down",
+        Attention::NeedsSignIn => "Sign in needed",
+        Attention::HostKeyChanged => "Host key changed",
+    }
+}
+
+/// The card of one host row. `actions` come from
+/// `opnterm_core::main_layout::card_actions`.
+pub fn host_card(row: &HostRow, actions: Vec<HostAction>) -> HostCard {
+    let status_text = if row.badge == Badge::Down || row.attention.contains(&Attention::Down) {
+        "Not answering".to_string()
+    } else if let Some(a) = row.attention.iter().min_by_key(|a| severity(a)) {
+        short_status(a).to_string()
+    } else {
+        match row.badge {
+            Badge::Online | Badge::Reachable | Badge::NotSupported => "Up".to_string(),
+            b => b.text().to_string(),
+        }
+    };
+    let uptime_text = row.uptime.map(|s| match s {
+        86_400.. => format!("{}d", s / 86_400),
+        3600.. => format!("{}h", s / 3600),
+        _ => format!("{}m", s / 60),
+    });
+    HostCard {
+        host: row.host,
+        name: row.name.clone(),
+        address: row.address.clone(),
+        rings: [
+            Ring {
+                label: "CPU",
+                percent: row.cpu.map(ring_percent),
+            },
+            Ring {
+                label: "MEM",
+                percent: row.mem_percent(),
+            },
+            Ring {
+                label: "DISK",
+                percent: row.disk_worst.as_ref().map(|d| d.1),
+            },
+        ],
+        status_text,
+        attention: row.needs_attention(),
+        docker_text: row.docker.map(|(up, _)| format!("Docker {up}")),
+        uptime_text,
+        actions,
+    }
+}
+
+/// "Attention first": the hosts that need attention, most urgent first
+/// (the Status sort), then the groups without those hosts. Groups left
+/// empty are dropped.
+pub fn attention_first(model: &DashboardModel) -> (Vec<HostRow>, Vec<HostGroup>) {
+    let mut urgent: Vec<HostRow> = model
+        .groups
+        .iter()
+        .flat_map(|g| g.rows.iter())
+        .filter(|r| r.needs_attention())
+        .cloned()
+        .collect();
+    sort_rows(&mut urgent, HostSort::Status);
+    let groups = model
+        .groups
+        .iter()
+        .filter_map(|g| {
+            let mut g = g.clone();
+            g.rows.retain(|r| !r.needs_attention());
+            (!g.rows.is_empty()).then_some(g)
+        })
+        .collect();
+    (urgent, groups)
+}
+
+/// "14 / 16 hosts online · 4 need attention · 12 s since last update".
+pub fn summary_line(s: &Summary, since: Option<Duration>) -> String {
+    let verb = if s.attention == 1 { "needs" } else { "need" };
+    let mut out = format!(
+        "{} / {} hosts online \u{b7} {} {verb} attention",
+        s.online, s.total, s.attention
+    );
+    if let Some(d) = since {
+        let secs = d.as_secs();
+        let ago = match secs {
+            0..60 => format!("{secs} s"),
+            60..3600 => format!("{} min", secs / 60),
+            _ => format!("{} h", secs / 3600),
+        };
+        out.push_str(&format!(" \u{b7} {ago} since last update"));
+    }
+    out
+}
+
+/// One entry of the Dashboard's View menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMenuItem {
+    View(DashboardView),
+    Group(Grouping),
+    Sort(HostSort),
+    Compact(bool),
+    StartCollapsed(bool),
+    CollapseAll,
+    ExpandAll,
+    Columns,
+}
+
+/// The View menu, in order: the views, Group by, Sort by, Compact rows,
+/// Start groups collapsed, Collapse all, Expand all, Columns…. The
+/// flag says which entry is checked now. `Compact` and `StartCollapsed`
+/// carry the value choosing them would set.
+pub fn view_menu(prefs: &DashboardPrefs) -> Vec<(ViewMenuItem, bool)> {
+    let mut out = Vec::new();
+    out.extend(
+        DashboardView::ALL
+            .into_iter()
+            .map(|v| (ViewMenuItem::View(v), v == prefs.view)),
+    );
+    out.extend(
+        Grouping::ALL
+            .into_iter()
+            .map(|g| (ViewMenuItem::Group(g), g == prefs.grouping)),
+    );
+    out.extend(
+        HostSort::ALL
+            .into_iter()
+            .map(|s| (ViewMenuItem::Sort(s), s == prefs.sort)),
+    );
+    out.push((ViewMenuItem::Compact(!prefs.compact), prefs.compact));
+    out.push((
+        ViewMenuItem::StartCollapsed(!prefs.folds.start_collapsed),
+        prefs.folds.start_collapsed,
+    ));
+    out.push((ViewMenuItem::CollapseAll, false));
+    out.push((ViewMenuItem::ExpandAll, false));
+    out.push((ViewMenuItem::Columns, false));
+    out
 }
 
 /// Group keys from a saved list: strings no longer than a key may be, at

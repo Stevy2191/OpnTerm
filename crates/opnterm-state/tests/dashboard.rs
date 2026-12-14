@@ -11,9 +11,10 @@ use opnterm_metrics::{
 };
 use opnterm_state::Limits;
 use opnterm_state::dashboard::{
-    Attention, Badge, Coverage, Filter, Grouping, HostSort, HostView, Liveness, Options, Scope,
-    age_text, build, build_with, bytes_text, device_offline, group_counts, push_history,
-    seed_history,
+    Attention, Badge, Coverage, DashboardPrefs, DashboardView, Filter, Grouping, HostSort,
+    HostView, Liveness, Options, Scope, ViewMenuItem, age_text, attention_first, build, build_with,
+    bytes_text, device_offline, group_counts, host_card, push_history, seed_history, summary_line,
+    view_menu,
 };
 
 const NOW: i64 = 1_000_000_000;
@@ -1002,4 +1003,212 @@ fn the_same_machine_in_two_workspaces_is_one_row_in_all() {
     assert_eq!(work.hosts.len(), 1);
     assert_eq!(work.hosts[0].host, copy_id);
     assert!(work.hosts[0].also_in.is_empty());
+}
+
+#[test]
+fn view_keys_round_trip_and_read_old_web_values() {
+    for v in DashboardView::ALL {
+        assert_eq!(DashboardView::from_key(v.key()), v);
+    }
+    assert_eq!(DashboardView::from_key("cards"), DashboardView::Blocks);
+    assert_eq!(DashboardView::from_key("table"), DashboardView::List);
+    assert_eq!(DashboardView::from_key("x"), DashboardView::Blocks);
+    assert_eq!(DashboardView::Attention.label(), "Attention first");
+}
+
+#[test]
+fn prefs_keep_view() {
+    let p = DashboardPrefs {
+        view: DashboardView::List,
+        ..DashboardPrefs::default()
+    };
+    let back = DashboardPrefs::from_json(Some(&p.to_json()));
+    assert_eq!(back.view, DashboardView::List);
+    let mut old = p.to_json();
+    old.as_object_mut().unwrap().remove("view");
+    assert_eq!(
+        DashboardPrefs::from_json(Some(&old)).view,
+        DashboardView::Blocks
+    );
+}
+
+fn up_probe() -> ProbeResult {
+    let mut p = probe(12.7, 23, 42);
+    p.docker = DockerState::Containers(vec![
+        Container {
+            name: "a".into(),
+            state: ContainerState::Running,
+        },
+        Container {
+            name: "b".into(),
+            state: ContainerState::Healthy,
+        },
+    ]);
+    p.uptime_secs = Some(11 * 86_400 + 5);
+    p
+}
+
+#[test]
+fn card_rings_and_texts() {
+    let mut w = World::new();
+    w.add("web", Some(HostStatus::Up), Some(up_probe()));
+    let m = build_now(&w);
+    let c = host_card(&m.hosts[0], Vec::new());
+    let pcts: Vec<_> = c.rings.iter().map(|r| r.percent).collect();
+    assert_eq!(pcts, [Some(12), Some(23), Some(42)]);
+    let labels: Vec<_> = c.rings.iter().map(|r| r.label).collect();
+    assert_eq!(labels, ["CPU", "MEM", "DISK"]);
+    assert_eq!(c.docker_text.as_deref(), Some("Docker 2"));
+    assert_eq!(c.uptime_text.as_deref(), Some("11d"));
+    assert_eq!(c.status_text, "Up");
+    assert!(!c.attention);
+
+    // Two failed checks in a row: Down.
+    let mut w = World::new();
+    let id = w.add("gone", None, None);
+    w.samples
+        .push(sample(id, NOW - 3000, HostStatus::Down, None));
+    w.samples
+        .push(sample(id, NOW - 1000, HostStatus::Down, None));
+    let m = build_now(&w);
+    let c = host_card(&m.hosts[0], Vec::new());
+    assert_eq!(c.status_text, "Not answering");
+    assert!(c.attention);
+
+    // No metrics yet: empty rings, not 0 %.
+    let mut w = World::new();
+    w.add("new", None, None);
+    let m = build_now(&w);
+    let c = host_card(&m.hosts[0], Vec::new());
+    assert!(c.rings.iter().all(|r| r.percent.is_none()));
+    assert_eq!(c.docker_text, None);
+}
+
+#[test]
+fn attention_gives_a_short_status() {
+    let mut w = World::new();
+    w.add("full", Some(HostStatus::Up), Some(probe(10.0, 10, 100)));
+    let m = build_now(&w);
+    assert_eq!(host_card(&m.hosts[0], Vec::new()).status_text, "Disk full");
+}
+
+#[test]
+fn disk_ring_skips_ignored_mounts() {
+    let mut w = World::new();
+    let mut p = probe(10.0, 10, 100);
+    p.disks[1].used_kib = 30 * GIB;
+    w.add("router", Some(HostStatus::Up), Some(p));
+    let m = build_now(&w);
+    assert_eq!(
+        host_card(&m.hosts[0], Vec::new()).rings[2].percent,
+        Some(100)
+    );
+    w.hosts[0].ignore_mounts = vec!["/".into()];
+    // "/" hides every mount; with nothing left the ring is empty.
+    let m = build_now(&w);
+    assert_eq!(host_card(&m.hosts[0], Vec::new()).rings[2].percent, None);
+    w.hosts[0].ignore_mounts = vec!["/boot/".into()];
+    let m = build_now(&w);
+    assert_eq!(
+        host_card(&m.hosts[0], Vec::new()).rings[2].percent,
+        Some(100)
+    );
+    // Ignore the full one by type instead: the next fullest shows.
+    w.hosts[0].ignore_mounts = vec!["SquashFS".into()];
+    let mut p = probe(10.0, 10, 100);
+    p.disks[0].fs_type = Some("squashfs".into());
+    p.disks[1].used_kib = 30 * GIB;
+    w.samples = vec![sample(w.hosts[0].host, NOW - 1000, HostStatus::Up, Some(p))];
+    let m = build_now(&w);
+    assert_eq!(m.hosts[0].disk_worst.as_ref().map(|d| d.1), Some(30));
+}
+
+#[test]
+fn attention_first_moves_hosts_out_of_groups() {
+    let mut w = World::new();
+    w.add("a-ok", Some(HostStatus::Up), Some(probe(5.0, 10, 10)));
+    w.add("b-full", Some(HostStatus::Up), Some(probe(5.0, 10, 100)));
+    w.add("c-ok", Some(HostStatus::Up), Some(probe(5.0, 10, 10)));
+    let gone = w.add("d-down", None, None);
+    w.samples
+        .push(sample(gone, NOW - 3000, HostStatus::Down, None));
+    w.samples
+        .push(sample(gone, NOW - 1000, HostStatus::Down, None));
+    w.add("e-ok", Some(HostStatus::Up), Some(probe(5.0, 10, 10)));
+    let m = build_with(
+        &w.scope(),
+        &w.hosts,
+        &w.samples,
+        &[],
+        NOW,
+        &Options::default(),
+    );
+    let (urgent, groups) = attention_first(&m);
+    let names: Vec<_> = urgent.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["d-down", "b-full"], "Status order");
+    let rest: Vec<_> = groups
+        .iter()
+        .flat_map(|g| g.rows.iter().map(|r| r.name.as_str()))
+        .collect();
+    assert_eq!(rest, ["a-ok", "c-ok", "e-ok"]);
+    assert_eq!(groups[0].total, 5, "group counts stay whole");
+}
+
+#[test]
+fn summary_line_text() {
+    let s = opnterm_state::dashboard::Summary {
+        online: 14,
+        total: 16,
+        attention: 4,
+        ..Default::default()
+    };
+    assert_eq!(
+        summary_line(&s, Some(Duration::from_secs(12))),
+        "14 / 16 hosts online \u{b7} 4 need attention \u{b7} 12 s since last update"
+    );
+    let one = opnterm_state::dashboard::Summary { attention: 1, ..s };
+    assert_eq!(
+        summary_line(&one, None),
+        "14 / 16 hosts online \u{b7} 1 needs attention"
+    );
+}
+
+#[test]
+fn view_menu_marks_current() {
+    let prefs = DashboardPrefs {
+        view: DashboardView::Attention,
+        grouping: Grouping::Workspace,
+        sort: HostSort::Cpu,
+        ..DashboardPrefs::default()
+    };
+    let menu = view_menu(&prefs);
+    let checked: Vec<_> = menu.iter().filter(|(_, c)| *c).map(|(i, _)| *i).collect();
+    assert_eq!(
+        checked,
+        [
+            ViewMenuItem::View(DashboardView::Attention),
+            ViewMenuItem::Group(Grouping::Workspace),
+            ViewMenuItem::Sort(HostSort::Cpu),
+        ]
+    );
+    let items: Vec<_> = menu.iter().map(|(i, _)| *i).collect();
+    assert_eq!(items.len(), 3 + 3 + 7 + 5);
+    assert_eq!(items[0], ViewMenuItem::View(DashboardView::Blocks));
+    assert_eq!(items[3], ViewMenuItem::Group(Grouping::Folder));
+    assert_eq!(items[6], ViewMenuItem::Sort(HostSort::Default));
+    assert_eq!(
+        items[13..],
+        [
+            ViewMenuItem::Compact(true),
+            ViewMenuItem::StartCollapsed(true),
+            ViewMenuItem::CollapseAll,
+            ViewMenuItem::ExpandAll,
+            ViewMenuItem::Columns,
+        ]
+    );
+    let on = DashboardPrefs {
+        compact: true,
+        ..prefs
+    };
+    assert!(view_menu(&on).contains(&(ViewMenuItem::Compact(false), true)));
 }
