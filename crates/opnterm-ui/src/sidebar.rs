@@ -188,7 +188,7 @@ fn button_room(depth: u8) -> usize {
 }
 
 /// A host button's tooltip (the HostButtons board).
-fn action_tip(a: HostAction, tunnel_on: bool) -> &'static str {
+pub(crate) fn action_tip(a: HostAction, tunnel_on: bool) -> &'static str {
     match a {
         HostAction::Terminal => "Open a terminal",
         HostAction::Files => "Open files (SFTP)",

@@ -376,6 +376,10 @@ impl Shell {
                 )
             })
             .collect();
+        if let Some(dashboard) = self.content.dashboard.clone() {
+            let marks = marks.clone();
+            dashboard.update(cx, |d, cx| d.set_tunnels(marks, cx));
+        }
         self.sidebar.update(cx, |s, cx| s.set_tunnels(marks, cx));
         if let Some(weak) = self.tunnels.dialog.clone() {
             match weak.upgrade() {

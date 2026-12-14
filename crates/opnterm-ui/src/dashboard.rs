@@ -29,18 +29,19 @@ use std::time::{Duration, Instant};
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
-    Render, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Task,
-    UniformListDecoration, UniformListScrollHandle, WeakEntity, Window, anchored, canvas, deferred,
-    div, prelude::FluentBuilder, px, relative, uniform_list,
+    Render, ScrollStrategy, StatefulInteractiveElement, Styled, Task, UniformListDecoration,
+    UniformListScrollHandle, WeakEntity, Window, anchored, canvas, deferred, div,
+    prelude::FluentBuilder, px, relative, uniform_list,
 };
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::metrics_store::Activity;
 use opnterm_core::model::{Inheritable, Protocol};
 use opnterm_metrics::HostSample;
 use opnterm_state::dashboard::{
-    Badge, Coverage, DashboardModel, DashboardPrefs, Filter, Grouping, HostRow, HostSort, HostView,
-    Options, Scope, age_text, build_from_history, bytes_text, host_views, push_history, scope_of,
-    seed_history, uptime_text,
+    Badge, Coverage, DashboardModel, DashboardPrefs, DashboardView as View, Filter, Grouping,
+    HostRow, HostView, Options, Scope, Summary, ViewMenuItem, age_text, build_from_history,
+    bytes_text, host_views, push_history, scope_of, seed_history, summary_line, uptime_text,
+    view_menu,
 };
 use opnterm_state::now_ms;
 use opnterm_state::sidebar::SidebarScope;
@@ -48,10 +49,10 @@ use opnterm_state::{AppData, Layout, Limits, TabKind, Workbench};
 
 use crate::collector_runner::{CollectorRunner, HostUpdate};
 use crate::settings::AppSettings;
-use crate::sidebar::SidebarEvent;
+use crate::sidebar::{SidebarEvent, TunnelMark};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
-use crate::widgets::{DropdownItem, caption, dropdown, pill, segment, segments, tooltip};
+use crate::widgets::{caption, pill, segment, segments, tooltip};
 
 /// How often ages ("3 min ago") and recent activity are brought up to
 /// date while the Dashboard is shown.
@@ -213,17 +214,18 @@ enum Item {
     Row(usize, usize),
 }
 
+/// What the Dashboard tells the window besides [`SidebarEvent`]s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Menu {
-    GroupBy,
-    Sort,
+pub enum DashboardEvent {
+    /// The locked state's "Use Touch ID" button was pressed.
+    UseTouchId,
 }
 
-/// The right-click menu of a row.
-struct RowMenu {
-    host: HostId,
-    workspace: WorkspaceId,
-    position: Point<Pixels>,
+/// The menu of a row (right-click) or of a card's more button.
+pub(crate) struct RowMenu {
+    pub(crate) host: HostId,
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) position: Point<Pixels>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,11 +257,11 @@ fn dashboard_shown(wb: &Workbench) -> bool {
 /// The Dashboard tab's view. One per window; it lives as long as the
 /// window, so reopening the tab keeps the history.
 pub struct DashboardView {
-    data: Entity<AppData>,
+    pub(crate) data: Entity<AppData>,
     focus: FocusHandle,
-    filter: Entity<TextField>,
+    pub(crate) filter: Entity<TextField>,
     /// Recent samples per host, oldest first.
-    history: HashMap<HostId, Vec<HostSample>>,
+    pub(crate) history: HashMap<HostId, Vec<HostSample>>,
     /// Workspaces (by unlock) whose stored samples were read.
     seeded: HashSet<(WorkspaceId, u64)>,
     /// What the host list was built from: data revision, limits and the
@@ -270,7 +272,7 @@ pub struct DashboardView {
     /// all; the scope picks the rows).
     views: Rc<Vec<HostView>>,
     /// The list's choices, saved to the settings a little later.
-    prefs: DashboardPrefs,
+    pub(crate) prefs: DashboardPrefs,
     save_prefs: Option<Task<()>>,
     /// A Dashboard tab is shown in some pane: rebuilds wait until it is.
     visible: bool,
@@ -281,19 +283,31 @@ pub struct DashboardView {
     last_build: Instant,
     rebuild_task: Option<Task<()>>,
     /// The host list's width at the last layout (0 before the first).
-    list_width: Rc<Cell<f32>>,
+    pub(crate) list_width: Rc<Cell<f32>>,
     activity: Vec<Activity>,
-    model: Rc<DashboardModel>,
+    pub(crate) model: Rc<DashboardModel>,
     items: Rc<Vec<Item>>,
-    selected: Option<HostId>,
-    menu: Option<Menu>,
-    row_menu: Option<RowMenu>,
+    pub(crate) selected: Option<HostId>,
+    /// The View menu is open.
+    menu: bool,
+    /// When a click outside last closed it: the click on the View button
+    /// that did so must not open it again.
+    menu_closed_at: Option<Instant>,
+    pub(crate) row_menu: Option<RowMenu>,
     scroll: UniformListScrollHandle,
+    /// The hosts' tunnels, set by the window (the Tunnels card button).
+    pub(crate) tunnels: HashMap<HostId, TunnelMark>,
+    /// Touch ID can unlock the workspace (set by the shell; false until
+    /// it is wired).
+    pub(crate) touch_id_available: bool,
+    /// Attention first: the whole "Recent activity" list is open.
+    pub(crate) show_all_activity: bool,
     _tasks: Vec<Task<()>>,
     _subs: Vec<gpui::Subscription>,
 }
 
 impl EventEmitter<SidebarEvent> for DashboardView {}
+impl EventEmitter<DashboardEvent> for DashboardView {}
 
 impl Focusable for DashboardView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -384,14 +398,34 @@ impl DashboardView {
             model: Rc::new(DashboardModel::default()),
             items: Rc::new(Vec::new()),
             selected: None,
-            menu: None,
+            menu: false,
+            menu_closed_at: None,
             row_menu: None,
             scroll: UniformListScrollHandle::new(),
+            tunnels: HashMap::new(),
+            touch_id_available: false,
+            show_all_activity: false,
             _tasks: vec![samples, ages],
             _subs: subs,
         };
         v.data_changed(cx);
         v
+    }
+
+    /// The hosts' tunnels, for the Tunnels button of a card.
+    pub fn set_tunnels(&mut self, tunnels: HashMap<HostId, TunnelMark>, cx: &mut Context<Self>) {
+        if self.tunnels != tunnels {
+            self.tunnels = tunnels;
+            cx.notify();
+        }
+    }
+
+    /// Whether the locked state offers "Use Touch ID".
+    pub fn set_touch_id_available(&mut self, available: bool, cx: &mut Context<Self>) {
+        if self.touch_id_available != available {
+            self.touch_id_available = available;
+            cx.notify();
+        }
     }
 
     /// Focuses the filter field (⌘F on the Dashboard).
@@ -563,8 +597,12 @@ impl DashboardView {
 
     /// Changes a list choice: applied at once, saved (without touching
     /// the theme) a little after the last change.
-    fn set_prefs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut DashboardPrefs)) {
-        self.menu = None;
+    pub(crate) fn set_prefs(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut DashboardPrefs),
+    ) {
+        self.menu = false;
         f(&mut self.prefs);
         self.rebuild(cx);
         self.save_prefs = Some(cx.spawn(async move |this, cx| {
@@ -578,12 +616,13 @@ impl DashboardView {
                     d.sort = p.sort;
                     d.attention_only = p.attention_only;
                     d.folds = p.folds;
+                    d.view = p.view;
                 });
             });
         }));
     }
 
-    fn toggle_group(&mut self, key: String, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_group(&mut self, key: String, cx: &mut Context<Self>) {
         self.set_prefs(cx, |p| p.folds.toggle(&key));
     }
 
@@ -595,7 +634,7 @@ impl DashboardView {
     }
 
     /// Selects a host's row and scrolls to it (its group is opened).
-    fn reveal(&mut self, host: HostId, cx: &mut Context<Self>) {
+    pub(crate) fn reveal(&mut self, host: HostId, cx: &mut Context<Self>) {
         self.selected = Some(host);
         let group = self
             .model
@@ -657,7 +696,7 @@ impl DashboardView {
 
 // --- Drawing ------------------------------------------------------------
 
-fn status_color(b: Badge, theme: &Theme) -> Hsla {
+pub(crate) fn status_color(b: Badge, theme: &Theme) -> Hsla {
     match b {
         Badge::Online | Badge::Reachable => theme.success,
         Badge::Down => theme.danger,
@@ -667,7 +706,7 @@ fn status_color(b: Badge, theme: &Theme) -> Hsla {
     }
 }
 
-fn level_color(pct: f32, theme: &Theme) -> Hsla {
+pub(crate) fn level_color(pct: f32, theme: &Theme) -> Hsla {
     if pct >= 95.0 {
         theme.danger
     } else if pct >= 90.0 {
@@ -853,7 +892,7 @@ fn hidden_marker(cols: Columns, theme: &Theme) -> Option<gpui::Stateful<gpui::Di
     )
 }
 
-fn group_header(
+pub(crate) fn group_header(
     model: &DashboardModel,
     gi: usize,
     height: f32,
@@ -975,6 +1014,68 @@ impl UniformListDecoration for StickyHeader {
                     .occlude(),
             )
             .into_any_element()
+    }
+}
+
+/// The View button's text: "View: Blocks \u{b7} Group by folder", "View: Group
+/// by folder \u{b7} Sort by status", "View" for Attention first (it has no
+/// list to group or sort), then a \u{25be}.
+fn view_label(p: &DashboardPrefs) -> String {
+    let group = format!("Group by {}", p.grouping.label().to_lowercase());
+    let sort = format!("Sort by {}", p.sort.label().to_lowercase());
+    match p.view {
+        View::Blocks => format!("View: Blocks \u{b7} {group} \u{25be}"),
+        View::List => format!("View: {group} \u{b7} {sort} \u{25be}"),
+        View::Attention => "View \u{25be}".to_string(),
+    }
+}
+
+/// A View menu entry's section heading (`None` for the plain entries at
+/// the end) and its label.
+fn menu_entry(item: ViewMenuItem) -> (Option<&'static str>, String) {
+    match item {
+        ViewMenuItem::View(v) => (Some("View"), v.label().to_string()),
+        ViewMenuItem::Group(g) => (Some("Group by"), g.label().to_string()),
+        ViewMenuItem::Sort(s) => (Some("Sort by"), s.label().to_string()),
+        ViewMenuItem::Compact(_) => (None, "Compact rows".to_string()),
+        ViewMenuItem::StartCollapsed(_) => (None, "Start groups collapsed".to_string()),
+        ViewMenuItem::CollapseAll => (None, "Collapse all".to_string()),
+        ViewMenuItem::ExpandAll => (None, "Expand all".to_string()),
+        ViewMenuItem::Columns => (None, "Columns\u{2026}".to_string()),
+    }
+}
+
+/// What the list shows at this width, for the "Columns\u{2026}" entry:
+/// "CPU, Memory, Disk +3" (the always-shown ones, then how many more fit).
+fn columns_summary(c: Columns) -> String {
+    let mut names = vec!["CPU"];
+    if c.memory {
+        names.push("Memory");
+    }
+    names.push("Disk");
+    let more = [c.address, c.fullest, c.docker, c.uptime]
+        .into_iter()
+        .filter(|on| *on)
+        .count();
+    let mut out = names.join(", ");
+    if more > 0 {
+        out.push_str(&format!(" +{more}"));
+    }
+    out
+}
+
+/// The one line under the title: [`summary_line`], with the count of hosts
+/// online as "\u{2014}" while this computer is offline (it shows the last
+/// known state, which the offline note says).
+fn summary_text(s: &Summary, since: Option<Duration>) -> String {
+    let line = summary_line(s, since);
+    if !s.offline {
+        return line;
+    }
+    let head = format!("{} / {}", s.online, s.total);
+    match line.strip_prefix(&head) {
+        Some(rest) => format!("\u{2014} / {}{rest}", s.total),
+        None => line,
     }
 }
 
@@ -1189,40 +1290,7 @@ impl DashboardView {
         .into_any_element()
     }
 
-    fn card(
-        &self,
-        title: &str,
-        value: impl Into<SharedString>,
-        note: Option<String>,
-        color: Hsla,
-        theme: &Theme,
-    ) -> gpui::Div {
-        div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(120.0))
-            .gap(px(4.0))
-            .p(px(12.0))
-            .rounded(theme.radius)
-            .bg(theme.bg_panel)
-            .border_1()
-            .border_color(theme.border)
-            .child(caption(title.to_string(), theme))
-            .child(
-                div()
-                    .text_size(px(22.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(color)
-                    .whitespace_nowrap()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .child(value.into()),
-            )
-            .children(note.map(|n| caption(n, theme)))
-    }
-
-    fn panel(title: &str, theme: &Theme) -> gpui::Div {
+    pub(crate) fn panel(title: &str, theme: &Theme) -> gpui::Div {
         div()
             .flex()
             .flex_col()
@@ -1393,7 +1461,7 @@ impl DashboardView {
         Self::panel("Needs attention", theme).flex_1().child(body)
     }
 
-    fn activity_panel(&self, theme: &Theme) -> gpui::Div {
+    pub(crate) fn activity_panel(&self, theme: &Theme) -> gpui::Div {
         let mut body = div()
             .id("dash-activity")
             .flex()
@@ -1443,104 +1511,48 @@ impl DashboardView {
         Self::panel("Recent activity", theme).flex_1().child(body)
     }
 
+    /// The toolbar of the Blocks and List views: the filter box, the
+    /// All / Needs attention chips, the List and Blocks toggles and the View
+    /// menu's button.
     fn toolbar(&self, p: &DashboardPrefs, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let this = cx.entity().downgrade();
+        let s = &self.model.summary;
         let chips = segments(theme)
             .child(
-                segment("dash-all", "All", !p.attention_only, true, theme).on_click(
-                    cx.listener(|v, _, _, cx| v.set_prefs(cx, |p| p.attention_only = false)),
-                ),
+                segment(
+                    "dash-all",
+                    format!("All {}", s.total),
+                    !p.attention_only,
+                    true,
+                    theme,
+                )
+                .on_click(cx.listener(|v, _, _, cx| v.set_prefs(cx, |p| p.attention_only = false))),
             )
             .child(
                 segment(
                     "dash-attn",
-                    "Needs attention",
+                    format!("Needs attention {}", s.attention),
                     p.attention_only,
                     true,
                     theme,
                 )
                 .on_click(cx.listener(|v, _, _, cx| v.set_prefs(cx, |p| p.attention_only = true))),
             );
-        let menu =
-            |id: &'static str, which: Menu, value: String, items: Vec<DropdownItem>, open: bool| {
-                let (t, d) = (this.clone(), this.clone());
-                dropdown(
-                    id,
-                    value,
-                    open,
-                    true,
-                    items,
-                    move |_, _, cx| {
-                        let _ = t.update(cx, |v, cx| {
-                            v.menu = if v.menu == Some(which) {
-                                None
-                            } else {
-                                Some(which)
-                            };
-                            cx.notify();
-                        });
-                    },
-                    move |_, cx| {
-                        let _ = d.update(cx, |v, cx| {
-                            if v.menu == Some(which) {
-                                v.menu = None;
-                                cx.notify();
-                            }
-                        });
-                    },
-                    theme,
-                )
-            };
-        let group_items = Grouping::ALL
-            .into_iter()
-            .map(|g| {
-                let t = this.clone();
-                DropdownItem::new(g.label(), g == p.grouping, move |_, _, cx| {
-                    let _ = t.update(cx, |v, cx| v.set_prefs(cx, |p| p.grouping = g));
-                })
-            })
-            .collect();
-        let sort_items = HostSort::ALL
-            .into_iter()
-            .map(|s| {
-                let t = this.clone();
-                DropdownItem::new(s.label(), s == p.sort, move |_, _, cx| {
-                    let _ = t.update(cx, |v, cx| v.set_prefs(cx, |p| p.sort = s));
-                })
-            })
-            .collect();
-        let compact = segments(theme).child(
-            segment("dash-compact", "Compact", p.compact, true, theme)
-                .on_click(cx.listener(|v, _, _, cx| v.set_prefs(cx, |p| p.compact = !p.compact))),
-        );
-        // Beside "Group:": collapse or open every group, and whether new
-        // groups start collapsed (#100).
-        let grouped = p.grouping != Grouping::None;
-        let folding = segments(theme)
+        let layout = segments(theme)
             .child(
-                segment("dash-collapse-all", "Collapse all", false, true, theme)
-                    .tooltip(tooltip("Collapse every group"))
-                    .on_click(cx.listener(|v, _, _, cx| v.set_all_groups(true, cx))),
-            )
-            .child(
-                segment("dash-expand-all", "Expand all", false, true, theme)
-                    .tooltip(tooltip("Open every group"))
-                    .on_click(cx.listener(|v, _, _, cx| v.set_all_groups(false, cx))),
+                segment("dash-list", "\u{2630}", p.view == View::List, true, theme)
+                    .tooltip(tooltip("List view"))
+                    .on_click(cx.listener(|v, _, _, cx| v.set_prefs(cx, |p| p.view = View::List))),
             )
             .child(
                 segment(
-                    "dash-start-collapsed",
-                    "Start collapsed",
-                    p.folds.start_collapsed,
+                    "dash-blocks-toggle",
+                    "\u{25a6}",
+                    p.view == View::Blocks,
                     true,
                     theme,
                 )
-                .tooltip(tooltip(
-                    "New groups start collapsed, showing their counts; groups you open stay open",
-                ))
-                .on_click(cx.listener(|v, _, _, cx| {
-                    v.set_prefs(cx, |p| p.folds.start_collapsed = !p.folds.start_collapsed)
-                })),
+                .tooltip(tooltip("Blocks view"))
+                .on_click(cx.listener(|v, _, _, cx| v.set_prefs(cx, |p| p.view = View::Blocks))),
             );
         div()
             .flex()
@@ -1548,89 +1560,189 @@ impl DashboardView {
             .flex_wrap()
             .flex_shrink_0()
             .items_center()
-            .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(8.0))
+            .gap(px(10.0))
+            .px(px(16.0))
+            .py(px(10.0))
             .border_b_1()
             .border_color(theme.border)
-            .child(crate::chrome::section_header("Host status", theme))
-            .child(div().flex_1())
-            .child(div().w(px(220.0)).child(self.filter.clone()))
+            .child(div().w(px(260.0)).child(self.filter.clone()))
             .child(chips)
-            .child(div().w(px(130.0)).child(menu(
-                "dash-group-by",
-                Menu::GroupBy,
-                format!("Group: {}", p.grouping.label()),
-                group_items,
-                self.menu == Some(Menu::GroupBy),
-            )))
-            .when(grouped, |d| d.child(folding))
-            .child(div().w(px(150.0)).child(menu(
-                "dash-sort",
-                Menu::Sort,
-                format!("Sort: {}", p.sort.label()),
-                sort_items,
-                self.menu == Some(Menu::Sort),
-            )))
-            .child(compact)
+            .child(div().flex_1())
+            .child(layout)
+            .child(self.view_button(theme, cx))
     }
 
-    /// While every workspace is locked: the workspaces to choose from
-    /// (nothing is unlocked at start-up when there are several). Choosing
-    /// one opens its unlock dialog.
-    fn workspace_chooser(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let choices = opnterm_state::workspace_choices(self.data.read(cx));
-        let mut list = div().flex().flex_col().gap(px(8.0)).w(px(440.0));
-        for (i, c) in choices.into_iter().enumerate() {
-            let ws = c.id;
+    /// The "View: \u{2026}" button and, when open, the View menu under it.
+    pub(crate) fn view_button(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.menu;
+        let button = div()
+            .id("dash-view")
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(px(30.0))
+            .px(px(12.0))
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(if open { theme.accent } else { theme.border })
+            .text_size(px(12.0))
+            .text_color(theme.text)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .hover(|s| s.bg(theme.bg_input))
+            .child(view_label(&self.prefs))
+            .on_click(cx.listener(|v, _, _, cx| {
+                // A click on this button while the menu is open first
+                // counts as a click outside it, which closed it.
+                let just_closed = v
+                    .menu_closed_at
+                    .take()
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(400));
+                if !just_closed {
+                    v.menu = !v.menu;
+                }
+                cx.notify();
+            }));
+        let mut wrap = div().relative().flex_shrink_0().child(button);
+        if open {
+            wrap = wrap.child(
+                div().absolute().top(px(34.0)).left_0().child(
+                    deferred(
+                        anchored()
+                            .snap_to_window()
+                            .child(self.view_menu_list(theme, cx)),
+                    )
+                    .with_priority(1),
+                ),
+            );
+        }
+        wrap.into_any_element()
+    }
+
+    /// The View menu: the views, Group by, Sort by, then the list's choices
+    /// ([`view_menu`]); a tick marks what is chosen now.
+    fn view_menu_list(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let mut list = div()
+            .id("dash-view-menu")
+            .occlude()
+            .flex()
+            .flex_col()
+            .w(px(260.0))
+            .max_h(px(520.0))
+            .overflow_y_scroll()
+            .p(px(4.0))
+            .rounded(px(8.0))
+            .bg(theme.bg_panel)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_lg()
+            .text_color(theme.text)
+            .font_family(theme.ui_font.clone())
+            .text_size(px(12.5))
+            .on_mouse_down_out(cx.listener(|v, _, _, cx| {
+                if v.menu {
+                    v.menu = false;
+                    v.menu_closed_at = Some(Instant::now());
+                    cx.notify();
+                }
+            }));
+        let columns = Columns::for_width(self.list_width.get().max(1.0));
+        let mut section: Option<&'static str> = None;
+        for (i, (item, checked)) in view_menu(&self.prefs).into_iter().enumerate() {
+            let (heading, label) = menu_entry(item);
+            if heading != section {
+                section = heading;
+                list = list.child(match heading {
+                    Some(h) => div()
+                        .px(px(8.0))
+                        .pt(px(8.0))
+                        .pb(px(2.0))
+                        .text_size(px(10.5))
+                        .text_color(theme.text_muted)
+                        .child(h),
+                    None => div().h(px(1.0)).my(px(4.0)).bg(theme.border),
+                });
+            }
+            let detail = (item == ViewMenuItem::Columns).then(|| columns_summary(columns));
             list = list.child(
                 div()
-                    .id(("choose-workspace", i))
+                    .id(("dash-view-item", i))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap(px(12.0))
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .rounded(px(8.0))
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.bg_panel)
+                    .gap(px(6.0))
+                    .h(px(28.0))
+                    .px(px(8.0))
+                    .rounded(px(5.0))
+                    .whitespace_nowrap()
                     .cursor_pointer()
-                    .hover(|s| s.border_color(theme.accent).bg(theme.bg_input))
+                    .when(checked, |d| d.bg(theme.accent_soft))
+                    .hover(|s| s.bg(theme.bg_input))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_color(theme.text)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(c.name),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(theme.text_muted)
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis()
-                                    .child(c.place),
-                            ),
-                    )
-                    .child(
-                        div()
+                            .w(px(14.0))
                             .flex_shrink_0()
                             .text_color(theme.accent)
-                            .child(theme.strings.get("unlock", false).to_string()),
+                            .child(if checked { "\u{2713}" } else { "" }),
                     )
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::Unlock(ws)))),
+                    .child(div().flex_1().min_w_0().child(label))
+                    .children(detail.map(|d| {
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(d)
+                    }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |v, _, _, cx| v.apply_menu_item(item, cx))),
             );
         }
+        list
+    }
+
+    /// What choosing a View menu entry does.
+    fn apply_menu_item(&mut self, item: ViewMenuItem, cx: &mut Context<Self>) {
+        match item {
+            ViewMenuItem::View(v) => self.set_prefs(cx, |p| p.view = v),
+            ViewMenuItem::Group(g) => self.set_prefs(cx, |p| p.grouping = g),
+            ViewMenuItem::Sort(s) => self.set_prefs(cx, |p| p.sort = s),
+            ViewMenuItem::Compact(on) => self.set_prefs(cx, |p| p.compact = on),
+            ViewMenuItem::StartCollapsed(on) => {
+                self.set_prefs(cx, |p| p.folds.start_collapsed = on)
+            }
+            ViewMenuItem::CollapseAll => self.set_all_groups(true, cx),
+            ViewMenuItem::ExpandAll => self.set_all_groups(false, cx),
+            // The list's columns follow its width (the entry says which
+            // are shown); there is nothing to choose.
+            ViewMenuItem::Columns => {
+                self.menu = false;
+                cx.notify();
+            }
+        }
+    }
+
+    /// While no workspace is unlocked: the workspace the picker shows, to
+    /// unlock. `None` when one is unlocked, or there is no workspace.
+    fn locked_workspace(&self, cx: &App) -> Option<(WorkspaceId, String, String)> {
+        let d = self.data.read(cx);
+        if d.any_unlocked() {
+            return None;
+        }
+        let choices = opnterm_state::workspace_choices(d);
+        let shown =
+            opnterm_state::shown_workspace(&d.views(), AppSettings::get(cx).sidebar_workspace);
+        let c = shown
+            .and_then(|id| choices.iter().find(|c| c.id == id))
+            .or(choices.first())?;
+        Some((c.id, c.name.clone(), c.place.clone()))
+    }
+
+    /// No host in view: a starting point, as on the web page.
+    pub(crate) fn no_hosts_panel(&self, theme: &Theme) -> AnyElement {
+        let start = |id: &'static str, label: &str, kind, action: Box<dyn gpui::Action>| {
+            crate::widgets::button(id, label.to_string(), kind, theme)
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        };
         div()
             .flex()
             .flex_col()
@@ -1639,18 +1751,31 @@ impl DashboardView {
             .justify_center()
             .gap(px(12.0))
             .p(px(24.0))
+            .child(div().text_color(theme.text_muted).child("No hosts yet"))
             .child(
                 div()
-                    .text_size(px(16.0))
-                    .text_color(theme.text)
-                    .child("Choose a workspace"),
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .child(start(
+                        "dash-new-host",
+                        "New host",
+                        crate::widgets::ButtonKind::Primary,
+                        Box::new(crate::NewHostHere),
+                    ))
+                    .child(start(
+                        "dash-import-ssh",
+                        "Import SSH config\u{2026}",
+                        crate::widgets::ButtonKind::Secondary,
+                        Box::new(crate::ImportSshConfigHere),
+                    ))
+                    .child(start(
+                        "dash-discover",
+                        "Scan network\u{2026}",
+                        crate::widgets::ButtonKind::Secondary,
+                        Box::new(crate::OpenDiscovery),
+                    )),
             )
-            .child(
-                div()
-                    .text_color(theme.text_muted)
-                    .child("Unlock one to see its hosts here."),
-            )
-            .child(list)
             .into_any_element()
     }
 
@@ -1674,49 +1799,7 @@ impl DashboardView {
                 .into_any_element()
         };
         if m.no_hosts {
-            let locked = !self.data.read(cx).any_unlocked();
-            if locked {
-                return self.workspace_chooser(theme, cx);
-            }
-            // A starting point, as on the web page.
-            let start = |id: &'static str, label: &str, kind, action: Box<dyn gpui::Action>| {
-                crate::widgets::button(id, label.to_string(), kind, theme)
-                    .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
-            };
-            return div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(px(12.0))
-                .p(px(24.0))
-                .child(div().text_color(theme.text_muted).child("No hosts yet"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(8.0))
-                        .child(start(
-                            "dash-new-host",
-                            "New host",
-                            crate::widgets::ButtonKind::Primary,
-                            Box::new(crate::NewHostHere),
-                        ))
-                        .child(start(
-                            "dash-import-ssh",
-                            "Import SSH config\u{2026}",
-                            crate::widgets::ButtonKind::Secondary,
-                            Box::new(crate::ImportSshConfigHere),
-                        ))
-                        .child(start(
-                            "dash-discover",
-                            "Scan network\u{2026}",
-                            crate::widgets::ButtonKind::Secondary,
-                            Box::new(crate::OpenDiscovery),
-                        )),
-                )
-                .into_any_element();
+            return self.no_hosts_panel(theme);
         }
         if self.items.is_empty() {
             return empty("No host matches the filter");
@@ -1804,103 +1887,99 @@ impl Render for DashboardView {
         let m = self.model.clone();
         let s = &m.summary;
 
-        let date = chrono::Local::now().format("%A, %-d %B %Y").to_string();
-        let header = div()
-            .flex()
-            .flex_row()
-            .flex_shrink_0()
-            .items_baseline()
-            .gap(px(12.0))
-            .child(
-                div()
-                    .text_size(px(20.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .font_family(theme.display_font.clone())
-                    .child("Dashboard"),
-            )
-            .child(caption(date, &theme))
-            .child(div().flex_1())
-            .child(caption(m.scope.clone(), &theme));
-
-        let attention_color = if s.attention > 0 {
-            theme.danger
+        let locked = self.locked_workspace(cx);
+        let content: Vec<AnyElement> = if let Some((ws, name, place)) = locked {
+            vec![self.locked_panel(ws, &name, &place, &theme, cx)]
         } else {
-            theme.text
-        };
-        let last = s.last_update_ms.map_or_else(
-            || "never".to_string(),
-            |t| age_text(Duration::from_millis((now_ms() - t).max(0) as u64)),
-        );
-        let cards = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .flex_shrink_0()
-            .gap(px(12.0))
-            .child(self.card(
-                "Hosts online",
-                if s.offline {
-                    format!("\u{2014} / {}", s.total)
+            let offline_note = s.offline.then(|| {
+                div()
+                    .flex_shrink_0()
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .rounded(theme.radius)
+                    .bg(theme.accent_soft)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child("Offline \u{2014} showing last known values")
+                    .into_any_element()
+            });
+            let note = m.all_metrics_off.then(|| {
+                caption(
+                    "Metrics are off for every host in view: only up/down is checked. Turn \u{201c}Collect metrics\u{201d} on in a host\u{2019}s or folder\u{2019}s settings.",
+                    &theme,
+                )
+            });
+            let panel = Self::panel_plain(&theme)
+                .relative()
+                .flex_1()
+                .min_h(px(160.0))
+                .child(measure);
+            if p.view == View::Attention {
+                // Its own title row, and the activity in a line: nothing
+                // else around it.
+                let mut out: Vec<AnyElement> = offline_note.into_iter().collect();
+                out.push(
+                    panel
+                        .child(self.attention_body(width, &theme, cx))
+                        .into_any_element(),
+                );
+                out
+            } else {
+                let date = chrono::Local::now().format("%A, %-d %B %Y").to_string();
+                let header = div()
+                    .flex()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .items_baseline()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .text_size(px(20.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .font_family(theme.display_font.clone())
+                            .child("Dashboard"),
+                    )
+                    .child(caption(date, &theme))
+                    .child(div().flex_1())
+                    .child(caption(m.scope.clone(), &theme));
+                let since = s
+                    .last_update_ms
+                    .map(|t| Duration::from_millis((now_ms() - t).max(0) as u64));
+                let summary = div()
+                    .flex_shrink_0()
+                    .text_size(px(13.0))
+                    .child(summary_text(s, since));
+                let body = if p.view == View::List {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(header_row(cols, &theme))
+                        .child(self.host_list(&p, cols, &theme, cx))
+                        .into_any_element()
                 } else {
-                    format!("{} / {}", s.online, s.total)
-                },
-                s.offline.then(|| "This computer is offline".to_string()),
-                theme.text,
-                &theme,
-            ))
-            .child(self.card(
-                "Needs attention",
-                s.attention.to_string(),
-                None,
-                attention_color,
-                &theme,
-            ))
-            .child(self.card(
-                "Sync",
-                "\u{2014}",
-                Some("after 3.2".to_string()),
-                theme.text_muted,
-                &theme,
-            ))
-            .child(self.card("Last update", last, None, theme.text, &theme));
-
-        let offline_note = s.offline.then(|| {
-            div()
-                .flex_shrink_0()
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(theme.radius)
-                .bg(theme.accent_soft)
-                .border_1()
-                .border_color(theme.border)
-                .child("Offline \u{2014} showing last known values")
-        });
-
-        let note = m.all_metrics_off.then(|| {
-            caption(
-                "Metrics are off for every host in view: only up/down is checked. Turn \u{201c}Collect metrics\u{201d} on in a host\u{2019}s or folder\u{2019}s settings.",
-                &theme,
-            )
-        });
-
-        let columns = div()
-            .flex()
-            .flex_row()
-            .flex_shrink_0()
-            .h(px(170.0))
-            .gap(px(12.0))
-            .child(self.attention_panel(&theme, cx))
-            .child(self.activity_panel(&theme));
-
-        let list = Self::panel_plain(&theme)
-            .relative()
-            .flex_1()
-            .min_h(px(160.0))
-            .child(measure)
-            .child(self.toolbar(&p, &theme, cx))
-            .children(note.map(|n| div().px(px(12.0)).py(px(4.0)).child(n)))
-            .child(header_row(cols, &theme))
-            .child(self.host_list(&p, cols, &theme, cx));
+                    self.blocks_body(width, &theme, cx)
+                };
+                let list = panel
+                    .child(self.toolbar(&p, &theme, cx))
+                    .children(note.map(|n| div().px(px(12.0)).py(px(4.0)).child(n)))
+                    .child(body);
+                let columns = div()
+                    .flex()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .h(px(150.0))
+                    .gap(px(12.0))
+                    .child(self.attention_panel(&theme, cx))
+                    .child(self.activity_panel(&theme));
+                let mut out = vec![header.into_any_element(), summary.into_any_element()];
+                out.extend(offline_note);
+                out.push(list.into_any_element());
+                out.push(columns.into_any_element());
+                out
+            }
+        };
 
         let menu = self
             .row_menu
@@ -1938,17 +2017,13 @@ impl Render for DashboardView {
             .text_size(theme.ui_size)
             // A circuit board's traces in the margins (Copper Circuit).
             .children(crate::chrome::board(&theme, crate::chrome::PAGE_TRACES))
-            .child(header)
-            .children(offline_note)
-            .child(cards)
-            .child(columns)
-            .child(list)
+            .children(content)
             .children(menu)
     }
 }
 
 impl DashboardView {
-    fn panel_plain(theme: &Theme) -> gpui::Div {
+    pub(crate) fn panel_plain(theme: &Theme) -> gpui::Div {
         div()
             .flex()
             .flex_col()
@@ -1965,6 +2040,7 @@ impl DashboardView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use opnterm_state::dashboard::HostSort;
 
     #[test]
     fn columns_fit_the_list() {
@@ -1994,5 +2070,81 @@ mod tests {
         let tiny = Columns::for_width(300.0);
         assert_eq!(tiny.hidden().first(), Some(&"Address"));
         assert!(tiny.hidden().contains(&"Memory"));
+    }
+
+    #[test]
+    fn the_view_button_says_what_is_shown() {
+        let mut p = DashboardPrefs::default();
+        assert_eq!(
+            view_label(&p),
+            "View: Blocks \u{b7} Group by folder \u{25be}"
+        );
+        p.view = View::List;
+        p.sort = HostSort::Status;
+        assert_eq!(
+            view_label(&p),
+            "View: Group by folder \u{b7} Sort by status \u{25be}"
+        );
+        p.view = View::Attention;
+        assert_eq!(view_label(&p), "View \u{25be}");
+    }
+
+    #[test]
+    fn the_view_menu_uses_the_agreed_words() {
+        let labels: Vec<String> = view_menu(&DashboardPrefs::default())
+            .into_iter()
+            .map(|(i, _)| menu_entry(i).1)
+            .collect();
+        for want in [
+            "Blocks",
+            "List",
+            "Attention first",
+            "Compact rows",
+            "Start groups collapsed",
+            "Collapse all",
+            "Expand all",
+            "Columns\u{2026}",
+        ] {
+            assert!(labels.iter().any(|l| l == want), "{want}: {labels:?}");
+        }
+        assert_eq!(
+            menu_entry(ViewMenuItem::Group(Grouping::None)).0,
+            Some("Group by")
+        );
+        assert_eq!(
+            menu_entry(ViewMenuItem::Sort(HostSort::Name)).0,
+            Some("Sort by")
+        );
+        assert_eq!(menu_entry(ViewMenuItem::Compact(true)).0, None);
+    }
+
+    #[test]
+    fn the_columns_entry_counts_what_fits() {
+        assert_eq!(
+            columns_summary(Columns::for_width(1300.0)),
+            "CPU, Memory, Disk +4"
+        );
+        assert_eq!(
+            columns_summary(Columns::for_width(480.0)),
+            "CPU, Memory, Disk"
+        );
+        assert_eq!(columns_summary(Columns::for_width(300.0)), "CPU, Disk");
+    }
+
+    #[test]
+    fn the_summary_line_shows_a_dash_while_offline() {
+        let mut s = Summary {
+            online: 14,
+            total: 16,
+            attention: 4,
+            ..Default::default()
+        };
+        assert_eq!(
+            summary_text(&s, Some(Duration::from_secs(12))),
+            "14 / 16 hosts online \u{b7} 4 need attention \u{b7} 12 s since last update"
+        );
+        s.online = 0;
+        s.offline = true;
+        assert!(summary_text(&s, None).starts_with("\u{2014} / 16 hosts online"));
     }
 }

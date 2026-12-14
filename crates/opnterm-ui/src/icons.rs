@@ -47,6 +47,9 @@ pub fn layout_preset(p: LayoutPreset) -> &'static [u8] {
 /// The shared keyboard (the tab row's button and the pane badges).
 pub const KEYBOARD: &[u8] = include_bytes!("../assets/icons/keyboard.svg");
 
+/// The padlock of the Dashboard's locked state.
+pub const LOCK: &[u8] = include_bytes!("../assets/icons/lock.svg");
+
 /// The connect box's magnifier.
 pub const SEARCH: &[u8] = include_bytes!("../assets/icons/search.svg");
 

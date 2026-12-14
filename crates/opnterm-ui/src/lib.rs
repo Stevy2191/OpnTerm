@@ -14,6 +14,7 @@ pub mod collector_runner;
 pub mod connector;
 pub mod credentials;
 pub mod dashboard;
+pub mod dashboard_cards;
 pub mod destinations;
 pub mod device_icons;
 pub mod dialogs;
@@ -80,7 +81,7 @@ pub use backup_restore::{
 };
 pub use connector::{Connector, ConnectorHandle, TestDone};
 pub use credentials::{CredentialDialog, CredentialsView};
-pub use dashboard::DashboardView;
+pub use dashboard::{DashboardEvent, DashboardView};
 pub use dialogs::{ConfirmDialog, Dismissed, HostKeyChangedDialog, PromptDialog, PromptRequest};
 pub use discovery::DiscoveryView;
 pub use files::{FilesEvent, FilesView, FsDone, FsProgress, RemoteFs, TransferJob};
