@@ -82,6 +82,9 @@ with Browser(1300, 860) as b:
     assert a == {"tab": "tag", "status": "instruments", "button": "pill", "section": "plaque",
                  "frame": "brass", "title": "nameplate", "dot": "bulb", "term-frame": "porthole",
                  "card": "index_card"}, a
+    # The workspace names (Cinzel) are in the host drawer, which a wide
+    # window keeps closed: a hidden element loads no font.
+    b.open_drawer()
     font_ready(b, "Crimson Pro")
     font_ready(b, "Cinzel")
     assert style(b, "body", "font-family").replace('"', '').startswith("Crimson Pro")
@@ -125,6 +128,7 @@ with Browser(1300, 860) as b:
     a = attrs(b)
     assert (a["tab"], a["button"], a["section"], a["dot"], a["term-frame"]) == \
         ("arched", "seal", "blackletter", "candle", "mirror"), a
+    b.open_drawer()
     font_ready(b, "Grenze Gotisch")
     assert style(b, ".tabstrip .tab", "border-top-left-radius") == "16px"
     assert style(b, ".ws-head", "font-family").replace('"', '').startswith("Grenze Gotisch")

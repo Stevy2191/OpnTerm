@@ -165,7 +165,7 @@ with Browser(1440, 1000) as b:
     b.js("document.querySelector('.page-tab').click()")
     # Cards first (#67, as in the app): one per host, with its meters.
     b.wait("!!document.querySelector('.host-cards .host-card')", "the host cards")
-    card = b.js("[...document.querySelectorAll('.host-card')].find(c => c.innerText.includes('modern')).innerText")
+    card = b.js("[...document.querySelectorAll('.host-cards .host-card')].find(c => c.innerText.includes('modern')).innerText")
     for part in ("CPU", "Memory", "Disk", "fullest: /mnt/media", "Docker 14/17 healthy"):
         assert part in card, (part, card)
     b.shot("w21-3-cards.png")

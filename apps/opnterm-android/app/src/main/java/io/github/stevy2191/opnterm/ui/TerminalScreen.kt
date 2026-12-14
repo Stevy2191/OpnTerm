@@ -268,9 +268,9 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
             },
         )
         if (plusOpen) {
-            // At most 300dp, and 40% of the window, so the terminal keeps room in landscape.
+            // At most 360dp, and half the room, so the terminal keeps room in landscape.
             BoxWithConstraints {
-                PlusPanel(state, open, ::keysOf, handler, Modifier.height(minOf(300.dp, maxHeight * 0.4f)))
+                PlusPanel(state, open, ::keysOf, handler, Modifier.height(minOf(360.dp, maxHeight * 0.5f)))
             }
         } else {
             // The key row stays when the soft keyboard is hidden.

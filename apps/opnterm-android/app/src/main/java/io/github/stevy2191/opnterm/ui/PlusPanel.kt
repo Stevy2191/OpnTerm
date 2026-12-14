@@ -160,6 +160,8 @@ private fun SnippetsTab(state: AppState, open: OpenSession) {
             FilterChip(selected = !toAll, onClick = { toAll = false }, label = { Text("This session") })
             FilterChip(selected = toAll, onClick = { toAll = true }, label = { Text("All open" + if (others > 0) " (${connected.size})" else "") })
         }
+        // Above the list: on a small screen the short panel clips whatever is below it.
+        TextButton(onClick = { state.go(Screen.Snippets) }) { Text("Manage snippets") }
         if (shown.isEmpty()) {
             Text(
                 if (snippets.isEmpty()) "No snippets yet. Add them under Snippets." else "No snippet matches.",
@@ -187,7 +189,6 @@ private fun SnippetsTab(state: AppState, open: OpenSession) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
             }
         }
-        TextButton(onClick = { state.go(Screen.Snippets) }) { Text("Manage snippets") }
     }
     sending?.let { sn ->
         // Where it goes is the toggle's: the dialog only asks for the values.

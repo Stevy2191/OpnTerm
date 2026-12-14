@@ -20,7 +20,16 @@ PASSPHRASE = "dead ends passphrase"
 ACTIVE = VISIBLE + "[0]"
 
 
+def show(b, name):
+    """Shows the workspace holding host `name` (the drawer lists one at a
+    time): old-key is in "Key changed", the others in "Dead ends"."""
+    want = "Key changed" if name == "old-key" else "Dead ends"
+    if b.js("(document.querySelector('.ws-switch-name')?.innerText || '').trim()") != want:
+        b.show_workspace(want)
+
+
 def connect(b, name):
+    show(b, name)
     b.js("window.__row(%s).querySelector('.term-btn').click()" % json.dumps(name))
 
 
@@ -38,6 +47,7 @@ def trust_if_asked(b):
 
 
 def edit(b, name, tab=None):
+    show(b, name)
     b.row_menu(name, "Edit…")
     b.dialog(name)
     if tab:
@@ -74,6 +84,7 @@ with Browser(1300, 900) as b:
     b.save()
     b.close_settings()
     for name in ("cred-gone", "old-switch", "old-key"):
+        show(b, name)
         b.wait("!!window.__row(%s)" % json.dumps(name), name)
     print("1 the app's backup restored: Dead ends and Key changed")
 
@@ -218,6 +229,7 @@ with Browser(1300, 900) as b:
     b.wait("!!document.querySelector('.server-toggle .server-count')", "the running count", 45)
     assert b.js("document.querySelector('.server-toggle .server-count').innerText.trim()") == "1"
     assert not b.js("!!document.querySelector('.sidebar .running-list')"), "lists left in the sidebar"
+    show(b, "cred-gone")
     assert not b.js("!!window.__row('cred-gone').querySelector('.on-server')"), "a second dot on the row"
     b.js("window.__context(window.__row('cred-gone'))")
     items = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "the host menu")

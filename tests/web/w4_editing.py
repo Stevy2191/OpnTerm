@@ -330,7 +330,8 @@ with Browser(1300, 900) as a:
     a.wait("window.__row('inline-made')?.querySelector('.host-ico') != null", "the icon on the row")
     tags = a.js("[...window.__row('inline-made').querySelectorAll('.row-tag')].map(t => t.innerText)")
     assert tags == ["#prod", "#web"], tags
-    depth = a.js("[window.__row('modern').style.paddingLeft, window.__row('inline-made').style.paddingLeft]")
+    # A host card is indented with its margin (a folder row, with its padding).
+    depth = a.js("[window.__row('modern').style.marginLeft, window.__row('inline-made').style.marginLeft]")
     assert depth[0] != depth[1], depth
     a.js("window.__row('inline-made').querySelector('.row-tag').click()")
     a.wait("document.querySelector('.side-search input, input[type=search]')?.value == '#prod'", "the tag search")

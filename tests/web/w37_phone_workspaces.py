@@ -2,7 +2,7 @@
 """One workspace at a time in the phone drawer (#99): the workspace button
 shows the first workspace at first (there is no All workspaces); New host
 goes into the workspace picked; picking one lists only its hosts, and the
-choice outlasts a reload (an older "all" falls back to the first); a search
+choice outlasts a reload (an older "all" falls back to the one last used); a search
 still finds hosts in every workspace; a wide window lists one workspace too."""
 import os
 import sys
@@ -95,12 +95,15 @@ with Browser(390, 844, mobile=True, scale=3) as b:
     # A choice kept by an older version ("all") falls back to the first.
     b.js("localStorage.setItem('opnterm.drawer-workspace', 'all')")
     b.open()
-    b.sign_in()
+    # The drawer falls back to the workspace last used (Annex, picked just
+    # before), so it holds one host, not the six of Lab.
+    b.sign_in(wait=False)
+    b.wait("document.querySelectorAll('.host-row').length >= 1", "the host list", 60)
+    b.wait("!document.querySelector('.signin-anim')", "the sign-in animation to end")
     drawer(b)
-    b.wait(LABEL + " == 'Lab'", "the first workspace after a kept 'all'")
-    assert b.js(WS_NAMES) == ["Lab"], b.js(WS_NAMES)
-    pick(b, "Annex")
-    print("6 a kept 'all' falls back to the first workspace")
+    b.wait(LABEL + " == 'Annex'", "the workspace last used after a kept 'all'")
+    assert b.js(WS_NAMES) == ["Annex"], b.js(WS_NAMES)
+    print("6 a kept 'all' falls back to the workspace last used")
 
     # A wide window lists one workspace too, and has no workspace button.
     b.call("Emulation.setDeviceMetricsOverride", width=1300, height=900, deviceScaleFactor=1, mobile=False)
