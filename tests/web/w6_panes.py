@@ -83,9 +83,10 @@ with Browser(1500, 950) as b:
     print("2 three snippets, one for Cisco IOS only, one for modern-key only")
 
     b.row_menu("modern-key", "Edit\u2026")
-    b.wait("!!window.__label('Device type (highlighting)')", "the device type field")
-    assert b.js("window.__options('Device type (highlighting)')")[1:] == ["Auto-detect", "Cisco IOS", "Junos", "Linux", "macOS", "Windows"]
-    b.js("window.__pick('Device type (highlighting)', 'Linux')")
+    # Device type is in the Connection section, the editor's first.
+    b.wait("!!window.__label('Device type')?.offsetParent", "the device type field")
+    assert b.js("window.__options('Device type')") == ["Auto-detect", "Cisco IOS", "Junos", "Linux", "macOS", "Windows", "Use inherited"]
+    b.js("window.__pick('Device type', 'Linux')")
     b.save()
     b.wait("!document.querySelector('.modal')", "the host saved")
     print("3 modern-key set to Linux")

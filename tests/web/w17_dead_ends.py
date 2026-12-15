@@ -176,6 +176,7 @@ with Browser(1300, 900) as b:
     b.save()
     b.wait("window.__top().querySelector('.err')?.innerText.startsWith('Scrollback must be')", "a bad number")
     b.js("window.__set('Scrollback', '4000'); window.__set('Font size', '15')")
+    assert b.js("window.__switch('Fill sudo').checked") is False, "filling sudo is off by default"
     b.js("window.__flip('Session logging'); window.__flip('Fill sudo')")
     b.save()
     closed(b, "the terminal settings saved")
@@ -183,7 +184,8 @@ with Browser(1300, 900) as b:
     assert b.js("window.__label('Scrollback').querySelector('input').value") == "4000"
     assert b.js("window.__label('Font size').querySelector('input').value") == "15"
     assert b.js("window.__switch('Session logging').checked") is True
-    assert b.js("window.__switch('Fill sudo').checked") is False
+    # Filling sudo prompts is off by default, so the flip turned it on.
+    assert b.js("window.__switch('Fill sudo').checked") is True
     b.shot("w17-4-terminal.png")
     b.cancel()
     closed(b, "the editor closed")

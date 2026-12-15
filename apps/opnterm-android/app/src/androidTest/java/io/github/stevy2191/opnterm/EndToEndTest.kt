@@ -16,6 +16,7 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -196,7 +197,9 @@ class EndToEndTest {
         // Edit it: in Terminal, "Keep the tab (Enter reconnects)" is chosen,
         // saved, and still chosen when the editor is opened again.
         openTerminalSection()
-        rule.onNodeWithText("Keep the tab (Enter reconnects)").performClick()
+        // The emulator's screen is small: the row is below the fold, and a
+        // tap outside the window is lost, so it is scrolled into view first.
+        rule.onNodeWithText("Keep the tab (Enter reconnects)").performScrollTo().performClick()
         rule.onNodeWithText("Keep the tab (Enter reconnects)").assertIsSelected()
         rule.onNodeWithText("Save").performClick()
         waitFor { rule.onAllNodes(hasText("Search settings")).fetchSemanticsNodes().isEmpty() }

@@ -73,7 +73,8 @@ with Browser(1400, 900) as b:
     b.js("(() => { const i = window.__top().querySelector('.he-search'); i.value = 'reconnect';"
          " i.dispatchEvent(new Event('input', {bubbles: true})); })()")
     heads = b.js("[...window.__top().querySelectorAll('.he-head')].filter(h => h.offsetParent).map(h => h.innerText)")
-    assert heads == ["Terminal"], heads
+    # The headings are set in capitals by the style, so innerText is too.
+    assert [h.title() for h in heads] == ["Terminal"], heads
     names = b.js("[...window.__top().querySelectorAll('.he-row')].filter(r => r.offsetParent)"
                  ".map(r => r.querySelector('.he-name').innerText)")
     assert EXIT in names and "When the connection drops" in names, names

@@ -147,10 +147,12 @@ with Browser(1300, 800) as b:
     bar = "[...document.querySelectorAll('.tabview:not(.hidden) .term-bar button')]"
     # `tmux detach` ends the session command cleanly: with the default
     # "Close the tab" the tab closes (a signal or a server close keeps it
-    # with Reconnect). Either way the same tmux session comes back.
+    # with Reconnect). Either way the same tmux session comes back. A closed
+    # tab hands the view to a neighbour, which has a terminal of its own, so
+    # "closed" is the tab missing from the strip.
     ended = b.wait(
         "(" + bar + ".some(x => x.innerText == 'Reconnect') ? 'bar' : "
-        "(!document.querySelector('.tabview:not(.hidden) .xterm-rows') ? 'closed' : ''))",
+        "(![...document.querySelectorAll('.tabstrip .tab-title')].some(t => t.innerText.trim() == 'tmux-box') ? 'closed' : ''))",
         "the Reconnect bar or the tab closing", 20)
     if ended == "bar":
         b.js(bar + ".find(x => x.innerText == 'Reconnect').click()")
