@@ -562,7 +562,9 @@ impl CollectorRunner {
                     port,
                     protocol: h.protocol,
                     metrics: plan.metrics,
-                    status_check_secs: plan.monitor.status_check_secs,
+                    status_check_secs: opnterm_state::collector::status_check_for(
+                        &plan.settings.status_check_secs,
+                    ),
                 };
                 if copies.contains_key(&h.id) {
                     followers.insert(h.id, p);

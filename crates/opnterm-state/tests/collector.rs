@@ -15,7 +15,9 @@ fn polled(protocol: Protocol, metrics: bool) -> Polled {
         port: protocol.default_port().unwrap_or(22),
         protocol,
         metrics,
-        status_check_secs: Some(60),
+        // The built-in "Status checks" default, as the desktop passes it:
+        // on, at the Dashboard's metrics interval.
+        status_check_secs: Some(0),
     }
 }
 
@@ -409,6 +411,32 @@ fn status_checks_follow_the_hosts_interval() {
             .iter()
             .all(|d| *d == 60 * S)
     );
+}
+
+#[test]
+fn only_a_set_interval_slows_the_host_down() {
+    use opnterm_core::inherit::{Source, Sourced};
+    use opnterm_state::collector::status_check_for;
+    let at = |value, source| status_check_for(&Sourced { value, source });
+    // The built-in default follows the Dashboard (a 30 s Dashboard stays 30 s).
+    assert_eq!(at(Some(60), Source::App), Some(0));
+    // Set anywhere above it, the interval applies.
+    assert_eq!(at(Some(60), Source::Workspace), Some(60));
+    assert_eq!(at(Some(300), Source::Host), Some(300));
+    // Off stays off wherever it comes from.
+    assert_eq!(at(None, Source::App), None);
+    assert_eq!(at(None, Source::Host), None);
+    let mut p = polled(Protocol::Ssh, true);
+    p.status_check_secs = at(Some(60), Source::App);
+    let id = p.host;
+    let mut c = collector(vec![p]);
+    c.set_limits(Limits {
+        metrics_interval_s: 30,
+        ..Limits::default()
+    });
+    let log = run_instant(&mut c, 0, 600 * S);
+    let metrics = times(&log, Job::Metrics(id));
+    assert!(diffs(&metrics).iter().all(|d| *d == 30 * S), "{metrics:?}");
 }
 
 #[test]

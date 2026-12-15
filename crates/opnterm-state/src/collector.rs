@@ -39,6 +39,7 @@
 use std::collections::{HashMap, HashSet};
 
 use opnterm_core::ids::HostId;
+use opnterm_core::inherit::{Source, Sourced};
 use opnterm_core::model::Protocol;
 pub use opnterm_metrics::{HostSample, ProbeError};
 
@@ -109,6 +110,18 @@ impl Polled {
     /// checks not Off.
     pub fn wants_metrics(&self) -> bool {
         self.metrics && self.protocol == Protocol::Ssh && self.status_check_secs.is_some()
+    }
+}
+
+/// `Polled::status_check_secs` from the host's resolved "Status checks".
+/// The built-in default (on, every 60 s) means "follow the Dashboard's
+/// metrics interval", given as `Some(0)`, so a Dashboard set to 30 s keeps
+/// probing every 30 s. Only an interval set on the host, a folder or the
+/// workspace Host defaults slows the host down.
+pub fn status_check_for(setting: &Sourced<Option<u32>>) -> Option<u32> {
+    match setting.source {
+        Source::App => setting.value.map(|_| 0),
+        _ => setting.value,
     }
 }
 
