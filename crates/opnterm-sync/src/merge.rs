@@ -71,6 +71,20 @@ fn atomic_path(kind: &str, path: &[String]) -> bool {
     }
 }
 
+/// Lists stored as an on key and an off key; see `merge_maps`.
+const LIST_PAIRS: [(&str, &str); 2] = [
+    ("forwards", "forwards_off"),
+    ("remote_forwards", "remote_forwards_off"),
+];
+
+/// Whether `key` under `path` is the on key of a [`LIST_PAIRS`] pair in a
+/// settings object.
+fn is_list_pair(kind: &str, path: &[String], key: &str) -> bool {
+    let mut p = path.to_vec();
+    p.push(key.to_string());
+    atomic_path(kind, &p)
+}
+
 struct Ctx<'a> {
     kind: &'a str,
     local_wins: bool,
@@ -126,8 +140,31 @@ fn merge_maps(
         base.keys()
             .filter(|k| !local.contains_key(*k) && !remote.contains_key(*k)),
     );
+    // An on/off pair is one list stored under two keys: when it changed on
+    // both sides, it comes whole from the winning side.
+    let mut pairs: Map<String, Value> = Map::new();
+    for (a, b) in LIST_PAIRS {
+        if !is_list_pair(cx.kind, path, a) {
+            continue;
+        }
+        let side = |m: &Map<String, Value>| {
+            [a, b].map(|k| m.get(k).or(base.get(k)).cloned().unwrap_or(Value::Null))
+        };
+        let (bs, ls, rs) = (side(base), side(local), side(remote));
+        if ls != bs && rs != bs && ls != rs {
+            cx.clash = true;
+            let win = if cx.local_wins { ls } else { rs };
+            for (k, v) in [a, b].into_iter().zip(win) {
+                pairs.insert(k.to_string(), v);
+            }
+        }
+    }
     let mut out = Map::new();
     for k in keys {
+        if let Some(v) = pairs.get(k) {
+            out.insert(k.clone(), v.clone());
+            continue;
+        }
         path.push(k.clone());
         let v = merge_value(cx, path, base.get(k), local.get(k), remote.get(k));
         path.pop();
@@ -507,6 +544,54 @@ mod tests {
         assert_eq!(payload(&m)["name"], json!("b"));
         assert_eq!(payload(&m)["settings"]["forwards_off"], off);
         assert_eq!(payload(&m)["settings"]["forwards"], json!([]));
+    }
+
+    fn host_with(t: i64, forwards: Value, off: Value) -> Envelope {
+        env(
+            "host",
+            t,
+            json!({"name": "a", "settings": {"forwards": forwards, "forwards_off": off}}),
+        )
+    }
+
+    #[test]
+    fn forwards_and_their_off_list_merge_as_one_no_loss() {
+        let (y, z, w) = (
+            json!({"kind": "Socks", "local_port": 1}),
+            json!({"kind": "Socks", "local_port": 2}),
+            json!({"kind": "Socks", "local_port": 3}),
+        );
+        // Base: Z is off. A switches Z on; B (later) adds W.
+        let b = host_with(1, json!([y]), json!([z]));
+        let a = host_with(2, json!([y, z]), json!([]));
+        let later = host_with(3, json!([y, w]), json!([z]));
+        let m = merge(Some(&b), &a, &later);
+        assert!(matches!(m, Merged::Clash { .. }));
+        let s = &payload(&m)["settings"];
+        assert_eq!(s["forwards"], json!([y, w]));
+        assert_eq!(s["forwards_off"], json!([z]));
+    }
+
+    #[test]
+    fn forwards_and_their_off_list_merge_as_one_no_duplicate() {
+        let (x, y, y2) = (
+            json!({"kind": "Socks", "local_port": 1}),
+            json!({"kind": "Socks", "local_port": 2}),
+            json!({"kind": "Socks", "local_port": 22}),
+        );
+        // Base: X and Y on. A switches X off; B (later) edits Y.
+        let b = host_with(1, json!([x, y]), json!([]));
+        let a = host_with(2, json!([y]), json!([x]));
+        let later = host_with(3, json!([x, y2]), json!([]));
+        let m = merge(Some(&b), &a, &later);
+        let s = &payload(&m)["settings"];
+        assert_eq!(s["forwards"], json!([x, y2]));
+        assert_eq!(s["forwards_off"], json!([]));
+        // The same with the later side being the local one.
+        let m = merge(Some(&b), &later, &a);
+        let s = &payload(&m)["settings"];
+        assert_eq!(s["forwards"], json!([x, y2]));
+        assert_eq!(s["forwards_off"], json!([]));
     }
 
     #[test]
