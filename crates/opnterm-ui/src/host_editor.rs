@@ -980,6 +980,14 @@ impl Render for HostEditor {
                 ),
         );
 
+        let body_key = if searching {
+            usize::MAX
+        } else {
+            Section::ALL
+                .iter()
+                .position(|x| *x == self.section)
+                .unwrap_or(0)
+        };
         let body = match self.ctx(cx) {
             None => div().child("The workspace is locked.").into_any_element(),
             Some(ctx) => {
@@ -1040,7 +1048,9 @@ impl Render for HostEditor {
                 .child(
                     div().flex().flex_row().flex_1().min_h_0().child(nav).child(
                         div()
-                            .id("editor-body")
+                            // One scroll position per section (and one for
+                            // search results): a new section opens at its top.
+                            .id(("editor-body", body_key))
                             .flex_1()
                             .min_w_0()
                             .overflow_y_scroll()
@@ -1070,7 +1080,7 @@ impl Render for HostEditor {
                             button(
                                 "test",
                                 s.get("test_connection", false).to_string(),
-                                ButtonKind::Ghost,
+                                ButtonKind::Secondary,
                                 &theme,
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
