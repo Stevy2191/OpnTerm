@@ -751,6 +751,18 @@ impl SettingsView {
     }
 
     fn row(label: &str, note: Option<&str>, control: impl IntoElement, theme: &Theme) -> gpui::Div {
+        Self::row_w(label, note, control, 340.0, theme)
+    }
+
+    /// [`Self::row`] with a wider control column, for segmented controls
+    /// whose labels do not fit in 340 px.
+    fn row_w(
+        label: &str,
+        note: Option<&str>,
+        control: impl IntoElement,
+        width: f32,
+        theme: &Theme,
+    ) -> gpui::Div {
         div()
             .flex()
             .flex_row()
@@ -769,7 +781,7 @@ impl SettingsView {
                     .child(div().child(label.to_string()))
                     .children(note.map(|n| caption(n.to_string(), theme))),
             )
-            .child(div().flex_shrink_0().w(px(340.0)).child(control))
+            .child(div().flex_shrink_0().w(px(width)).child(control))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1583,10 +1595,11 @@ impl SettingsView {
                 )),
                 theme,
             ))
-            .child(Self::row(
+            .child(Self::row_w(
                 opnterm_sync::server_tabs::CLOSE_SETTING_TITLE,
                 Some("For a host that runs on the server: closing its tab ends the session there, keeps it running to attach to again (it counts toward your sessions on the server), or asks. Quitting does the same. A session that runs tmux keeps running. Right-click a tab to choose for that tab."),
                 close_server,
+                400.0,
                 theme,
             ))
             .child(Self::row(

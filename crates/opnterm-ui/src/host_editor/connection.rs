@@ -302,7 +302,9 @@ impl HostEditor {
     ) -> AnyElement {
         let set = self.form.settings.about.sudo_password.is_some();
         let fill = self.fill_sudo_ctl(ctx, theme, cx);
-        line()
+        // The password on its own line, then "Fill sudo prompts" with its
+        // switch and "from X", laid out like every other switch row.
+        let field = line()
             .child(div().w(px(240.0)).child(self.sudo.clone()))
             .when(set, |d| {
                 d.child(
@@ -314,9 +316,13 @@ impl HostEditor {
                         }),
                     ),
                 )
-            })
-            .child(small("Fill sudo prompts", theme))
-            .child(fill)
+            });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(field)
+            .child(line().child(small("Fill sudo prompts", theme)).child(fill))
             .into_any_element()
     }
 
