@@ -104,9 +104,18 @@ with Browser(1400, 900) as b:
            "the kept tab's note", 20)
     assert b.js("document.querySelectorAll('.tab-close').length") >= 1, "the tab closed"
     b.type("")
-    time.sleep(3)
-    b.type("echo after-$((6*8))")
-    b.wait("%s[0]?.querySelector('.xterm-rows')?.innerText.includes('after-48')" % VISIBLE, "the reconnected shell", 30)
+    # The new shell takes a moment (more on a busy machine): type again
+    # until it answers, so keys sent before its prompt are not the end of it.
+    for attempt in range(6):
+        time.sleep(3)
+        b.type("echo after-$((6*8))")
+        try:
+            b.wait("%s[0]?.querySelector('.xterm-rows')?.innerText.includes('after-48')" % VISIBLE,
+                   "the reconnected shell", 6)
+            break
+        except AssertionError:
+            if attempt == 5:
+                raise
     assert "before-42" in b.screen(), "the scrollback was lost on reconnect"
     print("5 Keep the tab: the exited shell stays, Enter reconnects, the scrollback is kept")
 

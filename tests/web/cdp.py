@@ -415,7 +415,7 @@ class Page:
         bad = [e for e in self.events if e.get("method") == "Runtime.exceptionThrown"
                or (e.get("method") == "Log.entryAdded" and e["params"]["entry"]["level"] == "error")
                or (e.get("method") == "Runtime.consoleAPICalled" and e["params"]["type"] == "error")]
-        return csp, [json.dumps(e)[:400] for e in bad]
+        return csp, [json.dumps(e)[:4000] for e in bad]
 
     def assert_clean(self, step, expected=()):
         """No CSP violations, and no console errors but those that contain one

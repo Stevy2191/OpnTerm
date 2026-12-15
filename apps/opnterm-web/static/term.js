@@ -123,8 +123,11 @@ function highlighter(term) {
   }
 
   function pass() {
+    if (!style) {
+      return;
+    }
     const buf = term.buffer.active;
-    if (!style || buf.type !== 'normal') {
+    if (buf.type !== 'normal') {
       return;
     }
     if (newest && !newest.entry.marker.isDisposed && newest.entry.marker.line !== newest.row) {
@@ -146,9 +149,15 @@ function highlighter(term) {
 
   return {
     set(fn) { style = fn; },
+    // The terminal is gone: its page-side callback is dropped with it, and
+    // writes still queued in xterm.js call `written` after dispose.
+    stop() { style = null; },
     written() { pass(); },
     // Every line again (a profile was detected, or the colours changed).
     all() {
+      if (!style) {
+        return;
+      }
       for (const e of painted.values()) {
         e.marker.dispose();
       }
@@ -559,7 +568,7 @@ globalThis.opntermTerm = {
       focus() { term.focus(); },
       cols() { return term.cols; },
       rows() { return term.rows; },
-      dispose() { closeMenu(); el.__notice?.remove(); observer.disconnect(); term.dispose(); },
+      dispose() { hl.stop(); closeMenu(); el.__notice?.remove(); observer.disconnect(); term.dispose(); },
     };
   },
 };
