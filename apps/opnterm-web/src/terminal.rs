@@ -494,6 +494,16 @@ impl Terms {
         }
     }
 
+    /// An automatic try that could not even start (no plan: the vault is
+    /// busy or locked, the host is gone): the next try is scheduled, or the
+    /// tab shows Reconnect once they are used up. A try the user asked for
+    /// has nothing pending, so only its warning shows.
+    fn failed_try(&self, ctx: Ctx, id: u32) {
+        if self.retrying.with_untracked(|r| r.contains_key(&id)) {
+            self.schedule_retry(ctx, id);
+        }
+    }
+
     /// Keys typed in a closed, kept tab: Enter reconnects it.
     fn enter_reconnects(&self, id: u32, bytes: &[u8]) -> bool {
         bytes.contains(&b'\r')
@@ -1940,8 +1950,14 @@ fn reconnect_as(ctx: Ctx, terms: Terms, id: u32, direct: bool) {
             });
             connect(ctx, terms, id, p);
         }
-        Some(Err(e)) => terms.with_term(id, |t| t.warn(&e.to_string())),
-        None => terms.with_term(id, |t| t.warn("The vault is busy. Try again in a moment.")),
+        Some(Err(e)) => {
+            terms.with_term(id, |t| t.warn(&e.to_string()));
+            terms.failed_try(ctx, id);
+        }
+        None => {
+            terms.with_term(id, |t| t.warn("The vault is busy. Try again in a moment."));
+            terms.failed_try(ctx, id);
+        }
     }
 }
 
