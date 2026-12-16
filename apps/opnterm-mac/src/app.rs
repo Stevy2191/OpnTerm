@@ -2573,7 +2573,7 @@ impl Shell {
                 "Close tab",
                 move |cx| {
                     workbench.update(cx, |w, cx| {
-                        w.close(tab);
+                        w.close_entry(tab);
                         cx.notify();
                     });
                     Ok(())

@@ -286,6 +286,9 @@ pub enum ApprovalAction {
         unit: String,
         action: ServiceActionKind,
     },
+    /// A write to a scheduled job (add, edit, pause, resume, delete, run
+    /// now): a Service action with no run-again of its own.
+    Job,
     /// Tunnels (on the server).
     Tunnel,
     Terminal,
@@ -323,6 +326,7 @@ impl ApprovalAction {
                     action: (*action).into(),
                 }),
             ),
+            ApprovalAction::Job => (ActionKind::Service, None),
             ApprovalAction::Tunnel => (ActionKind::Tunnel, None),
             ApprovalAction::Terminal => (ActionKind::Terminal, None),
             ApprovalAction::Files => (ActionKind::Files, None),
@@ -1580,6 +1584,9 @@ mod tests {
         }
         .kind_and_again();
         assert!(!risky(k, again.as_ref()));
+        // A job write is held as a Service action, with no run-again.
+        let (k, again) = ApprovalAction::Job.kind_and_again();
+        assert_eq!((k, again), (ActionKind::Service, None));
         let (k, _) = ApprovalAction::Terminal.kind_and_again();
         assert_eq!(k, ActionKind::Terminal);
         // Run again of a server tunnel change: held as a tunnel; stopping

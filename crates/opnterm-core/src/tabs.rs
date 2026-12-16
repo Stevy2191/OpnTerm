@@ -628,16 +628,35 @@ impl Workbench {
         found.last().copied()
     }
 
-    /// Closes an entry: its tool tabs, then its lead (which asks first
-    /// when it has running forwards, see [`Self::request_close`]).
+    /// Closes an entry: asks first when its lead has running forwards (see
+    /// [`Self::request_close`]; then nothing is closed until the window
+    /// confirms with [`Self::close_entry`]), else its tool tabs and then its
+    /// lead. Returns whether it closed.
     pub fn request_close_entry(&mut self, lead: TabId) -> bool {
         let Some(entry) = self.entry_of(lead) else {
             return self.request_close(lead);
         };
-        for m in entry.members.iter().filter(|m| **m != entry.lead) {
-            self.close(*m);
+        if self
+            .tabs
+            .get(&entry.lead)
+            .is_some_and(|t| t.forwards.running())
+        {
+            return self.request_close(entry.lead);
         }
-        self.request_close(entry.lead)
+        self.close_entry(entry.lead);
+        true
+    }
+
+    /// Closes `lead` with the tool tabs it holds (no question asked).
+    pub fn close_entry(&mut self, lead: TabId) {
+        if let Some(entry) = self.entry_of(lead)
+            && entry.lead == lead
+        {
+            for m in entry.members.iter().filter(|m| **m != lead) {
+                self.close(*m);
+            }
+        }
+        self.close(lead);
     }
 
     /// Whether `tab` is the active tab of some pane (shown).

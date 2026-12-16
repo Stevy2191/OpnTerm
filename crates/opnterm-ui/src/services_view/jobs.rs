@@ -12,11 +12,12 @@ use gpui::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Subscription, anchored, deferred, div, prelude::*, px,
 };
+use opnterm_core::run_history::{RunEntry, RunKind};
 use opnterm_core::scheduled_jobs::{
     Access, DAY_CHIPS, DraftKind, Job, JobDraft, JobError, JobFilter, JobList, RunAs,
-    ScheduleDraft, Source, add_command, counts_text, delete_command, delete_confirm, edit_command,
-    new_job_id, parse_list, pause_command, read_command, resume_command, run_now_command,
-    shown_jobs,
+    ScheduleDraft, Source, add_command, counts_text, delete_command, delete_confirm,
+    draft_approval_text, edit_command, job_approval_text, new_job_id, parse_list, pause_command,
+    read_command, resume_command, run_now_command, shown_jobs,
 };
 use opnterm_core::services::{NEEDS_SUDO_TEXT, action_error, needs_password};
 
@@ -148,7 +149,7 @@ impl ServicesView {
                 Ok((text, _)) => {
                     let list: JobList = parse_list(&text);
                     v.jobs.now = list.now;
-                    v.jobs.needs_sudo = list.needs_sudo && !rooted;
+                    v.jobs.needs_sudo = list.needs_sudo;
                     v.jobs.last_known = list.last_known;
                     v.jobs.list = list.jobs;
                     v.jobs.loaded = true;
@@ -178,10 +179,15 @@ impl ServicesView {
 
     // ----- doing -----
 
-    /// Runs a write command (or says why it can't be built), then reads
-    /// the list again.
+    /// A write: held for approval when a rule says so (as a Service
+    /// action; the approver reads the cron line `text`, never the shell
+    /// command, which can hold the sudo password), then run, kept in the
+    /// run history, and the list read again. A command that can't be
+    /// built is said at once.
     fn job_do(
         &mut self,
+        title: String,
+        text: String,
         cmd: Result<String, JobError>,
         done: String,
         cx: &mut Context<Self>,
@@ -191,9 +197,47 @@ impl ServicesView {
             Ok(c) => c,
             Err(e) => return after(self, Err(e.to_string()), cx),
         };
+        let item = crate::approvals::Item::new(
+            self.workspace,
+            self.host,
+            opnterm_proto::approvals::ActionKind::Service,
+            &title,
+        )
+        .text(&text);
+        let this = cx.weak_entity();
+        crate::approvals::guard(&self.data.clone(), vec![item], cx, move |_, cx| {
+            this.update(cx, |v, cx| v.job_run(title, cmd, done, cx, after))
+                .is_ok()
+        });
+    }
+
+    fn job_run(
+        &mut self,
+        title: String,
+        cmd: String,
+        done: String,
+        cx: &mut Context<Self>,
+        after: impl FnOnce(&mut Self, Result<(), String>, &mut Context<Self>) + 'static,
+    ) {
         self.jobs.busy = true;
+        if let Some(p) = &mut self.jobs.panel {
+            p.error = None;
+            p.busy = true;
+        }
         cx.notify();
+        let mut entry = RunEntry::action(
+            RunKind::Service,
+            &title,
+            self.workspace,
+            self.host,
+            &self.host_name,
+            &crate::run_books::device_name(),
+            None,
+            opnterm_state::now_ms(),
+        );
         self.run(cmd, cx, move |v, r, cx| {
+            entry.action_result(&r, opnterm_state::now_ms());
+            crate::run_books::log(entry, cx);
             v.jobs.busy = false;
             let result = match r {
                 Ok((_, Some(0) | None)) => Ok(()),
@@ -218,6 +262,7 @@ impl ServicesView {
     fn job_simple(
         &mut self,
         job: Job,
+        verb: &str,
         done: String,
         make: impl Fn(&Job, Access) -> Result<String, JobError>,
         cx: &mut Context<Self>,
@@ -225,7 +270,8 @@ impl ServicesView {
         let password = self.host_bits(cx).0;
         let cmd = make(&job, Self::job_access(password.as_deref()));
         self.jobs.menu = None;
-        self.job_do(cmd, done, cx, |v, r, _| {
+        let (title, text) = (format!("{verb} {}", job.name), job_approval_text(&job));
+        self.job_do(title, text, cmd, done, cx, |v, r, _| {
             if let Err(e) = r {
                 v.jobs.note = Some((e, true));
             }
@@ -234,17 +280,17 @@ impl ServicesView {
 
     fn job_run_now(&mut self, job: Job, cx: &mut Context<Self>) {
         let done = format!("Started {}.", job.name);
-        self.job_simple(job, done, run_now_command, cx);
+        self.job_simple(job, "Run", done, run_now_command, cx);
     }
 
     fn job_pause(&mut self, job: Job, cx: &mut Context<Self>) {
         let done = format!("Paused {}.", job.name);
-        self.job_simple(job, done, pause_command, cx);
+        self.job_simple(job, "Pause", done, pause_command, cx);
     }
 
     fn job_resume(&mut self, job: Job, cx: &mut Context<Self>) {
         let done = format!("Resumed {}.", job.name);
-        self.job_simple(job, done, resume_command, cx);
+        self.job_simple(job, "Resume", done, resume_command, cx);
     }
 
     /// Delete asks first.
@@ -261,7 +307,7 @@ impl ServicesView {
                     let job = job.clone();
                     this.update(cx, |v, cx| {
                         let done = format!("Deleted {}.", job.name);
-                        v.job_simple(job, done, delete_command, cx)
+                        v.job_simple(job, "Delete", done, delete_command, cx)
                     })
                     .map_err(|_| "The tab is closed.".to_string())
                 },
@@ -362,6 +408,20 @@ impl ServicesView {
             })
     }
 
+    /// The host's user name for "Run as" (as on the web and the phone).
+    fn job_user(&self, cx: &gpui::App) -> String {
+        let d = self.data.read(cx);
+        let (Some(snap), Some(ws)) = (d.snapshot(self.workspace), d.workspace(self.workspace))
+        else {
+            return "this user".into();
+        };
+        snap.hosts
+            .iter()
+            .find(|h| h.id == self.host)
+            .and_then(|h| opnterm_core::credentials::username_hint(h, snap, ws))
+            .unwrap_or_else(|| "this user".into())
+    }
+
     /// The draft the panel's fields make.
     fn panel_draft(&self, cx: &gpui::App) -> Result<JobDraft, String> {
         let p = self.jobs.panel.as_ref().ok_or("No panel.")?;
@@ -414,21 +474,28 @@ impl ServicesView {
         let editing = self.jobs.panel.as_ref().and_then(|p| p.editing.clone());
         let password = self.host_bits(cx).0;
         let access = Self::job_access(password.as_deref());
-        let (cmd, done) = match &editing {
+        let id = match &editing {
+            Some(job) => job
+                .id
+                .strip_prefix("opnterm:")
+                .map_or_else(new_job_id, str::to_string),
+            None => new_job_id(),
+        };
+        let name = draft.name.trim().to_string();
+        let (cmd, done, title) = match &editing {
             Some(job) => (
                 edit_command(job, &draft, access),
-                format!("Saved {}.", draft.name.trim()),
+                format!("Saved {name}."),
+                format!("Edit {}", job.name),
             ),
             None => (
-                add_command(&draft, &new_job_id(), access),
-                format!("Added {}.", draft.name.trim()),
+                add_command(&draft, &id, access),
+                format!("Added {name}."),
+                format!("Add {}", if name.is_empty() { "a job" } else { &name }),
             ),
         };
-        if let Some(p) = &mut self.jobs.panel {
-            p.error = None;
-            p.busy = true;
-        }
-        self.job_do(cmd, done, cx, |v, r, _| match r {
+        let text = draft_approval_text(&draft, &id);
+        self.job_do(title, text, cmd, done, cx, |v, r, _| match r {
             Ok(()) => v.jobs.panel = None,
             Err(e) => {
                 if let Some(p) = &mut v.jobs.panel {
@@ -749,10 +816,20 @@ impl ServicesView {
             )));
         }
         if self.jobs.needs_sudo {
-            table = table.child(div().pt(px(10.0)).text_color(theme.warning).text_size(px(12.0)).child(
+            let why = if self.jobs.rooted {
+                "needs sudo: the saved sudo password was refused, so other users\u{2019} crontabs \
+                 are not shown. Check it in the host\u{2019}s editor."
+            } else {
                 "needs sudo: other users\u{2019} crontabs are not shown. Save the host\u{2019}s \
-                 sudo password in its editor to read them.",
-            ));
+                 sudo password in its editor to read them."
+            };
+            table = table.child(
+                div()
+                    .pt(px(10.0))
+                    .text_color(theme.warning)
+                    .text_size(px(12.0))
+                    .child(why),
+            );
         }
         if self.jobs.loaded && !self.jobs.last_known {
             table = table.child(div().pt(px(10.0)).child(caption(
@@ -882,7 +959,8 @@ impl ServicesView {
         };
         let run_as = {
             let mut s = segments(theme);
-            for (i, (root, label)) in [(false, "Login user"), (true, "root (sudo)")]
+            let me = self.job_user(cx);
+            for (i, (root, label)) in [(false, me), (true, "root (sudo)".to_string())]
                 .into_iter()
                 .enumerate()
             {

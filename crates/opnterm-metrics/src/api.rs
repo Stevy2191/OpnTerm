@@ -12,18 +12,74 @@ use serde::{Deserialize, Serialize};
 
 use crate::{AlertScope, Attention, HostSample, mount_ignored};
 use opnterm_core::ids::HostId;
+use opnterm_core::scheduled_jobs::FailedJob;
 
 /// How long the server keeps samples.
 pub const HISTORY_SECS: i64 = 30 * 24 * 60 * 60;
 
 /// One host's latest sample and what needs attention now.
+///
+/// On the wire the failed scheduled jobs travel in a field of their own
+/// (`failed_jobs`) and not as `attention` entries: an app from before
+/// scheduled jobs reads the `attention` list into an enum that has no job
+/// variant, and one unknown entry would fail the whole response. Older apps
+/// ignore the extra field (they read it as unknown, and there is no
+/// `deny_unknown_fields` on this struct). Here, in memory, a failed job is
+/// an [`Attention::Job`] as ever.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "HostMetricsWire", into = "HostMetricsWire")]
 pub struct HostMetrics {
     pub latest: HostSample,
     pub attention: Vec<Attention>,
     /// Since when (Unix ms) it has needed attention, if it does.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alert_since_ms: Option<i64>,
+}
+
+/// [`HostMetrics`] as it is written and read.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct HostMetricsWire {
+    latest: HostSample,
+    /// Never holds a [`Attention::Job`] when written.
+    attention: Vec<Attention>,
+    /// New in 0.6.0: the failed scheduled jobs (what older apps skip).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    failed_jobs: Vec<FailedJob>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alert_since_ms: Option<i64>,
+}
+
+impl From<HostMetrics> for HostMetricsWire {
+    fn from(m: HostMetrics) -> Self {
+        let mut attention = Vec::with_capacity(m.attention.len());
+        let mut failed_jobs = Vec::new();
+        for a in m.attention {
+            match a {
+                Attention::Job { name, exit } => failed_jobs.push(FailedJob { name, exit }),
+                other => attention.push(other),
+            }
+        }
+        HostMetricsWire {
+            latest: m.latest,
+            attention,
+            failed_jobs,
+            alert_since_ms: m.alert_since_ms,
+        }
+    }
+}
+
+impl From<HostMetricsWire> for HostMetrics {
+    fn from(w: HostMetricsWire) -> Self {
+        let mut attention = w.attention;
+        attention.extend(w.failed_jobs.into_iter().map(|j| Attention::Job {
+            name: j.name,
+            exit: j.exit,
+        }));
+        HostMetrics {
+            latest: w.latest,
+            attention,
+            alert_since_ms: w.alert_since_ms,
+        }
+    }
 }
 
 impl HostMetrics {

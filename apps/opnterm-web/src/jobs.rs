@@ -13,9 +13,9 @@ use leptos::prelude::*;
 use opnterm_web_core::core::run_history::RunKind;
 use opnterm_web_core::core::scheduled_jobs::{
     Access, DAY_CHIPS, DraftKind, Job, JobDraft, JobError, JobFilter, JobList, RunAs,
-    ScheduleDraft, Source, add_command, counts_text, delete_command, delete_confirm, edit_command,
-    new_job_id, parse_list, pause_command, read_command, resume_command, run_now_command,
-    shown_jobs,
+    ScheduleDraft, Source, add_command, counts_text, delete_command, delete_confirm,
+    draft_approval_text, edit_command, job_approval_text, new_job_id, parse_list, pause_command,
+    read_command, resume_command, run_now_command, shown_jobs,
 };
 use opnterm_web_core::core::services::{NEEDS_SUDO_TEXT, action_error};
 
@@ -228,13 +228,15 @@ impl Jx {
         }
     }
 
-    /// Whether the job runs as somebody else than the signed-in user (so a
-    /// change goes through sudo).
-    fn through_sudo(self, j: &Job) -> bool {
+    /// Whether the change goes through sudo: a crontab of somebody else, a
+    /// timer, and a `/etc/cron.d` file (root's, whoever its lines run as)
+    /// do; Run now of a cron.d line only when it runs as somebody else.
+    fn through_sudo(self, j: &Job, run_now: bool) -> bool {
         let me = self.sv.user.get_untracked();
         let owner = match &j.source {
             Source::Timer { .. } => return true,
             Source::Crontab { user } => user.as_str(),
+            Source::CronD { .. } if !run_now => return true,
             Source::CronD { .. } => j.run_as.as_str(),
         };
         me.as_deref() != Some(owner)
@@ -242,7 +244,8 @@ impl Jx {
 
     /// Runs a write command: approved first (a rule may hold it), then
     /// run, logged, and the list read again.
-    fn write(self, title: String, done: String, cmd: Result<String, JobError>) {
+    /// `text` is what an approver reads: the cron line, never the command.
+    fn write(self, title: String, text: String, done: String, cmd: Result<String, JobError>) {
         let cmd = match cmd {
             Ok(c) => c,
             Err(e) => {
@@ -262,7 +265,8 @@ impl Jx {
             sv.host,
             opnterm_web_core::proto::approvals::ActionKind::Service,
             &title,
-        );
+        )
+        .text(&text);
         let mut entry = crate::run_book::action(
             sv.ctx,
             RunKind::Service,
@@ -309,30 +313,33 @@ impl Jx {
     }
 
     fn run_now(self, j: Job) {
-        let root = self.through_sudo(&j);
+        let root = self.through_sudo(&j, true);
         let cmd = self.with_access(root, |a| run_now_command(&j, a));
         self.write(
             format!("Run {}", j.name),
+            job_approval_text(&j),
             format!("Started {}.", j.name),
             cmd,
         );
     }
 
     fn pause(self, j: Job) {
-        let root = self.through_sudo(&j);
+        let root = self.through_sudo(&j, false);
         let cmd = self.with_access(root, |a| pause_command(&j, a));
         self.write(
             format!("Pause {}", j.name),
+            job_approval_text(&j),
             format!("Paused {}.", j.name),
             cmd,
         );
     }
 
     fn resume(self, j: Job) {
-        let root = self.through_sudo(&j);
+        let root = self.through_sudo(&j, false);
         let cmd = self.with_access(root, |a| resume_command(&j, a));
         self.write(
             format!("Resume {}", j.name),
+            job_approval_text(&j),
             format!("Resumed {}.", j.name),
             cmd,
         );
@@ -341,10 +348,11 @@ impl Jx {
     fn delete(self, j: Job) {
         let (title, body) = delete_confirm(&j);
         ask_then(Ask::new(&title, &body, "Delete", true), move || {
-            let root = self.through_sudo(&j);
+            let root = self.through_sudo(&j, false);
             let cmd = self.with_access(root, |a| delete_command(&j, a));
             self.write(
                 format!("Delete {}", j.name),
+                job_approval_text(&j),
                 format!("Deleted {}.", j.name),
                 cmd,
             );
@@ -416,19 +424,30 @@ impl Jx {
         self.form.error.set(None);
         match self.panel.get_untracked() {
             Some(Some(job)) => {
-                let root = self.through_sudo(&job);
+                let root = self.through_sudo(&job, false);
                 let cmd = self.with_access(root, |a| edit_command(&job, &draft, a));
+                let id = job
+                    .id
+                    .strip_prefix("opnterm:")
+                    .map_or_else(new_job_id, str::to_string);
                 self.write(
                     format!("Edit {}", job.name),
+                    draft_approval_text(&draft, &id),
                     format!("Saved {}.", draft.name_or(&job.name)),
                     cmd,
                 );
             }
             Some(None) => {
                 let root = draft.run_as == RunAs::Root;
-                let cmd = self.with_access(root, |a| add_command(&draft, &new_job_id(), a));
+                let id = new_job_id();
+                let cmd = self.with_access(root, |a| add_command(&draft, &id, a));
                 let name = draft.name_or("the job");
-                self.write(format!("Add {name}"), format!("Added {name}."), cmd);
+                self.write(
+                    format!("Add {name}"),
+                    draft_approval_text(&draft, &id),
+                    format!("Added {name}."),
+                    cmd,
+                );
             }
             None => {}
         }
@@ -489,7 +508,11 @@ pub(crate) fn jobs_view(jx: Jx) -> impl IntoView {
             {l.needs_sudo.then(|| view! {
                 <p class="muted small job-needs">
                     "needs sudo: other users\u{2019} crontabs can\u{2019}t be read. "
-                    {NEEDS_SUDO_TEXT}
+                    {if jx.root.get() {
+                        "The saved sudo password was refused: check it in the host\u{2019}s editor."
+                    } else {
+                        NEEDS_SUDO_TEXT
+                    }}
                 </p>
             })}
             {(!l.last_known && !l.jobs.is_empty()).then(|| view! {

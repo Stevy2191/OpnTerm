@@ -680,6 +680,24 @@ fn old_tool_tabs_fold_into_their_host_tab() {
 }
 
 #[test]
+fn closing_an_entry_with_running_forwards_asks_before_closing_any_tool_tab() {
+    let h = HostId::new();
+    let mut wb = Workbench::new();
+    let web = wb.open(TabKind::Host(h), "web".into());
+    let files = wb.open(TabKind::Files(h), "web".into());
+    let docker = wb.open(TabKind::Docker(h), "web".into());
+    wb.set_forwards(web, ForwardMark::Running);
+    // Asked, not closed: every tab is still there.
+    assert!(!wb.request_close_entry(web));
+    assert_eq!(wb.tabs().count(), 3);
+    assert_eq!(wb.take_close_request(), Some(web));
+    // Cancelled: nothing changed. Confirmed: the lead and its tools go.
+    assert_eq!(wb.tabs().count(), 3);
+    wb.close_entry(web);
+    assert!(wb.tab(web).is_none() && wb.tab(files).is_none() && wb.tab(docker).is_none());
+}
+
+#[test]
 fn a_second_terminal_tab_of_a_host_has_no_tools_of_its_own() {
     let h = HostId::new();
     let mut wb = Workbench::new();

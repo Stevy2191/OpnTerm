@@ -8,11 +8,12 @@
 
 use std::sync::Arc;
 
+use opnterm_core::run_history::RunKind;
 use opnterm_core::scheduled_jobs::{
     Access, DraftKind, Job, JobDraft, JobFilter, JobList, LastRun, RunAs, Schedule, ScheduleDraft,
-    Source, add_command, counts_text, delete_command, delete_confirm, edit_command,
-    failed_jobs_probe, new_job_id, parse_failed, parse_list, pause_command, read_command,
-    resume_command, run_now_command, shown_jobs, when_text,
+    Source, add_command, counts_text, delete_command, delete_confirm, draft_approval_text,
+    edit_command, failed_jobs_probe, job_approval_text, new_job_id, parse_failed, parse_list,
+    pause_command, read_command, resume_command, run_now_command, shown_jobs, when_text,
 };
 use opnterm_core::services::{action_error, needs_password};
 
@@ -302,6 +303,28 @@ pub fn job_delete_confirm(job: JobInfo) -> Vec<String> {
     vec![title, body]
 }
 
+/// What an approver reads for a write to `job`: its cron line (never the
+/// shell command, which can hold the sudo password).
+#[uniffi::export]
+pub fn job_approval_line(job: JobInfo) -> String {
+    job_approval_text(&job.job())
+}
+
+/// What an approver reads for adding `input` (a new job) or saving it over
+/// `job`: the cron line it makes. An error says what is wrong with the
+/// input, before anything is asked.
+#[uniffi::export]
+pub fn job_input_line(input: JobInput, job: Option<JobInfo>) -> Result<String, MobileError> {
+    let id = job
+        .as_ref()
+        .and_then(|j| j.id.strip_prefix("opnterm:").map(str::to_string))
+        .unwrap_or_else(new_job_id);
+    let draft = input.draft();
+    opnterm_core::scheduled_jobs::job_line(&draft, &id)
+        .map_err(|e| MobileError::Invalid(e.to_string()))?;
+    Ok(draft_approval_text(&draft, &id))
+}
+
 /// "Today 2:00" for `at` seen from `now` (a listing's host seconds).
 #[uniffi::export]
 pub fn job_when_text(at: i64, now: i64) -> String {
@@ -328,15 +351,29 @@ pub fn jobs_failed_probe_command() -> String {
 }
 
 impl Core {
-    /// Runs a write command; what to say, or the reason it failed.
+    /// Runs a write command, kept in the run history as a Service action
+    /// (the same as on the desktop and the web); what to say, or the reason
+    /// it failed.
     fn job_run(
         &self,
         session: &Session,
+        host_id: &str,
+        title: &str,
         cmd: Result<String, opnterm_core::scheduled_jobs::JobError>,
         done: String,
     ) -> Result<String, MobileError> {
         let cmd = cmd.map_err(|e| MobileError::Invalid(e.to_string()))?;
-        match session.exec(&cmd)? {
+        let entry = self.run_action(RunKind::Service, title, host_id, None);
+        let r = session.exec(&cmd);
+        if let Some(mut e) = entry {
+            let kept = match &r {
+                Ok(ran) => Ok(ran.clone()),
+                Err(err) => Err(err.to_string()),
+            };
+            e.action_result(&kept, opnterm_state::now_ms());
+            self.log_run(e);
+        }
+        match r? {
             (_, Some(0) | None) => Ok(done),
             (text, status) => Err(MobileError::Invalid(if needs_password(&text) {
                 opnterm_core::services::NEEDS_SUDO_TEXT.to_string()
@@ -402,7 +439,13 @@ impl Core {
         };
         let draft = input.draft();
         let cmd = add_command(&draft, &new_job_id(), access);
-        self.job_run(&session, cmd, format!("Added {}.", draft.name))
+        self.job_run(
+            &session,
+            &host_id,
+            &format!("Add {}", draft.name),
+            cmd,
+            format!("Added {}.", draft.name),
+        )
     }
 
     /// Changes `job` (a crontab job) to `input`.
@@ -418,7 +461,13 @@ impl Core {
             password: pw.as_deref(),
         };
         let cmd = edit_command(&job.job(), &input.draft(), access);
-        self.job_run(&session, cmd, format!("Saved {}.", input.name))
+        self.job_run(
+            &session,
+            &host_id,
+            &format!("Edit {}", job.name),
+            cmd,
+            format!("Saved {}.", input.name),
+        )
     }
 
     pub fn job_pause(
@@ -434,7 +483,13 @@ impl Core {
                 password: pw.as_deref(),
             },
         );
-        self.job_run(&session, cmd, format!("Paused {}.", job.name))
+        self.job_run(
+            &session,
+            &host_id,
+            &format!("Pause {}", job.name),
+            cmd,
+            format!("Paused {}.", job.name),
+        )
     }
 
     pub fn job_resume(
@@ -450,7 +505,13 @@ impl Core {
                 password: pw.as_deref(),
             },
         );
-        self.job_run(&session, cmd, format!("Resumed {}.", job.name))
+        self.job_run(
+            &session,
+            &host_id,
+            &format!("Resume {}", job.name),
+            cmd,
+            format!("Resumed {}.", job.name),
+        )
     }
 
     /// Deletes a crontab job (the app asks first: `job_delete_confirm`).
@@ -467,7 +528,13 @@ impl Core {
                 password: pw.as_deref(),
             },
         );
-        self.job_run(&session, cmd, format!("Deleted {}.", job.name))
+        self.job_run(
+            &session,
+            &host_id,
+            &format!("Delete {}", job.name),
+            cmd,
+            format!("Deleted {}.", job.name),
+        )
     }
 
     /// Starts the job now, in the background.
@@ -484,6 +551,12 @@ impl Core {
                 password: pw.as_deref(),
             },
         );
-        self.job_run(&session, cmd, format!("Started {}.", job.name))
+        self.job_run(
+            &session,
+            &host_id,
+            &format!("Run {}", job.name),
+            cmd,
+            format!("Started {}.", job.name),
+        )
     }
 }

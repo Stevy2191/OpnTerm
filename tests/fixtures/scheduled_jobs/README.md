@@ -12,6 +12,12 @@ user (Alpine: none, as its BusyBox `crontab` refuses non-root users in a contain
 
 - `raw-<distro>.txt`: the plain tools: `crontab -l` with and without a crontab, the spool
   directory, `/etc/cron.d`, and the same as a user without sudo.
+- `read-<distro>-root-sudo.txt` and the others were recorded before `read_command` printed the
+  `@@opnterm-asked-root` / `@@opnterm-rooted` markers (and read the user's own crontab first when
+  asked for root). They are still read correctly (no markers: nothing asked, nothing refused), but
+  they are not what the command prints now. The sudo-refused and sudo-ran cases of the new command
+  are checked in `scheduled_jobs.rs` with hand-written output and with the real command run in a
+  sandbox against stand-in `sudo`, `id` and `crontab`; they were not recorded in the containers.
 - `read-<distro>-root-user.txt`, `-root-sudo.txt`, `-sysadmin-user.txt`,
   `-root-no-crontab.txt`: the real output of `read_command(Access::User)` /
   `read_command(Access::Sudo{..})` run by that user (the command is dumped by the ignored
@@ -32,4 +38,12 @@ format of each tool, not recordings:
   (`grep CRON /var/log/syslog`). The "exited with status" line is invented: real cron
   daemons rarely log an exit status, which is why cron jobs mostly show "ran" with no
   result.
-- `failed-jobs.txt`: output of `failed_jobs_probe()`.
+- `failed-jobs.txt`: output of `failed_jobs_probe()` in the first format (one
+  `@@opnterm-failed` block per timer). The probe now prints one `@@opnterm-units` and one
+  `@@opnterm-results` block for all timers (two `systemctl show` calls); that output is
+  hand-written in the test, in the format of `systemctl show -p Id -p Unit` and
+  `-p Id -p Result -p ExecMainStatus` with several units. `parse_failed` reads both.
+- Debian's cron logs a failed job as `(CRON) error (grandchild #PID failed with exit status N)`
+  (and `died with signal N`); it names no job. The lines in the tests are written from the
+  cron source's format strings, not recorded (a container has no running cron). They are
+  reported as one "cron job" failure, whatever the pid.

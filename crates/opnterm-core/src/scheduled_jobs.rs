@@ -71,6 +71,8 @@ pub enum JobError {
     /// A command ending in a backslash would swallow the marker.
     TrailingBackslash,
     TooLong(&'static str),
+    /// Text holding the marker's own `# opnterm:`.
+    Marker(&'static str),
     BadSchedule(String),
     /// Weekly with no day chosen.
     NoDays,
@@ -90,6 +92,7 @@ impl std::fmt::Display for JobError {
                 write!(f, "The command cannot end in a backslash.")
             }
             JobError::TooLong(what) => write!(f, "The {what} is too long."),
+            JobError::Marker(what) => write!(f, "The {what} cannot contain \"{MARKER}\"."),
             JobError::BadSchedule(s) => write!(f, "{s}"),
             JobError::NoDays => write!(f, "Pick at least one day."),
             JobError::BadUser => write!(f, "That user name is not one OpnTerm runs commands as."),
@@ -536,7 +539,14 @@ impl Default for ScheduleDraft {
 impl ScheduleDraft {
     /// The cron line's schedule ("cron: 0 4 * * 0" in the panel).
     pub fn cron(&self) -> Result<String, JobError> {
-        if self.hour > 23 || self.minute > 59 || !(1..=31).contains(&self.day_of_month) {
+        // Only what the kind uses is checked: Custom hides all of them,
+        // Hourly its hour, and only Monthly has a day of the month.
+        let uses_hour = !matches!(self.kind, DraftKind::Custom | DraftKind::Hourly);
+        let uses_minute = self.kind != DraftKind::Custom;
+        if (uses_hour && self.hour > 23)
+            || (uses_minute && self.minute > 59)
+            || (self.kind == DraftKind::Monthly && !(1..=31).contains(&self.day_of_month))
+        {
             return Err(JobError::BadSchedule(
                 "That time is not a clock time.".into(),
             ));
@@ -690,6 +700,13 @@ fn unescape_percent(s: &str) -> String {
 
 /// The crontab line for a draft (without a paused prefix).
 pub fn job_line(draft: &JobDraft, id: &str) -> Result<String, JobError> {
+    job_line_keeping(draft, id, None)
+}
+
+/// [`job_line`]; `keep` is the command's original cron text when the draft
+/// leaves the command as it was, so its bytes stay (a bare `%` in a line
+/// OpnTerm did not write is not turned into `\%`).
+fn job_line_keeping(draft: &JobDraft, id: &str, keep: Option<&str>) -> Result<String, JobError> {
     let command = clean_text(&draft.command, "command", MAX_COMMAND)?;
     if command.is_empty() {
         return Err(JobError::EmptyCommand);
@@ -697,18 +714,37 @@ pub fn job_line(draft: &JobDraft, id: &str) -> Result<String, JobError> {
     if command.ends_with('\\') {
         return Err(JobError::TrailingBackslash);
     }
+    if command.contains(MARKER) {
+        return Err(JobError::Marker("command"));
+    }
     let name = clean_text(&draft.name, "name", MAX_NAME)?;
+    if name.contains(MARKER) {
+        return Err(JobError::Marker("name"));
+    }
     if !valid_id(id) {
         return Err(JobError::BadSchedule("That job id is not valid.".into()));
     }
     let cron = draft.schedule.cron()?;
     let bang = if draft.alert { "" } else { "!" };
-    let mut line = format!("{cron} {} {MARKER}{id}{bang}", escape_percent(&command));
+    let command = keep.map_or_else(|| escape_percent(&command), str::to_string);
+    let mut line = format!("{cron} {command} {MARKER}{id}{bang}");
     if !name.is_empty() {
         line.push(' ');
         line.push_str(&escape_percent(&name));
     }
     Ok(line)
+}
+
+/// What an approver is shown for a write to `job`'s line: the cron line as
+/// it stands (never the shell command that changes it: that can hold the
+/// sudo password).
+pub fn job_approval_text(job: &Job) -> String {
+    job.raw.clone().unwrap_or_else(|| job.command.clone())
+}
+
+/// What an approver is shown for adding or saving `draft`: its cron line.
+pub fn draft_approval_text(draft: &JobDraft, id: &str) -> String {
+    job_line(draft, id).unwrap_or_default()
 }
 
 // ===== the jobs =====
@@ -916,6 +952,11 @@ const M_TIMER: &str = "@@opnterm-timer";
 const M_SERVICE: &str = "@@opnterm-service";
 const M_LOG: &str = "@@opnterm-log";
 const M_DENIED: &str = "@@opnterm-denied";
+/// Printed when the root read was asked for, outside sudo...
+const M_ASKED: &str = "@@opnterm-asked-root";
+/// ...and printed inside the root part: when it is missing, sudo did not
+/// run it (no password, a wrong or stale one, no sudo).
+const M_ROOTED: &str = "@@opnterm-rooted";
 
 /// The jobs of the host in one command: the crontab (the user's, or with
 /// [`Access::Sudo`] every user's), `/etc/crontab` and `/etc/cron.d`, the
@@ -928,10 +969,12 @@ pub fn read_command(access: Access) -> String {
          for f in \"$d\"/*; do \
          [ -f \"$f\" ] || continue; b=${f##*/}; [ \"$b\" = cron.update ] && continue; \
          echo \"@@opnterm-crontab $b\"; cat \"$f\" 2>&1; echo \"@@opnterm-rc 0\"; done; done";
+    // The user's own crontab: always read first, as the user, so a refused
+    // sudo never hides it.
     let own = "echo \"@@opnterm-crontab $U\"; \
          if command -v crontab >/dev/null 2>&1; then crontab -l 2>/dev/null; echo \"@@opnterm-rc $?\"; \
-         else echo \"@@opnterm-rc 127\"; fi; \
-         if [ \"$(id -u)\" != 0 ]; then \
+         else echo \"@@opnterm-rc 127\"; fi";
+    let denied = "if [ \"$(id -u)\" != 0 ]; then \
          for d in /var/spool/cron/crontabs /var/spool/cron /etc/crontabs; do \
          [ -d \"$d\" ] || continue; \
          if ! ls \"$d\" >/dev/null 2>&1; then echo @@opnterm-denied; continue; fi; \
@@ -959,9 +1002,24 @@ pub fn read_command(access: Access) -> String {
          done; fi";
     let rooted = |script: &str| as_root(&sh(script), access.password());
     let (crontabs, logs) = if access.sudo() {
-        (rooted(spool), rooted(logs))
+        // One sudo attempt for the crontabs; the logs go through it only
+        // when it worked (else the user's own read), so a wrong password is
+        // tried once per read, not twice. Its failure text is noise: the
+        // missing `@@opnterm-rooted` says it.
+        (
+            format!(
+                "{own}; echo {M_ASKED}; \
+                 O=$({{ {}; }} 2>/dev/null); printf '%s\\n' \"$O\"; \
+                 case \"$O\" in *{M_ROOTED}*) K=1;; *) K=;; esac",
+                rooted(&format!("echo {M_ROOTED}; {spool}"))
+            ),
+            format!(
+                "if [ -n \"$K\" ]; then {{ {}; }} 2>/dev/null; else {logs}; fi",
+                rooted(logs)
+            ),
+        )
     } else {
-        (own.to_string(), logs.to_string())
+        (format!("{own}; {denied}"), logs.to_string())
     };
     sh(&format!(
         "LC_ALL=C; export LC_ALL; U=$(id -un 2>/dev/null); \
@@ -984,8 +1042,9 @@ struct Section<'a> {
 }
 
 fn sections(out: &str) -> Vec<Section<'_>> {
-    const NAMES: [&str; 9] = [
-        M_NOW, M_CRONTAB, M_RC, M_CROND, M_TIMERS, M_TIMER, M_SERVICE, M_LOG, M_DENIED,
+    const NAMES: [&str; 11] = [
+        M_NOW, M_CRONTAB, M_RC, M_CROND, M_TIMERS, M_TIMER, M_SERVICE, M_LOG, M_DENIED, M_ASKED,
+        M_ROOTED,
     ];
     let mut list: Vec<Section> = Vec::new();
     for line in out.lines() {
@@ -1080,6 +1139,8 @@ struct Line {
     schedule: Schedule,
     user: Option<String>,
     command: String,
+    /// The command as written (`\%` not yet shown as `%`).
+    escaped: String,
     id: Option<String>,
     name: Option<String>,
     paused: bool,
@@ -1139,6 +1200,7 @@ fn parse_line(raw: &str, system: bool) -> Option<Line> {
     Some(Line {
         schedule,
         user,
+        escaped: command.clone(),
         command: unescape_percent(&command),
         id,
         name,
@@ -1547,6 +1609,7 @@ pub fn parse_list(out: &str) -> JobList {
     let mut jobs: Vec<Job> = Vec::new();
     let mut entries: Vec<LogEntry> = Vec::new();
     let mut seen_users: Vec<&str> = Vec::new();
+    let (mut asked_root, mut got_root) = (false, false);
     // The host's clock first: the log parser needs the year.
     for s in &secs {
         if s.name == M_NOW {
@@ -1601,6 +1664,8 @@ pub fn parse_list(out: &str) -> JobList {
                 }
             }
             M_DENIED => list.needs_sudo = true,
+            M_ASKED => asked_root = true,
+            M_ROOTED => got_root = true,
             M_CROND => crontab_jobs(
                 &s.lines.join("\n"),
                 &Source::CronD {
@@ -1627,6 +1692,11 @@ pub fn parse_list(out: &str) -> JobList {
             _ => {}
         }
         i += 1;
+    }
+    // Asked for root and its part never ran: sudo said no (the saved
+    // password is missing, wrong or stale). The user's own jobs stay.
+    if asked_root && !got_root {
+        list.needs_sudo = true;
     }
     for j in &mut jobs {
         if matches!(j.source, Source::Timer { .. }) {
@@ -1700,8 +1770,10 @@ fn valid_user(u: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '$'))
 }
 
-/// A crontab edit as one command: reads the crontab, changes a line with
-/// `awk`, installs it with `crontab -`. `user` is whose crontab: `None`
+/// A crontab edit as one command: reads the crontab (only "no crontab for
+/// you" counts as an empty one; any other failure stops with its message,
+/// installing nothing), changes a line with `awk`, installs it with
+/// `crontab -`. `user` is whose crontab: `None`
 /// the signed-in user's own; another user's goes through root.
 fn crontab_edit_command(
     user: Option<&str>,
@@ -1715,8 +1787,11 @@ fn crontab_edit_command(
     }
     let script = |ct: &str| {
         format!(
-            "T=$(mktemp) || exit 1; trap 'rm -f \"$T\" \"$T.new\"' EXIT; \
-             {ct} -l > \"$T\" 2>/dev/null || : > \"$T\"; \
+            "T=$(mktemp) || exit 1; trap 'rm -f \"$T\" \"$T.new\" \"$T.err\"' EXIT; \
+             {ct} -l > \"$T\" 2> \"$T.err\" || {{ \
+             grep -qiE 'no crontab for|no such file' \"$T.err\" \
+             || {{ cat \"$T.err\"; echo \"The crontab could not be read, so nothing was changed.\"; exit 4; }}; \
+             : > \"$T\"; }}; \
              {env} awk {prog} \"$T\" > \"$T.new\" || {{ echo \"That line changed on the host: reload the list.\"; exit 3; }}; \
              {ct} - < \"$T.new\" 2>&1",
             env = edit.env(),
@@ -1778,7 +1853,10 @@ pub fn edit_command(job: &Job, draft: &JobDraft, access: Access) -> Result<Strin
     let old = job.raw.as_deref().ok_or(JobError::NoLine)?;
     let id = job.id.strip_prefix("opnterm:").map(str::to_string);
     let id = id.unwrap_or_else(new_job_id);
-    let mut new = job_line(draft, &id)?;
+    let keep = parse_line(old, false)
+        .filter(|l| l.command == draft.command.trim())
+        .map(|l| l.escaped);
+    let mut new = job_line_keeping(draft, &id, keep.as_deref())?;
     if job.paused {
         new.insert_str(0, PAUSED);
     }
@@ -1961,28 +2039,97 @@ pub struct FailedJob {
     pub exit: Option<i32>,
 }
 
+/// What a cron daemon's own "a job failed" line is called when it does not
+/// say which job (Debian's `(CRON) error (grandchild #1234 failed with exit
+/// status 1)` names no command): one failure for the host, so repeated runs
+/// are one alert, not one each.
+pub const UNNAMED_CRON_JOB: &str = "cron job";
+
 /// The failed-jobs check run beside the status check (only where the
 /// host's Scheduled job alerts is on): systemd timers whose service last
-/// failed, and cron lines of the last hour that report an exit status.
-/// Read-only and quick; prints nothing when all is well.
+/// failed (two `systemctl show` calls for all of them), and cron lines of
+/// the last hour that report a failure. Read-only and quick; prints nothing
+/// when all is well.
 pub fn failed_jobs_probe() -> String {
     sh("LC_ALL=C; export LC_ALL; \
          if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then \
-         for t in $(systemctl list-timers --all --no-pager --no-legend 2>/dev/null | grep -o '[^ ]*\\.timer' | sort -u | head -n 100); do \
-         s=$(systemctl show -p Unit \"$t\" 2>/dev/null | sed 's/^Unit=//'); [ -n \"$s\" ] || continue; \
-         r=$(systemctl show -p Result -p ExecMainStatus \"$s\" 2>/dev/null); \
-         case \"$r\" in *Result=success*|'') ;; *) echo \"@@opnterm-failed $t\"; echo \"$r\";; esac; done; fi; \
+         set -f; \
+         T=$(systemctl list-timers --all --no-pager --no-legend 2>/dev/null | grep -o '[^ ]*\\.timer' | sort -u | head -n 100); \
+         if [ -n \"$T\" ]; then \
+         U=$(systemctl show --no-pager -p Id -p Unit $T 2>/dev/null); \
+         echo '@@opnterm-units'; echo \"$U\"; \
+         S=$(echo \"$U\" | sed -n 's/^Unit=//p' | sort -u); \
+         if [ -n \"$S\" ]; then echo '@@opnterm-results'; \
+         systemctl show --no-pager -p Id -p Result -p ExecMainStatus $S 2>/dev/null; fi; \
+         fi; set +f; fi; \
          if command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then \
-         journalctl -u cron -u crond -u cronie --since '-1 hour' --no-pager -o cat -q 2>/dev/null | grep -iE 'exit status|exited with' | tail -n 20 | sed 's/^/@@opnterm-cron /'; \
-         elif [ -r /var/log/syslog ]; then grep -E 'CRON|crond' /var/log/syslog 2>/dev/null | grep -iE 'exit status|exited with' | tail -n 20 | sed 's/^/@@opnterm-cron /'; fi; \
+         journalctl -u cron -u crond -u cronie --since '-1 hour' --no-pager -o cat -q 2>/dev/null | grep -iE 'exit status|exited with|died with signal' | tail -n 20 | sed 's/^/@@opnterm-cron /'; \
+         elif [ -r /var/log/syslog ]; then grep -E 'CRON|crond' /var/log/syslog 2>/dev/null | grep -iE 'exit status|exited with|died with signal' | tail -n 20 | sed 's/^/@@opnterm-cron /'; fi; \
          exit 0")
+}
+
+/// The number after `key` in `text` (any case), if there is one.
+fn number_after(text: &str, key: &str) -> Option<i32> {
+    let l = text.to_ascii_lowercase();
+    let i = l.find(key)?;
+    l[i + key.len()..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse::<i32>()
+        .ok()
 }
 
 /// [`failed_jobs_probe`]'s output: one entry per failed job. Never fails.
 pub fn parse_failed(out: &str) -> Vec<FailedJob> {
     let mut list: Vec<FailedJob> = Vec::new();
+    // The timers (timer, service) and the services' results.
+    let mut units: Vec<(String, String)> = Vec::new();
+    let mut results: Vec<(String, String, Option<i32>)> = Vec::new();
+    #[derive(PartialEq)]
+    enum Part {
+        None,
+        Units,
+        Results,
+    }
+    let mut part = Part::None;
     let mut lines = out.lines().map(|l| l.trim_end_matches('\r')).peekable();
     while let Some(line) = lines.next() {
+        match line.trim() {
+            "@@opnterm-units" => {
+                part = Part::Units;
+                continue;
+            }
+            "@@opnterm-results" => {
+                part = Part::Results;
+                continue;
+            }
+            _ => {}
+        }
+        if line.starts_with("@@") {
+            part = Part::None;
+        }
+        if part == Part::Units {
+            if let Some(id) = line.strip_prefix("Id=") {
+                units.push((id.trim().to_string(), String::new()));
+            } else if let Some(u) = line.strip_prefix("Unit=")
+                && let Some(last) = units.last_mut()
+            {
+                last.1 = u.trim().to_string();
+            }
+            continue;
+        }
+        if part == Part::Results {
+            if let Some(id) = line.strip_prefix("Id=") {
+                results.push((id.trim().to_string(), String::new(), None));
+            } else if let Some(last) = results.last_mut() {
+                if let Some(r) = line.strip_prefix("Result=") {
+                    last.1 = r.trim().to_string();
+                } else if let Some(v) = line.strip_prefix("ExecMainStatus=") {
+                    last.2 = v.trim().parse::<i32>().ok().filter(|c| *c != 0);
+                }
+            }
+            continue;
+        }
         if let Some(unit) = line.strip_prefix("@@opnterm-failed ") {
             let mut exit = None;
             while let Some(next) = lines.peek() {
@@ -1999,7 +2146,6 @@ pub fn parse_failed(out: &str) -> Vec<FailedJob> {
                 list.push(FailedJob { name, exit });
             }
         } else if let Some(msg) = line.strip_prefix("@@opnterm-cron ") {
-            // The command is in the line when the daemon logs it.
             // A line of a job whose marker says no alert (`# opnterm:<id>!`).
             if msg.split(MARKER).skip(1).any(|t| {
                 t.split_whitespace()
@@ -2008,17 +2154,23 @@ pub fn parse_failed(out: &str) -> Vec<FailedJob> {
             }) {
                 continue;
             }
+            // Debian's cron says a job failed but not which one.
+            if msg.to_ascii_lowercase().contains("grandchild #") {
+                let exit = number_after(msg, "failed with exit status ");
+                if exit == Some(0) {
+                    continue;
+                }
+                if !list.iter().any(|f| f.name == UNNAMED_CRON_JOB) {
+                    list.push(FailedJob {
+                        name: UNNAMED_CRON_JOB.into(),
+                        exit,
+                    });
+                }
+                continue;
+            }
             let exit = ["exit status ", "exited with status "]
                 .iter()
-                .find_map(|k| {
-                    let l = msg.to_ascii_lowercase();
-                    let i = l.find(k)?;
-                    l[i + k.len()..]
-                        .split(|c: char| !c.is_ascii_digit())
-                        .next()?
-                        .parse::<i32>()
-                        .ok()
-                });
+                .find_map(|k| number_after(msg, k));
             if exit == Some(0) {
                 continue;
             }
@@ -2043,5 +2195,23 @@ pub fn parse_failed(out: &str) -> Vec<FailedJob> {
             }
         }
     }
-    list
+    // The timers whose service did not succeed, before the cron lines.
+    let mut timers: Vec<FailedJob> = Vec::new();
+    for (timer, service) in &units {
+        let Some((_, result, exit)) = results.iter().find(|(id, ..)| id == service) else {
+            continue;
+        };
+        if result.is_empty() || result == "success" {
+            continue;
+        }
+        let name = timer.trim_end_matches(".timer").to_string();
+        if !name.is_empty()
+            && !timers.iter().any(|f| f.name == name)
+            && !list.iter().any(|f| f.name == name)
+        {
+            timers.push(FailedJob { name, exit: *exit });
+        }
+    }
+    timers.extend(list);
+    timers
 }

@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -47,9 +47,11 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.text.KeyboardOptions
 import io.github.stevy2191.opnterm.AppState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.opnterm_mobile.ApprovalAction
+import uniffi.opnterm_mobile.ApprovalItem
 import uniffi.opnterm_mobile.HostInfo
 import uniffi.opnterm_mobile.JobInfo
 import uniffi.opnterm_mobile.JobInput
@@ -58,7 +60,9 @@ import uniffi.opnterm_mobile.JobsKind
 import uniffi.opnterm_mobile.JobsListing
 import uniffi.opnterm_mobile.Session
 import uniffi.opnterm_mobile.jobCronPreview
+import uniffi.opnterm_mobile.jobApprovalLine
 import uniffi.opnterm_mobile.jobDeleteConfirm
+import uniffi.opnterm_mobile.jobInputLine
 import uniffi.opnterm_mobile.jobInputDefaults
 import uniffi.opnterm_mobile.jobsShown
 
@@ -117,17 +121,29 @@ internal fun JobsPane(
         r.onSuccess { listing = it }.onFailure { note = (it.message ?: it.toString()) to true }
     }
 
-    /** One write: what it said is the note; the list is read again either way. */
-    fun change(what: String, call: (Session) -> String) {
-        val s = session() ?: return
-        scope.launch {
-            busy = true
-            note = "$what…" to false
-            val r = withContext(Dispatchers.IO) { runCatching { call(s) } }
-            note = r.fold({ it to false }, { (it.message ?: it.toString()) to true })
-            reload()
-            busy = false
-        }
+    /**
+     * One write, once approved when a rule holds it (a Service action; the
+     * approvers read `text`, the job's cron line): what it said is the note;
+     * the list is read again either way. `label` is the note's, `title` the
+     * request's. Returns whether it worked; null when it could not run (the
+     * screen or its connection is gone).
+     */
+    suspend fun changeNow(label: String, call: (Session) -> String): Boolean? {
+        if (!scope.isActive) return null
+        val s = session() ?: return null
+        busy = true
+        note = "$label…" to false
+        val r = withContext(Dispatchers.IO) { runCatching { call(s) } }
+        note = r.fold({ it to false }, { (it.message ?: it.toString()) to true })
+        reload()
+        busy = false
+        return r.isSuccess
+    }
+
+    fun change(label: String, title: String, text: String, call: (Session) -> String) {
+        if (session() == null) return
+        val item = ApprovalItem(host.id, ApprovalAction.Job, title, "", text)
+        state.guard(listOf(item), "$title on ${host.name}") { changeNow(label, call) }
     }
 
     LaunchedEffect(connected, refreshKey, asRoot) {
@@ -183,6 +199,14 @@ internal fun JobsPane(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         )
         // Other users' crontabs: never an error wall, a note and the way to read them.
+        if (l.needsSudo && asRoot) {
+            Text(
+                "needs sudo: the saved sudo password was refused, so other users' crontabs are not shown. Check it in the host's editor (About).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
         if (l.needsSudo && !asRoot) {
             Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -210,13 +234,14 @@ internal fun JobsPane(
             )
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
-            items(shown, key = { it.id + it.sourceKind + it.sourceName + it.occurrence }) { j ->
+            // The index is in the key: two jobs with the same marker cannot crash the list.
+            itemsIndexed(shown, key = { i, it -> "$i:" + it.id + it.sourceKind + it.sourceName + it.occurrence }) { _, j ->
                 JobRow(
                     j,
                     busy = busy,
-                    onRunNow = { change("Starting ${j.name}") { state.core.jobRunNow(it, host.id, j) } },
-                    onPause = { change("Pausing ${j.name}") { state.core.jobPause(it, host.id, j) } },
-                    onResume = { change("Resuming ${j.name}") { state.core.jobResume(it, host.id, j) } },
+                    onRunNow = { change("Starting ${j.name}", "Run ${j.name}", jobApprovalLine(j)) { state.core.jobRunNow(it, host.id, j) } },
+                    onPause = { change("Pausing ${j.name}", "Pause ${j.name}", jobApprovalLine(j)) { state.core.jobPause(it, host.id, j) } },
+                    onResume = { change("Resuming ${j.name}", "Resume ${j.name}", jobApprovalLine(j)) { state.core.jobResume(it, host.id, j) } },
                     onEdit = { sheet = JobSheet.Edit(j) },
                     onDelete = { deleting = j },
                 )
@@ -239,26 +264,41 @@ internal fun JobsPane(
             busy = busy,
             onCancel = { sheet = null },
             onSave = { input, onError ->
-                val s = session()
-                if (s == null) {
+                if (session() == null) {
                     onError("The connection to ${host.name} is closed.")
                 } else {
-                    scope.launch {
-                        busy = true
-                        val r = withContext(Dispatchers.IO) {
-                            runCatching {
-                                when (sh) {
-                                    JobSheet.New -> state.core.jobAdd(s, host.id, input)
-                                    is JobSheet.Edit -> state.core.jobEdit(s, host.id, sh.job, input)
+                    // The cron line the approvers read; an input that makes no line is said now.
+                    val line = runCatching { jobInputLine(input, (sh as? JobSheet.Edit)?.job) }
+                    line.onFailure { onError(it.message ?: it.toString()) }
+                    line.onSuccess { text ->
+                        val title = when (sh) {
+                            JobSheet.New -> "Add ${input.name}"
+                            is JobSheet.Edit -> "Edit ${sh.job.name}"
+                        }
+                        val item = ApprovalItem(host.id, ApprovalAction.Job, title, "", text)
+                        state.guard(listOf(item), "$title on ${host.name}") {
+                            val s = session()
+                            if (!scope.isActive || s == null) {
+                                null
+                            } else {
+                                busy = true
+                                val r = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        when (sh) {
+                                            JobSheet.New -> state.core.jobAdd(s, host.id, input)
+                                            is JobSheet.Edit -> state.core.jobEdit(s, host.id, sh.job, input)
+                                        }
+                                    }
                                 }
+                                r.onSuccess {
+                                    note = it to false
+                                    sheet = null
+                                }.onFailure { onError(it.message ?: it.toString()) }
+                                reload()
+                                busy = false
+                                r.isSuccess
                             }
                         }
-                        r.onSuccess {
-                            note = it to false
-                            sheet = null
-                        }.onFailure { onError(it.message ?: it.toString()) }
-                        reload()
-                        busy = false
                     }
                 }
             },
@@ -273,7 +313,7 @@ internal fun JobsPane(
             confirmButton = {
                 TextButton(onClick = {
                     deleting = null
-                    change("Deleting ${j.name}") { state.core.jobDelete(it, host.id, j) }
+                    change("Deleting ${j.name}", "Delete ${j.name}", jobApprovalLine(j)) { state.core.jobDelete(it, host.id, j) }
                 }) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
@@ -357,7 +397,7 @@ private fun JobSheetPanel(
     var custom by remember(sheet) { mutableStateOf(d?.custom ?: "") }
     var asRoot by remember(sheet) { mutableStateOf(false) }
     // Per job, kept in the crontab line; the host's Scheduled job alerts stays the master switch.
-    var alert by remember(sheet) { mutableStateOf(editing?.alert ?: false) }
+    var alert by remember(sheet) { mutableStateOf(editing?.alert ?: true) }
     var error by remember(sheet) { mutableStateOf<String?>(null) }
 
     // Out-of-range numbers become 255 so the core says what is wrong.

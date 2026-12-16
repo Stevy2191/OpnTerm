@@ -55,7 +55,8 @@ impl Host {
                -u) f=\"$FAKE_DIR/crontab.store.$2\"; shift 2;;\n\
                -l) mode=l; shift;; -) mode=w; shift;; *) shift;; esac; done\n\
              case \"$mode\" in\n\
-               l) [ -f \"$f\" ] || { echo 'no crontab' >&2; exit 1; }; cat \"$f\";;\n\
+               l) [ -f \"$FAKE_DIR/crontab.broken\" ] && { echo 'crontab: cannot read the spool: Permission denied' >&2; exit 1; }; \
+                  [ -f \"$f\" ] || { echo \"no crontab for $(id -un)\" >&2; exit 1; }; cat \"$f\";;\n\
                w) cat > \"$f.tmp\" && mv \"$f.tmp\" \"$f\";;\n\
              esac\n",
         )
@@ -533,7 +534,7 @@ fn newlines_and_other_control_characters_are_refused() {
 }
 
 #[test]
-fn the_sudo_password_is_never_in_a_process_argument() {
+fn the_sudo_password_goes_by_printf_into_sudo_s_never_as_sudo_arguments() {
     let pw = "p'w d$x";
     let cmd = add_command(
         &JobDraft {
@@ -1062,4 +1063,279 @@ fn failures_of_a_job_with_alerts_off_are_not_reported() {
         "@@opnterm-now\n1797437796 +0000\n@@opnterm-crontab u\n0 1 * * * /bin/q.sh # opnterm:0a0b0c0d! Quiet\n@@opnterm-rc 0\n@@opnterm-log syslog\nDec 16 01:00:01 h CRON[9]: (u) CMD (/bin/q.sh # opnterm:0a0b0c0d! Quiet)\n",
     );
     assert_eq!(l.jobs[0].last_text(l.now), "Today 1:00");
+}
+
+// ===== the page 6 review =====
+
+#[test]
+fn a_refused_sudo_read_keeps_the_users_own_jobs_and_says_needs_sudo() {
+    // As the sign-in user, then root: the root part's marker never printed
+    // (wrong or stale sudo password, or no sudo): the own crontab and
+    // /etc/cron.d stay, needs_sudo is set.
+    let refused = "@@opnterm-now\n1797437796 +0000\n\
+        @@opnterm-crontab sysadmin\n30 4 * * * /usr/bin/true\n@@opnterm-rc 0\n\
+        @@opnterm-asked-root\n\
+        @@opnterm-crond /etc/cron.d/x\n17 * * * * root /usr/bin/x\n";
+    let l = parse_list(refused);
+    assert!(l.needs_sudo);
+    assert_eq!(
+        l.jobs.iter().map(|j| j.name.as_str()).collect::<Vec<_>>(),
+        ["true", "x"]
+    );
+    // Root's part ran: nothing flagged, the user's crontab is not listed twice.
+    let ok = "@@opnterm-now\n1797437796 +0000\n\
+        @@opnterm-crontab sysadmin\n30 4 * * * /usr/bin/true\n@@opnterm-rc 0\n\
+        @@opnterm-asked-root\n@@opnterm-rooted\n\
+        @@opnterm-crontab root\n0 2 * * * /usr/local/bin/backup.sh\n@@opnterm-rc 0\n\
+        @@opnterm-crontab sysadmin\n30 4 * * * /usr/bin/true\n@@opnterm-rc 0\n";
+    let l = parse_list(ok);
+    assert!(!l.needs_sudo);
+    assert_eq!(l.jobs.len(), 2, "{:?}", l.jobs);
+    // The command reads the user's own crontab first, as the user, and the
+    // marker is printed inside the part that goes through sudo.
+    let cmd = read_command(Access::Sudo {
+        password: Some("pw"),
+    });
+    let own = cmd.find("crontab -l").unwrap();
+    let asked = cmd.find("@@opnterm-asked-root").unwrap();
+    let sudo = cmd.find("sudo -S").unwrap();
+    assert!(own < asked && asked < sudo);
+    assert!(cmd.contains("echo @@opnterm-rooted"));
+    // A user read has neither marker.
+    let user = read_command(Access::User);
+    assert!(!user.contains("opnterm-asked-root") && !user.contains("opnterm-rooted"));
+    // Old recordings (no markers) are read as before.
+    assert!(!list("read-debian-12-root-sudo.txt").needs_sudo);
+}
+
+#[test]
+fn the_sudo_read_really_runs_and_a_refusing_sudo_only_sets_needs_sudo() {
+    // Run it here as a user that is not root (`id` is a stand-in), with a
+    // sudo that refuses and one that runs the command.
+    let dir = tempfile::tempdir().unwrap();
+    let put = |name: &str, body: &str| {
+        let f = dir.path().join(name);
+        std::fs::write(&f, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    };
+    put(
+        "id",
+        "#!/bin/sh\ncase \"$1\" in -u) echo 1000;; -un) echo sysadmin;; esac\n",
+    );
+    put("crontab", "#!/bin/sh\necho '30 4 * * * /usr/bin/true'\n");
+    let run = |sudo: &str| {
+        put("sudo", sudo);
+        let path = format!(
+            "{}:{}",
+            dir.path().display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = Command::new("sh")
+            .arg("-c")
+            .arg(read_command(Access::Sudo {
+                password: Some("pw"),
+            }))
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let text = run("#!/bin/sh\necho 'Sorry, try again.' >&2\nexit 1\n");
+    let l = parse_list(&text);
+    assert!(l.needs_sudo, "{text}");
+    assert!(!text.contains("Sorry"));
+    assert!(
+        l.jobs.iter().any(|j| j.name == "true"),
+        "the user's own crontab is still listed: {text}"
+    );
+    // A sudo that works (here: runs the script itself).
+    let text = run("#!/bin/sh\ncat >/dev/null; shift 3; exec \"$@\"\n");
+    assert!(!parse_list(&text).needs_sudo, "{text}");
+}
+
+#[test]
+fn add_never_wipes_a_crontab_it_could_not_read() {
+    let h = Host::new(MESSY.as_bytes());
+    std::fs::write(h.path("crontab.broken"), "").unwrap();
+    let (st, out) = h.run(&add_command(&draft("n", "x.sh"), "00000009", Access::User).unwrap());
+    assert_eq!(st, 4, "{out}");
+    assert!(out.contains("Permission denied") && out.contains("nothing was changed"));
+    assert_eq!(h.crontab(), MESSY.as_bytes());
+    // Edits and deletes stop the same way.
+    let j = user_jobs(MESSY.as_bytes()).remove(0);
+    for cmd in [
+        pause_command(&j, Access::User).unwrap(),
+        delete_command(&j, Access::User).unwrap(),
+    ] {
+        assert_eq!(h.run(&cmd).0, 4);
+        assert_eq!(h.crontab(), MESSY.as_bytes());
+    }
+    // "no crontab for" still means an empty one.
+    std::fs::remove_file(h.path("crontab.broken")).unwrap();
+    std::fs::remove_file(h.path("crontab.store")).unwrap();
+    assert_eq!(
+        h.run(&add_command(&draft("n", "x.sh"), "00000009", Access::User).unwrap())
+            .0,
+        0
+    );
+}
+
+#[test]
+fn approvers_see_the_cron_line_never_the_shell_command() {
+    let d = draft("Nightly", "echo hi");
+    let t = draft_approval_text(&d, "0a0b0c0d");
+    assert_eq!(t, "0 4 * * 0 echo hi # opnterm:0a0b0c0d Nightly");
+    let jobs = user_jobs(MESSY.as_bytes());
+    assert_eq!(
+        job_approval_text(&jobs[0]),
+        "0 2 * * * /usr/local/bin/backup.sh"
+    );
+    let cmd = add_command(
+        &JobDraft {
+            run_as: RunAs::Root,
+            ..d
+        },
+        "0a0b0c0d",
+        Access::Sudo {
+            password: Some("hunter2"),
+        },
+    )
+    .unwrap();
+    assert!(cmd.contains("hunter2") && !t.contains("hunter2"));
+}
+
+#[test]
+fn names_and_commands_cannot_hold_the_marker() {
+    for (n, c) in [
+        ("a # opnterm:deadbeef b", "ls"),
+        ("a", "ls # opnterm:deadbeef"),
+    ] {
+        assert!(matches!(
+            add_command(&draft(n, c), "00000001", Access::User),
+            Err(JobError::Marker(_))
+        ));
+    }
+}
+
+#[test]
+fn editing_the_schedule_keeps_a_foreign_commands_bytes() {
+    let crontab = "0 1 * * * echo 50% done\n0 2 * * * date +%Y\\%m\n";
+    let h = Host::new(crontab.as_bytes());
+    let jobs = user_jobs(crontab.as_bytes());
+    assert_eq!(jobs[0].command, "echo 50% done");
+    let same = JobDraft {
+        name: "Echo".into(),
+        command: jobs[0].command.clone(),
+        schedule: ScheduleDraft {
+            kind: DraftKind::Hourly,
+            minute: 5,
+            ..ScheduleDraft::default()
+        },
+        run_as: RunAs::User,
+        alert: true,
+    };
+    let (st, out) = h.run(&edit_command(&jobs[0], &same, Access::User).unwrap());
+    assert_eq!(st, 0, "{out}");
+    let after = String::from_utf8(h.crontab()).unwrap();
+    assert!(
+        after.starts_with("5 * * * * echo 50% done # opnterm:"),
+        "{after}"
+    );
+    assert!(after.ends_with("0 2 * * * date +%Y\\%m\n"));
+    // A changed command is escaped as before.
+    let jobs = user_jobs(after.as_bytes());
+    let changed = JobDraft {
+        command: "echo 60% done".into(),
+        ..same
+    };
+    let (st, _) = h.run(&edit_command(&jobs[0], &changed, Access::User).unwrap());
+    assert_eq!(st, 0);
+    assert!(
+        String::from_utf8(h.crontab())
+            .unwrap()
+            .starts_with("5 * * * * echo 60\\% done # opnterm:")
+    );
+}
+
+#[test]
+fn a_custom_schedule_ignores_the_hidden_clock_fields() {
+    let d = ScheduleDraft {
+        kind: DraftKind::Custom,
+        custom: "0 4 * * 0".into(),
+        hour: 99,
+        minute: 99,
+        day_of_month: 99,
+        ..ScheduleDraft::default()
+    };
+    assert_eq!(d.cron().unwrap(), "0 4 * * 0");
+    let hourly = ScheduleDraft {
+        kind: DraftKind::Hourly,
+        hour: 99,
+        minute: 5,
+        ..ScheduleDraft::default()
+    };
+    assert_eq!(hourly.cron().unwrap(), "5 * * * *");
+    let daily = ScheduleDraft {
+        kind: DraftKind::Daily,
+        hour: 24,
+        ..ScheduleDraft::default()
+    };
+    assert!(daily.cron().is_err());
+}
+
+#[test]
+fn real_debian_cron_failures_are_one_generic_job_not_one_alert_per_run() {
+    // Debian's cron logs `(CRON) error (grandchild #PID failed with exit
+    // status N)`: no job named, a new pid every run.
+    let out = "@@opnterm-cron Dec 16 10:00:01 web-01 CRON[8812]: (CRON) error (grandchild #8813 failed with exit status 1)\n\
+        @@opnterm-cron Dec 16 10:30:01 web-01 CRON[9001]: (CRON) error (grandchild #9002 failed with exit status 1)\n\
+        @@opnterm-cron 2026-12-16T10:45:01+0000 web-01 CRON[9100]: (CRON) error (grandchild #9101 failed with exit status 0)\n";
+    let f = parse_failed(out);
+    assert_eq!(
+        f,
+        vec![FailedJob {
+            name: UNNAMED_CRON_JOB.into(),
+            exit: Some(1)
+        }]
+    );
+    // A line that names its job (and the job's own switch) still does.
+    let named = "@@opnterm-cron (u) /bin/q.sh # opnterm:0a0b0c0d! Quiet exited with status 2\n\
+        @@opnterm-cron (u) /bin/l.sh exited with status 3\n";
+    assert_eq!(parse_failed(named).len(), 1);
+    // The probe also asks for the signal form.
+    assert!(failed_jobs_probe().contains("died with signal"));
+}
+
+#[test]
+fn timers_are_probed_with_two_systemctl_calls_whatever_their_number() {
+    let p = failed_jobs_probe();
+    assert_eq!(p.matches("systemctl show").count(), 2, "{p}");
+    let out = "@@opnterm-units\nId=certbot.timer\nUnit=certbot.service\n\n\
+        Id=backup.timer\nUnit=backup.service\n\nId=apt.timer\nUnit=apt.service\n\n\
+        @@opnterm-results\nId=apt.service\nResult=success\nExecMainStatus=0\n\n\
+        Id=backup.service\nResult=timeout\nExecMainStatus=0\n\n\
+        Id=certbot.service\nResult=exit-code\nExecMainStatus=1\n\n\
+        @@opnterm-cron (u) /bin/l.sh exited with status 3\n";
+    assert_eq!(
+        parse_failed(out),
+        vec![
+            FailedJob {
+                name: "certbot".into(),
+                exit: Some(1)
+            },
+            FailedJob {
+                name: "backup".into(),
+                exit: None
+            },
+            FailedJob {
+                name: "/bin/l.sh".into(),
+                exit: Some(3)
+            },
+        ]
+    );
 }
