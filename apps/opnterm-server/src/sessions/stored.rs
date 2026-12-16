@@ -355,10 +355,7 @@ pub(crate) async fn open(state: &State, uid: &str, host: Uuid) -> Result<Target,
         .map_err(|_| AppError::internal("a kept credential could not be opened"))
 }
 
-/// Most watched paths one host may have, and the longest one.
-/// The most Ignore mounts entries a host keeps, and the longest one.
-const MAX_IGNORE_ENTRIES: usize = 64;
-const MAX_IGNORE_LEN: usize = 4096;
+use opnterm_proto::level2::{MAX_IGNORE_ENTRIES, MAX_IGNORE_LEN};
 
 /// The ignore list as stored (`None` from an older app: the list stays),
 /// or a 400 for a list that is too long.
@@ -379,6 +376,7 @@ fn ignore_json(list: Option<&[String]>) -> Result<Option<String>, AppError> {
         .map_err(AppError::internal)
 }
 
+/// Most watched paths one host may have, and the longest one.
 const MAX_WATCH_PATHS: usize = 32;
 const MAX_PATH_LEN: usize = 512;
 /// The status check intervals the server runs (seconds); `0` is off.

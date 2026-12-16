@@ -64,6 +64,17 @@ pub fn extras_of(m: &opnterm_core::inherit::MonitorScope) -> opnterm_proto::leve
     }
 }
 
+/// The ignore list as the server accepts it: entries over its length limit
+/// dropped, at most its entry limit kept (the first ones). The server
+/// answers 400 to more, which would fail every level 2 start of the host.
+pub fn clamp_ignore(list: Vec<String>) -> Vec<String> {
+    use opnterm_proto::level2::{MAX_IGNORE_ENTRIES, MAX_IGNORE_LEN};
+    list.into_iter()
+        .filter(|e| e.len() <= MAX_IGNORE_LEN)
+        .take(MAX_IGNORE_ENTRIES)
+        .collect()
+}
+
 /// What to tell the server about a host's alerts and checks: every
 /// Monitoring setting, as resolved here.
 pub fn scope_request(
@@ -71,7 +82,7 @@ pub fn scope_request(
 ) -> opnterm_proto::level2::ScopeRequest {
     opnterm_proto::level2::ScopeRequest {
         metrics: Some(m.metrics),
-        ignore_mounts: Some(m.ignore_mounts.clone()),
+        ignore_mounts: Some(clamp_ignore(m.ignore_mounts.clone())),
         monitor: extras_of(m),
     }
 }
@@ -312,4 +323,21 @@ pub async fn server_metrics_history<T: Transport>(
 ) -> Result<serde_json::Value, SyncError> {
     let path = format!("{}?since={since_ms}", paths::metrics_history(host));
     call(client, shared, Method::Get, &path, NO_BODY).await
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::clamp_ignore;
+
+    #[test]
+    fn the_ignore_list_fits_the_servers_limits() {
+        let long = "x".repeat(4097);
+        let ok = "y".repeat(4096);
+        let list = vec!["/a".to_string(), long, ok.clone()];
+        assert_eq!(clamp_ignore(list), ["/a".to_string(), ok]);
+        let many: Vec<String> = (0..70).map(|i| format!("/m{i}")).collect();
+        let got = clamp_ignore(many.clone());
+        assert_eq!(got.len(), 64);
+        assert_eq!(got[..], many[..64]);
+    }
 }

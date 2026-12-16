@@ -739,6 +739,18 @@ fn ignored_mounts_raise_no_server_alert() {
     // An empty list clears it.
     put(Some(json!([])));
     assert_eq!(mounts(&s), ["/rom", "/data"]);
+    // Storing a list over the limit is refused with a clear message.
+    let (st, body) = s.put_auth(
+        &format!("/v1/server-sessions/stored/{host}"),
+        &a,
+        &json!({
+            "bundle": bundle(&KEY, me, host, Level::Stored, &t),
+            "metrics": true,
+            "ignore_mounts": vec!["/m"; 65],
+        }),
+    );
+    assert_eq!(st, 400, "{body}");
+    assert!(body.to_string().contains("more than 64 entries"), "{body}");
 }
 
 #[test]

@@ -150,6 +150,10 @@ pub struct TunnelRequest {
 }
 
 /// Forwards a host may have on the server.
+/// The most Ignore mounts entries a host keeps, and the longest one (bytes).
+pub const MAX_IGNORE_ENTRIES: usize = 64;
+pub const MAX_IGNORE_LEN: usize = 4096;
+
 pub const MAX_TUNNEL_FORWARDS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

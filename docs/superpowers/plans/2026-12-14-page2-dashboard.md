@@ -104,7 +104,7 @@ copies into the plan workspace as `mockups/`:
   - `pub fn mount_ignored(mount: &str, fs_type: Option<&str>, ignore: &[String]) -> bool`.
   - `inherit::ignore_mounts(host: &Host, folders: &[Folder], defaults: &HostSettings) -> Vec<String>`.
   - `inherit::metrics_on(host, folders) -> bool`, which resolves the Collect metrics setting
-    (`settings.metrics`).
+    (`settings.metrics`). (Removed later: `inherit::monitor_scope` resolves it, with the rest.)
 
 - [ ] **Step 1: Write failing tests.**
   - `metrics_off_raises_only_reachability`: an Up sample at 100 % disk, 95 % memory and

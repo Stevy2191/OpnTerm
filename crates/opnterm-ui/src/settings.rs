@@ -533,6 +533,9 @@ pub struct SettingsView {
     /// when Settings opens, on Security and after the switch; never while
     /// rendering.
     touch_id: Vec<WorkspaceId>,
+    /// Re-reads `touch_id` when the data changes while Security shows (a
+    /// password change there forgets the item).
+    _touch_id_data: Subscription,
 }
 
 impl Focusable for SettingsView {
@@ -575,6 +578,12 @@ impl SettingsView {
             }
             TextFieldEvent::Submit => {}
         });
+        let _touch_id_data = cx.observe(&data, |this, _, cx| {
+            if this.page == SettingsPage::Security {
+                this.refresh_touch_id(cx);
+                cx.notify();
+            }
+        });
         let mut v = SettingsView {
             _check: cx.observe_global::<UpdateCheck>(|_, cx| cx.notify()),
             _offer: cx.observe_global::<UpdateOffer>(|_, cx| cx.notify()),
@@ -599,6 +608,7 @@ impl SettingsView {
             defaults_ws: None,
             version_copied: false,
             touch_id: Vec::new(),
+            _touch_id_data,
         };
         v.refresh_touch_id(cx);
         v

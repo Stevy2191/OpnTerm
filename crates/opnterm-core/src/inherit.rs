@@ -288,14 +288,13 @@ impl ScopeSnapshot {
     }
 }
 
-/// The scope to tell the server after a save that may have changed
-/// Collect metrics or Ignore mounts through a folder's Host settings or
-/// the workspace's Host defaults (or the hosts themselves): each host that
-/// keeps its credential on the server (server sessions resolve to Stored,
-/// judged after the save) and whose resolved `metrics` or `ignore_mounts`
-/// differ from before, with its new [`MonitorScope`]. A host that
-/// overrides the setting resolves to the same value before and after, so
-/// it is not returned. A host that is new, or that just became Stored, is
+/// The scope to tell the server after a save that may have changed a
+/// Monitoring setting through a folder's Host settings or the workspace's
+/// Host defaults (or the hosts themselves): each host that keeps its
+/// credential on the server (server sessions resolve to Stored, judged
+/// after the save) and whose whole resolved [`MonitorScope`] differs from
+/// before, with the new one. A host that overrides a setting resolves to
+/// the same value before and after, so it is not returned. A host that is new, or that just became Stored, is
 /// returned: the server has no scope for it yet. `before` is taken just
 /// ahead of the save with [`ScopeSnapshot::new`]; `after` is the
 /// workspace's hosts, folders and Host defaults once it is saved.
@@ -315,7 +314,7 @@ pub fn changed_scopes(
                 .filter(|b| keeps_credential(b, bf, bd))
                 .map(|b| monitor_scope(b, bf, bd));
             match was {
-                Some(w) if w.metrics == now.metrics && w.ignore_mounts == now.ignore_mounts => None,
+                Some(w) if w == now => None,
                 _ => Some((h.id, now)),
             }
         })

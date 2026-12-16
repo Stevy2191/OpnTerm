@@ -699,13 +699,21 @@ fn changed_scopes_skips_overriding_and_unrelated_settings() {
         (&hosts, &after, &d),
     );
     assert_eq!(ids(&got), [inherits.id]);
-    // A change to something the scope pushes but this does not track.
+    // A change to another setting the scope carries is pushed too.
     let mut f3 = before[0].clone();
     f3.defaults.container_alerts = Inheritable::Value(false);
+    let got = changed_scopes(
+        &ScopeSnapshot::new(&hosts, &before, &d),
+        (&hosts, &[f3], &d),
+    );
+    assert_eq!(ids(&got), [hosts[0].id, inherits.id]);
+    // A change the scope does not carry pushes nothing.
+    let mut f4 = before[0].clone();
+    f4.defaults.scrollback = Inheritable::Value(1234);
     assert!(
         changed_scopes(
             &ScopeSnapshot::new(&hosts, &before, &d),
-            (&hosts, &[f3], &d)
+            (&hosts, &[f4], &d)
         )
         .is_empty()
     );

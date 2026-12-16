@@ -119,7 +119,7 @@ pub async fn start<T: Transport>(
             let req = StoreRequest {
                 bundle,
                 metrics: s.metrics,
-                ignore_mounts: Some(s.ignore_mounts),
+                ignore_mounts: Some(crate::level2::clamp_ignore(s.ignore_mounts)),
                 monitor: s.monitor,
             };
             crate::store_credential(client, shared, s.host, &req)
@@ -211,7 +211,7 @@ pub async fn keep<T: Transport>(
         &StoreRequest {
             bundle,
             metrics,
-            ignore_mounts: Some(ignore_mounts),
+            ignore_mounts: Some(crate::level2::clamp_ignore(ignore_mounts)),
             monitor,
         },
     )
