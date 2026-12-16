@@ -66,6 +66,22 @@ impl Host {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
+        // The jobs here are root's (`user_jobs`), as when signed in as
+        // root: a stand-in `id` says so, so the commands never reach the
+        // real `sudo` and `crontab` of a test runner signed in as someone
+        // else (CI).
+        let id = dir.path().join("id");
+        std::fs::write(
+            &id,
+            "#!/bin/sh\n\
+             case \"$1\" in -un) echo root;; -u) echo 0;; *) echo 'uid=0(root) gid=0(root)';; esac\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&id, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         std::fs::write(dir.path().join("crontab.store"), crontab).unwrap();
         Host { dir }
     }
