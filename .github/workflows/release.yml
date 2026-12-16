@@ -121,7 +121,8 @@ jobs:
           set -euo pipefail
           V="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"/\1/p' Cargo.toml)"
           test -n "$V"
-          docker buildx create --name opnterm --driver docker-container --use \
+          .github/docker-mirror.sh
+          docker buildx create --name opnterm --driver docker-container --use --config .github/buildkitd.toml \
             --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           docker buildx build -f deploy/Dockerfile --target web-files \
             --output "type=local,dest=$RUNNER_TEMP/web" .
@@ -549,7 +550,8 @@ jobs:
         run: |
           set -euo pipefail
           docker buildx version
-          docker buildx create --name opnterm --driver docker-container --use \
+          .github/docker-mirror.sh
+          docker buildx create --name opnterm --driver docker-container --use --config .github/buildkitd.toml \
             --driver-opt image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
           docker buildx build --platform "$PLATFORM" -f deploy/Dockerfile \
             --build-context "web-bundle=$RUNNER_TEMP/web-bundle" --build-arg WEB_SOURCE=release \

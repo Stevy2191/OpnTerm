@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# BuildKit (docker-container builders): Docker Hub images through Google's
+# public mirror, as .github/docker-mirror.sh does for the docker daemon.
+[registry."docker.io"]
+  mirrors = ["mirror.gcr.io"]
