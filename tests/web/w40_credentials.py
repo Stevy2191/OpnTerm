@@ -67,7 +67,9 @@ with Browser(1300, 900) as b:
 
     # The filter and the search.
     b.js("[...document.querySelectorAll('.cred-page .seg')].find(x => x.innerText.trim() == 'Keys').click()")
-    b.wait("[...document.querySelectorAll('.cred-item .cred-name')].every(x => x.innerText == 'Generated key')",
+    # Every row left is a key (the fixture's own key and the generated one).
+    b.wait("(() => { const r = [...document.querySelectorAll('.cred-item')];"
+           " return r.length >= 2 && r.every(x => x.innerText.includes('Key \u00b7')); })()",
            "the Keys filter")
     b.js("[...document.querySelectorAll('.cred-page .seg')].find(x => x.innerText.trim() == 'All').click()")
     b.js("(() => { const i = document.querySelector('.cred-search'); i.value = 'generated';"
