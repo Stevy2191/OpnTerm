@@ -255,7 +255,7 @@ with Browser(1300, 900) as b:
     b.js("window.__set('Address', '10.30.0.5')")
     b.js("window.__set('Port', '2200')")
     b.js("window.__seg('Sign in as', 'Just this host')")
-    b.js("window.__seg('Signs in with', 'Ask every time')")
+    b.js("window.__seg('Signs in with', 'Ask each time')")
     b.js("window.__set('Username', 'deploy')")
     b.save()
     b.wait("!!window.__top()?.querySelector('.dup-note')", "the note that the host is in another workspace")

@@ -109,8 +109,8 @@ pub fn inherited_credential_card(
         }
         ResolvedCredential::AskEveryTime => {
             let title = match username_hint(&h, snap, ws) {
-                Some(u) => format!("Ask every time (user {u})"),
-                None => "Ask every time".into(),
+                Some(u) => format!("Ask each time (user {u})"),
+                None => "Ask each time".into(),
             };
             (title, from)
         }

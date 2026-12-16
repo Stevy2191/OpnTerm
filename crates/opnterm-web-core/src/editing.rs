@@ -126,7 +126,7 @@ fn credential_text(c: &Sourced<ResolvedCredential>, from: String) -> String {
             s.push_str(&format!(" \u{b7} {}", signs_in_with(c)));
             s
         }
-        ResolvedCredential::AskEveryTime => format!("Ask every time \u{b7} {from}"),
+        ResolvedCredential::AskEveryTime => format!("Ask each time \u{b7} {from}"),
         ResolvedCredential::MissingSaved(_) => format!("A deleted credential \u{b7} {from}"),
     }
 }
@@ -550,7 +550,7 @@ mod tests {
         assert_eq!(top.tmux, "Off (App default)");
         assert_eq!(top.device, "Auto-detect (App default)");
         assert!(
-            top.credential.starts_with("Ask every time"),
+            top.credential.starts_with("Ask each time"),
             "{}",
             top.credential
         );

@@ -285,7 +285,7 @@ fn credential(p: Props) -> impl IntoView {
                     s.own_kind,
                     || vec![
                         ("password".to_string(), "Password".to_string()),
-                        ("ask".to_string(), "Ask every time".to_string()),
+                        ("ask".to_string(), "Ask each time".to_string()),
                     ],
                     &[],
                     None,

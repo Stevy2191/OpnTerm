@@ -240,6 +240,12 @@ internal fun CredentialEditor(
             scope.launch {
                 val r = withContext(Dispatchers.Default) { runCatching { uniffi.opnterm_mobile.generateKey(kind, comment, pass) } }
                 form.generating = false
+                // The passphrase was edited while the key was made: the key is
+                // encrypted with the old text, so it can't be used.
+                if (r.isSuccess && form.passphrase.ifEmpty { null } != pass) {
+                    form.genProblem = "The passphrase changed. Generate the key again."
+                    return@launch
+                }
                 r.onSuccess { form.generated = it; form.key = it.privateKey }
                     .onFailure { form.genProblem = it.message ?: "Couldn't make a key" }
             }

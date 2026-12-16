@@ -49,8 +49,10 @@ Credentials and unlock", plus "Sync rule" and "Skins". Mockups are in
   - import and export.
   Nothing is removed; it moves into the page.
 - **Sync:**
-  - `notes` is a new field on the synced `Credential`: `#[serde(default, skip_serializing_if = "String::is_empty")]`.
-  - A credential saved by 0.5 (no `notes`) opens and saves without gaining the key.
+  - `notes` is a new field on the synced `Credential`: `#[serde(default)]`, always written,
+    so clearing it survives the unknown-field overlay and the sync merge.
+  - A credential saved by 0.5 (no `notes`) opens fine and gains `"notes":""` on its next
+    save (harmless; 0.5 keeps unknown keys).
   - The merge already keeps keys it doesn't know (`opnterm-sync/src/merge.rs`).
   - Never add a variant to `CredentialKind`: an older client would fail to parse the
     record. Generated keys are plain `VaultKey`s.
@@ -94,8 +96,9 @@ Credentials and unlock", plus "Sync rule" and "Skins". Mockups are in
 
 ## Review Focus
 
-1. **A 0.5 credential round-trips:** it opens, is edited, and saves with no `notes` key
-   and no other change to its payload. (Task 1 test.)
+1. **A 0.5 credential round-trips:** it opens, is edited, and saves gaining only
+   `"notes":""` (always written, `#[serde(default)]`, so clearing notes survives the
+   overlay) and no other change to its payload. (Task 1 test.)
 2. **Install on a host is idempotent and safe:**
    - Running it twice leaves one line in `authorized_keys`.
    - A missing `~/.ssh` is created 700 and the file 600.

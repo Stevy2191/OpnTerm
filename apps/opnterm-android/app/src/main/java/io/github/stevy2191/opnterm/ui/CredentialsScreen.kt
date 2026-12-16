@@ -464,7 +464,7 @@ private fun InstallDialog(state: AppState, host: HostInfo, publicKey: String, on
                     Text("Installing the key…")
                 }
                 done.isSuccess -> Text(
-                    if (done.getOrNull() == InstallOutcome.ADDED) "Added to authorized_keys." else "The key is already installed on this host.",
+                    if (done.getOrNull() == InstallOutcome.ADDED) "Key added to ${host.name}" else "Key was already on ${host.name}",
                 )
                 else -> Text(done.exceptionOrNull()?.message ?: "Couldn't install the key.", color = MaterialTheme.colorScheme.error)
             }

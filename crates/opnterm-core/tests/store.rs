@@ -521,3 +521,28 @@ fn save_load_and_delete_scripts() {
     repo.delete(a.id.0).unwrap();
     assert_eq!(repo.scripts().unwrap(), [b]);
 }
+
+#[test]
+fn clearing_credential_notes_survives_the_overlay() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, vault, _) = setup(&store, "A");
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    };
+    let mut c = Credential {
+        id: CredentialId::new(),
+        workspace: ws.id,
+        name: "c".into(),
+        username: "u".into(),
+        domain: None,
+        kind: CredentialKind::AskEveryTime,
+        notes: "x".into(),
+    };
+    repo.save_credential(&c).unwrap();
+    assert_eq!(repo.credentials().unwrap()[0].notes, "x");
+    c.notes.clear();
+    repo.save_credential(&c).unwrap();
+    assert_eq!(repo.credentials().unwrap()[0].notes, "");
+}

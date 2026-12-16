@@ -21,7 +21,7 @@ pub fn signs_in_with(c: &Credential) -> String {
         },
         CredentialKind::VaultKey { .. } => "Key in vault".into(),
         CredentialKind::VaultPassword { .. } => "Password in vault".into(),
-        CredentialKind::AskEveryTime => "Ask every time".into(),
+        CredentialKind::AskEveryTime => "Ask each time".into(),
     }
 }
 
@@ -185,7 +185,7 @@ impl SignInKind {
             SignInKind::Password => "Password",
             SignInKind::Key => "Private key",
             SignInKind::Agent => "SSH agent",
-            SignInKind::AskEveryTime => "Ask every time",
+            SignInKind::AskEveryTime => "Ask each time",
         }
     }
 
@@ -331,6 +331,9 @@ impl CredentialDraft {
                     _ => Secret::from(self.private_key.trim().to_string()),
                 };
                 let passphrase = match (self.key_passphrase.is_empty(), old) {
+                    // A new key brings its own passphrase: an empty field
+                    // means none, never the old key's passphrase.
+                    (true, Some(_)) if !self.private_key.trim().is_empty() => None,
                     (true, Some((_, p))) => p.clone(),
                     (true, None) => None,
                     (false, _) => Some(Secret::from(self.key_passphrase.as_str())),

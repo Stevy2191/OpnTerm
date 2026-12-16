@@ -136,7 +136,7 @@ fn signs_in_with_labels() {
     );
     assert_eq!(signs_in_with(&pw), "Password in vault");
     let ask = cred(&w, "a", "", CredentialKind::AskEveryTime);
-    assert_eq!(signs_in_with(&ask), "Ask every time");
+    assert_eq!(signs_in_with(&ask), "Ask each time");
 }
 
 #[test]
@@ -369,7 +369,7 @@ fn inherited_card_shows_folder_credential() {
     let w2 = ws();
     let h = host(&w2, None, "x", 1);
     let card = inherited_credential_card(&h, &WorkspaceSnapshot::default(), &w2);
-    assert_eq!(card.title, "Ask every time");
+    assert_eq!(card.title, "Ask each time");
     assert_eq!(card.detail, "App default");
 }
 

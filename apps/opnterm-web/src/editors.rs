@@ -449,7 +449,7 @@ pub(crate) fn NewCredentialInline(chosen: RwSignal<String>) -> impl IntoView {
                     kind,
                     || vec![
                         ("password".to_string(), "Password".to_string()),
-                        ("ask".to_string(), "Ask every time".to_string()),
+                        ("ask".to_string(), "Ask each time".to_string()),
                     ],
                     &[],
                     None,

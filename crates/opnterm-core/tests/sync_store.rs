@@ -429,12 +429,8 @@ fn synced_models_never_skip_fields() {
         ("secret.rs", include_str!("../src/secret.rs")),
         ("ids.rs", include_str!("../src/ids.rs")),
     ] {
-        // The one exception: `Credential.notes`, which is left out when empty
-        // so a credential saved by 0.5 re-saves byte for byte (page 4).
-        let allowed = usize::from(name == "model.rs");
-        assert_eq!(
-            src.matches("skip_serializing").count(),
-            allowed,
+        assert!(
+            !src.contains("skip_serializing"),
             "{name} skips a field when serializing"
         );
     }

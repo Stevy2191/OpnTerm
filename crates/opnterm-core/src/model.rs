@@ -55,9 +55,10 @@ pub struct Credential {
     pub username: String,
     pub domain: Option<String>,
     pub kind: CredentialKind,
-    /// Free text about the credential (page 4). Absent from records saved by
-    /// 0.5, and left out again when empty, so those stay byte-identical.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// Free text about the credential (page 4). Always written, so clearing
+    /// it is not undone by the unknown-field overlay. Absent from records
+    /// saved by 0.5, which read it as empty.
+    #[serde(default)]
     pub notes: String,
 }
 

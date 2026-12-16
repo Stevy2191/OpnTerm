@@ -1040,6 +1040,8 @@ pub struct CredentialDialog {
     generating: bool,
     /// The key just generated: "ED25519 SHA256:Pq7d\u{2026}9xTa".
     generated: Option<String>,
+    /// The passphrase that encrypted the generated key.
+    generated_with: Option<String>,
     /// Called with the id of the credential once it is saved.
     on_saved: Option<Saved>,
     message: Option<(bool, String)>,
@@ -1154,6 +1156,7 @@ impl CredentialDialog {
             key_type: KeyType::Ed25519,
             generating: false,
             generated: None,
+            generated_with: None,
             on_saved: None,
             message: None,
             errors: Vec::new(),
@@ -1188,6 +1191,19 @@ impl CredentialDialog {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        // A key still being made would be left out, saving the old one.
+        if self.generating {
+            return;
+        }
+        // A generated key only works with the passphrase that encrypted it.
+        if let Some(used) = &self.generated_with
+            && self.generated.is_some()
+            && self.key_passphrase.read(cx).text() != used.as_str()
+        {
+            self.errors = vec!["The passphrase changed. Generate the key again.".into()];
+            cx.notify();
+            return;
+        }
         match self
             .draft(cx)
             .to_credential(self.base.as_ref(), self.workspace)
@@ -1242,6 +1258,7 @@ impl CredentialDialog {
             format!("{username}@opnterm")
         };
         let passphrase = self.key_passphrase.read(cx).text().to_string();
+        let used = passphrase.clone();
         self.generating = true;
         self.key_error = None;
         cx.notify();
@@ -1258,6 +1275,11 @@ impl CredentialDialog {
             let _ = this.update(cx, |this, cx| {
                 this.generating = false;
                 match made {
+                    // The passphrase was edited while the key was made.
+                    Ok(_) if this.key_passphrase.read(cx).text() != used.as_str() => {
+                        this.key_error =
+                            Some("The passphrase changed. Generate the key again.".into());
+                    }
                     Ok(k) => {
                         let algorithm = match kind {
                             KeyType::Ed25519 => "ED25519",
@@ -1265,6 +1287,7 @@ impl CredentialDialog {
                         };
                         this.generated = Some(format!("{algorithm} {}", k.fingerprint));
                         this.private_key = Some(Secret::from(k.private_key));
+                        this.generated_with = Some(used);
                     }
                     Err(e) => this.key_error = Some(format!("Could not make a key: {e}")),
                 }

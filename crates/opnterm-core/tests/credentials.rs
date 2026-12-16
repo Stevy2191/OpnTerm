@@ -287,15 +287,16 @@ fn a_05_credential_round_trips_without_a_notes_key() {
     let c: Credential = serde_json::from_str(RECORD_05).unwrap();
     assert_eq!(c.notes, "");
     let back = serde_json::to_string(&c).unwrap();
-    assert!(!back.contains("notes"), "{back}");
     let v1: serde_json::Value = serde_json::from_str(RECORD_05).unwrap();
     let v2: serde_json::Value = serde_json::from_str(&back).unwrap();
-    assert_eq!(v1, v2);
+    // It gains `"notes":""` and nothing else changes.
+    let mut expected = v1.clone();
+    expected["notes"] = "".into();
+    assert_eq!(v2, expected);
     // Editing through the dialog's draft (nothing changed) keeps it so.
     let draft = CredentialDraft::from_credential(&c);
     let saved = draft.to_credential(Some(&c), c.workspace).unwrap();
     assert_eq!(saved, c);
-    assert!(!serde_json::to_string(&saved).unwrap().contains("notes"));
     // With notes, the key appears and reads back.
     let mut with = c.clone();
     with.notes = "n".into();
@@ -431,4 +432,29 @@ fn install_result_failures_are_one_line() {
             .count()
             <= 241
     );
+}
+
+#[test]
+fn a_new_key_with_an_empty_passphrase_drops_the_old_passphrase() {
+    let f = fixture();
+    let base = &f.snap.credentials[0];
+    // Unchanged key and passphrase fields: the stored passphrase stays.
+    let draft = CredentialDraft::from_credential(base);
+    let same = draft.to_credential(Some(base), base.workspace).unwrap();
+    assert_eq!(same.kind, key(true));
+    // A new key with an empty passphrase field has no passphrase.
+    let mut draft = CredentialDraft::from_credential(base);
+    draft.private_key = "NEWKEY".into();
+    draft.key_passphrase.clear();
+    let saved = draft.to_credential(Some(base), base.workspace).unwrap();
+    match saved.kind {
+        CredentialKind::VaultKey {
+            private_key,
+            passphrase,
+        } => {
+            assert_eq!(private_key, Secret::from("NEWKEY"));
+            assert!(passphrase.is_none());
+        }
+        k => panic!("{k:?}"),
+    }
 }
