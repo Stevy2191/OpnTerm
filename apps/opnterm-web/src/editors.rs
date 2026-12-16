@@ -1618,7 +1618,13 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
     if let Some(unsaved) = use_context::<crate::settings::Unsaved>() {
         unsaved.register(move || commit(false));
         on_cleanup(move || {
-            commit(false);
+            // Torn down in some way the guard did not catch: say so when
+            // the form was not valid, rather than losing it silently.
+            if !commit(false)
+                && let Some(Some(e)) = error.try_get_untracked()
+            {
+                ctx.error.set(Some(format!("Host defaults not saved: {e}")));
+            }
             unsaved.clear();
         });
     }

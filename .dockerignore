@@ -9,8 +9,9 @@ target/
 .claude/
 docs/
 packaging/
-# ...except the app icons the web client's build copies in.
+# ...except the app icons and the logo the web client's build copies in.
 !packaging/linux/icons/
+!packaging/logo/opnterm-icon.svg
 tests/
 deploy/
 dist/

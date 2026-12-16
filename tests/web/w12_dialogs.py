@@ -170,9 +170,9 @@ with Browser(1400, 900) as b:
     tag = b.js("document.querySelector('.settings-tag')?.innerText.trim()")
     assert tag == "This device only", tag
     labels = b.js("[...document.querySelectorAll('.settings-body .setting-label')].map(x => x.innerText)")
-    assert labels[:4] == ["Check now", "Plain wording", "Back up and restore", "Sign-in animation"], labels
+    assert labels[:3] == ["Plain wording", "Back up and restore", "Sign-in animation"], labels
     groups = b.js("[...document.querySelectorAll('.settings-body .settings-sub')].map(x => x.innerText)")
-    assert [g.lower() for g in groups][:5] == ["updates", "wording", "your data", "signing in", "notifications"], groups
+    assert [g.lower() for g in groups][:4] == ["wording", "your data", "signing in", "notifications"], groups
     # The control on the right of its label.
     lr = b.js("(() => { const r = document.querySelector('.setting-row');"
               " return [r.querySelector('.setting-text').getBoundingClientRect().right,"

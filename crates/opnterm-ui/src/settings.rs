@@ -629,9 +629,12 @@ impl SettingsView {
     fn go(&mut self, page: SettingsPage, row: Option<String>, cx: &mut Context<Self>) -> bool {
         let (has_server, is_admin) = self.access(cx);
         let page = settings_nav::resolve_page(page, is_admin, has_server, Client::Desktop);
-        if page != self.page && !self.flush(cx) {
+        // Host defaults are saved before anything can rebuild them (another
+        // page, or a search hit on the page that is already showing).
+        if !self.flush(cx) {
             return false;
         }
+        let rebuild_defaults = page != self.page || self.defaults.is_none();
         self.page = page;
         self.menu = None;
         self.search.update(cx, |f, cx| f.set_text("", cx));
@@ -639,7 +642,7 @@ impl SettingsView {
         ROW_TOPS.with(|m| m.borrow_mut().clear());
         self.pending_scroll = row.map(|r| (r, 0));
         match page {
-            SettingsPage::HostDefaults => self.open_defaults(cx),
+            SettingsPage::HostDefaults if rebuild_defaults => self.open_defaults(cx),
             SettingsPage::Workspaces => self
                 .workspaces
                 .update(cx, |p, cx| p.set_view(PaneView::Workspaces, cx)),
@@ -903,7 +906,7 @@ impl SettingsView {
         theme: &Theme,
     ) -> gpui::Div {
         let text = match note {
-            Some(n) => format!("{} {n}", settings_nav::DEVICE_ONLY_NOTE),
+            Some(n) => format!("{}. {n}", settings_nav::DEVICE_ONLY_NOTE),
             None => settings_nav::DEVICE_ONLY_NOTE.to_string(),
         };
         Self::row(label, Some(&text), control, theme)
@@ -2096,7 +2099,11 @@ impl SettingsView {
                 theme,
             ))
             .child(Self::row_device(
-                "Lock when the computer sleeps",
+                if cfg!(target_os = "macos") {
+                    "Lock when the Mac sleeps"
+                } else {
+                    "Lock when the computer sleeps"
+                },
                 Some(
                     "Also when the screen locks. Only the vault locks: terminals and open \
                      sessions keep running.",
@@ -2106,7 +2113,7 @@ impl SettingsView {
                 )),
                 theme,
             ))
-            .child(Self::row(
+            .child(Self::row_device(
                 "Master password",
                 Some("Your recovery key keeps working after a change."),
                 if can_change {
@@ -2117,7 +2124,7 @@ impl SettingsView {
                 theme,
             ))
             .children(self.touch_id_rows(cx, theme))
-            .child(Self::row(
+            .child(Self::row_device(
                 "Lock now",
                 Some(if cfg!(target_os = "macos") {
                     "Shortcut: \u{2318}L"

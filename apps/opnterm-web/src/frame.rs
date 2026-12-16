@@ -173,6 +173,14 @@ pub(crate) fn open_in(ctx: Ctx, ws: WorkspaceId, d: Dialog) {
 
 /// Shows a page (not the sessions), closing the sidebar on a phone.
 pub(crate) fn show_page(ctx: Ctx, pane: Pane) {
+    // Leaving Settings saves Host defaults first, and stays when they can't
+    // be saved.
+    if ctx.pane.get_untracked() == Pane::Settings
+        && pane != Pane::Settings
+        && !crate::settings::may_leave()
+    {
+        return;
+    }
     if let Pane::Metrics(h) = pane {
         ctx.metrics_tabs.update(|t| {
             if !t.contains(&h) {
@@ -695,6 +703,13 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 act("Workspace settings\u{2026}", move || {
                     ctx.workspace.set(Some(ws));
                     ctx.settings(SettingsPage::Workspaces);
+                    leave_drawer(ctx);
+                }),
+                // The defaults moved to their own page: Workspaces keeps the
+                // name, members and removal.
+                act("Host defaults\u{2026}", move || {
+                    ctx.workspace.set(Some(ws));
+                    ctx.settings(SettingsPage::HostDefaults);
                     leave_drawer(ctx);
                 }),
                 Item::Line,

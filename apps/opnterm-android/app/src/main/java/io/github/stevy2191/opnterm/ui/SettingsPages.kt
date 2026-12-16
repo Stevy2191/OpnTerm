@@ -48,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -468,10 +469,10 @@ private fun SettingsUnlock(state: AppState, row: String?) {
                 trailing = { Switch(checked = true, onCheckedChange = { bio.disable(); fingerprint = false }) },
             ) { bio.disable(); fingerprint = false }
             bio.available() -> SettingRow(
-                "Unlock with fingerprint",
-                "Off. Typing the master password once turns it on: tap to be asked at the next unlock.",
+                "Turn on fingerprint unlock",
+                "It is offered the next time you unlock with the master password: tap to be asked then.",
                 anchor("unlock.fingerprint"),
-                trailing = { Switch(checked = false, onCheckedChange = null) },
+                chevron = true,
             ) {
                 context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE).edit { putBoolean("asked_biometric", false) }
                 state.toast("OpnTerm will offer it the next time you unlock with your password")
@@ -659,14 +660,25 @@ fun HostDefaultsScreen(state: AppState, row: String?) {
             }
             .onFailure { problem = it.message }
     }
-    val back = { state.go(Screen.Settings) }
+    val back = { state.guardUnsaved = false; state.go(Screen.Settings) }
     val tryBack = { if (dirty) leaving = back else back() }
     BackHandler { tryBack() }
+    // Leaving by the bottom tabs (or anything else that calls state.go) asks
+    // the same question: AppState holds the move until it is answered.
+    LaunchedEffect(dirty) { state.guardUnsaved = dirty }
+    DisposableEffect(Unit) { onDispose { state.guardUnsaved = false } }
+    val wanted by state.unsavedLeave.collectAsStateWithLifecycle()
+    LaunchedEffect(wanted) {
+        wanted?.let { target ->
+            state.unsavedLeave.value = null
+            leaving = { state.guardUnsaved = false; state.go(target) }
+        }
+    }
     HostDefaultsContent(
         title, tag, hostDefaultsIntro(), row,
         workspaces.firstOrNull { it.id == ws }?.name,
         workspaces.map { it.name to it.id },
-        { picked = it },
+        { id -> if (dirty && id != ws) leaving = { picked = id } else picked = id },
         sections, info, draft, profiles, agentHint,
         allSnippets.filter { it.workspaceId == ws },
         problem, dirty,

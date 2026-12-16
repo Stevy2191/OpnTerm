@@ -62,7 +62,7 @@ with Browser(1400, 860) as b:
     assert host[:4] == ["Open terminal", "Open files", "tmux sessions", "Open metrics"] and host[-2:] == ["Rename…", "Delete…"], host
     close_menu(b)
     ws = menu(b, "document.querySelector('.ws-head')")
-    assert ws == ["New host", "New folder", "Workspace settings…", "Import…", "Export workspace…",
+    assert ws == ["New host", "New folder", "Workspace settings…", "Host defaults…", "Import…", "Export workspace…",
                   "Import SSH config…", "Scan network…", "Add workspace…"], ws
     b.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
     b.wait("!document.querySelector('.menu')", "Esc to close the menu")

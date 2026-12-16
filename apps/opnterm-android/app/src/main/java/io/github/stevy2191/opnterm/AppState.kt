@@ -730,7 +730,24 @@ class AppState(app: Application) : AndroidViewModel(app) {
         else -> Screen.Unlock
     }
 
+    /** True while Host defaults has unsaved changes: `go` asks first (see `unsavedLeave`). */
+    @Volatile var guardUnsaved = false
+
+    /** The screen a `go` was held back from while Host defaults is dirty; its page asks to save. */
+    val unsavedLeave = MutableStateFlow<Screen?>(null)
+
+    /** Where Networks' Back returns: Home when it was opened from there, else Settings. */
+    var networksBack: Screen = Screen.Settings
+        private set
+
     fun go(screen: Screen) {
+        if (guardUnsaved && !(screen is Screen.SettingsPage && screen.key == "host-defaults")) {
+            unsavedLeave.value = screen
+            return
+        }
+        if (screen == Screen.Networks) {
+            networksBack = if (_screen.value == Screen.Home) Screen.Home else Screen.Settings
+        }
         _error.value = null
         _screen.value = screen
         if (screen == Screen.Hosts || screen == Screen.Home) reloadHosts()

@@ -136,6 +136,10 @@ pub struct HostEditor {
     errors: Vec<String>,
     /// "Add anyway" was chosen for a machine already in another workspace.
     dup_ok: bool,
+    /// Host defaults: what the page opened with. Only a form that differs
+    /// from it is written, so an untouched page never reverts a change
+    /// that synced in meanwhile.
+    opened_defaults: Option<HostSettings>,
     test: TestState,
     test_started: Option<Instant>,
     /// Editing the workspace's Host defaults (a page of Settings), not a
@@ -416,6 +420,7 @@ impl HostEditor {
             open_dropdown: None,
             errors: Vec::new(),
             dup_ok: false,
+            opened_defaults: None,
             test: TestState::Idle,
             test_started: None,
             defaults: false,
@@ -438,6 +443,7 @@ impl HostEditor {
         }
         let mut editor = Self::with_form(data, modals, workspace, None, form, cx);
         editor.defaults = true;
+        editor.opened_defaults = Some(editor.form.settings.clone());
         editor
     }
 
@@ -616,6 +622,12 @@ impl HostEditor {
     /// Saves the Host defaults (nothing is written when they did not
     /// change). False, with the problems shown, when they cannot be saved.
     pub fn save_defaults(&mut self, cx: &mut Context<Self>) -> bool {
+        // The workspace is gone (locked, removed): nothing to save, and
+        // leaving must not wait on it.
+        if self.workspace(cx).is_none() {
+            self.errors.clear();
+            return true;
+        }
         let settings = match self.collect_defaults(cx) {
             Ok(s) => s,
             Err(e) => {
@@ -624,12 +636,14 @@ impl HostEditor {
                 return false;
             }
         };
+        if let Some(opened) = &self.opened_defaults
+            && !defaults_write_needed(opened, &settings)
+        {
+            self.errors.clear();
+            cx.notify();
+            return true;
+        }
         let ws = self.workspace;
-        let changed = self
-            .data
-            .read(cx)
-            .workspace(ws)
-            .is_some_and(|w| w.defaults != settings);
         let r = self.data.update(cx, |d, cx| {
             let r = d.save_workspace_defaults(ws, &settings);
             if r.is_ok() {
@@ -640,11 +654,10 @@ impl HostEditor {
         match r {
             Ok(()) => {
                 self.errors.clear();
-                if changed {
-                    // Hosts inheriting Monitoring settings from here: the
-                    // server learns what they resolve to now.
-                    crate::level2_dialogs::push_workspace_scopes(&self.data, ws, None, cx);
-                }
+                self.opened_defaults = Some(settings.clone());
+                // Hosts inheriting Monitoring settings from here: the server
+                // learns what they resolve to now.
+                crate::level2_dialogs::push_workspace_scopes(&self.data, ws, None, cx);
                 cx.notify();
                 true
             }
@@ -1228,9 +1241,25 @@ impl Render for HostEditor {
     }
 }
 
+/// Whether Host defaults need writing: the form differs from what the page
+/// opened with (not from what is stored now, which another device may have
+/// changed).
+fn defaults_write_needed(opened: &HostSettings, form: &HostSettings) -> bool {
+    opened != form
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_untouched_defaults_page_writes_nothing() {
+        let opened = HostSettings::default();
+        assert!(!defaults_write_needed(&opened, &opened.clone()));
+        let mut edited = opened.clone();
+        edited.scrollback = Inheritable::Value(5000);
+        assert!(defaults_write_needed(&opened, &edited));
+    }
 
     #[test]
     fn modal_size_is_900_by_640_when_the_window_has_room() {

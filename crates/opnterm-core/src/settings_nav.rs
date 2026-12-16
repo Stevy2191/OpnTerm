@@ -452,7 +452,7 @@ static INDEX: &[Entry] = &[
         "general.check-now",
         "Check now",
         "update updates check version release",
-        DW,
+        D,
     ),
     e(
         P::General,
@@ -593,7 +593,7 @@ static INDEX: &[Entry] = &[
         "appearance.highlighting",
         "Highlighting",
         "output highlight profiles rules colour",
-        DW,
+        D,
     ),
     e(
         P::Appearance,

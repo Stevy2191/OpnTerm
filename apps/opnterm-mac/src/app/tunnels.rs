@@ -503,8 +503,20 @@ impl Shell {
         quit_confirm_text(&names, tabs)
     }
 
+    /// Saves the Host defaults of every open Settings view, so quitting or
+    /// closing never drops them (a page with a problem is let go).
+    fn flush_settings(&mut self, cx: &mut Context<Self>) {
+        let views: Vec<_> = self.content.settings.values().cloned().collect();
+        for v in views {
+            v.update(cx, |v, cx| {
+                v.flush(cx);
+            });
+        }
+    }
+
     /// Quit (menu, shortcut): asks first while forwards run.
     pub(super) fn request_quit(&mut self, cx: &mut Context<Self>) {
+        self.flush_settings(cx);
         match self.quit_question() {
             Some(q) if !self.tunnels.quit_confirmed => self.confirm_quit(q, cx),
             _ => self.quit_now(cx),
@@ -514,6 +526,7 @@ impl Shell {
     /// The window is closing (which quits): true to let it, false after
     /// asking first.
     pub(super) fn window_closing(&mut self, cx: &mut Context<Self>) -> bool {
+        self.flush_settings(cx);
         match self.quit_question() {
             Some(q) if !self.tunnels.quit_confirmed => {
                 self.confirm_quit(q, cx);

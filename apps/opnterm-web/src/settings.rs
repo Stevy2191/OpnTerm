@@ -35,16 +35,32 @@ impl Unsaved {
     /// may be left; false when they can't be saved (it shows why).
     pub(crate) fn register(self, save: impl Fn() -> bool + 'static) {
         self.0.set_value(Some(Box::new(save)));
+        CURRENT.set(Some(self));
     }
 
     pub(crate) fn clear(self) {
         let _ = self.0.try_set_value(None);
+        CURRENT.set(None);
     }
 
     /// Saves what is unsaved; true when the section may be left.
     fn save(self) -> bool {
-        self.0.with_value(|s| s.as_ref().is_none_or(|s| s()))
+        self.0
+            .try_with_value(|s| s.as_ref().is_none_or(|s| s()))
+            .unwrap_or(true)
     }
+}
+
+thread_local! {
+    /// The Settings pane's saver, for leaving it by the rail, the palette
+    /// or the tab strip (not only its own menu).
+    static CURRENT: std::cell::Cell<Option<Unsaved>> = const { std::cell::Cell::new(None) };
+}
+
+/// Saves Host defaults before the Settings pane is left; false when they
+/// can't be saved (the page stays, showing why).
+pub(crate) fn may_leave() -> bool {
+    CURRENT.get().is_none_or(Unsaved::save)
 }
 
 impl Ctx {
@@ -404,31 +420,6 @@ fn General() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let look = expect_context::<Look>();
     view! {
-        {group("Updates")}
-        <div data-row="general.check-now">
-        {row(
-            "Check now",
-            Some(
-                "This page is served by your OpnTerm server and updates with it. Reloading gets \
-                 the version the server has now."
-                    .to_string(),
-            ),
-            view! {
-                <button
-                    type="button"
-                    class="secondary"
-                    id="check-now"
-                    on:click=move |_| {
-                        if let Some(w) = web_sys::window() {
-                            let _ = w.location().reload();
-                        }
-                    }
-                >
-                    "Reload"
-                </button>
-            },
-        )}
-        </div>
         {group("Wording")}
         {row(
             "Plain wording",
