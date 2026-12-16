@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Report a problem
+description: Something in OpnTerm does not work the way it should.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: OpnTerm version
+      description: Filled in for you by Settings > About > Report an issue.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: For example macOS, Apple silicon; Android 15, Pixel 8; or your browser.
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: App
+      description: Desktop, Web, Android or Server.
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: >-
+        What you did, what you expected and what happened instead. Do not paste
+        host names, addresses, usernames, passwords, keys or logs that show them.
+    validations:
+      required: true

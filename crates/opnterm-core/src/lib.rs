@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![forbid(unsafe_code)]
 pub mod about;
+pub mod about_app;
 #[cfg(feature = "sqlite")]
 pub mod accounts;
 pub mod algorithms;
@@ -54,6 +55,7 @@ pub mod secret;
 pub mod server_session;
 pub mod services;
 pub mod session;
+pub mod settings_nav;
 pub mod snippets;
 pub mod ssh_config;
 pub mod ssh_config_import;

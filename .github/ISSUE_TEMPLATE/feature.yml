@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: Suggest a feature
+description: An idea or a request for OpnTerm.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: OpnTerm version
+      description: Filled in for you by Settings > About > Suggest a feature.
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+  - type: input
+    id: app
+    attributes:
+      label: App
+      description: Desktop, Web, Android or Server.
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like
+      description: What you are trying to do, and how OpnTerm could help. Do not paste host names, addresses or secrets.
+    validations:
+      required: true

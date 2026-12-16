@@ -33,6 +33,7 @@ mod server_page;
 mod server_sessions;
 mod services;
 mod session;
+mod settings;
 mod snippets;
 mod tunnels;
 mod update;
@@ -81,6 +82,11 @@ pub use session::{
     KeyCode, PastedImage, Prompt, PromptField, ServerCloseAction, ServerCloseTexts, Session,
     SessionListener, TmuxInfo, TmuxListing, server_close_action, server_close_choices,
     server_close_texts,
+};
+pub use settings::{
+    AboutInfo, AboutLink, SettingsGroupInfo, SettingsPageInfo, SettingsSearchHit, about_info,
+    about_issue_url, about_platform_label, host_defaults_intro, settings_about_page,
+    settings_groups, settings_no_match, settings_search, settings_search_placeholder,
 };
 pub use snippets::{SnippetInfo, SnippetInput};
 pub use update::{AndroidUpdate, android_update, verify_apk};

@@ -74,6 +74,7 @@ pub mod script;
 pub mod server;
 #[cfg(target_arch = "wasm32")]
 pub mod session;
+pub mod settings_page;
 pub mod topology;
 #[cfg(target_arch = "wasm32")]
 pub mod transfer;
