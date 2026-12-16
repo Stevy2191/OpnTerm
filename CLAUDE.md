@@ -59,3 +59,8 @@ Exception: the server, `apps/opnterm-server`, is AGPL-3.0-or-later. Its files st
 `// SPDX-License-Identifier: AGPL-3.0-or-later`, and the server's shell, YAML and
 Dockerfile files (`deploy/`) with `# SPDX-License-Identifier: AGPL-3.0-or-later`.
 Everything else stays GPL-3.0-or-later.
+
+## Current work
+
+The 0.6.0 layout redesign is in progress. Start with
+`docs/superpowers/plans/HANDOFF-2026-12-16.md`: state, order of work, and how to build.
