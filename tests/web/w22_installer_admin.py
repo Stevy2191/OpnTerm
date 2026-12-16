@@ -95,7 +95,7 @@ with Browser(1100, 800) as b:
     b.wait("!!document.querySelector('#username-form')", "the user name form")
     fill(b, "#username-form input", "bad name")
     b.js("document.querySelector('#username-form button[type=submit]').click()")
-    err = b.wait("document.querySelector('.modal.settings .err')?.innerText", "a bad user name")
+    err = b.wait("document.querySelector('.settings-page .err')?.innerText", "a bad user name")
     assert "letters, digits" in err, err
     fill(b, "#username-form input", "Ops.Admin")
     b.js("document.querySelector('#username-form button[type=submit]').click()")

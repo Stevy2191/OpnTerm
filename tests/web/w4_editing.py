@@ -25,9 +25,11 @@ with Browser(1300, 900) as a:
     def section(t, name):
         if name == "Credentials":
             t.credentials()
-        elif name == "Workspace":
+        elif name == "Workspaces":
             t.menu(".ws-head", "Workspace settings\u2026")
-            t.wait("document.querySelector('.settings-item.current')?.innerText == 'Workspace'", "Settings, Workspace")
+            t.wait("document.querySelector('.settings-item.current')?.innerText == 'Workspaces'", "Settings, Workspaces")
+        elif name == "Host defaults":
+            t.open_settings("Host defaults")
 
     def rows(t):
         return t.js("[...document.querySelectorAll('.cred-item')].map(r => r.innerText.replace(/[\\n\\t]+/g, ' | '))")
@@ -198,27 +200,44 @@ with Browser(1300, 900) as a:
     a.js("document.querySelector('.snippets-toggle').click()")
     print("7 snippet made, renamed, put in a folder, set to save output and deleted from the snippets panel")
 
-    # Workspace defaults.
-    section(a, "Workspace")
+    # Host defaults.
+    section(a, "Host defaults")
     a.wait("!!document.querySelector('.ws-defaults')", "the defaults")
     a.js("window.__tab('Terminal')")
     a.js("window.__flip('Start in tmux')")
     a.click(".ws-defaults button", "Save")
     a.wait("!!document.querySelector('.ws-defaults .ok')", "the defaults saved")
     a.close_settings()
-    section(a, "Workspace")
+    section(a, "Host defaults")
     a.wait("!!document.querySelector('.ws-defaults')", "the defaults again")
     assert a.js("window.__switch('Start in tmux').checked") is True
-    # Done saves a change not saved yet, instead of dropping it (#80).
+    # Leaving the page saves a change not saved yet, instead of dropping it
+    # (#80): by the page's tab, by another page of Settings, and by a search hit.
     a.js("window.__tab('Terminal')")
     a.js("window.__flip('Start in tmux')")
     a.close_settings()
-    section(a, "Workspace")
+    section(a, "Host defaults")
     a.wait("!!document.querySelector('.ws-defaults')", "the defaults once more")
     a.js("window.__tab('Terminal')")
     assert a.js("window.__switch('Start in tmux').checked") is False
+    a.js("window.__flip('Start in tmux')")
     a.open_settings("General")
-    a.wait("document.querySelector('.modal.settings')?.innerText.includes('Everything is synced.')", "synced", 15)
+    section(a, "Host defaults")
+    a.wait("!!document.querySelector('.ws-defaults')", "the defaults after another page")
+    a.js("window.__tab('Terminal')")
+    assert a.js("window.__switch('Start in tmux').checked") is True
+    a.js("window.__flip('Start in tmux')")
+    a.js("(() => { const i = document.querySelector('#settings-search'); i.value = 'plain wording';"
+         " i.dispatchEvent(new Event('input', {bubbles: true})); })()")
+    a.wait("!!document.querySelector('.settings-hit')", "the search hit")
+    a.js("document.querySelector('.settings-hit').click()")
+    a.wait("document.querySelector('.settings-heading')?.innerText == 'General'", "the hit's page")
+    section(a, "Host defaults")
+    a.wait("!!document.querySelector('.ws-defaults')", "the defaults after a hit")
+    a.js("window.__tab('Terminal')")
+    assert a.js("window.__switch('Start in tmux').checked") is False
+    a.open_settings("Workspaces")
+    a.wait("document.querySelector('.settings-page')?.innerText.includes('Everything is synced.')", "synced", 15)
     a.close_settings()
     print("8 workspace defaults saved and synced")
 
@@ -239,7 +258,7 @@ with Browser(1300, 900) as a:
     b.wait("document.querySelector('.statusbar .conflicts')?.innerText == '1 conflict'", "the conflict in the status bar")
     b.js("document.querySelector('.statusbar .conflicts').click()")
     notice = b.wait("document.querySelector('.notices li')?.innerText", "the conflict notice")
-    assert b.js("document.querySelector('.settings-item.current')?.innerText") == "Workspace"
+    assert b.js("document.querySelector('.settings-item.current')?.innerText") == "Workspaces"
     b.click(".notices button", "Restore")
     b.wait("!document.querySelector('.notices li')", "the notice gone")
     b.close_settings()

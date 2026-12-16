@@ -15,7 +15,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import PASSWORD, Browser  # noqa: E402
 
-DIALOG = "document.querySelector('.modal.settings')"
+DIALOG = "document.querySelector('.settings-page')"
 HOSTS = "document.querySelectorAll('.host-row').length >= 6"
 
 with Browser(1300, 900) as b:

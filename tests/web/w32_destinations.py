@@ -96,12 +96,12 @@ with Browser(1300, 900) as b:
     b.open()
     b.sign_in()
     b.open_settings("Backup destinations")
-    b.wait("document.querySelector('.modal.settings')?.innerText.includes('No backup destinations')",
+    b.wait("document.querySelector('.settings-page')?.innerText.includes('No backup destinations')",
            "no destinations yet")
     print("1 Settings, Backup destinations is empty")
 
     # An SFTP destination on a host, tested and saved.
-    b.click(".modal.settings button", "New destination…")
+    b.click(".settings-page button", "New destination…")
     b.dialog("New destination")
     b.js("window.__set('Name', 'Lab SFTP')")
     b.js("window.__seg('Saves to', 'SFTP on a host')")
@@ -126,7 +126,7 @@ with Browser(1300, 900) as b:
     print("2 an SFTP destination made and tested:", r[0].replace("\t", " | "))
 
     # An SMB destination from a pasted URL.
-    b.click(".modal.settings button", "New destination…")
+    b.click(".settings-page button", "New destination…")
     b.dialog("New destination")
     b.js("window.__set('Name', 'NAS')")
     b.js("""(() => { const i = document.querySelector('#dest-server');

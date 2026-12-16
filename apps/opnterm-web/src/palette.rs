@@ -15,7 +15,7 @@ use opnterm_web_core::core::snippets::{placeholders, render, to_wire};
 
 use crate::app::{Ctx, Pane};
 use crate::modal::Dialog;
-use crate::settings::Section;
+use opnterm_web_core::settings_page::{self, SettingsPage};
 
 /// The most lines shown.
 const MAX: usize = 50;
@@ -26,7 +26,7 @@ enum Target {
     Host(WorkspaceId, HostId),
     Snippet(Snippet),
     Pane(Pane),
-    Settings(Section),
+    Settings(SettingsPage),
     NewHost,
     ImportSsh,
     Lock,
@@ -125,15 +125,17 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
         "Host alerts, failed scheduled snippets and sign-ins",
         Target::Pane(Pane::Notices),
     ));
-    for (title, sec) in [
-        ("General", Section::General),
-        ("Appearance", Section::Appearance),
-        ("Account", Section::Account),
-        ("Workspace", Section::Workspace),
-    ] {
+    let (admin, server) = ctx
+        .account
+        .with_value(|a| (a.as_ref().is_some_and(|a| a.user().is_admin), a.is_some()));
+    let pages = settings_page::nav(admin, server)
+        .into_iter()
+        .flat_map(|(_, p)| p)
+        .chain([SettingsPage::About]);
+    for sec in pages {
         v.push(page(
             Kind::Page,
-            &format!("Settings: {title}"),
+            &format!("Settings: {}", sec.label()),
             "Settings",
             Target::Settings(sec),
         ));

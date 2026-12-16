@@ -1,38 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Settings, as the app's: a menu on the left (General, Appearance,
-//! Account and security, Workspace, Backup destinations, and the server's sections for an
-//! admin), rows with the label and its explanation on the left and the
-//! control on the right, grouped under small headings, and Done in the
-//! footer. Each thing is in one place. The panel is not a form: sections
-//! hold their own (the master password, the workspace's defaults).
+//! Settings, as a page (page 5): a search box and a menu in three groups
+//! (This device, Synced, Server \u{b7} admin) with About below, then the
+//! picked page: a header with its tag and intro, and rows with the label
+//! and its explanation on the left and the control on the right, under
+//! small headings. The structure and the search index are
+//! `opnterm_web_core::settings_page` (shared with the desktop and the
+//! phone). On a phone the menu is a list and a page is pushed with a back
+//! arrow. Sections hold their own forms (the master password, Host
+//! defaults) and save as before.
 
-use crate::admin::{SERVER, Server};
-use crate::app::Ctx;
+use crate::app::{Ctx, Pane};
 use crate::look::{self, LOCK_MINUTES, Look, SIZES};
 use crate::modal::Dialog;
 use crate::text::unsynced_note;
 use leptos::prelude::*;
-
-/// What Settings shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Section {
-    General,
-    Appearance,
-    Account,
-    Workspace,
-    Destinations,
-    Notifications,
-    Server(Server),
-}
-
-const MINE: [(Section, &str); 6] = [
-    (Section::General, "General"),
-    (Section::Appearance, "Appearance"),
-    (Section::Account, "Account and security"),
-    (Section::Workspace, "Workspace"),
-    (Section::Destinations, "Backup destinations"),
-    (Section::Notifications, "Notifications"),
-];
+use opnterm_web_core::browser;
+use opnterm_web_core::settings_page::{
+    self, CLIENT, DEVICE_ONLY_NOTE, NO_MATCH, SEARCH_PLACEHOLDER, SettingsPage,
+};
+use wasm_bindgen::JsCast;
 
 /// Changes a section of Settings has not saved yet (the workspace's
 /// defaults). Leaving the section (Done, Esc, another section) saves them
@@ -62,10 +48,30 @@ impl Unsaved {
 }
 
 impl Ctx {
-    /// Opens Settings on `at`.
-    pub(crate) fn settings(&self, at: Section) {
+    /// Opens Settings on `at` (a deep link: on a phone the page, not the
+    /// list).
+    pub(crate) fn settings(&self, at: SettingsPage) {
+        self.settings_to(at, None);
+    }
+
+    /// Opens Settings on `at`, scrolled to a row by its search key.
+    pub(crate) fn settings_row(&self, at: SettingsPage, row: &str) {
+        self.settings_to(at, Some(row.to_string()));
+    }
+
+    fn settings_to(&self, at: SettingsPage, row: Option<String>) {
+        self.settings_row.set(row);
         self.settings_at.set(at);
-        self.open(Dialog::Settings);
+        self.settings_list.set(false);
+        crate::frame::show_page(*self, Pane::Settings);
+    }
+
+    /// The gear menu's Settings\u{2026} and Ctrl+Shift+comma: the page as
+    /// it was; on a phone, the list.
+    pub(crate) fn settings_home(&self) {
+        self.settings_row.set(None);
+        self.settings_list.set(self.terms.phone.get_untracked());
+        crate::frame::show_page(*self, Pane::Settings);
     }
 }
 
@@ -112,193 +118,324 @@ pub(crate) fn toggle(
     }
 }
 
-/// The Settings dialog.
+/// Scrolls to a row of the shown page (a search hit) and flashes it. The row
+/// is found by `data-row`, by its id (Host defaults' rows) or by its label.
+fn scroll_to_row(key: &str) {
+    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    let by_text = |selector: &str, want: &str| -> Option<web_sys::Element> {
+        let list = doc.query_selector_all(selector).ok()?;
+        (0..list.length()).find_map(|i| {
+            let e = list.item(i)?.dyn_into::<web_sys::Element>().ok()?;
+            let t = e.text_content()?.trim().to_lowercase();
+            // "Keep this look on this computer" is "in this browser" here.
+            let same = t == want
+                || (want.starts_with("keep this look") && t.starts_with("keep this look"));
+            same.then_some(e)
+        })
+    };
+    let found = doc
+        .query_selector(&format!("[data-row=\"{key}\"]"))
+        .ok()
+        .flatten()
+        .or_else(|| {
+            if let Some(rest) = key.strip_prefix("host-defaults.") {
+                return by_text_id(&doc, &format!("row-{rest}"));
+            }
+            let label = opnterm_web_core::core::settings_nav::rows_for(CLIENT)
+                .into_iter()
+                .find(|h| h.row_key == key)?
+                .label
+                .to_lowercase();
+            by_text(
+                ".settings-body .setting-label, .settings-body .he-name, .settings-body .settings-sub, \
+                 .settings-body .caption-head, .settings-body h3",
+                &label,
+            )
+        });
+    let Some(el) = found else { return };
+    let el = el
+        .closest(".setting-row, .he-row, .field-group")
+        .ok()
+        .flatten()
+        .unwrap_or(el);
+    el.scroll_into_view();
+    let _ = el.set_attribute("data-flash", "");
+    leptos::task::spawn_local(async move {
+        browser::sleep_ms(1_600).await;
+        let _ = el.remove_attribute("data-flash");
+    });
+}
+
+/// The `.he-row` whose id, lowercased, is `want`.
+fn by_text_id(doc: &web_sys::Document, want: &str) -> Option<web_sys::Element> {
+    let list = doc.query_selector_all(".he-row").ok()?;
+    (0..list.length()).find_map(|i| {
+        let e = list.item(i)?.dyn_into::<web_sys::Element>().ok()?;
+        (e.id().to_lowercase() == want).then_some(e)
+    })
+}
+
+/// The Settings page.
 #[component]
-pub(crate) fn SettingsDialog() -> impl IntoView {
+pub(crate) fn SettingsPageView() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let look = expect_context::<Look>();
+    let terms = ctx.terms;
     crate::admin::provide(ctx);
-    let panel: NodeRef<leptos::html::Div> = NodeRef::new();
-    Effect::new(move |_| {
-        if let Some(p) = panel.get() {
-            let _ = p.focus();
-        }
-    });
     let unsaved = Unsaved::new();
     provide_context(unsaved);
-    let close = move || {
-        if unsaved.save() {
-            ctx.close(Dialog::Settings);
-        }
-    };
     let is_admin = move || {
         ctx.rev.track();
         ctx.account
             .with_value(|a| a.as_ref().is_some_and(|a| a.user().is_admin))
     };
-    // One who stops being an admin sees General.
-    let shown = Memo::new(move |_| match ctx.settings_at.get() {
-        Section::Server(_) if !is_admin() => Section::General,
-        s => s,
+    let has_server = move || {
+        ctx.rev.track();
+        ctx.account.with_value(|a| a.is_some())
+    };
+    // One who stops being an admin, or a deep link to a page that is not
+    // there, lands on General.
+    let shown = Memo::new(move |_| {
+        settings_page::resolve_page(ctx.settings_at.get(), is_admin(), has_server(), CLIENT)
     });
-    let item = move |s: Section, label: &'static str| {
+    let query = RwSignal::new(String::new());
+    let hits = Memo::new(move |_| settings_page::search(&query.get(), is_admin(), has_server()));
+    let searching = move || !query.with(|q| q.trim().is_empty());
+    // Leaving Host defaults (by the menu, a hit or the back arrow) saves it
+    // first (#80); a change that can't be saved stays where it is.
+    let go = move |page: SettingsPage, row: Option<String>| {
+        if (shown.get_untracked() != page || row.is_some()) && !unsaved.save() {
+            return;
+        }
+        query.set(String::new());
+        ctx.settings_row.set(row);
+        ctx.settings_at.set(page);
+        ctx.settings_list.set(false);
+    };
+    let back = move |_| {
+        if unsaved.save() {
+            ctx.settings_list.set(true);
+        }
+    };
+    let phone = move || terms.phone.get();
+    // The list shows on a phone until a page is picked; always on a wider
+    // screen.
+    let list_shown = move || !phone() || ctx.settings_list.get() || searching();
+    let page_shown = move || !phone() || (!ctx.settings_list.get() && !searching());
+    // A search hit's row: scrolled to once its page is drawn.
+    Effect::new(move |_| {
+        shown.track();
+        let Some(row) = ctx.settings_row.get() else {
+            return;
+        };
+        leptos::task::spawn_local(async move {
+            browser::sleep_ms(80).await;
+            scroll_to_row(&row);
+            let _ = ctx.settings_row.try_set(None);
+        });
+    });
+    let item = move |p: SettingsPage| {
         view! {
             <button
                 type="button"
                 class="settings-item"
-                class:current=move || shown.get() == s
-                aria-current=move || (shown.get() == s).then_some("page")
-                on:click=move |_| {
-                    if shown.get_untracked() != s && unsaved.save() {
-                        ctx.settings_at.set(s);
-                    }
-                }
+                data-page=p.key()
+                class:current=move || shown.get() == p
+                aria-current=move || (shown.get() == p).then_some("page")
+                on:click=move |_| go(p, None)
             >
-                {label}
+                {p.label()}
             </button>
         }
     };
-    let heading = move || match shown.get() {
-        Section::Server(w) => SERVER.iter().find(|(s, _)| *s == w).map_or("", |(_, l)| *l),
-        s => MINE.iter().find(|(m, _)| *m == s).map_or("", |(_, l)| *l),
+    let menu = move || {
+        let groups = settings_page::nav(is_admin(), has_server())
+            .into_iter()
+            .map(|(g, pages)| {
+                let admin = g == settings_page::SettingsGroup::ServerAdmin;
+                view! {
+                    <span class="settings-group">{g.label(CLIENT)}</span>
+                    <span class="settings-group-note">{g.help()}</span>
+                    {pages.into_iter().map(item).collect_view()}
+                    {admin.then(|| view! {
+                        <Show when=crate::admin::admin_without_two_factor>
+                            <div
+                                class="settings-nav-warn"
+                                role="note"
+                                title="Anyone with your master password could change this server."
+                            >
+                                "Your admin account has no two-factor sign-in."
+                                <button
+                                    type="button"
+                                    class="link"
+                                    on:click=move |_| ctx.two_factor_open.set(true)
+                                >
+                                    "Set up two-factor"
+                                </button>
+                            </div>
+                        </Show>
+                    })}
+                }
+            })
+            .collect_view();
+        view! {
+            {groups}
+            <span class="settings-rule"></span>
+            {item(SettingsPage::About)}
+        }
+    };
+    let results = move || {
+        let list = hits.get();
+        if list.is_empty() {
+            return view! { <p class="muted settings-nomatch" role="status">{NO_MATCH}</p> }
+                .into_any();
+        }
+        view! {
+            <ul class="settings-hits" aria-label="Search results">
+                {list
+                    .into_iter()
+                    .map(|h| {
+                        let (page, row) = (h.page, h.row_key.clone());
+                        view! {
+                            <li>
+                                <button
+                                    type="button"
+                                    class="settings-hit"
+                                    data-row-key=h.row_key
+                                    on:click=move |_| go(page, Some(row.clone()))
+                                >
+                                    <span class="hit-label">{h.label}</span>
+                                    <span class="caption">
+                                        {match h.note {
+                                            Some(n) => format!("{} \u{b7} {n}", page.label()),
+                                            None => page.label().to_string(),
+                                        }}
+                                    </span>
+                                </button>
+                            </li>
+                        }
+                    })
+                    .collect_view()}
+            </ul>
+        }
+        .into_any()
+    };
+    let body = move || match shown.get() {
+        SettingsPage::General => view! { <General /> }.into_any(),
+        SettingsPage::Appearance => view! { <Appearance /> }.into_any(),
+        SettingsPage::Terminal => view! { <Terminal /> }.into_any(),
+        SettingsPage::Dashboard => view! { <Dashboard /> }.into_any(),
+        SettingsPage::Workspaces => view! { <Workspaces /> }.into_any(),
+        SettingsPage::HostDefaults => view! { <crate::editors::HostDefaults /> }.into_any(),
+        SettingsPage::Backups => view! { <crate::destinations::DestinationsSection /> }.into_any(),
+        SettingsPage::Security => view! { <Security /> }.into_any(),
+        SettingsPage::UsersInvites
+        | SettingsPage::Features
+        | SettingsPage::ServerSessions
+        | SettingsPage::ServerUpdates => {
+            view! { <crate::admin::ServerSection which=shown.get() /> }.into_any()
+        }
+        SettingsPage::About => view! { <crate::app_about::About /> }.into_any(),
+        // The phone's and the desktop's own pages: never shown here.
+        _ => view! { <General /> }.into_any(),
     };
     view! {
-        <div class="overlay modal-backdrop" on:mousedown=move |ev: web_sys::MouseEvent| {
-            if ev.target() == ev.current_target() {
-                ev.prevent_default();
-            }
-        }>
-            <div
-                class="modal settings"
-                role="dialog"
-                aria-modal="true"
-                aria-labelledby="settings-title"
-                tabindex="-1"
-                node_ref=panel
-                on:keydown=move |ev: web_sys::KeyboardEvent| {
-                    if ev.key() == "Escape" && !ev.default_prevented() {
-                        ev.prevent_default();
-                        ev.stop_propagation();
-                        close();
+        <div
+            class="page-body settings-page"
+            class:phone=phone
+            class:page-open=page_shown
+        >
+            <aside class="settings-nav" aria-label="Settings" class:hidden=move || !list_shown()>
+                <h1 class="settings-title">{move || look.word("settings")}</h1>
+                <input
+                    type="search"
+                    id="settings-search"
+                    class="settings-search"
+                    placeholder=SEARCH_PLACEHOLDER
+                    aria-label=SEARCH_PLACEHOLDER
+                    autocomplete="off"
+                    prop:value=move || query.get()
+                    on:input=move |ev| query.set(event_target_value(&ev))
+                    on:keydown=move |ev: web_sys::KeyboardEvent| {
+                        if ev.key() == "Enter" {
+                            ev.prevent_default();
+                            if let Some(h) = hits.get_untracked().first() {
+                                go(h.page, Some(h.row_key.clone()));
+                            }
+                        } else if ev.key() == "Escape" && searching() {
+                            ev.prevent_default();
+                            ev.stop_propagation();
+                            query.set(String::new());
+                        }
                     }
-                }
-            >
-                <div class="modal-head">
-                    <span class="modal-title" id="settings-title">{move || look.word("settings")}</span>
+                />
+                {move || if searching() { results().into_any() } else { menu().into_any() }}
+            </aside>
+            <div class="settings-body" class:hidden=move || !page_shown()>
+                <button type="button" class="ghost settings-back" aria-label="Back to Settings" on:click=back>
+                    "\u{2190} Settings"
+                </button>
+                <div class="settings-head">
+                    <h2 class="settings-heading">{move || shown.get().label()}</h2>
+                    {move || shown.get().tag().map(|t| view! {
+                        <span class="settings-tag"><span class="dot"></span>{t}</span>
+                    })}
                 </div>
-                <div class="settings-main">
-                    <nav class="settings-nav" aria-label="Settings">
-                        {MINE.iter().map(|&(s, l)| item(s, l)).collect_view()}
-                        <Show when=is_admin>
-                            <span class="settings-group">"Server"</span>
-                            <span class="settings-group-note">"For everyone on this server"</span>
-                            {SERVER.iter().map(|&(s, l)| item(Section::Server(s), l)).collect_view()}
-                            <Show when=crate::admin::admin_without_two_factor>
-                                <div
-                                    class="settings-nav-warn"
-                                    role="note"
-                                    title="Anyone with your master password could change this server."
-                                >
-                                    "Your admin account has no two-factor sign-in."
-                                    <button
-                                        type="button"
-                                        class="link"
-                                        on:click=move |_| ctx.two_factor_open.set(true)
-                                    >
-                                        "Set up two-factor"
-                                    </button>
-                                </div>
-                            </Show>
-                        </Show>
-                    </nav>
-                    <div class="settings-body">
-                        <h2 class="settings-heading">{heading}</h2>
-                        {move || match shown.get() {
-                            Section::General => view! { <General /> }.into_any(),
-                            Section::Appearance => view! { <Appearance /> }.into_any(),
-                            Section::Account => view! { <crate::welcome::AccountSection /> }.into_any(),
-                            Section::Workspace => view! { <crate::editors::WorkspaceSection /> }.into_any(),
-                            Section::Destinations => view! { <crate::destinations::DestinationsSection /> }.into_any(),
-                            Section::Notifications => view! { <crate::notices::NotificationsSection /> }.into_any(),
-                            Section::Server(w) => view! { <crate::admin::ServerSection which=w /> }.into_any(),
-                        }}
-                    </div>
-                </div>
-                <div class="modal-foot">
-                    <span class="spacer"></span>
-                    <button type="button" class="primary" on:click=move |_| close()>"Done"</button>
-                </div>
+                <p class="caption settings-intro">{move || shown.get().intro()}</p>
+                {body}
             </div>
         </div>
     }
 }
 
+/// A "This device only" or "Synced to all devices" note in a row's text.
+fn note_with(tag: &str, text: &str) -> String {
+    format!("{tag}. {text}")
+}
+
+/// What a page sets that is kept on the account rather than the browser:
+/// said on the row, since its page is tagged for the browser.
+const SYNCED_NOTE: &str = "Synced to all devices";
+
 #[component]
 fn General() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
-    let minutes = RwSignal::new(look::lock_minutes());
-    let pick = move |ev: leptos::ev::Event| {
-        let Ok(m) = event_target_value(&ev).parse::<u32>() else {
-            return;
-        };
-        look::set_lock_minutes(m);
-        minutes.set(m);
-        ctx.autolock
-            .update_value(|l| l.idle_ms = f64::from(m) * 60_000.0);
-    };
-    let unsynced = move || {
-        ctx.with_vault(|v| unsynced_note(v.pending))
-            .flatten()
-            .unwrap_or_else(|| "Everything is synced.".into())
-    };
-    // This page's version, and the server's when it is known.
-    let about = move || {
-        let web = format!("OpnTerm Web {}", opnterm_web_core::VERSION);
-        match ctx.server.get() {
-            crate::text::ServerState::Ready(info) => {
-                format!(
-                    "{web} \u{b7} server {}",
-                    info.server_version.trim_start_matches('v')
-                )
-            }
-            _ => web,
-        }
-    };
+    let look = expect_context::<Look>();
     view! {
-        {group("This browser")}
+        {group("Updates")}
+        <div data-row="general.check-now">
         {row(
-            "Lock after inactivity",
+            "Check now",
             Some(
-                "In this browser. The page also locks 5 minutes after it goes to the background."
+                "This page is served by your OpnTerm server and updates with it. Reloading gets \
+                 the version the server has now."
                     .to_string(),
             ),
             view! {
-                <select id="lock-after" aria-label="Lock after inactivity" on:change=pick>
-                    {LOCK_MINUTES
-                        .iter()
-                        .map(|&m| view! {
-                            <option value=m.to_string() selected=move || minutes.get() == m>
-                                {look::minutes_label(m)}
-                            </option>
-                        })
-                        .collect_view()}
-                </select>
-            },
-        )}
-        {group("Your data")}
-        {move || row(
-            "Sync",
-            Some(unsynced()),
-            view! {
                 <button
                     type="button"
-                    class="secondary sync-now"
-                    on:click=move |_| leptos::task::spawn_local(ctx.sync())
+                    class="secondary"
+                    id="check-now"
+                    on:click=move |_| {
+                        if let Some(w) = web_sys::window() {
+                            let _ = w.location().reload();
+                        }
+                    }
                 >
-                    "Sync now"
+                    "Reload"
                 </button>
             },
         )}
+        </div>
+        {group("Wording")}
+        {row(
+            "Plain wording",
+            Some("Use OpnTerm\u{2019}s standard English labels instead of the skin\u{2019}s.".to_string()),
+            toggle("plain-wording", "Plain wording", move || look.plain.get(), move |on| look.set_plain(on)),
+        )}
+        {group("Your data")}
         {row(
             "Back up and restore",
             Some(
@@ -317,23 +454,88 @@ fn General() -> impl IntoView {
                 </span>
             },
         )}
-        {move || row(
-            "About",
-            None,
-            view! { <span class="setting-value about">{about()}</span> },
-        )}
+        {group("Signing in")}
+        <div data-row="general.sign-in-animation">
+            <crate::welcome::SigninAnimationSetting />
+        </div>
+        {group("Notifications")}
+        <div data-row="general.notifications">
+            <p class="caption settings-note">{SYNCED_NOTE}" (kept on your account)."</p>
+            <crate::notices::NotificationsSection />
+        </div>
+    }
+}
+
+/// Security (Synced): the browser's own lock timing, with its row marked.
+#[component]
+fn Security() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let minutes = RwSignal::new(look::lock_minutes());
+    let pick = move |ev: leptos::ev::Event| {
+        let Ok(m) = event_target_value(&ev).parse::<u32>() else {
+            return;
+        };
+        look::set_lock_minutes(m);
+        minutes.set(m);
+        ctx.autolock
+            .update_value(|l| l.idle_ms = f64::from(m) * 60_000.0);
+    };
+    view! {
+        {group("Locking")}
         {row(
-            "Colour themes",
-            Some("Their published palettes, used under their licences.".to_string()),
+            "Lock after inactivity",
+            Some(note_with(
+                DEVICE_ONLY_NOTE,
+                "In this browser. The page also locks 5 minutes after it goes to the background.",
+            )),
             view! {
-                <ul class="theme-credits">
-                    {opnterm_web_core::look::theme_credits()
-                        .into_iter()
-                        .map(|c| view! { <li class="caption">{c}</li> })
+                <select id="lock-after" aria-label="Lock after inactivity" on:change=pick>
+                    {LOCK_MINUTES
+                        .iter()
+                        .map(|&m| view! {
+                            <option value=m.to_string() selected=move || minutes.get() == m>
+                                {look::minutes_label(m)}
+                            </option>
+                        })
                         .collect_view()}
-                </ul>
+                </select>
             },
         )}
+    }
+}
+
+/// Workspaces (Synced): the account and its sign-in, sync, then the shown
+/// workspace's name, sessions key and conflicts.
+#[component]
+fn Workspaces() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let unsynced = move || {
+        ctx.with_vault(|v| unsynced_note(v.pending))
+            .flatten()
+            .unwrap_or_else(|| "Everything is synced.".into())
+    };
+    view! {
+        <div data-row="workspaces.account">
+            <crate::welcome::AccountSection />
+        </div>
+        {group("Sync")}
+        {move || row(
+            "Sync",
+            Some(unsynced()),
+            view! {
+                <button
+                    type="button"
+                    class="secondary sync-now"
+                    on:click=move |_| leptos::task::spawn_local(ctx.sync())
+                >
+                    "Sync now"
+                </button>
+            },
+        )}
+        {group("Workspace")}
+        <div data-row="workspaces.list">
+            <crate::editors::WorkspaceSection />
+        </div>
     }
 }
 
@@ -414,7 +616,6 @@ fn theme_select(
 #[component]
 fn Appearance() -> impl IntoView {
     let look = expect_context::<Look>();
-    let ctx = expect_context::<Ctx>();
     let skins = move || {
         look.changed.track();
         opnterm_web_core::look::choices()
@@ -556,11 +757,6 @@ fn Appearance() -> impl IntoView {
             Some("Off: the skin or theme, the accent colour and the terminal theme follow your account, so every device signed in to it looks the same. On: changes here stay in this browser.".to_string()),
             toggle("own-look", "Keep this look in this browser", move || look.own.get(), move |on| look.set_own(on)),
         )}
-        {row(
-            "Plain wording",
-            Some("Use OpnTerm\u{2019}s standard English labels instead of the skin\u{2019}s.".to_string()),
-            toggle("plain-wording", "Plain wording", move || look.plain.get(), move |on| look.set_plain(on)),
-        )}
         {move || row(
             "Interface size",
             None,
@@ -568,7 +764,7 @@ fn Appearance() -> impl IntoView {
                 look.set_ui_size(v)
             }),
         )}
-        {group("Terminals")}
+        {group("Terminal colours and font")}
         {row(
             "Terminal theme",
             Some("The terminal\u{2019}s colours, apart from the interface\u{2019}s. A host can have its own (its About tab).".to_string()),
@@ -611,6 +807,14 @@ fn Appearance() -> impl IntoView {
                 </select>
             },
         )}
+    }
+}
+
+#[component]
+fn Terminal() -> impl IntoView {
+    let look = expect_context::<Look>();
+    let ctx = expect_context::<Ctx>();
+    view! {
         {row(
             "Scrollback",
             Some("Lines each terminal keeps.".to_string()),
@@ -675,20 +879,6 @@ fn Appearance() -> impl IntoView {
                 "Blinking cursor",
                 move || look.term.get().blink,
                 move |on| look.set_term(|t| t.blink = on),
-            ),
-        )}
-        {row(
-            "Host stats in the status bar",
-            Some(
-                "SSH terminals show the host\u{2019}s CPU, memory and root disk (/), read every 3 \
-                 seconds while the terminal is in front. Hosts without a Unix shell show none."
-                    .to_string(),
-            ),
-            toggle(
-                "host-stats",
-                "Host stats in the status bar",
-                move || look.term.get().host_stats,
-                move |on| look.set_term(|t| t.host_stats = on),
             ),
         )}
         {row(
@@ -797,7 +987,26 @@ fn Appearance() -> impl IntoView {
                 </div>
             },
         )}
-        {group("Signing in")}
-        <crate::welcome::SigninAnimationSetting />
+    }
+}
+
+#[component]
+fn Dashboard() -> impl IntoView {
+    let look = expect_context::<Look>();
+    view! {
+        {row(
+            "Host stats in the status bar",
+            Some(
+                "SSH terminals show the host\u{2019}s CPU, memory and root disk (/), read every 3 \
+                 seconds while the terminal is in front. Hosts without a Unix shell show none."
+                    .to_string(),
+            ),
+            toggle(
+                "host-stats",
+                "Host stats in the status bar",
+                move || look.term.get().host_stats,
+                move |on| look.set_term(|t| t.host_stats = on),
+            ),
+        )}
     }
 }

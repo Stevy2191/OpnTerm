@@ -56,11 +56,9 @@ with Browser(1300, 800) as b:
     b.wait("JSON.stringify([...document.querySelectorAll('.palette-item .palette-title')].map(t => t.innerText))"
            " == JSON.stringify(['Settings: Appearance'])", "every word to count")
     key(b, "Enter")
-    b.wait("!document.querySelector('.palette') && !!document.querySelector('.modal')", "Settings opened")
-    b.cancel() if b.js("[...document.querySelectorAll('.modal-foot button')]"
-                       ".some(x => x.innerText.trim() == 'Cancel')") else None
-    b.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
-    b.wait("!document.querySelector('.modal')", "Settings closed")
+    b.wait("!document.querySelector('.palette') && !!document.querySelector('.settings-page')", "Settings opened")
+    assert b.js("document.querySelector('.settings-heading')?.innerText") == "Appearance"
+    b.close_settings()
     print("3 every word must match; Enter opens Settings")
 
     ctrl_k(b)

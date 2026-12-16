@@ -87,8 +87,8 @@ with Browser(1200, 900) as b:
     b.js("document.querySelector('.dialog button.secondary')?.click()")
     b.open_settings("General")
     items = b.js("[...document.querySelectorAll('.settings-item')].map(x => x.innerText)")
-    assert items == ["General", "Appearance", "Account and security", "Workspace", "Backup destinations",
-                     "Notifications"], items
+    assert items == ["General", "Appearance", "Terminal", "Dashboard", "Workspaces", "Host defaults",
+                     "Backups", "Security", "About"], items
     b.close_settings()
     print("3 the invite made an account; its Settings have no server sections")
 

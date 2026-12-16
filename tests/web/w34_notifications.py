@@ -74,7 +74,7 @@ with Browser(1300, 900) as b:
     b.wait("!!document.querySelector('#push-secret')", "the token field")
     set_value(b, "#push-secret", TOKEN)
     b.js("document.querySelector('#push-save').click()")
-    b.wait("(document.querySelector('.modal.settings .banner.ok')?.innerText || '') == 'Saved.'",
+    b.wait("(document.querySelector('.settings-page .banner.ok')?.innerText || '') == 'Saved.'",
            "push saved", 30)
     assert b.js("document.querySelector('#push-secret').value") == ""
     assert b.js("document.querySelector('#push-secret').placeholder") == "saved"
@@ -92,7 +92,7 @@ with Browser(1300, 900) as b:
     assert not b.js("document.querySelector('#notify-kind-hostok').checked")
     b.js("document.querySelector('#notify-kind-hostok').click()")
     b.wait("!document.querySelector('#notify-kind-hostok').disabled", "the kind saved")
-    b.open_settings("General")
+    b.open_settings("Appearance")
     b.open_settings("Notifications")
     b.wait("document.querySelector('#notify-kind-hostok')?.checked", "the kind kept", 30)
     print("3 the topic and its subscribe address show; a kind turned on is kept")

@@ -8,7 +8,6 @@ use crate::app::{Ctx, Pane, Sel};
 use crate::dashboard::{DashboardSide, DashboardTable, HostMetrics, Monitor};
 use crate::look::{Look, word_now};
 use crate::modal::{Ask, Dialog, Renaming, ask_then};
-use crate::settings::Section;
 use crate::terminal::{Place, TabState, Terms, open_host};
 use crate::text::{
     TERMINALS_OFF, delete_folder_text, delete_text, delete_workspace_text, notices, status_text,
@@ -22,6 +21,7 @@ use opnterm_web_core::core::tabs::{PaneId, SplitDir, TabId};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::metrics;
 use opnterm_web_core::panes;
+use opnterm_web_core::settings_page::SettingsPage;
 use opnterm_web_core::view::{self, CopyWhat, Row};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -391,6 +391,7 @@ enum Strip {
     Runs,
     Notices,
     Credentials,
+    Settings,
     Session(u32),
 }
 
@@ -427,6 +428,9 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
     if ctx.pane.get_untracked() == Pane::Credentials {
         strip.push(Strip::Credentials);
     }
+    if ctx.pane.get_untracked() == Pane::Settings {
+        strip.push(Strip::Settings);
+    }
     strip.extend(ids.into_iter().map(|t| Strip::Session(t.0 as u32)));
     let now = match (terms.active.get_untracked(), ctx.pane.get_untracked()) {
         (Some(id), _) => Strip::Session(id),
@@ -437,6 +441,7 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
         (None, Pane::Runs) => Strip::Runs,
         (None, Pane::Notices) => Strip::Notices,
         (None, Pane::Credentials) => Strip::Credentials,
+        (None, Pane::Settings) => Strip::Settings,
         (None, _) => Strip::Dashboard,
     };
     let at = strip.iter().position(|s| *s == now).unwrap_or(0) as i32;
@@ -456,6 +461,7 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
         Strip::Runs => crate::runs::open(ctx, None),
         Strip::Notices => show_page(ctx, Pane::Notices),
         Strip::Credentials => crate::credentials::open(ctx),
+        Strip::Settings => show_page(ctx, Pane::Settings),
         Strip::Session(id) => terms.show(Some(id)),
     }
 }
@@ -688,7 +694,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 }),
                 act("Workspace settings\u{2026}", move || {
                     ctx.workspace.set(Some(ws));
-                    ctx.settings(Section::Workspace);
+                    ctx.settings(SettingsPage::Workspaces);
                     leave_drawer(ctx);
                 }),
                 Item::Line,
@@ -790,13 +796,13 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
             v.push(Item::Line);
             v.push(act("+ New workspace\u{2026}", move || add_workspace(ctx)));
             v.push(act("Manage\u{2026}", move || {
-                ctx.settings(Section::Workspace)
+                ctx.settings(SettingsPage::Workspaces)
             }));
             v
         }
         Target::Settings => vec![
             act(format!("{}\u{2026}", word_now("settings")), move || {
-                ctx.settings(Section::General);
+                ctx.settings_home();
                 leave_drawer(ctx);
             }),
             Item::Line,
@@ -1755,7 +1761,7 @@ pub(crate) fn Rail() -> impl IntoView {
         RailItem::Dashboard => page(|p| matches!(p, Pane::Empty | Pane::Dashboard)),
         RailItem::Discovery => page(|p| p == Pane::Discovery),
         RailItem::Credentials => page(|p| p == Pane::Credentials),
-        RailItem::Settings => false,
+        RailItem::Settings => page(|p| p == Pane::Settings),
     };
     let button = move |item: RailItem| {
         let (tip, icon) = match item {
@@ -1809,6 +1815,7 @@ fn page_title(ctx: Ctx) -> String {
         Pane::Runs => "Runs".into(),
         Pane::Notices => "Notifications".into(),
         Pane::Credentials => "Credentials".into(),
+        Pane::Settings => "Settings".into(),
         Pane::Metrics(h) => ctx
             .with_ws_tracked(|w| w.host(h).map(|h| h.name.clone()))
             .flatten()
@@ -2234,12 +2241,12 @@ pub(crate) fn StatusBar() -> impl IntoView {
                 <button
                     type="button"
                     class="status-item status-link conflicts"
-                    title="Changes sync could not combine: see Settings, Workspace"
+                    title="Changes sync could not combine: see Settings, Workspaces"
                     on:click=move |_| {
                         if let (_, Some(ws)) = conflicts() {
                             ctx.workspace.set(Some(ws));
                         }
-                        ctx.settings(Section::Workspace);
+                        ctx.settings(SettingsPage::Workspaces);
                     }
                 >
                     {move || match conflicts().0 {
@@ -2314,6 +2321,7 @@ pub(crate) fn Page() -> impl IntoView {
         Pane::Runs => view! { <crate::runs::RunsPage /> }.into_any(),
         Pane::Notices => view! { <crate::notices::NoticesPage /> }.into_any(),
         Pane::Credentials => view! { <crate::credentials::CredentialsPage /> }.into_any(),
+        Pane::Settings => view! { <crate::settings::SettingsPageView /> }.into_any(),
         Pane::Metrics(id) => view! {
             <div class="page-body">
                 <section class="card details metrics-page">

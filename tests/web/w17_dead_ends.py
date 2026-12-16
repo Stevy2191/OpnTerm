@@ -72,7 +72,7 @@ with Browser(1300, 900) as b:
 
     # The app's backup: two workspaces.
     b.open_settings("General")
-    b.js("document.querySelector('.modal.settings .restore').click()")
+    b.js("document.querySelector('.settings-page .restore').click()")
     b.dialog("Restore from a backup")
     b.set_files("#restore-file", [BACKUP])
     b.wait("!!document.querySelector('#restore-passphrase')", "the passphrase step")

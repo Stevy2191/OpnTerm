@@ -14,7 +14,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import EMAIL, PASSWORD, Browser  # noqa: E402
 
-DIALOG = "document.querySelector('.modal.settings')"
+DIALOG = "document.querySelector('.settings-page')"
 HOSTS = "document.querySelectorAll('.host-row').length >= 6"
 H1 = "document.querySelector('h1')?.innerText"
 

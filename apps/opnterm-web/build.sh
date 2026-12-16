@@ -69,6 +69,8 @@ cp -R "$HERE"/static/. "$OUT/"
 # The app's icons (tab, home screen, installed app), from the Linux packages.
 mkdir -p "$OUT/icons"
 cp "$ROOT"/packaging/linux/icons/opnterm-{32,256,512}.png "$OUT/icons/"
+# The logo, on the Settings page's About.
+cp "$ROOT"/packaging/logo/opnterm-icon.svg "$OUT/icons/"
 # The apps' fonts (SIL Open Font License, licences beside them); see
 # fonts/make.sh.
 mkdir -p "$OUT/fonts"

@@ -157,32 +157,39 @@ with Browser(1400, 900) as b:
     b.wait("!document.querySelector('.modal')", "the editor closed")
     print("5 the credentials page: filter, a row's detail; Edit opens its editor")
 
-    # Settings: the gear menu's Settings… opens them.
+    # Settings: the gear menu's Settings… opens the page (page 5).
     b.open_settings("General")
-    assert rect(b, ".modal.settings")[0] == 980, rect(b, ".modal.settings")
-    nav = b.js("[...document.querySelectorAll('.settings-nav > *')].map(x => x.textContent.trim())")
-    assert nav == ["General", "Appearance", "Account and security", "Workspace",
-                   "Backup destinations", "Notifications", "Server", "For everyone on this server", "Users and invites", "Sign-in and security", "Features",
-                   "Activity", "Server backups", "Recovery", "Push notifications", "Server and updates",
-                   "Your admin account has no two-factor sign-in.Set up two-factor"], nav
-    labels = b.js("[...document.querySelectorAll('.setting-label')].map(x => x.innerText)")
-    assert labels == ["Lock after inactivity", "Sync", "Back up and restore", "About", "Colour themes"], labels
+    assert rect(b, ".settings-nav")[0] == 240, rect(b, ".settings-nav")
+    groups = b.js("[...document.querySelectorAll('.settings-nav .settings-group')].map(x => x.textContent.trim())")
+    assert groups == ["This device", "Synced", "Server \u00b7 admin"], groups
+    nav = b.js("[...document.querySelectorAll('.settings-nav .settings-item')].map(x => x.textContent.trim())")
+    assert nav == ["General", "Appearance", "Terminal", "Dashboard", "Workspaces", "Host defaults",
+                   "Backups", "Security", "Users & invites", "Features", "Server sessions",
+                   "Server & updates", "About"], nav
+    assert b.js("!!document.querySelector('.settings-nav .settings-nav-warn')"), "the missing two-factor note"
+    tag = b.js("document.querySelector('.settings-tag')?.innerText.trim()")
+    assert tag == "This device only", tag
+    labels = b.js("[...document.querySelectorAll('.settings-body .setting-label')].map(x => x.innerText)")
+    assert labels[:4] == ["Check now", "Plain wording", "Back up and restore", "Sign-in animation"], labels
     groups = b.js("[...document.querySelectorAll('.settings-body .settings-sub')].map(x => x.innerText)")
-    assert [g.lower() for g in groups] == ["this browser", "your data"], groups
+    assert [g.lower() for g in groups][:5] == ["updates", "wording", "your data", "signing in", "notifications"], groups
     # The control on the right of its label.
     lr = b.js("(() => { const r = document.querySelector('.setting-row');"
               " return [r.querySelector('.setting-text').getBoundingClientRect().right,"
               " r.querySelector('.setting-control').getBoundingClientRect().left]; })()")
     assert lr[0] <= lr[1], lr
-    assert texts(b, ".modal-foot button") == ["Done"], texts(b, ".modal-foot button")
+    assert not b.js("!!document.querySelector('.modal-foot')"), "Settings is a page, not a dialog"
+    b.open_settings("Security")
+    assert b.js("document.querySelector('.settings-tag')?.innerText.trim()") == "Synced to all devices"
+    assert "This device only" in b.js("document.querySelector('#lock-after').closest('.setting-row').innerText")
     b.js("(() => { const s = document.querySelector('#lock-after'); s.value = '30';"
          " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
     assert b.js("localStorage.getItem('opnterm.lock-minutes')") == "30"
     b.shot("w12-6-settings.png")
-    print("6 Settings: the menu with the server's sections, rows with the control on the right; the lock time kept")
+    print("6 Settings: the grouped menu with the server's pages, tags, rows with the control on the right; the lock time kept")
 
     # Link a phone: the QR code for the Android app's Link a server.
-    b.open_settings("Account and security")
+    b.open_settings("Workspaces")
     b.wait("!!document.querySelector('#link-phone')", "Link a phone")
     b.js("document.querySelector('#link-phone').click()")
     b.wait("document.querySelector('#link-phone-qr')?.src.startsWith('data:image/svg+xml')", "the QR code")
@@ -235,16 +242,16 @@ with Browser(1400, 900) as b:
     b.wait(size + " == 13", "the default size again")
     print("7 Appearance: a skin button, the interface size (and back), the terminal size")
 
-    # Workspace: the defaults and the conflicts; a server section; Esc.
-    b.open_settings("Workspace")
+    # Host defaults and Workspaces (the conflicts); a server page.
+    b.open_settings("Host defaults")
     assert texts(b, ".ws-defaults .modal-tab") == ["Connection", "Terminal", "Monitoring", "Routing", "Security"]
     assert b.js("window.__segval('Sign in as')"), "no credential choice"
+    assert b.js("document.querySelector('.settings-intro')?.innerText.startsWith('What every host in this workspace starts with.')")
+    b.open_settings("Workspaces")
     assert b.js("document.querySelector('.conflicts-group')?.innerText.includes('No conflicts.')")
     b.admin("Server and updates")
     b.wait("document.querySelector('#server-version')?.innerText.startsWith('OpnTerm server')", "the version")
-    escape(b)
-    b.wait("!document.querySelector('.modal')", "Esc to close Settings")
-    print("8 Workspace: defaults and conflicts; Server and updates; Esc closes Settings")
+    print("8 Host defaults; Workspaces' conflicts; Server & updates")
     b.assert_clean("9")
 
 with Browser(390, 844, mobile=True, scale=2) as b:
@@ -259,7 +266,7 @@ with Browser(390, 844, mobile=True, scale=2) as b:
     b.cancel()
     b.wait("!document.querySelector('.modal')", "closed")
     b.open_settings("Account")
-    assert rect(b, ".modal.settings")[0] <= 390 - 16, rect(b, ".modal.settings")
+    assert rect(b, ".settings-page")[0] <= 390 - 16, rect(b, ".settings-page")
     assert b.js("document.documentElement.scrollWidth") <= 390
     b.shot("w12-9-phone-settings.png")
     b.close_settings()

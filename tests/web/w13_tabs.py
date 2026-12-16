@@ -111,7 +111,7 @@ with Browser(1500, 900) as b:
     keys(b, "KeyB", "B", vk=66)
     b.wait("document.querySelector('.sidebar').classList.contains('hidden')", "the drawer closed again")
     keys(b, "Comma", "<", vk=188)
-    b.wait("!!document.querySelector('.modal.settings')", "Ctrl+Shift+comma: Settings")
+    b.wait("!!document.querySelector('.settings-page')", "Ctrl+Shift+comma: Settings")
     b.close_settings()
     print("5 Ctrl+Shift+0, B and comma")
 

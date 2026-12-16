@@ -147,7 +147,7 @@ pub(crate) fn SignInAnimation() -> impl IntoView {
     }
 }
 
-/// The signed-in person's own settings (Settings, Account and security):
+/// The signed-in person's own settings (Settings, Workspaces):
 /// who they are, master password and two-factor, passkeys, signing out.
 /// The form open in the Account section.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -512,7 +512,6 @@ pub(crate) fn SigninAnimationSetting() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let working = RwSignal::new(false);
     let problem: RwSignal<Option<String>> = RwSignal::new(None);
-    let close = move || ctx.close(crate::modal::Dialog::Settings);
     let own = move || {
         ctx.prefs
             .get()
@@ -556,7 +555,6 @@ pub(crate) fn SigninAnimationSetting() -> impl IntoView {
             .unwrap_or_default();
         // Shown even with reduced motion, since it was asked for.
         if let Some(a) = anim::resolve(Some(&id), None, false) {
-            close();
             start(ctx, a);
         }
     };

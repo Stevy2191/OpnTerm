@@ -23,32 +23,9 @@ use opnterm_web_core::proto::{
     CreateInviteResponse, DEFAULT_SIGNIN_ANIMATION, REMEMBER_DAYS_DEFAULT, REMEMBER_DAYS_MAX,
     RelayLogEntry, RelayProtocol, SftpTarget, UpdateStatus,
 };
+use opnterm_web_core::settings_page::SettingsPage;
 use opnterm_web_core::sync::{self, SharedSession, SyncError};
 use std::future::Future;
-
-/// The server's sections in Settings (admins only).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Server {
-    Users,
-    SignIn,
-    Features,
-    Activity,
-    Backups,
-    Recovery,
-    Push,
-    Info,
-}
-
-pub(crate) const SERVER: [(Server, &str); 8] = [
-    (Server::Users, "Users and invites"),
-    (Server::SignIn, "Sign-in and security"),
-    (Server::Features, "Features"),
-    (Server::Activity, "Activity"),
-    (Server::Backups, "Server backups"),
-    (Server::Recovery, "Recovery"),
-    (Server::Push, "Push notifications"),
-    (Server::Info, "Server and updates"),
-];
 
 /// What every part of the area shares.
 #[derive(Clone, Copy)]
@@ -186,11 +163,11 @@ pub(crate) fn provide(ctx: Ctx) {
     }
 }
 
-/// One of the server's sections: the admin area's tables and forms. That
-/// they apply to everyone, and the admin's own missing two-factor, are said
-/// once, beside the Server group in Settings' menu.
+/// One of the server's four Settings pages (admins only): the admin
+/// area's tables and forms. That they apply to everyone is the page's tag;
+/// the admin's own missing two-factor is said once, in Settings' menu.
 #[component]
-pub(crate) fn ServerSection(which: Server) -> impl IntoView {
+pub(crate) fn ServerSection(which: SettingsPage) -> impl IntoView {
     let ad = expect_context::<Admin>();
     ad.problem.set(None);
     ad.note.set(None);
@@ -203,25 +180,37 @@ pub(crate) fn ServerSection(which: Server) -> impl IntoView {
                 <p class="banner ok" role="status">{move || ad.note.get()}</p>
             </Show>
             {match which {
-                Server::Users => view! {
+                SettingsPage::UsersInvites => view! {
                     <Users />
-                    <h3 class="settings-sub">"Invites"</h3>
+                    <h3 class="settings-sub" data-row="users.invites">"Invites"</h3>
                     <Invites />
+                    <h3 class="settings-sub">"Sign-in and security"</h3>
+                    <SignInRules />
+                    <h3 class="settings-sub" data-row="users.recovery">"Recovery"</h3>
+                    <Recovery />
                 }
                 .into_any(),
-                Server::SignIn => view! { <SignInRules /> }.into_any(),
-                Server::Features => view! { <Features /> }.into_any(),
-                Server::Activity => view! {
+                SettingsPage::Features => view! {
+                    <Features />
+                    <h3 class="settings-sub" data-row="features.push">"Push notifications"</h3>
+                    <Push />
+                }
+                .into_any(),
+                SettingsPage::ServerSessions => view! {
+                    <div class="admin-part"><RunHistory /></div>
+                    <h3 class="settings-sub" data-row="sessions.activity">"Activity"</h3>
                     <Logs />
                     <h3 class="settings-sub">"Tunnels"</h3>
                     <Tunnels />
                     <crate::approvals_view::RuleLog />
                 }
                 .into_any(),
-                Server::Backups => view! { <Backups /> }.into_any(),
-                Server::Recovery => view! { <Recovery /> }.into_any(),
-                Server::Push => view! { <Push /> }.into_any(),
-                Server::Info => view! { <ServerInfo /> }.into_any(),
+                _ => view! {
+                    <ServerInfo />
+                    <h3 class="settings-sub" data-row="server.backups">"Server backups"</h3>
+                    <Backups />
+                }
+                .into_any(),
             }}
         </div>
     }
@@ -777,7 +766,7 @@ fn SignInRules() -> impl IntoView {
                 {switch(
                     "device-unlock",
                     "Sign-in passkeys can unlock the vault",
-                    "Each person can turn it on for a browser (Account and security): then a passkey from any \
+                    "Each person can turn it on for a browser (Workspaces): then a passkey from any \
                      passkey manager opens the vault there, without the master password. The \
                      server keeps half of the key and never sees the vault keys. Off: removed \
                      from every browser."
@@ -793,7 +782,7 @@ fn SignInRules() -> impl IntoView {
                     "account-unlock",
                     "Accounts can unlock with any passkey sign-in",
                     if has_sessions_key(ad.ctx) {
-                        "Lets each person turn on (Account and security) that signing in with a \
+                        "Lets each person turn on (Workspaces) that signing in with a \
                          passkey, on any browser, also opens their vault, as most web apps do. \
                          This server then keeps what opens those vaults, sealed under its \
                          sessions key: whoever has the server's database and that key can read \
@@ -846,44 +835,6 @@ fn SignInRules() -> impl IntoView {
                     />
                 },
             )}
-            // None: a server that predates run history (#108).
-            <Show when=move || ad.settings.get().is_some_and(|s| s.history_days.is_some())>
-                {crate::settings::row(
-                    "Keep run history for",
-                    Some(format!(
-                        "Days. How long this server keeps everyone\u{2019}s run history (end-to-end \
-                         encrypted), {DAYS_MIN} to {DAYS_MAX}. Lowering it deletes older runs at \
-                         once."
-                    )),
-                    view! {
-                        <input
-                            type="text"
-                            inputmode="numeric"
-                            id="history-days"
-                            class="days"
-                            aria-label="Keep run history for (days)"
-                            disabled=move || !loaded()
-                            prop:value=move || {
-                                ad.settings
-                                    .get()
-                                    .and_then(|s| s.history_days)
-                                    .unwrap_or(DAYS_DEFAULT)
-                                    .to_string()
-                            }
-                            on:change=move |ev| {
-                                match event_target_value(&ev).trim().parse::<u32>() {
-                                    Ok(d) => {
-                                        let d = d.clamp(DAYS_MIN, DAYS_MAX);
-                                        ad.save(move |s| s.history_days = Some(d));
-                                    }
-                                    // Show the saved value again.
-                                    Err(_) => ad.settings.update(|_| {}),
-                                }
-                            }
-                        />
-                    },
-                )}
-            </Show>
             {crate::settings::row(
                 "Default sign-in animation",
                 Some(
@@ -920,6 +871,53 @@ fn SignInRules() -> impl IntoView {
                 },
             )}
         </div>
+    }
+}
+
+/// "Keep run history for": how long the server keeps everyone's runs (#108).
+#[component]
+fn RunHistory() -> impl IntoView {
+    let ad = expect_context::<Admin>();
+    let loaded = move || ad.settings.get().is_some() && !ad.working.get();
+    view! {
+        // None: a server that predates run history (#108).
+        <Show when=move || ad.settings.get().is_some_and(|s| s.history_days.is_some())>
+            {crate::settings::row(
+                "Keep run history for",
+                Some(format!(
+                    "Days. How long this server keeps everyone\u{2019}s run history (end-to-end \
+                     encrypted), {DAYS_MIN} to {DAYS_MAX}. Lowering it deletes older runs at \
+                     once."
+                )),
+                view! {
+                    <input
+                        type="text"
+                        inputmode="numeric"
+                        id="history-days"
+                        class="days"
+                        aria-label="Keep run history for (days)"
+                        disabled=move || !loaded()
+                        prop:value=move || {
+                            ad.settings
+                                .get()
+                                .and_then(|s| s.history_days)
+                                .unwrap_or(DAYS_DEFAULT)
+                                .to_string()
+                        }
+                        on:change=move |ev| {
+                            match event_target_value(&ev).trim().parse::<u32>() {
+                                Ok(d) => {
+                                    let d = d.clamp(DAYS_MIN, DAYS_MAX);
+                                    ad.save(move |s| s.history_days = Some(d));
+                                }
+                                // Show the saved value again.
+                                Err(_) => ad.settings.update(|_| {}),
+                            }
+                        }
+                    />
+                },
+            )}
+        </Show>
     }
 }
 
@@ -2095,7 +2093,7 @@ const UPDATE_EVERY_MS: u32 = 60 * 60_000;
 
 /// The server's version beside the OpnTerm name. For an admin whose server
 /// checks for updates, `v0.4.4 \u{2192} v0.4.5` when a newer one is out:
-/// a button to Settings, Server and updates (View release, Update now).
+/// a button to Settings, Server & updates (View release, Update now).
 #[component]
 pub(crate) fn VersionBadge() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -2140,8 +2138,8 @@ pub(crate) fn VersionBadge() -> impl IntoView {
                         type="button"
                         class="version-badge newer"
                         id="version-badge"
-                        title="A newer OpnTerm server is out: open Server and updates"
-                        on:click=move |_| ctx.settings(crate::settings::Section::Server(Server::Info))
+                        title="A newer OpnTerm server is out: open Server & updates"
+                        on:click=move |_| ctx.settings(SettingsPage::ServerUpdates)
                     >
                         {text}
                     </button>

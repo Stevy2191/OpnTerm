@@ -148,7 +148,7 @@ with Browser(1400, 900) as b:
     b.type("echo again-one")
     wait_kept(b, "echo again-one", "a new command")
 
-    b.open_settings("Appearance")
+    b.open_settings("Terminal")
     assert b.js("document.querySelector('#keep-history').checked")
     b.js("document.querySelector('#keep-history').click()")
     b.close_settings()

@@ -14,7 +14,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import PASSWORD, Browser  # noqa: E402
 
-DIALOG = "document.querySelector('.modal.settings')"
+DIALOG = "document.querySelector('.settings-page')"
 HOSTS = "document.querySelectorAll('.host-row').length >= 6"
 H1 = "document.querySelector('h1')?.innerText"
 PASSKEY = ("!!document.querySelector('#passkey-sign-in') && "
@@ -50,7 +50,7 @@ with Browser(1300, 900) as b:
     assert not b.js("document.querySelector('#account-unlock').checked")
     b.js("document.querySelector('#account-unlock').click()")
     b.wait("document.querySelector('#account-unlock').checked && "
-           "document.querySelector('.modal.settings .admin')?.dataset.busy == 'false'", "allowed")
+           "document.querySelector('.settings-page .admin')?.dataset.busy == 'false'", "allowed")
     b.close_settings()
     # The page learns it from the server's info, as a new visit would.
     b.open()

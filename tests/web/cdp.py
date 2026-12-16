@@ -315,37 +315,49 @@ class Page:
         self.js(f"window.__item({json.dumps(item)})")
 
     def open_settings(self, section="General"):
-        """Opens Settings (from the Settings button's menu) on `section`."""
-        # Older names of sections that moved or were renamed.
-        section = {"Account": "Account and security"}.get(section, section)
-        if not self.js("!!document.querySelector('.modal.settings')"):
+        """Opens Settings (from the Settings button's menu) on the page `section`."""
+        # Older names of sections that moved or were renamed (page 5).
+        section = {"Account": "Workspaces", "Account and security": "Workspaces",
+                   "Workspace": "Workspaces", "Backup destinations": "Backups",
+                   "Notifications": "General"}.get(section, section)
+        if not self.js("!!document.querySelector('.settings-page')"):
             self.settings("Settings\u2026")
-            self.wait("!!document.querySelector('.modal.settings')", "Settings")
+            self.wait("!!document.querySelector('.settings-page')", "Settings")
+        # On a phone a page hides the list: its back arrow shows it again.
+        if self.js("!!document.querySelector('.settings-nav.hidden')"):
+            self.js("document.querySelector('.settings-back').click()")
+            self.wait("!document.querySelector('.settings-nav.hidden')", "Settings' list")
+        # Search is cleared by picking a page; a result list has no pages.
         self.js("[...document.querySelectorAll('.settings-item')]"
                 ".find(b => b.innerText.trim() == %s).click()" % json.dumps(section))
-        self.wait("document.querySelector('.settings-item.current')?.innerText.trim() == %s"
+        self.wait("document.querySelector('.settings-heading')?.innerText.trim() == %s"
                   % json.dumps(section), "Settings, " + section)
 
     def close_settings(self):
-        self.js("[...document.querySelectorAll('.modal.settings .modal-foot button')]"
-                ".find(b => b.innerText.trim() == 'Done').click()")
-        self.wait("!document.querySelector('.modal.settings')", "Settings to close")
+        """Leaves the Settings page (the Dashboard's tab); it has no Done."""
+        self.js("document.querySelector('.page-tab').click()")
+        self.wait("!document.querySelector('.settings-page')", "Settings to close")
 
     def admin(self, name):
-        """Opens the server's section `name` in Settings (an admin's); the
-        admin area's old tab names lead to the section that holds them."""
-        section = {"Users": "Users and invites", "Invites": "Users and invites",
-                   "Sign-in": "Sign-in and security", "Logs": "Activity", "Tunnels": "Activity",
-                   "Sessions": "Activity", "Backups": "Server backups",
-                   "Server": "Server and updates"}.get(name, name)
+        """Opens the server page that holds `name` in Settings (an admin's);
+        the admin area's old sections lead to the page of page 5."""
+        section = {"Users": "Users & invites", "Invites": "Users & invites",
+                   "Users and invites": "Users & invites", "Sign-in": "Users & invites",
+                   "Sign-in and security": "Users & invites", "Recovery": "Users & invites",
+                   "Push notifications": "Features",
+                   "Logs": "Server sessions", "Tunnels": "Server sessions",
+                   "Sessions": "Server sessions", "Activity": "Server sessions",
+                   "Backups": "Server & updates", "Server backups": "Server & updates",
+                   "Server": "Server & updates", "Server and updates": "Server & updates",
+                   }.get(name, name)
         self.open_settings(section)
-        self.wait("document.querySelector('.modal.settings .admin')?.dataset.busy == 'false'",
+        self.wait("document.querySelector('.settings-page .admin')?.dataset.busy == 'false'",
                   "Settings, " + section, 60)
 
     def sync_now(self):
-        """Sync now, in Settings, General."""
-        self.open_settings("General")
-        self.js("document.querySelector('.modal.settings .sync-now').click()")
+        """Sync now, in Settings, Workspaces."""
+        self.open_settings("Workspaces")
+        self.js("document.querySelector('.settings-page .sync-now').click()")
         self.close_settings()
 
     def skin(self, key):

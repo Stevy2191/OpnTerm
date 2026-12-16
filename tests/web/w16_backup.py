@@ -48,7 +48,7 @@ def ok_text(b):
 
 def open_restore(b):
     b.open_settings("General")
-    b.js("document.querySelector('.modal.settings .restore').click()")
+    b.js("document.querySelector('.settings-page .restore').click()")
     b.dialog("Restore from a backup")
 
 
@@ -63,7 +63,7 @@ with Browser(1300, 900) as b:
 
     # Back up OpnTerm….
     b.open_settings("General")
-    b.js("document.querySelector('.modal.settings .back-up').click()")
+    b.js("document.querySelector('.settings-page .back-up').click()")
     b.dialog("Back up OpnTerm")
     listed = b.js("document.querySelector('.backup-list').innerText")
     assert listed == "1 workspace with its passwords and keys: Lab", listed
@@ -86,7 +86,7 @@ with Browser(1300, 900) as b:
     print("1 Back up OpnTerm: Lab, with a passphrase checked as in the app, downloaded")
 
     # Restore the app's backup: an export file is refused first.
-    b.js("document.querySelector('.modal.settings .restore').click()")
+    b.js("document.querySelector('.settings-page .restore').click()")
     b.dialog("Restore from a backup")
     b.set_files("#restore-file", [APP_EXPORT])
     b.wait("window.__top().querySelector('.err')?.innerText.startsWith('This is a workspace export')",

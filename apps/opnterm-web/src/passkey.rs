@@ -7,7 +7,7 @@
 //! - **Sign-in passkeys** (#70), from any passkey manager, Bitwarden
 //!   included: the server checks the passkey and signs in; the vault stays
 //!   locked until the master password opens it. Added and removed in
-//!   Settings, Account and security.
+//!   Settings, Workspaces.
 //! - **Passkey unlock** (#91) for sign-in passkeys: once set up in this
 //!   browser, a passkey sign-in (or the passkey on the lock screen) opens
 //!   the vault too. The sealing is `opnterm_web_core::device_unlock`.
@@ -72,7 +72,7 @@ extern "C" {
 const DEVICE_GONE: &str = "Passkey unlock no longer works in this browser (the master password \
      was changed, the passkey was removed, an admin turned it off, or this site's data was \
      cleared), so it has been turned off. Use your master password; you can set it up again \
-     in Settings, Account and security.";
+     in Settings, Workspaces.";
 
 /// Unlock with the account was turned off (here, elsewhere, or by an
 /// admin).
@@ -89,7 +89,7 @@ enum Via {
 
 /// A sign-in passkey the server does not know (removed, or never added).
 const UNKNOWN_PASSKEY: &str = "That passkey is not one this server knows. Sign in with your \
-     master password, then add the passkey in Settings, Account and security.";
+     master password, then add the passkey in Settings, Workspaces.";
 
 /// Setting up failed for want of PRF, after the passkey manager had
 /// already saved the passkey.
@@ -98,7 +98,7 @@ const NO_PRF_SAVED: &str = "Your passkey manager made a passkey, but it can't un
      example). The passkey it saved under \u{201c}OpnTerm\u{201d} is no use here: delete it \
      there. Try again with your browser's or device's own passkeys (Google Password Manager, \
      iCloud Keychain, Windows Hello) or a security key. If the passkey manager offers no other \
-     choice, use \u{201c}Unlock with a sign-in passkey\u{201d} in Settings, Account and security instead: \
+     choice, use \u{201c}Unlock with a sign-in passkey\u{201d} in Settings, Workspaces instead: \
      it works with any passkey manager. Your master password keeps working.";
 
 /// Before setting up: which passkeys work.
@@ -106,7 +106,7 @@ const WHICH_PASSKEYS: &str = "It needs a passkey with the PRF feature: your brow
      device's own passkeys (Google Password Manager, iCloud Keychain, Windows Hello) or a \
      recent security key. Some passkey managers, such as Bitwarden, don't offer it yet: when \
      one offers to save the passkey, choose your browser or device instead. With Bitwarden, \
-     use \u{201c}Unlock with a sign-in passkey\u{201d} in Settings, Account and security.";
+     use \u{201c}Unlock with a sign-in passkey\u{201d} in Settings, Workspaces.";
 
 const STALE: &str = "Your master password was changed on another device, so the passkey set up \
                      in this browser no longer works and has been turned off. Use the new \
@@ -552,7 +552,7 @@ pub fn SignInWithPasskey() -> impl IntoView {
                             "It unlocks the vault in this browser too. Or use your master \
                              password:"
                         } else {
-                            "From any passkey manager, once added in Settings, Account and security. Then \
+                            "From any passkey manager, once added in Settings, Workspaces. Then \
                              your master password unlocks the vault. Or sign in with it:"
                         }}
                     </p>
@@ -835,7 +835,7 @@ pub fn PasskeySetting() -> impl IntoView {
     }
 }
 
-/// Sign-in passkeys (#70) in Settings, Account and security: the list, adding one (with
+/// Sign-in passkeys (#70) in Settings, Workspaces: the list, adding one (with
 /// the master password) and removing one.
 #[component]
 pub fn SignInPasskeys() -> impl IntoView {
@@ -1227,7 +1227,7 @@ fn server_allows_device_unlock(ctx: Ctx) -> Option<bool> {
 }
 
 /// Passkey unlock in this browser (#91), under the sign-in passkeys in
-/// Settings, Account and security: turned on with the master password and one of them.
+/// Settings, Workspaces: turned on with the master password and one of them.
 #[component]
 fn DeviceUnlockSetting(has_passkeys: Signal<bool>) -> impl IntoView {
     let ctx = expect_context::<Ctx>();

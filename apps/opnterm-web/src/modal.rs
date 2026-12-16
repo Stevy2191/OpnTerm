@@ -31,8 +31,6 @@ pub(crate) enum Dialog {
         id: Option<FolderId>,
         parent: Option<FolderId>,
     },
-    /// Settings (the section in `Ctx::settings_at`).
-    Settings,
     /// Install this credential's public key on a host (the Credentials page).
     InstallKey(CredentialId),
     /// The credential editor: a credential, or a new one.

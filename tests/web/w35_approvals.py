@@ -158,7 +158,7 @@ with Browser(1400, 950) as a:
 
     # Admin > Activity has the rule changes' section.
     a.admin("Activity")
-    a.wait("[...document.querySelectorAll('.modal.settings h3')].some(h => h.textContent.trim() == 'Approval rules')",
+    a.wait("[...document.querySelectorAll('.settings-page h3')].some(h => h.textContent.trim() == 'Approval rules')",
            "Approval rules in Activity", 30)
     a.close_settings()
     print("9 Admin, Activity lists Approval rules")

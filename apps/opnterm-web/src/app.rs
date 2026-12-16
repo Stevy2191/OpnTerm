@@ -125,6 +125,8 @@ pub(crate) enum Pane {
     Notices,
     /// The shown workspace's credentials: the list and the picked one (page 4).
     Credentials,
+    /// Settings and About: the grouped pages with search (page 5).
+    Settings,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,13 +236,16 @@ pub(crate) struct Ctx {
     pub(crate) metrics_tabs: RwSignal<Vec<HostId>>,
     /// The Discovery tab's state.
     pub(crate) disc: crate::discovery::Disc,
-    /// The section Settings shows.
-    pub(crate) settings_at: RwSignal<crate::settings::Section>,
+    /// The page Settings shows, the row a search hit asked to scroll to, and
+    /// (on a phone) whether the list of pages is what shows.
+    pub(crate) settings_at: RwSignal<opnterm_web_core::settings_page::SettingsPage>,
+    pub(crate) settings_row: RwSignal<Option<String>>,
+    pub(crate) settings_list: RwSignal<bool>,
     /// Admin recovery is on and this account is not enrolled: tell the
     /// person (then enroll).
     pub(crate) admin_notice: RwSignal<Option<opnterm_web_core::sync::AdminRecoveryNotice>>,
     /// The server's update check, as an admin last saw it (the version
-    /// beside the OpnTerm name, and Settings, Server and updates).
+    /// beside the OpnTerm name, and Settings, Server & updates).
     pub(crate) update: RwSignal<Option<opnterm_web_core::proto::UpdateStatus>>,
     /// What runs and is kept on the server for this account (#76).
     pub(crate) on_server: crate::server_page::OnServer,
@@ -334,7 +339,9 @@ impl Ctx {
             anim: RwSignal::new(None),
             anim_ticket: StoredValue::new(0),
             prefs: RwSignal::new(None),
-            settings_at: RwSignal::new(crate::settings::Section::General),
+            settings_at: RwSignal::new(opnterm_web_core::settings_page::SettingsPage::General),
+            settings_row: RwSignal::new(None),
+            settings_list: RwSignal::new(false),
             metrics_tabs: RwSignal::new(Vec::new()),
             disc: crate::discovery::Disc::new(),
             on_server: crate::server_page::OnServer::new(),
@@ -1052,7 +1059,7 @@ fn watch_shortcuts(ctx: Ctx) {
                 ctx.pane.set(Pane::Dashboard);
                 ctx.terms.show(None);
             }
-            "Comma" => ctx.settings(crate::settings::Section::General),
+            "Comma" => ctx.settings_home(),
             "KeyB" => ctx.side_open.update(|o| *o = !*o),
             "KeyL" => ctx.lock(),
             _ => return,

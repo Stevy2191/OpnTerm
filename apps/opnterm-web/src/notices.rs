@@ -22,6 +22,7 @@ use opnterm_web_core::sync::notify::{self, Inbox};
 use uuid::Uuid;
 
 use crate::app::{Ctx, Pane, Screen, Sel, client};
+use opnterm_web_core::settings_page::SettingsPage;
 
 #[derive(Default)]
 struct State {
@@ -163,7 +164,7 @@ fn follow(ctx: Ctx, n: &Notice) {
     } else if l == link::RUNS {
         crate::runs::open(ctx, None);
     } else if l == link::ACCOUNT {
-        ctx.settings(crate::settings::Section::Account);
+        ctx.settings(SettingsPage::Workspaces);
     } else if l == link::APPROVALS {
         crate::server_page::open(ctx);
     }
@@ -281,7 +282,7 @@ pub(crate) fn NoticesPage() -> impl IntoView {
                 <button
                     type="button"
                     class="ghost"
-                    on:click=move |_| ctx.settings(crate::settings::Section::Notifications)
+                    on:click=move |_| ctx.settings_row(SettingsPage::General, "general.notifications")
                 >
                     "Settings\u{2026}"
                 </button>

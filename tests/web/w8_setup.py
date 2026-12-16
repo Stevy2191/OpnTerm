@@ -118,30 +118,30 @@ with Browser(1100, 800) as b:
     for i, v in enumerate([PASSWORD, NEW, NEW + " typo"]):
         fill(b, ".account-form input[type=password]", v, i)
     b.js("document.querySelector('.account-form button[type=submit]').click()")
-    err = b.wait("document.querySelector('.modal.settings .err')?.innerText", "the mismatch")
+    err = b.wait("document.querySelector('.settings-page .err')?.innerText", "the mismatch")
     print("10 a mistyped new password:", err)
     for i, v in enumerate(["not the password at all", NEW, NEW]):
         fill(b, ".account-form input[type=password]", v, i)
     b.js("document.querySelector('.account-form button[type=submit]').click()")
-    err = b.wait("document.querySelector('.modal.settings .err')?.innerText", "the wrong password", 60)
+    err = b.wait("document.querySelector('.settings-page .err')?.innerText", "the wrong password", 60)
     assert "current master password" in err, err
     for i, v in enumerate([PASSWORD, NEW, NEW]):
         fill(b, ".account-form input[type=password]", v, i)
     b.js("document.querySelector('.account-form button[type=submit]').click()")
-    ok = b.wait("document.querySelector('.modal.settings p.ok')?.innerText", "the password changed", 90)
+    ok = b.wait("document.querySelector('.settings-page p.ok')?.innerText", "the password changed", 90)
     assert ok.startswith("Master password changed"), ok
     print("11 a wrong current password refused; changed:", ok.split(".")[0])
 
     # Turning two-factor off: the password and a code.
-    b.click(".modal.settings button", "Turn off\u2026")
+    b.click(".settings-page button", "Turn off\u2026")
     b.wait("!!document.querySelector('.account-form')", "the two-factor form")
     fill(b, ".account-form input[type=password]", NEW)
     # A recovery code works too (a fresh time-based code may share the step
     # used to sign in, which the server refuses to reuse).
     fill(b, ".account-form input[autocomplete=one-time-code]", recovery_code)
     b.js("document.querySelector('.account-form button[type=submit]').click()")
-    b.wait("document.querySelector('.modal.settings p.ok')?.innerText == 'Two-factor sign-in is off.'", "two-factor off", 60)
-    b.wait("!![...document.querySelectorAll('.modal.settings button')].find(x => x.innerText == 'Set up\u2026')",
+    b.wait("document.querySelector('.settings-page p.ok')?.innerText == 'Two-factor sign-in is off.'", "two-factor off", 60)
+    b.wait("!![...document.querySelectorAll('.settings-page button')].find(x => x.innerText == 'Set up\u2026')",
            "the set-up button back")
     b.close_settings()
     print("12 two-factor turned off in the browser, with a recovery code")

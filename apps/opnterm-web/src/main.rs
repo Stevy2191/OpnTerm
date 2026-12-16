@@ -16,6 +16,8 @@ mod again;
 #[cfg(target_arch = "wasm32")]
 mod app;
 #[cfg(target_arch = "wasm32")]
+mod app_about;
+#[cfg(target_arch = "wasm32")]
 mod approvals;
 #[cfg(target_arch = "wasm32")]
 mod approvals_view;

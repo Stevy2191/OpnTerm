@@ -69,7 +69,6 @@ pub(crate) fn dialog_view(d: Dialog) -> AnyView {
             view! { <crate::host_editor::HostEditor id=id folder=folder /> }.into_any()
         }
         Dialog::Folder { id, parent } => view! { <FolderEditor id=id parent=parent /> }.into_any(),
-        Dialog::Settings => view! { <crate::settings::SettingsDialog /> }.into_any(),
         Dialog::InstallKey(id) => {
             view! { <crate::credentials::InstallKeyDialog id=id /> }.into_any()
         }
@@ -1489,13 +1488,26 @@ fn Rename(what: Renaming) -> impl IntoView {
     .into_any()
 }
 
-/// Settings, Workspace: the current workspace's defaults (General,
-/// Terminal, Advanced, saved with their own button), the server's sessions
-/// key, and the conflict notices.
+/// Settings, Workspaces: the shown workspace's name (rename, delete), the
+/// server's sessions key, and the conflict notices.
 #[component]
 pub(crate) fn WorkspaceSection() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     // Built again for another workspace (not for every change in this one).
+    let ws = Memo::new(move |_| ctx.workspace_id());
+    move || match ws.get() {
+        Some(ws) => view! { <WorkspaceDetails ws=ws /> }.into_any(),
+        None => view! { <p class="muted">"No workspace is open."</p> }.into_any(),
+    }
+}
+
+/// Settings, Host defaults: the shown workspace's defaults, which every
+/// folder and host inherits unless it sets its own. The host editor's rows
+/// (Connection, Terminal, Monitoring, Routing, Security), saved to the
+/// workspace record with their own button, or on leaving the page.
+#[component]
+pub(crate) fn HostDefaults() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
     let ws = Memo::new(move |_| ctx.workspace_id());
     move || match ws.get() {
         Some(ws) => view! { <WorkspaceDefaults ws=ws /> }.into_any(),
@@ -1540,12 +1552,18 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
     let layer = Signal::derive(|| Layer::Workspace);
     let inh = inheritance(ctx, layer);
     let env = Env::new(ctx, Kind::Workspace, layer);
+    // The first section, or the one holding the row a search hit asked for.
     let section = RwSignal::new(
-        sections(Kind::Workspace)
-            .first()
-            .copied()
+        untrack(|| ctx.settings_row.get())
+            .as_deref()
+            .and_then(|k| k.strip_prefix("host-defaults."))
+            .and_then(row_section)
+            .or_else(|| sections(Kind::Workspace).first().copied())
             .unwrap_or(Section::Connection),
     );
+    // What was sent and not yet answered, so leaving right after a save
+    // does not send it twice.
+    let pending = StoredValue::new(None::<opnterm_web_core::core::model::HostSettings>);
     // Saves the form; `always`: even when nothing changed (the Save
     // button). False when the form can't be saved (the error shows).
     let commit = move |always: bool| -> bool {
@@ -1556,15 +1574,20 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
                 return false;
             }
         };
-        if !always && defaults.with_value(|old| *old == d) {
+        if !always
+            && (defaults.with_value(|old| *old == d)
+                || pending.with_value(|p| p.as_ref() == Some(&d)))
+        {
             return true;
         }
         error.set(None);
         saved.set(false);
         saving.set(true);
+        pending.set_value(Some(d.clone()));
         let kept = d.clone();
         ctx.change(Change::Defaults(ws, Box::new(d)), move |r| {
             let _ = saving.try_set(false);
+            let _ = pending.try_set_value(None);
             match r {
                 Ok(()) => {
                     let _ = defaults.try_update_value(|d| *d = kept);
@@ -1589,11 +1612,52 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
             commit(true);
         }
     };
-    // Done, Esc or another section save what was changed here (#80).
+    // Leaving the page (the menu, a search hit, another tab) saves what was
+    // changed here (#80): the page asks first and stays when it can't be
+    // saved; and when this form is torn down, whatever way, it saves too.
     if let Some(unsaved) = use_context::<crate::settings::Unsaved>() {
         unsaved.register(move || commit(false));
-        on_cleanup(move || unsaved.clear());
+        on_cleanup(move || {
+            commit(false);
+            unsaved.clear();
+        });
     }
+    let props = Props::bare(env, settings, about, inh, error);
+    view! {
+        <form class="ws-defaults" on:submit=save>
+            <p class="caption">{format!("For the workspace {name}.")}</p>
+            {editor_body(props, section, true)}
+            <Show when=move || error.get().is_some()>
+                <p class="err" role="alert">{move || error.get()}</p>
+            </Show>
+            <div class="actions">
+                <button type="submit" class="primary" disabled=move || saving.get()>
+                    {move || if saving.get() { "Saving\u{2026}" } else { "Save" }}
+                </button>
+                <Show when=move || saved.get()>
+                    <span class="ok" role="status">"Saved."</span>
+                </Show>
+            </div>
+        </form>
+    }
+    .into_any()
+}
+
+/// The section of the Host defaults page that holds the row `rest` (a row id,
+/// lowercased, from a search key).
+fn row_section(rest: &str) -> Option<Section> {
+    opnterm_web_core::settings_page::host_defaults_sections()
+        .into_iter()
+        .find(|(_, rows)| rows.iter().any(|r| format!("{r:?}").to_lowercase() == rest))
+        .and_then(|(name, _)| Section::ALL.into_iter().find(|s| s.label() == name))
+}
+
+/// The shown workspace's name (Rename, Delete), the server's sessions key
+/// and the conflicts, on the Workspaces page.
+#[component]
+fn WorkspaceDetails(ws: WorkspaceId) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let error = RwSignal::new(None::<String>);
     let notices = move || {
         ctx.with_vault(|v| {
             v.notices
@@ -1611,25 +1675,10 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
             }
         })
     };
-    let props = Props::bare(env, settings, about, inh, error);
     view! {
-        <form class="ws-defaults" on:submit=save>
-            <p class="caption">
-                {format!("{name}: every folder and host in this workspace gets these unless it sets its own.")}
-            </p>
-            {editor_body(props, section, true)}
-            <Show when=move || error.get().is_some()>
-                <p class="err" role="alert">{move || error.get()}</p>
-            </Show>
-            <div class="actions">
-                <button type="submit" class="primary" disabled=move || saving.get()>
-                    {move || if saving.get() { "Saving\u{2026}" } else { "Save" }}
-                </button>
-                <Show when=move || saved.get()>
-                    <span class="ok" role="status">"Saved."</span>
-                </Show>
-            </div>
-        </form>
+        <Show when=move || error.get().is_some()>
+            <p class="err" role="alert">{move || error.get()}</p>
+        </Show>
         <div class="field-group workspace-name-group">
             <span class="caption-head">"Workspace"</span>
             <p>
