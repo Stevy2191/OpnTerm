@@ -15,6 +15,8 @@ pub(super) struct Ctx {
     pub ws: Workspace,
     pub snap: WorkspaceSnapshot,
     pub preview: Host,
+    /// The target is the workspace's Host defaults, not a host.
+    pub defaults: bool,
 }
 
 impl Ctx {
@@ -43,14 +45,30 @@ impl Inherited for Ctx {
         &self.snap.folders
     }
     fn own_label(&self) -> &'static str {
-        "set on this host"
+        if self.defaults {
+            "set in Host defaults"
+        } else {
+            "set on this host"
+        }
     }
 }
 
 /// A row: its label and help on the left, `control` on the right.
 pub(super) fn frame(row: &Row, control: AnyElement, theme: &Theme) -> AnyElement {
+    frame_with(row, control, theme, 190.0)
+}
+
+/// [`frame`] with the label column `label_w` px wide (Settings' pages).
+pub(super) fn frame_with(
+    row: &Row,
+    control: AnyElement,
+    theme: &Theme,
+    label_w: f32,
+) -> AnyElement {
     div()
         .id(SharedString::from(format!("row-{:?}", row.id)))
+        .relative()
+        .child(crate::settings::track_row(row.label))
         .flex()
         .flex_row()
         .items_start()
@@ -63,7 +81,7 @@ pub(super) fn frame(row: &Row, control: AnyElement, theme: &Theme) -> AnyElement
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .w(px(190.0))
+                .w(px(label_w))
                 .flex_shrink_0()
                 .pt(px(5.0))
                 .child(row.label)
@@ -129,6 +147,9 @@ impl HostEditor {
             return None;
         }
         Some(match row.id {
+            // The password itself belongs to one host: Host defaults only
+            // offers "Fill sudo prompts".
+            RowId::SudoPassword if self.defaults => self.fill_sudo_ctl(ctx, theme, cx),
             RowId::Protocol => self.protocol_ctl(theme, cx),
             RowId::NameFolder => self.name_folder_ctl(ctx, theme, cx),
             RowId::Address => self.address_ctl(theme),
@@ -185,6 +206,58 @@ impl HostEditor {
             RowId::LegacyAlgorithms => self.legacy_ctl(ctx, theme, cx),
             RowId::AlgorithmLists => self.algorithm_lists_ctl(ctx, theme, cx),
         })
+    }
+
+    /// The Host defaults page: the inheriting rows of Connection, Terminal,
+    /// Monitoring, Routing and Security, under their section labels.
+    pub(super) fn defaults_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(ctx) = self.ctx(cx) else {
+            return caption("The workspace is locked.", theme).into_any_element();
+        };
+        let mut col = div().flex().flex_col();
+        for (name, ids) in opnterm_core::settings_nav::host_defaults_sections() {
+            col = col.child(heading(name, theme));
+            for id in ids {
+                let Some(row) = opnterm_core::host_editor::rows()
+                    .iter()
+                    .find(|r| r.id == id)
+                else {
+                    continue;
+                };
+                if let Some(control) = self.control(row, &ctx, theme, cx) {
+                    col = col.child(frame_with(row, control, theme, 230.0));
+                }
+            }
+        }
+        col = col.children(
+            self.errors
+                .iter()
+                .map(|e| error_text(e.clone(), theme).pt(px(10.0))),
+        );
+        col.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(12.0))
+                .pt(px(18.0))
+                .child(
+                    button(
+                        "defaults-save",
+                        "Save Host defaults",
+                        ButtonKind::Primary,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.save_defaults(cx);
+                    })),
+                )
+                .child(caption(
+                    "Changes also save when you leave this page.",
+                    theme,
+                )),
+        )
+        .into_any_element()
     }
 
     /// The rows of `section`.

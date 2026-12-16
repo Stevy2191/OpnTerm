@@ -245,6 +245,11 @@ fn tab_element(
             12.0,
             ink(theme.accent),
         )),
+        TabKind::Settings => el.child(crate::icons::icon(
+            crate::icons::rail_item(opnterm_core::main_layout::RailItem::Settings),
+            12.0,
+            ink(theme.accent),
+        )),
         TabKind::Host(_)
         | TabKind::Files(_)
         | TabKind::Tmux(_)

@@ -116,7 +116,10 @@ impl HostEditor {
         let (ws, snap) = (&ctx.ws, &ctx.snap);
         let mode = CredentialMode::of(&self.form.settings.credential);
         let mut modes = segments(theme).max_w_full();
-        for m in CredentialMode::ALL {
+        for m in CredentialMode::ALL
+            .into_iter()
+            .filter(|m| !(ctx.defaults && *m == CredentialMode::JustThisHost))
+        {
             modes = modes.child(
                 segment(
                     SharedString::from(format!("cred-{m:?}")),

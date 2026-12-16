@@ -6,17 +6,21 @@
 //! [`AppSettings`] is the GPUI global that holds the settings file; every
 //! change is saved at once and applied (theme, terminals, auto-lock).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, Global,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, WindowAppearance, div, font,
+    App, AppContext, ClipboardItem, Context, Entity, FocusHandle, Focusable, Global,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, WindowAppearance, div, font, point,
     prelude::*, px,
 };
+use opnterm_core::about_app::{self, IssueKind};
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::look::clean_accent;
+use opnterm_core::settings_nav::{self, Client, SettingsPage};
 use opnterm_core::words::THIS_COMPUTER;
 use opnterm_skin::package::{SkinSource, install, read_package, write_package};
 use opnterm_skin::{Builtin, LoadedSkin, Rgba, Skin, UnlockAnimation, builtin, load_skin_dir};
@@ -27,16 +31,16 @@ use opnterm_state::{
 };
 
 use crate::LockVault;
-use crate::dialogs::Dismissed;
 use crate::highlight_editor::HighlightEditor;
+use crate::host_editor::HostEditor;
 use crate::modal::ModalLayer;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::{TermPalette, Theme, ThemeOverrides, hsla};
 use crate::vault_dialogs::ChangePasswordDialog;
 use crate::widgets::{
-    ButtonKind, DropdownItem, backdrop, button, caption, disabled, dropdown, modal_footer,
-    modal_panel, segment, segments, switch,
+    ButtonKind, DropdownItem, button, caption, disabled, dropdown, segment, segments, switch,
 };
+use crate::workspace_settings::{AdminPart, PaneView};
 
 /// Opens a link in its app (a web page in the browser). On macOS the
 /// browser is not brought to the front unless Settings > General asks for
@@ -45,6 +49,26 @@ pub fn open_link(url: &str, cx: &mut App) {
     if AppSettings::get(cx).raise_browser || !opnterm_sysevents::open_url_behind(url) {
         cx.open_url(url);
     }
+}
+
+thread_local! {
+    /// Where each row of the page showing was painted last (window y, by
+    /// label), so a search hit can scroll to its row.
+    static ROW_TOPS: RefCell<HashMap<String, Pixels>> = RefCell::new(HashMap::new());
+}
+
+/// A zero-cost child for a settings row (the row must be `relative`): it
+/// notes where the row is painted, for scrolling to it from a search hit.
+pub(crate) fn track_row(label: &str) -> impl IntoElement {
+    let label = label.to_string();
+    gpui::canvas(
+        move |bounds, _, _| {
+            ROW_TOPS.with(|m| m.borrow_mut().insert(label.clone(), bounds.origin.y));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 /// The settings file, as a GPUI global.
@@ -307,47 +331,6 @@ fn font_lists(cx: &mut App) -> FontLists {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Section {
-    General,
-    Workspaces,
-    Appearance,
-    Terminal,
-    Dashboard,
-    Networks,
-    Destinations,
-    Security,
-    About,
-}
-
-impl Section {
-    const ALL: [Section; 9] = [
-        Section::General,
-        Section::Workspaces,
-        Section::Appearance,
-        Section::Terminal,
-        Section::Dashboard,
-        Section::Networks,
-        Section::Destinations,
-        Section::Security,
-        Section::About,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Section::General => "General",
-            Section::Workspaces => "Workspaces",
-            Section::Appearance => "Appearance & highlighting",
-            Section::Terminal => "Terminal",
-            Section::Dashboard => "Dashboard",
-            Section::Networks => "Networks",
-            Section::Destinations => "Backup destinations",
-            Section::Security => "Security",
-            Section::About => "About",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
     UiFont,
     UiSize,
@@ -431,6 +414,23 @@ fn unlock_animation_label(a: UnlockAnimation, skin: Option<opnterm_skin::UnlockS
     }
 }
 
+/// The OpnTerm logo, drawn in its own colours (`packaging/logo`).
+fn logo() -> Arc<gpui::Image> {
+    static LOGO: std::sync::OnceLock<Arc<gpui::Image>> = std::sync::OnceLock::new();
+    LOGO.get_or_init(|| {
+        Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Svg,
+            include_bytes!("../assets/logo/opnterm-icon.svg").to_vec(),
+        ))
+    })
+    .clone()
+}
+
+/// A row's help text: 12 px, muted, with room between lines.
+fn help(text: impl Into<SharedString>, theme: &Theme) -> gpui::Div {
+    caption(text, theme).line_height(px(17.0))
+}
+
 fn seconds_label(s: u32) -> String {
     if s >= 60 && s.is_multiple_of(60) {
         match s / 60 {
@@ -465,7 +465,6 @@ fn size_label(size: Option<f32>, skin: f32) -> String {
     }
 }
 
-/// The Settings panel.
 /// The result of the last "Check now", set by the app and shown in
 /// Settings > General.
 #[derive(Clone, Debug, Default)]
@@ -491,12 +490,13 @@ pub struct PendingUpdate {
 
 impl Global for UpdateOffer {}
 
+/// The Settings page.
 pub struct SettingsView {
     _check: Subscription,
     _offer: Subscription,
     data: Entity<AppData>,
     modals: Entity<ModalLayer>,
-    section: Section,
+    page: SettingsPage,
     menu: Option<Menu>,
     fonts: FontLists,
     focus: FocusHandle,
@@ -509,9 +509,19 @@ pub struct SettingsView {
     /// Settings > Appearance > Accent colour's hex field (#112).
     accent_field: Entity<TextField>,
     _accent: Subscription,
+    /// "Search settings" above the nav.
+    search: Entity<TextField>,
+    _search: Subscription,
+    scroll: ScrollHandle,
+    /// A search hit's row label, and how many frames it was looked for.
+    pending_scroll: Option<(String, u8)>,
+    /// The Host defaults editor (the workspace it edits, and its rows).
+    defaults: Option<(WorkspaceId, Entity<HostEditor>)>,
+    /// The workspace Host defaults shows (`None`: the first unlocked one).
+    defaults_ws: Option<WorkspaceId>,
+    /// "Copy" on About's Version row was clicked.
+    version_copied: bool,
 }
-
-impl EventEmitter<Dismissed> for SettingsView {}
 
 impl Focusable for SettingsView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -539,12 +549,26 @@ impl SettingsView {
                 this.set(cx, |s| s.accent = Some(a));
             }
         });
+        let search =
+            cx.new(|cx| TextField::new("", cx).placeholder(settings_nav::SEARCH_PLACEHOLDER));
+        let _search = cx.subscribe(&search, |this, f, ev: &TextFieldEvent, cx| match ev {
+            TextFieldEvent::Cancel => f.update(cx, |f, cx| f.set_text("", cx)),
+            TextFieldEvent::Changed => {
+                // Searching leaves Host defaults: it saves what was edited.
+                if !f.read(cx).text().trim().is_empty() {
+                    this.flush(cx);
+                }
+                this.menu = None;
+                cx.notify();
+            }
+            TextFieldEvent::Submit => {}
+        });
         SettingsView {
             _check: cx.observe_global::<UpdateCheck>(|_, cx| cx.notify()),
             _offer: cx.observe_global::<UpdateOffer>(|_, cx| cx.notify()),
             data,
             modals,
-            section: Section::General,
+            page: SettingsPage::General,
             menu: None,
             fonts,
             focus: cx.focus_handle(),
@@ -555,21 +579,104 @@ impl SettingsView {
             skin_note: None,
             accent_field,
             _accent,
+            search,
+            _search,
+            scroll: ScrollHandle::new(),
+            pending_scroll: None,
+            defaults: None,
+            defaults_ws: None,
+            version_copied: false,
         }
+    }
+
+    /// Whether any workspace is a server one, and whether the signed-in
+    /// user is an admin of one: what the Server \u{b7} admin pages need.
+    fn access(&self, cx: &App) -> (bool, bool) {
+        let (has_server, admin) = crate::workspace_settings::server_access(&self.data, cx);
+        (has_server, admin.is_some())
+    }
+
+    /// Shows `page` (a deep link: the status bar's network item, the
+    /// workspace switcher's "Manage..."). A page this user does not get
+    /// (an admin page for a non-admin) shows General.
+    pub fn show_page(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        self.go(page, None, cx);
     }
 
     /// Shows Settings > Networks (the status bar's network item).
     pub fn show_networks(&mut self, cx: &mut Context<Self>) {
-        self.section = Section::Networks;
-        self.menu = None;
-        cx.notify();
+        self.show_page(SettingsPage::Networks, cx);
     }
 
     /// Shows Settings > Workspaces (the workspace switcher's "Manage...").
     pub fn show_workspaces(&mut self, cx: &mut Context<Self>) {
-        self.section = Section::Workspaces;
+        self.show_page(SettingsPage::Workspaces, cx);
+    }
+
+    /// Saves Host defaults if it is showing. False when it has a problem
+    /// (shown on the page), so leaving can wait.
+    pub fn flush(&mut self, cx: &mut Context<Self>) -> bool {
+        match (&self.defaults, self.page) {
+            (Some((_, editor)), SettingsPage::HostDefaults) => {
+                editor.update(cx, |e, cx| e.save_defaults(cx))
+            }
+            _ => true,
+        }
+    }
+
+    /// Opens `page`, scrolled to the row labelled `row`. Leaving Host
+    /// defaults saves it first (and stays when it cannot).
+    fn go(&mut self, page: SettingsPage, row: Option<String>, cx: &mut Context<Self>) -> bool {
+        let (has_server, is_admin) = self.access(cx);
+        let page = settings_nav::resolve_page(page, is_admin, has_server, Client::Desktop);
+        if page != self.page && !self.flush(cx) {
+            return false;
+        }
+        self.page = page;
         self.menu = None;
+        self.search.update(cx, |f, cx| f.set_text("", cx));
+        self.scroll.set_offset(point(px(0.0), px(0.0)));
+        ROW_TOPS.with(|m| m.borrow_mut().clear());
+        self.pending_scroll = row.map(|r| (r, 0));
+        match page {
+            SettingsPage::HostDefaults => self.open_defaults(cx),
+            SettingsPage::Workspaces => self
+                .workspaces
+                .update(cx, |p, cx| p.set_view(PaneView::Workspaces, cx)),
+            SettingsPage::UsersInvites => self.admin_view(AdminPart::Users, cx),
+            SettingsPage::Features => self.admin_view(AdminPart::Features, cx),
+            SettingsPage::ServerSessions => self.admin_view(AdminPart::Sessions, cx),
+            SettingsPage::ServerUpdates => self.admin_view(AdminPart::Updates, cx),
+            SettingsPage::About => self.workspaces.update(cx, |p, cx| p.load_first_version(cx)),
+            _ => {}
+        }
         cx.notify();
+        true
+    }
+
+    fn admin_view(&mut self, part: AdminPart, cx: &mut Context<Self>) {
+        self.workspaces
+            .update(cx, |p, cx| p.set_view(PaneView::Admin(part), cx));
+    }
+
+    /// The workspace Host defaults edits: the one chosen, else the first
+    /// unlocked.
+    fn defaults_target(&self, cx: &App) -> Option<WorkspaceId> {
+        let d = self.data.read(cx);
+        self.defaults_ws.filter(|w| d.is_unlocked(*w)).or_else(|| {
+            d.workspaces()
+                .iter()
+                .find(|w| d.is_unlocked(w.id))
+                .map(|w| w.id)
+        })
+    }
+
+    /// A fresh Host defaults editor of the workspace (what is saved now).
+    fn open_defaults(&mut self, cx: &mut Context<Self>) {
+        self.defaults = self.defaults_target(cx).map(|ws| {
+            let (data, modals) = (self.data.clone(), self.modals.clone());
+            (ws, cx.new(|cx| HostEditor::defaults(data, modals, ws, cx)))
+        });
     }
 
     fn toggle_menu(&mut self, m: Menu, cx: &mut Context<Self>) {
@@ -751,11 +858,11 @@ impl SettingsView {
     }
 
     fn row(label: &str, note: Option<&str>, control: impl IntoElement, theme: &Theme) -> gpui::Div {
-        Self::row_w(label, note, control, 340.0, theme)
+        Self::row_w(label, note, control, 440.0, theme)
     }
 
     /// [`Self::row`] with a wider control column, for segmented controls
-    /// whose labels do not fit in 340 px.
+    /// whose labels do not fit in 440 px.
     fn row_w(
         label: &str,
         note: Option<&str>,
@@ -764,24 +871,52 @@ impl SettingsView {
         theme: &Theme,
     ) -> gpui::Div {
         div()
+            .relative()
             .flex()
             .flex_row()
-            .items_center()
+            .items_start()
             .gap(px(16.0))
-            .py(px(10.0))
+            .py(px(12.0))
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(theme.border.opacity(0.55))
+            .child(track_row(label))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.0))
+                    .w(px(250.0))
+                    .flex_shrink_0()
+                    .gap(px(6.0))
+                    .pt(px(4.0))
                     .child(div().child(label.to_string()))
-                    .children(note.map(|n| caption(n.to_string(), theme))),
+                    .children(note.map(|n| help(n.to_string(), theme))),
             )
-            .child(div().flex_shrink_0().w(px(width)).child(control))
+            .child(div().flex_1().min_w_0().max_w(px(width)).child(control))
+    }
+
+    /// [`Self::row`] of a setting that stays on this device on a page of
+    /// synced settings: "This device only" under the label.
+    fn row_device(
+        label: &str,
+        note: Option<&str>,
+        control: impl IntoElement,
+        theme: &Theme,
+    ) -> gpui::Div {
+        let text = match note {
+            Some(n) => format!("{} {n}", settings_nav::DEVICE_ONLY_NOTE),
+            None => settings_nav::DEVICE_ONLY_NOTE.to_string(),
+        };
+        Self::row(label, Some(&text), control, theme)
+    }
+
+    /// A small uppercase label over a group of rows.
+    fn section(text: &str, theme: &Theme) -> gpui::Div {
+        div()
+            .mt(px(22.0))
+            .text_size(px(11.0))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(theme.text_muted)
+            .child(text.to_uppercase())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -890,6 +1025,7 @@ impl SettingsView {
         div()
             .flex()
             .flex_col()
+            .child(Self::section("Checks", theme))
             .child(Self::row(
                 "Check up/down every",
                 Some("A plain connection to the host\u{2019}s port, no sign-in."),
@@ -914,6 +1050,7 @@ impl SettingsView {
                 metrics_parallel,
                 theme,
             ))
+            .child(Self::section("Status bar", theme))
             .child(div().pt(px(14.0)).child(caption(
                 "Status and metrics stay on this device: nothing is sent to a server or synced. Checks never ask for a password and never trust a new host key; checking stops while the vault is locked.",
                 theme,
@@ -936,15 +1073,31 @@ impl SettingsView {
                 ),
             );
         }
+        let status = cx
+            .try_global::<UpdateCheck>()
+            .map(|c| c.0.clone())
+            .unwrap_or_default();
+        let checking = status == CheckStatus::Checking;
+        let status_text = check_status_text(&status, env!("CARGO_PKG_VERSION"));
+        let check = button("check-now", "Check now", ButtonKind::Secondary, theme).h(px(30.0));
+        let check = if checking {
+            disabled(check)
+        } else {
+            check.on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(crate::CheckForUpdates), cx)
+            })
+        };
         div()
             .flex()
             .flex_col()
+            .child(Self::section("Startup", theme))
             .child(Self::row(
                 "On start, open",
                 Some("What the window shows when OpnTerm starts. The local shell stays one click away (New Tab)."),
                 start,
                 theme,
             ))
+            .child(Self::section("Notifications", theme))
             .child(Self::row(
                 "Show notifications from the server",
                 Some(
@@ -956,6 +1109,7 @@ impl SettingsView {
                 )),
                 theme,
             ))
+            .child(Self::section("Updates", theme))
             .child(Self::row(
                 "Check for updates at launch",
                 Some("Asks GitHub for the latest release, at most once a day."),
@@ -978,29 +1132,20 @@ impl SettingsView {
                 )),
                 theme,
             ))
-            .child({
-                let status = cx
-                    .try_global::<UpdateCheck>()
-                    .map(|c| c.0.clone())
-                    .unwrap_or_default();
-                let checking = status == CheckStatus::Checking;
-                let text = check_status_text(&status, env!("CARGO_PKG_VERSION"));
-                let ok = button("check-now", "Check now", ButtonKind::Secondary, theme).h(px(30.0));
-                Self::row(
-                    "Check for updates now",
-                    text.as_deref(),
-                    // A button of its own width, not the whole column.
-                    div().flex().child(if checking {
-                        disabled(ok)
-                    } else {
-                        ok.on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(crate::CheckForUpdates), cx)
-                        })
-                    }),
-                    theme,
-                )
-            })
+            .child(Self::row(
+                "Check now",
+                status_text.as_deref(),
+                // A button of its own width, not the whole column.
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                    .child(check),
+                theme,
+            ))
             .children(self.update_row(cx, theme))
+            .child(Self::section("Wording", theme))
             .child(Self::row(
                 "Plain wording",
                 Some("Use OpnTerm\u{2019}s standard English labels instead of the skin\u{2019}s."),
@@ -1010,7 +1155,7 @@ impl SettingsView {
                 theme,
             ))
             .when(cfg!(target_os = "macos"), |d| {
-                d.child(Self::row(
+                d.child(Self::section("Links", theme)).child(Self::row(
                     "Bring the browser to the front when opening links",
                     Some("Off: a page opens in the browser where it already is, and OpnTerm stays in front. Turn it on when the browser sits behind OpnTerm on the same screen."),
                     switch("raise-browser", s.raise_browser, true, theme).on_click(cx.listener(
@@ -1019,8 +1164,9 @@ impl SettingsView {
                     theme,
                 ))
             })
+            .child(Self::section("Backup", theme))
             .child(Self::row(
-                "Backup",
+                "Back up and restore",
                 Some("One encrypted file with your Local workspaces, settings, highlighting profiles and skins, to set OpnTerm up again on a new computer."),
                 div()
                     .flex()
@@ -1041,10 +1187,6 @@ impl SettingsView {
                     ),
                 theme,
             ))
-            .child(div().pt(px(14.0)).child(caption(
-                format!("OpnTerm {}", env!("CARGO_PKG_VERSION")),
-                theme,
-            )))
     }
 
     /// "OpnTerm 0.3.0 is available" with Update now (where this copy can
@@ -1193,6 +1335,7 @@ impl SettingsView {
         div()
             .flex()
             .flex_col()
+            .child(Self::section("Look", theme))
             .child(Self::row(
                 "Skin",
                 Some("Skins have their own layout and status bar."),
@@ -1266,6 +1409,7 @@ impl SettingsView {
                     .into_iter()
                     .map(|n| caption(n, theme).pb(px(6.0))),
             )
+            .child(Self::section("Fonts", theme))
             .child(Self::row(
                 "Interface font",
                 None,
@@ -1326,6 +1470,32 @@ impl SettingsView {
                 ),
                 theme,
             ))
+            .child(Self::section("Terminal colours", theme))
+            .child({
+                let users = UserSkins::get(cx);
+                let mut options = vec![("Same as the interface".to_string(), None)];
+                options.extend(every_choice(&users).into_iter().map(|(l, c)| (l, Some(c))));
+                let label = s
+                    .terminal_theme
+                    .as_ref()
+                    .map_or("Same as the interface".to_string(), SkinChoice::label);
+                Self::row(
+                    "Terminal theme",
+                    Some("The terminal\u{2019}s colours, apart from the interface\u{2019}s. A host can have its own (host settings > About)."),
+                    self.select(
+                        "terminal-theme",
+                        Menu::TerminalTheme,
+                        label,
+                        options,
+                        &s.terminal_theme,
+                        |s, v| s.terminal_theme = v,
+                        cx,
+                        theme,
+                    ),
+                    theme,
+                )
+            })
+            .child(Self::section("Animation", theme))
             .child(Self::row(
                 "Unlock animation",
                 Some(
@@ -1352,30 +1522,230 @@ impl SettingsView {
                 ),
                 theme,
             ))
-            .child(self.highlight.clone())
+            .child(Self::section("Highlighting", theme))
+            .child(
+                div()
+                    .relative()
+                    .child(track_row("Highlighting"))
+                    .child(self.highlight.clone()),
+            )
     }
 
-    /// The version, the licence and the colour themes' credits (#112).
-    fn about(theme: &Theme) -> gpui::Div {
+    /// About: the logo and version, the three cards (Star, Report a
+    /// problem, Suggest a feature), Details with Version and its Copy,
+    /// Server and Links, the colour themes' credits (#112) and the footnote.
+    fn about(&self, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
+        let version = opnterm_core::VERSION;
+        let platform = about_app::platform_label();
+        let version_line = format!("{version} ({platform})");
+        let card = |id: &'static str,
+                    icon: &'static [u8],
+                    title: &'static str,
+                    text: &'static str,
+                    button_label: &'static str,
+                    kind: ButtonKind,
+                    url: String| {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(8.0))
+                .p(px(16.0))
+                .rounded(px(12.0))
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(px(15.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(crate::icons::icon(icon, 18.0, theme.accent))
+                        .child(title),
+                )
+                .child(div().flex_1().child(help(text, theme)))
+                .child(
+                    div().flex().child(
+                        button(id, button_label, kind, theme)
+                            .h(px(30.0))
+                            .on_click(move |_, _, cx| open_link(&url, cx)),
+                    ),
+                )
+        };
+        let cards = div()
+            .flex()
+            .flex_row()
+            .gap(px(14.0))
+            .child(card(
+                "about-star",
+                include_bytes!("../assets/icons/about/star.svg"),
+                about_app::STAR_TITLE,
+                about_app::STAR_TEXT,
+                about_app::STAR_BUTTON,
+                ButtonKind::Primary,
+                about_app::star_url(),
+            ))
+            .child(card(
+                "about-report",
+                include_bytes!("../assets/icons/about/bug.svg"),
+                about_app::REPORT_TITLE,
+                about_app::REPORT_TEXT,
+                about_app::REPORT_BUTTON,
+                ButtonKind::Secondary,
+                about_app::issue_url(IssueKind::Bug, version, &platform, about_app::APP_DESKTOP),
+            ))
+            .child(card(
+                "about-feature",
+                include_bytes!("../assets/icons/about/idea.svg"),
+                about_app::FEATURE_TITLE,
+                about_app::FEATURE_TEXT,
+                about_app::FEATURE_BUTTON,
+                ButtonKind::Secondary,
+                about_app::issue_url(
+                    IssueKind::Feature,
+                    version,
+                    &platform,
+                    about_app::APP_DESKTOP,
+                ),
+            ));
+        let detail = |label: &'static str, body: gpui::AnyElement| {
+            div()
+                .relative()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(16.0))
+                .py(px(10.0))
+                .border_b_1()
+                .border_color(theme.border.opacity(0.55))
+                .child(track_row(label))
+                .child(
+                    div()
+                        .w(px(200.0))
+                        .flex_shrink_0()
+                        .text_color(theme.text_muted)
+                        .child(label),
+                )
+                .child(div().flex_1().min_w_0().child(body))
+        };
+        let copy_text = version_line.clone();
+        let copied = self.version_copied;
+        let version_row = detail(
+            "Version",
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .font_family(theme.mono_font.clone())
+                        .child(version_line),
+                )
+                .child(
+                    button(
+                        "about-copy",
+                        if copied { "Copied" } else { "Copy" },
+                        ButtonKind::Secondary,
+                        theme,
+                    )
+                    .h(px(24.0))
+                    .text_size(px(11.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                        this.version_copied = true;
+                        cx.notify();
+                    })),
+                )
+                .into_any_element(),
+        );
+        let server_row = self.workspaces.read(cx).server_line(cx).map(|line| {
+            detail(
+                "Server",
+                div()
+                    .font_family(theme.mono_font.clone())
+                    .child(line)
+                    .into_any_element(),
+            )
+        });
+        let mut links = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.0));
+        for (i, (label, url)) in about_app::source_links().into_iter().enumerate() {
+            if i > 0 {
+                links = links.child(div().text_color(theme.text_muted).child("\u{b7}"));
+            }
+            links = links.child(
+                div()
+                    .id(("about-link", i))
+                    .text_color(theme.accent)
+                    .cursor_pointer()
+                    .hover(|h| h.text_color(theme.text))
+                    .child(label)
+                    .on_click(move |_, _, cx| open_link(&url, cx)),
+            );
+        }
         let credits = opnterm_skin::theme_credits().into_iter().fold(
             div().flex().flex_col().gap(px(4.0)),
             |d, (name, who, licence)| d.child(caption(format!("{name}: {who} ({licence})"), theme)),
         );
+        let status = cx.try_global::<UpdateCheck>().map(|c| c.0.clone());
+        let up_to_date = matches!(status, Some(CheckStatus::UpToDate));
         div()
             .flex()
             .flex_col()
-            .child(Self::row(
-                "OpnTerm",
-                Some("Free software under the GNU General Public License, version 3 or later. The server is under the GNU Affero General Public License."),
-                div().child(format!("Version {}", opnterm_core::VERSION)),
-                theme,
-            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(16.0))
+                    .mt(px(4.0))
+                    .mb(px(20.0))
+                    .child(
+                        gpui::img(logo())
+                            .size(px(64.0))
+                            .flex_shrink_0()
+                            .into_any_element(),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(px(22.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("OpnTerm"),
+                            )
+                            .child(help(
+                                format!(
+                                    "Version {version}{} \u{b7} GPL-3.0",
+                                    if up_to_date { " \u{b7} up to date" } else { "" }
+                                ),
+                                theme,
+                            )),
+                    ),
+            )
+            .child(cards)
+            .child(Self::section("Details", theme).mt(px(26.0)).mb(px(4.0)))
+            .child(version_row)
+            .children(server_row)
+            .child(detail("Links", links.into_any_element()))
+            .child(Self::section("Colour themes", theme))
             .child(Self::row(
                 "Colour themes",
                 Some("Their published palettes, used under their licences."),
                 credits,
                 theme,
             ))
+            .child(help(about_app::FOOTNOTE, theme).mt(px(14.0)))
     }
 
     /// The colour themes as chips, each with a small preview.
@@ -1512,6 +1882,7 @@ impl SettingsView {
         div()
             .flex()
             .flex_col()
+            .child(Self::section("Keyboard", theme))
             .child(Self::row(
                 label,
                 Some("Sends Esc-prefixed keys (Emacs, readline) instead of special characters."),
@@ -1520,6 +1891,7 @@ impl SettingsView {
                 )),
                 theme,
             ))
+            .child(Self::section("Selection and mouse", theme))
             .child(Self::row(
                 "Copy on select",
                 Some("Selecting text copies it, as in PuTTY and SecureCRT."),
@@ -1528,6 +1900,17 @@ impl SettingsView {
                 )),
                 theme,
             ))
+            .child(Self::row(
+                "Right-click pastes",
+                Some("Off: right-click opens a menu with Copy, Paste and Open files here."),
+                switch("right-click-paste", s.right_click_paste, true, theme).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.set(cx, |s| s.right_click_paste = !s.right_click_paste)
+                    }),
+                ),
+                theme,
+            ))
+            .child(Self::section("History", theme))
             .child(Self::row(
                 "Keep command history",
                 Some("The commands you run in a saved host\u{2019}s terminal, for its History tab beside Snippets. Kept in the vault on this device, never synced. Nothing typed at a password prompt is kept. Turning it off deletes it."),
@@ -1549,6 +1932,7 @@ impl SettingsView {
                     .on_click(cx.listener(|this, _, _, cx| this.confirm_clear_history(cx))),
                 theme,
             ))
+            .child(Self::section("Paste", theme))
             .child(Self::row(
                 "Paste images",
                 Some("Pasting or dropping an image on an SSH terminal copies it to the host (~/.cache/opnterm/paste) and types its path, for tools such as Claude Code. Week-old images there are deleted."),
@@ -1557,30 +1941,7 @@ impl SettingsView {
                 )),
                 theme,
             ))
-            .child({
-                let users = UserSkins::get(cx);
-                let mut options = vec![("Same as the interface".to_string(), None)];
-                options.extend(every_choice(&users).into_iter().map(|(l, c)| (l, Some(c))));
-                let label = s
-                    .terminal_theme
-                    .as_ref()
-                    .map_or("Same as the interface".to_string(), SkinChoice::label);
-                Self::row(
-                    "Terminal theme",
-                    Some("The terminal\u{2019}s colours, apart from the interface\u{2019}s. A host can have its own (host settings > About)."),
-                    self.select(
-                        "terminal-theme",
-                        Menu::TerminalTheme,
-                        label,
-                        options,
-                        &s.terminal_theme,
-                        |s, v| s.terminal_theme = v,
-                        cx,
-                        theme,
-                    ),
-                    theme,
-                )
-            })
+            .child(Self::section("Display", theme))
             .child(Self::row(
                 "Scroll bar",
                 Some("When scrolling: shows while you scroll or point at the right edge. Hidden in full-screen programs such as vim and less."),
@@ -1595,6 +1956,7 @@ impl SettingsView {
                 )),
                 theme,
             ))
+            .child(Self::section("Server tabs", theme))
             .child(Self::row_w(
                 opnterm_sync::server_tabs::CLOSE_SETTING_TITLE,
                 Some("For a host that runs on the server: closing its tab ends the session there, keeps it running to attach to again (it counts toward your sessions on the server), or asks. Quitting does the same. A session that runs tmux keeps running. Right-click a tab to choose for that tab."),
@@ -1602,6 +1964,7 @@ impl SettingsView {
                 400.0,
                 theme,
             ))
+            .child(Self::section("Logs", theme))
             .child(Self::row(
                 "Timestamp log lines",
                 Some("Session logs start each line with the date and time."),
@@ -1626,16 +1989,6 @@ impl SettingsView {
                 ),
                 theme,
             ))
-            .child(Self::row(
-                "Right-click pastes",
-                Some("Off: right-click opens a menu with Copy, Paste and Open files here."),
-                switch("right-click-paste", s.right_click_paste, true, theme).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.set(cx, |s| s.right_click_paste = !s.right_click_paste)
-                    }),
-                ),
-                theme,
-            ))
     }
 
     /// Settings > Security > Touch ID (Mac): one switch for each workspace
@@ -1656,7 +2009,7 @@ impl SettingsView {
             .collect();
         if enrolled.is_empty() {
             return vec![
-                Self::row(
+                Self::row_device(
                     "Unlock with Touch ID",
                     Some(
                         "Tick \u{201c}Use Touch ID next time\u{201d} when you unlock with your \
@@ -1678,7 +2031,7 @@ impl SettingsView {
                 } else {
                     "Unlock with Touch ID".to_string()
                 };
-                Self::row(
+                Self::row_device(
                     &label,
                     Some(
                         "Turn off to delete it from the keychain. Changing your Touch ID \
@@ -1721,7 +2074,7 @@ impl SettingsView {
         div()
             .flex()
             .flex_col()
-            .child(Self::row(
+            .child(Self::row_device(
                 "Lock the vault after",
                 Some(if s.auto_lock_minutes == 0 && cfg!(target_os = "macos") {
                     "Auto-lock is off: the vault stays unlocked until you lock it (\u{2318}L) or quit."
@@ -1742,12 +2095,8 @@ impl SettingsView {
                 ),
                 theme,
             ))
-            .child(Self::row(
-                if cfg!(target_os = "macos") {
-                    "Lock when the Mac sleeps"
-                } else {
-                    "Lock when the computer sleeps"
-                },
+            .child(Self::row_device(
+                "Lock when the computer sleeps",
                 Some(
                     "Also when the screen locks. Only the vault locks: terminals and open \
                      sessions keep running.",
@@ -1785,101 +2134,318 @@ impl SettingsView {
     }
 }
 
-impl Render for SettingsView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx).clone();
-        let s = AppSettings::get(cx);
+impl SettingsView {
+    /// The nav column: search, the groups with their pages, About.
+    fn nav(
+        &self,
+        has_server: bool,
+        is_admin: bool,
+        searching: bool,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> gpui::Stateful<gpui::Div> {
+        let button = |id: &'static str, page: SettingsPage, cx: &mut Context<Self>| {
+            let active = self.page == page && !searching;
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .h(px(32.0))
+                .px(px(10.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .when(active, |d| d.bg(theme.accent_soft).text_color(theme.accent))
+                .when(!active, |d| {
+                    d.text_color(theme.text).hover(|h| h.bg(theme.bg_input))
+                })
+                .child(page.label_for(Client::Desktop))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.go(page, None, cx);
+                }))
+        };
         let mut nav = div()
+            .id("settings-nav")
             .flex()
             .flex_col()
-            .w(px(190.0))
+            .w(px(230.0))
             .flex_shrink_0()
-            .p(px(10.0))
-            .gap(px(2.0))
+            .px(px(12.0))
+            .py(px(14.0))
             .border_r_1()
-            .border_color(theme.border);
-        for (i, sec) in Section::ALL.into_iter().enumerate() {
-            let active = self.section == sec;
-            nav = nav.child(
+            .border_color(theme.border)
+            .overflow_y_scroll()
+            .child(div().pb(px(6.0)).child(self.search.clone()));
+        let ids = [
+            "nav-general",
+            "nav-appearance",
+            "nav-terminal",
+            "nav-dashboard",
+            "nav-unlock",
+            "nav-workspaces",
+            "nav-host-defaults",
+            "nav-networks",
+            "nav-backups",
+            "nav-security",
+            "nav-servers",
+            "nav-credentials",
+            "nav-users",
+            "nav-features",
+            "nav-server-sessions",
+            "nav-server-updates",
+            "nav-about",
+        ];
+        for (group, pages) in settings_nav::nav(is_admin, has_server, Client::Desktop) {
+            nav = nav
+                .child(
+                    div()
+                        .mt(px(14.0))
+                        .mx(px(10.0))
+                        .mb(px(2.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(group.label(Client::Desktop).to_uppercase()),
+                )
+                .child(
+                    div()
+                        .mx(px(10.0))
+                        .mb(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted.opacity(0.8))
+                        .child(group.help()),
+                );
+            for page in pages {
+                let id = ids[SettingsPage::ALL
+                    .iter()
+                    .position(|p| *p == page)
+                    .unwrap_or(0)];
+                nav = nav.child(button(id, page, cx));
+            }
+        }
+        nav.child(div().h(px(14.0)).flex_shrink_0()).child(button(
+            "nav-about",
+            SettingsPage::About,
+            cx,
+        ))
+    }
+
+    /// A page's title with its tag, and its intro.
+    fn header(&self, page: SettingsPage, theme: &Theme) -> gpui::Div {
+        let mut title = div().flex().flex_row().items_center().gap(px(12.0)).child(
+            div()
+                .text_size(px(20.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(page.label_for(Client::Desktop)),
+        );
+        if let Some(tag) = page.tag() {
+            title = title.child(
                 div()
-                    .id(("settings-nav", i))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(div().size(px(6.0)).rounded_full().bg(theme.accent))
+                    .child(tag),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .child(title)
+            .child(help(page.intro(), theme).mt(px(4.0)))
+    }
+
+    /// Search results: each hit names its page and opens it at its row.
+    fn results(
+        &self,
+        query: &str,
+        has_server: bool,
+        is_admin: bool,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> gpui::Div {
+        let hits = settings_nav::search_with(query, is_admin, has_server, Client::Desktop);
+        let mut col = div().flex().flex_col().child(
+            div()
+                .text_size(px(20.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(if hits.is_empty() {
+                    settings_nav::NO_MATCH.to_string()
+                } else {
+                    format!("{} found", hits.len())
+                }),
+        );
+        for (i, hit) in hits.into_iter().enumerate() {
+            let (page, label) = (hit.page, hit.label.clone());
+            col = col.child(
+                div()
+                    .id(("search-hit", i))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.55))
                     .cursor_pointer()
-                    .when(active, |d| d.bg(theme.accent_soft).text_color(theme.text))
-                    .when(!active, |d| {
-                        d.text_color(theme.text_muted)
-                            .hover(|h| h.text_color(theme.text))
-                    })
-                    .child(sec.label())
+                    .hover(|h| h.bg(theme.bg_input))
+                    .child(div().flex_1().min_w_0().child(hit.label.clone()))
+                    .children(hit.note.map(|n| help(n, theme)))
+                    .child(help(page.label_for(Client::Desktop), theme))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.section = sec;
-                        this.menu = None;
-                        cx.notify();
+                        this.go(page, Some(label.clone()), cx);
                     })),
             );
         }
-        let content = match self.section {
-            Section::General => self.general(&s, cx, &theme),
-            Section::Workspaces => div().child(self.workspaces.clone()),
-            Section::Appearance => self.appearance(&s, cx, &theme),
-            Section::Terminal => self.terminal(&s, cx, &theme),
-            Section::Dashboard => self.dashboard(&s, cx, &theme),
-            Section::Networks => div().child(self.networks.clone()),
-            Section::Destinations => div().child(self.destinations.clone()),
-            Section::Security => self.security(&s, cx, &theme),
-            Section::About => Self::about(&theme),
+        col
+    }
+
+    /// Host defaults: which workspace (when there are several), the intro
+    /// and the host editor's rows.
+    fn host_defaults(&mut self, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
+        if self.defaults.is_none() {
+            self.open_defaults(cx);
+        }
+        let Some((ws, editor)) = self.defaults.clone() else {
+            return div().child(caption(
+                "Unlock a workspace to set what its hosts start with.",
+                theme,
+            ));
         };
-        let title: SharedString = theme.strings.get("settings", false).to_string().into();
-        backdrop().child(
-            modal_panel(980.0, &theme)
-                .max_h(crate::widgets::modal_room(window))
-                .track_focus(&self.focus)
-                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                    if e.keystroke.key == "escape" {
-                        if this.menu.take().is_some() {
-                            cx.notify();
-                        } else {
-                            cx.emit(Dismissed);
-                        }
-                    }
-                }))
-                .child(
-                    div()
-                        .px(px(22.0))
-                        .py(px(14.0))
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .text_size(px(16.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .h(px(560.0))
-                        .flex_shrink(1.0)
-                        .min_h_0()
-                        .child(nav)
-                        .child(
-                            div()
-                                .id("settings-content")
-                                .flex_1()
-                                .min_w_0()
-                                .px(px(22.0))
-                                .py(px(8.0))
-                                .overflow_y_scroll()
-                                .child(content),
-                        ),
-                )
-                .child(
-                    modal_footer(&theme).child(div().flex_1()).child(
-                        button("settings-done", "Done", ButtonKind::Primary, &theme)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
-                    ),
-                ),
-        )
+        let unlocked: Vec<(WorkspaceId, String)> = {
+            let d = self.data.read(cx);
+            d.workspaces()
+                .iter()
+                .filter(|w| d.is_unlocked(w.id))
+                .map(|w| (w.id, w.name.clone()))
+                .collect()
+        };
+        let mut col = div().flex().flex_col();
+        if unlocked.len() > 1 {
+            let mut chips = segments(theme).flex_wrap();
+            for (i, (id, name)) in unlocked.into_iter().enumerate() {
+                chips = chips.child(
+                    segment(("defaults-ws", i), name, id == ws, true, theme).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if this.flush(cx) {
+                                this.defaults_ws = Some(id);
+                                this.open_defaults(cx);
+                                cx.notify();
+                            }
+                        },
+                    )),
+                );
+            }
+            col = col.child(div().flex().mt(px(14.0)).child(chips));
+        }
+        col.child(editor)
+    }
+
+    fn page_view(
+        &mut self,
+        s: &Settings,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> gpui::AnyElement {
+        match self.page {
+            SettingsPage::General => self.general(s, cx, theme).into_any_element(),
+            SettingsPage::Appearance => self.appearance(s, cx, theme).into_any_element(),
+            SettingsPage::Terminal => self.terminal(s, cx, theme).into_any_element(),
+            SettingsPage::Dashboard => self.dashboard(s, cx, theme).into_any_element(),
+            SettingsPage::Workspaces
+            | SettingsPage::UsersInvites
+            | SettingsPage::Features
+            | SettingsPage::ServerSessions
+            | SettingsPage::ServerUpdates => {
+                div().child(self.workspaces.clone()).into_any_element()
+            }
+            SettingsPage::HostDefaults => self.host_defaults(cx, theme).into_any_element(),
+            SettingsPage::Networks => div().child(self.networks.clone()).into_any_element(),
+            SettingsPage::Backups => div().child(self.destinations.clone()).into_any_element(),
+            SettingsPage::Security => self.security(s, cx, theme).into_any_element(),
+            SettingsPage::About => self.about(cx, theme).into_any_element(),
+            // Phone pages: the desktop never shows them.
+            SettingsPage::Unlock | SettingsPage::Servers | SettingsPage::Credentials => {
+                self.general(s, cx, theme).into_any_element()
+            }
+        }
+    }
+
+    /// Scrolls to the row of a search hit once it has been painted.
+    fn scroll_to_pending(&mut self, cx: &mut Context<Self>) {
+        let Some((label, tries)) = self.pending_scroll.clone() else {
+            return;
+        };
+        let top = ROW_TOPS.with(|m| m.borrow().get(&label).copied());
+        match top {
+            Some(y) => {
+                let at = self.scroll.offset();
+                let target = at.y + (self.scroll.bounds().origin.y + px(24.0) - y);
+                self.scroll.set_offset(point(at.x, target.min(px(0.0))));
+                self.pending_scroll = None;
+            }
+            None if tries < 8 => {
+                self.pending_scroll = Some((label, tries + 1));
+            }
+            None => self.pending_scroll = None,
+        }
+        cx.notify();
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let s = AppSettings::get(cx);
+        let (has_server, is_admin) = self.access(cx);
+        // A page that is gone (signed out of the server) shows General.
+        self.page = settings_nav::resolve_page(self.page, is_admin, has_server, Client::Desktop);
+        let query = self.search.read(cx).text().trim().to_string();
+        let searching = !query.is_empty();
+        let nav = self.nav(has_server, is_admin, searching, cx, &theme);
+        let body = if searching {
+            self.results(&query, has_server, is_admin, cx, &theme)
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .child(self.header(self.page, &theme))
+                .child(self.page_view(&s, cx, &theme))
+                .into_any_element()
+        };
+        self.scroll_to_pending(cx);
+        div()
+            .flex()
+            .flex_row()
+            .size_full()
+            .min_h_0()
+            .text_color(theme.text)
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && this.menu.take().is_some() {
+                    cx.notify();
+                }
+            }))
+            .child(nav)
+            .child(
+                div()
+                    .id("settings-content")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .px(px(36.0))
+                    .pt(px(20.0))
+                    .pb(px(28.0))
+                    .child(div().max_w(px(820.0)).child(body)),
+            )
     }
 }

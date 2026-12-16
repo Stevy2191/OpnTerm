@@ -70,6 +70,64 @@ struct AdminView {
     polling: bool,
 }
 
+/// The four admin pages of Settings (Server \u{b7} admin).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdminPart {
+    /// Users & invites.
+    Users,
+    /// Features.
+    Features,
+    /// Server sessions.
+    Sessions,
+    /// Server & updates.
+    Updates,
+}
+
+impl AdminPart {
+    /// What the server's web page manages for this page, for the link row.
+    fn managed_text(self) -> &'static str {
+        match self {
+            AdminPart::Users => "Users, invites, sign-in rules and recovery",
+            AdminPart::Features => "Server features, network discovery and push with ntfy",
+            AdminPart::Sessions => {
+                "Server sessions, activity, tunnels and how long run history is kept"
+            }
+            AdminPart::Updates => "Server information, backups and updates",
+        }
+    }
+}
+
+/// What a [`WorkspacesPane`] shows when it is a page of Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaneView {
+    /// The Workspaces page.
+    Workspaces,
+    /// One of the admin pages.
+    Admin(AdminPart),
+}
+
+/// Whether any workspace is a server one, and the first server workspace
+/// whose signed-in user is an admin there (what the admin pages need; the
+/// same calls guard them as before).
+pub fn server_access(data: &Entity<AppData>, cx: &App) -> (bool, Option<WorkspaceId>) {
+    let d = data.read(cx);
+    let mut has_server = false;
+    let mut admin = None;
+    for w in d.workspaces() {
+        if !matches!(w.kind, WorkspaceKind::Server { .. }) {
+            continue;
+        }
+        has_server = true;
+        if admin.is_none()
+            && d.server_status(w.id) == Some(ServerStatus::SignedIn)
+            && ServerSessions::live_for(data, w.id, cx).is_some_and(|(_, s)| s.user().is_admin)
+        {
+            admin = Some(w.id);
+        }
+    }
+    (has_server, admin)
+}
+
 /// How often the status is asked for while a backup runs.
 const BACKUP_POLL: Duration = Duration::from_secs(2);
 /// How often the Server tab asks again.
@@ -98,6 +156,8 @@ pub struct WorkspacesPane {
     kept: HashMap<WorkspaceId, level2::KeptState>,
     /// Admin: every account's tunnels on the server.
     admin_tunnels: HashMap<WorkspaceId, level2::AdminTunnelsState>,
+    /// Which Settings page this is (the Workspaces page by default).
+    view: PaneView,
     /// Shown as the Server tab (#86): only what runs and is kept on the
     /// servers, for each signed-in account, refreshed every little while.
     page: bool,
@@ -125,24 +185,27 @@ fn status_color(tone: StatusTone, theme: &Theme) -> gpui::Hsla {
 
 fn row(label: &str, note: Option<String>, control: impl IntoElement, theme: &Theme) -> gpui::Div {
     div()
+        .relative()
         .flex()
         .flex_row()
-        .items_center()
+        .items_start()
         .gap(px(16.0))
-        .py(px(10.0))
+        .py(px(12.0))
         .border_b_1()
-        .border_color(theme.border)
+        .border_color(theme.border.opacity(0.55))
+        .child(crate::settings::track_row(label))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(px(2.0))
+                .w(px(280.0))
+                .flex_shrink_0()
+                .gap(px(6.0))
+                .pt(px(4.0))
                 .child(div().child(label.to_string()))
                 .children(note.map(|n| caption(n, theme))),
         )
-        .child(div().flex_shrink_0().flex().child(control))
+        .child(div().flex_1().min_w_0().flex().child(control))
 }
 
 fn plural(n: usize) -> &'static str {
@@ -186,6 +249,7 @@ impl WorkspacesPane {
             kept: HashMap::new(),
             admin_tunnels: HashMap::new(),
             page: false,
+            view: PaneView::Workspaces,
             kept_filter: None,
             approvals: HashMap::new(),
             push: HashMap::new(),
@@ -193,6 +257,49 @@ impl WorkspacesPane {
             note: None,
             error: None,
             _subs: subs,
+        }
+    }
+
+    /// Switches the Settings page this pane shows.
+    pub fn set_view(&mut self, view: PaneView, cx: &mut Context<Self>) {
+        if self.view != view {
+            self.view = view;
+            self.note = None;
+            self.error = None;
+            cx.notify();
+        }
+    }
+
+    /// The first server's address and version, for About.
+    pub fn server_line(&self, cx: &App) -> Option<String> {
+        let d = self.data.read(cx);
+        let w = d
+            .workspaces()
+            .iter()
+            .find(|w| matches!(w.kind, WorkspaceKind::Server { .. }))?;
+        let WorkspaceKind::Server { url } = &w.kind else {
+            return None;
+        };
+        let host = ServerAddress::parse(url).ok()?.display_host();
+        Some(match self.versions.get(&w.id) {
+            Some(v) if v.starts_with("OpnTerm server ") => {
+                format!("{host} \u{b7} {}", v.trim_start_matches("OpnTerm server "))
+            }
+            _ => host,
+        })
+    }
+
+    /// Asks the first server for its version (About shows it).
+    pub fn load_first_version(&mut self, cx: &mut Context<Self>) {
+        let first = self
+            .data
+            .read(cx)
+            .workspaces()
+            .iter()
+            .find(|w| matches!(w.kind, WorkspaceKind::Server { .. }))
+            .map(|w| w.id);
+        if let Some(ws) = first {
+            self.load_version(ws, cx);
         }
     }
 
@@ -1650,6 +1757,7 @@ impl WorkspacesPane {
     fn manage_server_group(
         &mut self,
         ws: WorkspaceId,
+        part: AdminPart,
         cx: &mut Context<Self>,
         theme: &Theme,
     ) -> gpui::Div {
@@ -1658,12 +1766,12 @@ impl WorkspacesPane {
             .map(|a| a.display_host())
             .unwrap_or_default();
         let page = format!("{}/", url.trim_end_matches('/'));
-        div().flex().flex_col().pt(px(22.0)).child(row(
+        div().flex().flex_col().child(row(
             &format!("{host} server settings"),
             Some(format!(
-                "You\u{2019}re an admin on {host}. Users, invites, sign-in rules, server \
-                 features, how long run history is kept, push with ntfy, backups and tunnels \
-                 are managed on the server\u{2019}s web page."
+                "You\u{2019}re an admin on {host}. {} are managed on the server\u{2019}s web \
+                 page.",
+                part.managed_text()
             )),
             small(
                 "adm-manage",
@@ -1681,6 +1789,7 @@ impl WorkspacesPane {
     fn admin_group(
         &mut self,
         ws: WorkspaceId,
+        part: AdminPart,
         cx: &mut Context<Self>,
         theme: &Theme,
     ) -> Option<gpui::Div> {
@@ -1690,7 +1799,7 @@ impl WorkspacesPane {
             return None;
         }
         match self.web_admin.get(&ws) {
-            Some(true) => return Some(self.manage_server_group(ws, cx, theme)),
+            Some(true) => return Some(self.manage_server_group(ws, part, cx, theme)),
             Some(false) => {}
             // Not known yet (checking, or the server is not reachable).
             None => return None,
@@ -1710,93 +1819,94 @@ impl WorkspacesPane {
             .and_then(|u| ServerAddress::parse(&u).ok())
             .map(|a| a.display_host())
             .unwrap_or_default();
-        let mut g = div()
-            .flex()
-            .flex_col()
-            .pt(px(22.0))
-            .child(
+        let mut g = div().flex().flex_col();
+        if part == AdminPart::Updates {
+            let version = self.versions.get(&ws).cloned().unwrap_or_default();
+            g = g.child(row(
+                "Server information",
+                Some(version),
                 div()
-                    .text_size(px(15.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(format!("{host} server settings")),
-            )
-            .child(caption(
-                format!(
-                    "You\u{2019}re an admin on {host}. These apply to everyone on that server."
-                ),
+                    .font_family(theme.mono_font.clone())
+                    .text_size(px(12.5))
+                    .child(self.url(ws, cx).unwrap_or_default()),
                 theme,
             ));
+        }
+        let a = self.admin.get(&ws)?;
         let loading = a.loading;
         if let Some(s) = a.settings.clone() {
             let reg = s.registration_open;
             let tfa = s.require_2fa;
-            g = g
-                .child(row(
-                    "Allow new users to register",
-                    Some(
-                        "When off, people can only join with an invite link from an admin.".into(),
-                    ),
-                    switch("adm-reg", reg, !loading, theme).when(!loading, |b| {
-                        b.on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_admin(
-                                ws,
-                                AdminSettings {
-                                    account_unlock: None,
-                                    history_days: None,
-                                    session_limits: None,
-                                    registration_open: !reg,
-                                    require_2fa: tfa,
-                                    web_client: None,
-                                    server_sessions: None,
-                                    signin_animation: None,
-                                    update_check: None,
-                                    server_sessions_new_accounts: None,
-                                    discovery: None,
-                                    remember_days: None,
-                                    monitoring: None,
-                                    device_unlock: None,
-                                },
-                                cx,
-                            )
-                        }))
-                    }),
-                    theme,
-                ))
-                .child(row(
-                    "Require two-factor for everyone",
-                    Some(
-                        "Users without it set it up at their next sign-in; nobody can turn it \
+            if part == AdminPart::Users {
+                g = g
+                    .child(row(
+                        "Allow new users to register",
+                        Some(
+                            "When off, people can only join with an invite link from an admin."
+                                .into(),
+                        ),
+                        switch("adm-reg", reg, !loading, theme).when(!loading, |b| {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_admin(
+                                    ws,
+                                    AdminSettings {
+                                        account_unlock: None,
+                                        history_days: None,
+                                        session_limits: None,
+                                        registration_open: !reg,
+                                        require_2fa: tfa,
+                                        web_client: None,
+                                        server_sessions: None,
+                                        signin_animation: None,
+                                        update_check: None,
+                                        server_sessions_new_accounts: None,
+                                        discovery: None,
+                                        remember_days: None,
+                                        monitoring: None,
+                                        device_unlock: None,
+                                    },
+                                    cx,
+                                )
+                            }))
+                        }),
+                        theme,
+                    ))
+                    .child(row(
+                        "Require two-factor for everyone",
+                        Some(
+                            "Users without it set it up at their next sign-in; nobody can turn it \
                          off while this is on."
-                            .into(),
-                    ),
-                    switch("adm-2fa", tfa, !loading, theme).when(!loading, |b| {
-                        b.on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_admin(
-                                ws,
-                                AdminSettings {
-                                    account_unlock: None,
-                                    history_days: None,
-                                    session_limits: None,
-                                    registration_open: reg,
-                                    require_2fa: !tfa,
-                                    web_client: None,
-                                    server_sessions: None,
-                                    signin_animation: None,
-                                    update_check: None,
-                                    server_sessions_new_accounts: None,
-                                    discovery: None,
-                                    remember_days: None,
-                                    monitoring: None,
-                                    device_unlock: None,
-                                },
-                                cx,
-                            )
-                        }))
-                    }),
-                    theme,
-                ));
+                                .into(),
+                        ),
+                        switch("adm-2fa", tfa, !loading, theme).when(!loading, |b| {
+                            b.on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_admin(
+                                    ws,
+                                    AdminSettings {
+                                        account_unlock: None,
+                                        history_days: None,
+                                        session_limits: None,
+                                        registration_open: reg,
+                                        require_2fa: !tfa,
+                                        web_client: None,
+                                        server_sessions: None,
+                                        signin_animation: None,
+                                        update_check: None,
+                                        server_sessions_new_accounts: None,
+                                        discovery: None,
+                                        remember_days: None,
+                                        monitoring: None,
+                                        device_unlock: None,
+                                    },
+                                    cx,
+                                )
+                            }))
+                        }),
+                        theme,
+                    ));
+            }
             // None: the server has no web client files (or predates them).
-            if let Some(web) = s.web_client {
+            if let Some(web) = s.web_client.filter(|_| part == AdminPart::Features) {
                 let url = self.url(ws, cx).unwrap_or_default();
                 g = g.child(row(
                     "Browser terminals",
@@ -1835,7 +1945,7 @@ impl WorkspacesPane {
                 ));
             }
             // None: the server predates server sessions.
-            if let Some(p) = s.server_sessions {
+            if let Some(p) = s.server_sessions.filter(|_| part == AdminPart::Sessions) {
                 let set = move |policy: opnterm_proto::server_sessions::Policy| AdminSettings {
                     account_unlock: None,
                     history_days: None,
@@ -1899,83 +2009,89 @@ impl WorkspacesPane {
                     ));
             }
         }
-        let invite_btn = small(
-            "adm-invite",
-            "Create invite link",
-            ButtonKind::Secondary,
-            theme,
-        );
-        g = g.child(row(
-            "Invite someone",
-            Some("A link for one new account. It works once and for 7 days.".into()),
-            if loading {
-                disabled(invite_btn)
-            } else {
-                invite_btn.on_click(cx.listener(move |this, _, _, cx| this.create_invite(ws, cx)))
-            },
-            theme,
-        ));
-        let workspace_url = self.url(ws, cx).unwrap_or_default();
-        let invite = a
-            .invite
-            .clone()
-            .map(|inv| (invite_link_view(&inv.url, &workspace_url), inv.expires_at));
-        if let Some((Err(e), _)) = &invite {
-            g = g.child(error_text(e.clone(), theme));
-        }
-        if let Some((Ok(view), expires_at)) = invite {
-            let url = view.url.clone();
-            g = g.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .py(px(8.0))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .p(px(8.0))
-                                    .rounded(px(6.0))
-                                    .bg(theme.bg_input)
-                                    .font_family(theme.mono_font.clone())
-                                    .text_size(px(12.0))
-                                    .truncate()
-                                    .child(view.url.clone()),
-                            )
-                            .child(
-                                small("adm-invite-copy", "Copy", ButtonKind::Secondary, theme)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            url.clone(),
-                                        ));
-                                        this.note = Some("Invite link copied.".into());
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(caption(invite_expiry_text(expires_at), theme))
-                    .children(
-                        view.warning
-                            .map(|w| div().text_size(px(12.0)).text_color(theme.warning).child(w)),
-                    ),
+        if part == AdminPart::Users {
+            let invite_btn = small(
+                "adm-invite",
+                "Create invite link",
+                ButtonKind::Secondary,
+                theme,
             );
+            g = g.child(row(
+                "Invite someone",
+                Some("A link for one new account. It works once and for 7 days.".into()),
+                if loading {
+                    disabled(invite_btn)
+                } else {
+                    invite_btn
+                        .on_click(cx.listener(move |this, _, _, cx| this.create_invite(ws, cx)))
+                },
+                theme,
+            ));
+            let workspace_url = self.url(ws, cx).unwrap_or_default();
+            let invite = a
+                .invite
+                .clone()
+                .map(|inv| (invite_link_view(&inv.url, &workspace_url), inv.expires_at));
+            if let Some((Err(e), _)) = &invite {
+                g = g.child(error_text(e.clone(), theme));
+            }
+            if let Some((Ok(view), expires_at)) = invite {
+                let url = view.url.clone();
+                g = g.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .py(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .p(px(8.0))
+                                        .rounded(px(6.0))
+                                        .bg(theme.bg_input)
+                                        .font_family(theme.mono_font.clone())
+                                        .text_size(px(12.0))
+                                        .truncate()
+                                        .child(view.url.clone()),
+                                )
+                                .child(
+                                    small("adm-invite-copy", "Copy", ButtonKind::Secondary, theme)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                url.clone(),
+                                            ));
+                                            this.note = Some("Invite link copied.".into());
+                                            cx.notify();
+                                        })),
+                                ),
+                        )
+                        .child(caption(invite_expiry_text(expires_at), theme))
+                        .children(
+                            view.warning.map(|w| {
+                                div().text_size(px(12.0)).text_color(theme.warning).child(w)
+                            }),
+                        ),
+                );
+            }
         }
         let kept_on = a
             .settings
             .as_ref()
             .and_then(|s| s.server_sessions)
             .is_some_and(|p| p.stored);
-        if kept_on {
+        if kept_on && part == AdminPart::Sessions {
             g = g.child(self.admin_tunnels_group(ws, cx, theme));
         }
-        if let Some(b) = self.backup_group(ws, &host, loading, cx, theme) {
+        if part == AdminPart::Updates
+            && let Some(b) = self.backup_group(ws, &host, loading, cx, theme)
+        {
             g = g.child(b);
         }
         let a = self.admin.get(&ws)?;
@@ -2049,7 +2165,9 @@ impl WorkspacesPane {
                     })),
             );
         }
-        g = g.child(users);
+        if part == AdminPart::Users {
+            g = g.child(users);
+        }
         if loading {
             g = g.child(caption("Working\u{2026}", theme).pt(px(6.0)));
         }
@@ -2213,11 +2331,44 @@ impl WorkspacesPane {
     }
 }
 
+impl WorkspacesPane {
+    /// One admin page of Settings, for the first server workspace the
+    /// signed-in user is an admin of.
+    fn render_admin(
+        &mut self,
+        part: AdminPart,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> gpui::Div {
+        let Some(ws) = server_access(&self.data, cx).1 else {
+            return div().child(caption(
+                "Sign in to a server workspace as an admin to manage its server.",
+                theme,
+            ));
+        };
+        self.load_version(ws, cx);
+        let shown = self.admin_group(ws, part, cx, theme);
+        let waiting = shown.is_none();
+        div()
+            .flex()
+            .flex_col()
+            .children(shown)
+            .when(waiting, |d| {
+                d.child(caption("Asking the server\u{2026}", theme))
+            })
+            .children(self.note.clone().map(|n| caption(n, theme).pt(px(8.0))))
+            .children(self.error.clone().map(|e| error_text(e, theme)))
+    }
+}
+
 impl Render for WorkspacesPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         if self.page {
             return self.render_page(cx, &theme);
+        }
+        if let PaneView::Admin(part) = self.view {
+            return self.render_admin(part, cx, &theme);
         }
         let current = self.current(cx);
         let list = self.list(current, cx, &theme);
@@ -2269,9 +2420,6 @@ impl Render for WorkspacesPane {
         if server {
             let account = self.account(ws, cx, &theme);
             out = out.child(account);
-            if let Some(g) = self.admin_group(ws, cx, &theme) {
-                out = out.child(g);
-            }
         } else {
             out = out.child(caption(
                 format!(

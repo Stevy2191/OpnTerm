@@ -1513,11 +1513,16 @@ impl AppData {
         self.write(ws, |r| r.forget_known_host(host, port).map(|_| ()))
     }
 
+    /// Saves the workspace's Host defaults. Saving what is already there
+    /// writes nothing: no new revision, so nothing to sync.
     pub fn save_workspace_defaults(
         &mut self,
         ws: WorkspaceId,
         d: &HostSettings,
     ) -> Result<(), DataError> {
+        if self.workspace(ws).is_some_and(|w| w.defaults == *d) {
+            return Ok(());
+        }
         self.write(ws, |r| r.save_workspace_defaults(d))
     }
 

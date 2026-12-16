@@ -258,6 +258,23 @@ fn one_credentials_tab_per_window() {
 }
 
 #[test]
+fn one_settings_tab_per_window() {
+    let mut w = Workbench::new();
+    let (s, new) = w.open_settings();
+    assert!(new);
+    assert_eq!(w.tab(s).unwrap().title, "Settings");
+    assert_eq!(w.tab(s).unwrap().status, TabStatus::Connected);
+    let l = w.open(TabKind::Local, "l".into());
+    assert_eq!(w.active_tab(), Some(l));
+    // Opening it again focuses the same tab.
+    assert_eq!(w.open_settings(), (s, false));
+    assert_eq!(w.active_tab(), Some(s));
+    assert_eq!(w.tabs().filter(|t| t.kind == TabKind::Settings).count(), 1);
+    w.close(s);
+    assert!(w.open_settings().1);
+}
+
+#[test]
 fn one_server_tab_per_window() {
     let mut w = Workbench::new();
     let (s, new) = w.open_server();

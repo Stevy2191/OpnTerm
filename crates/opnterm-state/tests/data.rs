@@ -75,6 +75,29 @@ fn appdata_saves_reloads_and_deletes() {
 }
 
 #[test]
+fn saving_unchanged_host_defaults_writes_nothing() {
+    let (_dir, mut data) = temp_data();
+    let w = data.workspaces()[0].clone();
+    let before = data.workspace(w.id).unwrap().defaults.clone();
+    let r0 = data.revision();
+    // The same defaults (the page saved without a change): nothing is
+    // written, so there is no new revision to sync.
+    data.save_workspace_defaults(w.id, &before).unwrap();
+    assert_eq!(data.revision(), r0);
+    let changed = HostSettings {
+        scrollback: opnterm_core::model::Inheritable::Value(5000),
+        ..before.clone()
+    };
+    data.save_workspace_defaults(w.id, &changed).unwrap();
+    assert!(data.revision() > r0);
+    let r1 = data.revision();
+    // Saving the new value again is a no-change save too.
+    data.save_workspace_defaults(w.id, &changed).unwrap();
+    assert_eq!(data.revision(), r1);
+    assert_eq!(data.workspace(w.id).unwrap().defaults, changed);
+}
+
+#[test]
 fn appdata_refuses_other_workspace_records() {
     let (_dir, mut data) = temp_data();
     let other = ws();

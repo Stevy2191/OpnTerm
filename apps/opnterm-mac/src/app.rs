@@ -21,6 +21,7 @@ use opnterm_core::main_layout::{DRAWER, Drawer, RailItem};
 use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{SessionHandle, TermSize};
+use opnterm_core::settings_nav::SettingsPage;
 use opnterm_state::networks::{UpNetwork, networks_line};
 use opnterm_state::server_route::RouteError;
 use opnterm_state::{
@@ -1459,9 +1460,7 @@ impl Shell {
             T::Discovery => self.open_discovery(None, cx),
             T::Scripts => self.open_scripts(cx),
             T::Runs => self.open_runs(cx),
-            T::Settings => {
-                self.open_settings(cx);
-            }
+            T::Settings => self.open_settings(None, cx),
             T::NewHost => self.sidebar.update(cx, |s, cx| s.new_host_current(cx)),
             T::ImportSshConfig => self
                 .sidebar
@@ -1984,11 +1983,28 @@ impl Shell {
         self.snippets.update(cx, |p, cx| p.show_toast(note, cx));
     }
 
-    fn open_settings(&mut self, cx: &mut Context<Self>) -> Entity<SettingsView> {
-        let (data, modals) = (self.data.clone(), self.modals.clone());
-        let view = cx.new(|cx| SettingsView::new(data, modals, cx));
-        self.modals.update(cx, |m, cx| m.show(view.clone(), cx));
-        view
+    /// Shows the Settings tab (one per window), on `page` when given (a
+    /// deep link: Workspaces from the switcher's "Manage...", Networks
+    /// from the status bar); else where it was left.
+    fn open_settings(&mut self, page: Option<SettingsPage>, cx: &mut Context<Self>) {
+        let mut opened = None;
+        self.update(cx, |w| opened = Some(w.open_settings()));
+        let Some((tab, _)) = opened else { return };
+        let view = match self.content.settings.get(&tab) {
+            Some(view) => view.clone(),
+            None => {
+                let (data, modals) = (self.data.clone(), self.modals.clone());
+                let view = cx.new(|cx| SettingsView::new(data, modals, cx));
+                Rc::make_mut(&mut self.content)
+                    .settings
+                    .insert(tab, view.clone());
+                view
+            }
+        };
+        if let Some(page) = page {
+            view.update(cx, |v, cx| v.show_page(page, cx));
+        }
+        cx.notify();
     }
 
     /// The status bar's network item: the networks of unlocked workspaces
@@ -2305,7 +2321,8 @@ impl Shell {
         let scripts = kind == Some(TabKind::Scripts);
         let runs = kind == Some(TabKind::Runs);
         let credentials = kind == Some(TabKind::Credentials);
-        if dashboard || discovery || server || scripts || runs || credentials {
+        let settings = kind == Some(TabKind::Settings);
+        if dashboard || discovery || server || scripts || runs || credentials || settings {
             line.connection = if dashboard {
                 "Dashboard"
             } else if discovery {
@@ -2316,6 +2333,8 @@ impl Shell {
                 "Runs"
             } else if credentials {
                 "Credentials"
+            } else if settings {
+                "Settings"
             } else {
                 "Server"
             }
@@ -2606,6 +2625,7 @@ impl Shell {
             || self.content.scripts.keys().any(|t| !open.contains(t))
             || self.content.runs.keys().any(|t| !open.contains(t))
             || self.content.credentials.keys().any(|t| !open.contains(t))
+            || self.content.settings.keys().any(|t| !open.contains(t))
         {
             let content = Rc::make_mut(&mut self.content);
             content.terminals.retain(|t, _| open.contains(t));
@@ -2624,6 +2644,15 @@ impl Shell {
             content.scripts.retain(|t, _| open.contains(t));
             content.runs.retain(|t, _| open.contains(t));
             content.credentials.retain(|t, _| open.contains(t));
+            // Closing the tab on Host defaults saves what was edited.
+            for (t, v) in content.settings.iter() {
+                if !open.contains(t) {
+                    v.update(cx, |v, cx| {
+                        v.flush(cx);
+                    });
+                }
+            }
+            content.settings.retain(|t, _| open.contains(t));
         }
         for v in closed_tmux {
             v.update(cx, |v, cx| v.close(cx));
@@ -2875,9 +2904,7 @@ impl Shell {
             }),
             RailItem::Discovery => self.open_discovery(None, cx),
             RailItem::Credentials => self.sidebar.update(cx, |s, cx| s.credentials_current(cx)),
-            RailItem::Settings => {
-                self.open_settings(cx);
-            }
+            RailItem::Settings => self.open_settings(None, cx),
         }
         cx.notify();
     }
@@ -2893,6 +2920,7 @@ impl Shell {
             Some(TabKind::Dashboard) => Some(RailItem::Dashboard),
             Some(TabKind::Discovery) => Some(RailItem::Discovery),
             Some(TabKind::Credentials) => Some(RailItem::Credentials),
+            Some(TabKind::Settings) => Some(RailItem::Settings),
             _ => None,
         }
     }
@@ -4494,6 +4522,7 @@ impl Shell {
                 | TabKind::Server
                 | TabKind::Scripts
                 | TabKind::Credentials
+                | TabKind::Settings
                 | TabKind::Runs => false,
             })
             .map(|t| t.id)
@@ -4556,7 +4585,7 @@ impl Render for Shell {
                 this.show_add_workspace(false, cx)
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, _, cx| {
-                this.open_settings(cx);
+                this.open_settings(None, cx);
             }))
             .on_action(
                 cx.listener(|this, _: &opnterm_ui::AttachServerSession, _, cx| {
@@ -4635,8 +4664,7 @@ impl Render for Shell {
             }))
             .on_action(
                 cx.listener(|this, _: &opnterm_ui::ManageWorkspaces, _, cx| {
-                    let view = this.open_settings(cx);
-                    view.update(cx, |v, cx| v.show_workspaces(cx));
+                    this.open_settings(Some(SettingsPage::Workspaces), cx);
                 }),
             )
             .on_action(cx.listener(|_, _: &ToggleSnippets, _, cx| {
@@ -4708,8 +4736,7 @@ impl Render for Shell {
                 this.show_tunnels(cx);
             }))
             .on_action(cx.listener(|this, _: &ShowNetworks, _, cx| {
-                let view = this.open_settings(cx);
-                view.update(cx, |v, cx| v.show_networks(cx));
+                this.open_settings(Some(SettingsPage::Networks), cx);
             }))
             // Quitting asks first while forwards run.
             .on_action(cx.listener(|this, _: &Quit, _, cx| {

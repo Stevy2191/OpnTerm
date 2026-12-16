@@ -138,6 +138,9 @@ pub struct HostEditor {
     dup_ok: bool,
     test: TestState,
     test_started: Option<Instant>,
+    /// Editing the workspace's Host defaults (a page of Settings), not a
+    /// host: only the inheriting rows, no Test connection, no footer.
+    defaults: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -415,9 +418,27 @@ impl HostEditor {
             dup_ok: false,
             test: TestState::Idle,
             test_started: None,
+            defaults: false,
             focus: cx.focus_handle(),
             _subs: subs,
         }
+    }
+
+    /// The workspace's Host defaults, as rows of the Settings page: the
+    /// host editor's own row widgets with the workspace as the target.
+    pub fn defaults(
+        data: Entity<AppData>,
+        modals: Entity<ModalLayer>,
+        workspace: WorkspaceId,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut form = HostForm::new_in(None);
+        if let Some(w) = data.read(cx).workspace(workspace) {
+            form.settings = w.defaults.clone();
+        }
+        let mut editor = Self::with_form(data, modals, workspace, None, form, cx);
+        editor.defaults = true;
+        editor
     }
 
     /// The text fields of one forward row; their subscriptions go to `subs`.
@@ -488,30 +509,7 @@ impl HostEditor {
         self.sync_form(cx);
         self.collect_about(cx);
         let mut errs: Vec<String> = Vec::new();
-        match parse_scrollback(self.scrollback.read(cx).text()) {
-            Ok(v) => self.form.settings.scrollback = v,
-            Err(_) => errs.push("Scrollback must be a whole number of lines.".into()),
-        }
-        match parse_font_size(self.font_size.read(cx).text()) {
-            Ok(v) => self.form.settings.font_size = v,
-            Err(_) => errs.push("Font size must be a number from 6 to 72.".into()),
-        }
-        match parse_inheritable::<u32>(self.keepalive.read(cx).text()) {
-            Ok(v) => self.form.settings.keepalive_secs = v,
-            Err(_) => errs.push("Keepalive must be a whole number of seconds.".into()),
-        }
-        match opnterm_core::forms::parse_misses(self.keepalive_misses.read(cx).text()) {
-            Ok(v) => self.form.settings.keepalive_max_misses = v,
-            Err(_) => errs.push(opnterm_core::forms::MISSES_INVALID.into()),
-        }
-        self.form.settings.main_mount = opnterm_core::forms::main_mount_setting(
-            self.main_mount.read(cx).text(),
-            matches!(self.form.settings.main_mount, Inheritable::Value(None)),
-        );
-        match parse_proxy_command(self.proxy_mode, self.proxy_command.read(cx).text()) {
-            Ok(v) => self.form.settings.proxy_command = v,
-            Err(e) => errs.push(e),
-        }
+        self.parse_text_settings(cx, &mut errs);
         let drafts: Vec<ForwardDraft> = self.forwards.iter().map(|f| f.draft(cx)).collect();
         match parse_forwards(&drafts) {
             Ok(list) => {
@@ -558,7 +556,111 @@ impl HostEditor {
         }
     }
 
+    /// Copies the number and text fields of the inheriting rows into the
+    /// form's settings, with a message for each one that does not parse.
+    fn parse_text_settings(&mut self, cx: &App, errs: &mut Vec<String>) {
+        match parse_scrollback(self.scrollback.read(cx).text()) {
+            Ok(v) => self.form.settings.scrollback = v,
+            Err(_) => errs.push("Scrollback must be a whole number of lines.".into()),
+        }
+        match parse_font_size(self.font_size.read(cx).text()) {
+            Ok(v) => self.form.settings.font_size = v,
+            Err(_) => errs.push("Font size must be a number from 6 to 72.".into()),
+        }
+        match parse_inheritable::<u32>(self.keepalive.read(cx).text()) {
+            Ok(v) => self.form.settings.keepalive_secs = v,
+            Err(_) => errs.push("Keepalive must be a whole number of seconds.".into()),
+        }
+        match opnterm_core::forms::parse_misses(self.keepalive_misses.read(cx).text()) {
+            Ok(v) => self.form.settings.keepalive_max_misses = v,
+            Err(_) => errs.push(opnterm_core::forms::MISSES_INVALID.into()),
+        }
+        self.form.settings.main_mount = opnterm_core::forms::main_mount_setting(
+            self.main_mount.read(cx).text(),
+            matches!(self.form.settings.main_mount, Inheritable::Value(None)),
+        );
+        match parse_proxy_command(self.proxy_mode, self.proxy_command.read(cx).text()) {
+            Ok(v) => self.form.settings.proxy_command = v,
+            Err(e) => errs.push(e),
+        }
+    }
+
+    /// The Host defaults as they would be saved, or the problems to show.
+    fn collect_defaults(&mut self, cx: &App) -> Result<HostSettings, Vec<String>> {
+        let mut errs: Vec<String> = Vec::new();
+        self.parse_text_settings(cx, &mut errs);
+        let Some((ws, snap)) = self.workspace(cx) else {
+            return Err(vec!["The workspace is locked.".into()]);
+        };
+        if matches!(self.form.settings.jump_host, Inheritable::Value(Some(_)))
+            && let Err(e) = jump_preview(&preview_host(&self.form, None, self.workspace), snap, ws)
+        {
+            errs.push(format!("Connect through: {e}."));
+        }
+        if let CredentialChoice::Saved(id) = &self.form.settings.credential
+            && !snap.credentials.iter().any(|c| c.id == *id)
+        {
+            errs.push("Choose a saved credential.".into());
+        }
+        // One credential "just for this host" makes no sense for all.
+        if matches!(self.form.settings.credential, CredentialChoice::Own(_)) {
+            self.form.settings.credential = CredentialChoice::Inherit;
+        }
+        if errs.is_empty() {
+            Ok(self.form.settings.clone())
+        } else {
+            Err(errs)
+        }
+    }
+
+    /// Saves the Host defaults (nothing is written when they did not
+    /// change). False, with the problems shown, when they cannot be saved.
+    pub fn save_defaults(&mut self, cx: &mut Context<Self>) -> bool {
+        let settings = match self.collect_defaults(cx) {
+            Ok(s) => s,
+            Err(e) => {
+                self.errors = e;
+                cx.notify();
+                return false;
+            }
+        };
+        let ws = self.workspace;
+        let changed = self
+            .data
+            .read(cx)
+            .workspace(ws)
+            .is_some_and(|w| w.defaults != settings);
+        let r = self.data.update(cx, |d, cx| {
+            let r = d.save_workspace_defaults(ws, &settings);
+            if r.is_ok() {
+                cx.notify();
+            }
+            r
+        });
+        match r {
+            Ok(()) => {
+                self.errors.clear();
+                if changed {
+                    // Hosts inheriting Monitoring settings from here: the
+                    // server learns what they resolve to now.
+                    crate::level2_dialogs::push_workspace_scopes(&self.data, ws, None, cx);
+                }
+                cx.notify();
+                true
+            }
+            Err(e) => {
+                self.errors = vec![format!("Could not save: {e}")];
+                cx.notify();
+                false
+            }
+        }
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
+        if self.defaults {
+            self.save_defaults(cx);
+            return;
+        }
         match self.collect(cx) {
             Ok(host) if self.base.is_none() && !self.dup_ok && self.ask_if_elsewhere(&host, cx) => {
             }
@@ -812,10 +914,17 @@ impl HostEditor {
     /// The workspace and the form's host, resolved, for one render.
     fn ctx(&self, cx: &App) -> Option<rows::Ctx> {
         let (ws, snap) = self.workspace(cx)?;
+        let mut ws = ws.clone();
+        if self.defaults {
+            // The defaults inherit from the app alone: what a row falls back
+            // to is what it is with nothing set here.
+            ws.defaults = HostSettings::default();
+        }
         Some(rows::Ctx {
-            ws: ws.clone(),
+            ws,
             snap: snap.clone(),
             preview: preview_host(&self.form, self.base.as_ref(), self.workspace),
+            defaults: self.defaults,
         })
     }
 }
@@ -846,6 +955,9 @@ impl Editing for HostEditor {
 impl Render for HostEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
+        if self.defaults {
+            return self.defaults_page(&theme, cx).into_any_element();
+        }
         let s = theme.strings.clone();
         let panel_size = modal_size(window.viewport_size());
         let title = match &self.base {
@@ -1024,7 +1136,7 @@ impl Render for HostEditor {
             ),
         };
 
-        crate::widgets::backdrop().child(
+        let modal = crate::widgets::backdrop().child(
             div()
                 .flex()
                 .flex_col()
@@ -1111,7 +1223,8 @@ impl Render for HostEditor {
                             .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                         ),
                 ),
-        )
+        );
+        modal.into_any_element()
     }
 }
 

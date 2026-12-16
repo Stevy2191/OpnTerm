@@ -41,6 +41,8 @@ pub enum TabKind {
     /// The saved credentials of a workspace: list, detail, install a key
     /// (one per window).
     Credentials,
+    /// Settings: the grouped pages, search and About (one per window).
+    Settings,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabStatus {
@@ -100,6 +102,8 @@ pub const SCRIPTS_TAB_TITLE: &str = "Scripts";
 pub const RUNS_TAB_TITLE: &str = "Runs";
 /// Title of the Credentials tab.
 pub const CREDENTIALS_TAB_TITLE: &str = "Credentials";
+/// Title of the Settings tab.
+pub const SETTINGS_TAB_TITLE: &str = "Settings";
 
 /// Title of a new local terminal tab.
 pub const LOCAL_TAB_TITLE: &str = if cfg!(target_os = "macos") {
@@ -448,6 +452,24 @@ impl Workbench {
             return (id, false);
         }
         let id = self.open(TabKind::Credentials, CREDENTIALS_TAB_TITLE.to_string());
+        self.set_status(id, TabStatus::Connected);
+        (id, true)
+    }
+
+    /// Shows the Settings tab: activates the open one, or opens it in the
+    /// focused pane (one per window). Returns the tab and whether it was
+    /// opened now.
+    pub fn open_settings(&mut self) -> (TabId, bool) {
+        if let Some(id) = self
+            .tabs
+            .values()
+            .find(|t| t.kind == TabKind::Settings)
+            .map(|t| t.id)
+        {
+            self.activate(id);
+            return (id, false);
+        }
+        let id = self.open(TabKind::Settings, SETTINGS_TAB_TITLE.to_string());
         self.set_status(id, TabStatus::Connected);
         (id, true)
     }
