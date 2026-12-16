@@ -373,7 +373,8 @@ class EndToEndTest {
         rule.onNodeWithContentDescription("New credential").performClick()
         enter("Name", "Deploy key")
         rule.onNodeWithText("Key", useUnmergedTree = true).performClick()
-        rule.onNodeWithText("Generate new key").performClick()
+        // Below the keyboard on a small screen: scroll the dialog to it first.
+        rule.onNodeWithText("Generate new key").performScrollTo().performClick()
         waitForText("Generated on this device.", 60_000)
         shot("6c-credential-generate")
         rule.onNodeWithText("Save").performClick()

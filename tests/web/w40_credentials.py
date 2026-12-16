@@ -26,7 +26,6 @@ with Browser(1300, 900) as b:
     b.js("window.__set('Username', 'opnterm')")
     b.js("window.__seg('Signs in with', 'Key')")
     b.wait("!!document.querySelector('#generate-key')", "Generate new key")
-    b.js("window.__seg('Type', 'Ed25519')")
     b.js("document.querySelector('#generate-key').click()")
     b.wait("document.querySelector('.key-note.generated')?.innerText.startsWith('✓ ED25519 SHA256:')",
            "the key generated", 30)

@@ -135,13 +135,22 @@ pub fn generate_key(
     comment: &str,
     passphrase: Option<&str>,
 ) -> Result<GeneratedKey, String> {
-    use russh::keys::ssh_key::{LineEnding, private::RsaKeypair};
+    use russh::keys::ssh_key::LineEnding;
+    #[cfg(not(target_arch = "wasm32"))]
+    use russh::keys::ssh_key::private::RsaKeypair;
     let mut rng = SysRng;
     let mut key = match kind {
         KeyType::Ed25519 => {
             russh::keys::PrivateKey::random(&mut rng, russh::keys::ssh_key::Algorithm::Ed25519)
         }
+        // The web offers Ed25519 only: RSA 4096 freezes a browser tab for
+        // seconds, and leaving it out keeps the web client small.
+        #[cfg(not(target_arch = "wasm32"))]
         KeyType::Rsa4096 => RsaKeypair::random(&mut rng, 4096).map(russh::keys::PrivateKey::from),
+        #[cfg(target_arch = "wasm32")]
+        KeyType::Rsa4096 => {
+            return Err("RSA keys are made in the desktop and phone apps".into());
+        }
     }
     .map_err(|e| e.to_string())?;
     key.set_comment(comment.trim());

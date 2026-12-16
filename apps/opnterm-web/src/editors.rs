@@ -682,7 +682,6 @@ fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
     // A key made here, not shown: its type and the pair, until saved.
     let generated = RwSignal::new(None::<(KeyType, GeneratedKey)>);
     let generating = RwSignal::new(false);
-    let key_type = RwSignal::new("ed25519".to_string());
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
     let keeps = |k: SignInKind| {
@@ -799,17 +798,14 @@ fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
             }
         });
     };
-    // RSA 4096 takes seconds and runs on this thread: the button says
+    // The web makes Ed25519 keys only (RSA 4096 would freeze the tab for
+    // seconds; the desktop and phone apps offer it). The button says
     // "Generating\u{2026}" and a tick passes first so that is painted.
     let generate = move |_| {
         if generating.get_untracked() {
             return;
         }
-        let kt = if key_type.get_untracked() == "rsa4096" {
-            KeyType::Rsa4096
-        } else {
-            KeyType::Ed25519
-        };
+        let kt = KeyType::Ed25519;
         let pass_text = pass.get_untracked().map(|i| i.value()).unwrap_or_default();
         let who = username.get_untracked();
         let who = if who.trim().is_empty() {
@@ -957,19 +953,6 @@ fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
                 <p class="caption key-note">{move || key_note.get()}</p>
             </Show>
             <div class="gen-key">
-                {segments(
-                    "Type",
-                    key_type,
-                    || {
-                        vec![
-                            ("ed25519".to_string(), "Ed25519".to_string()),
-                            ("rsa4096".to_string(), "RSA 4096".to_string()),
-                        ]
-                    },
-                    &[],
-                    None,
-                    None,
-                )}
                 <button
                     type="button"
                     class="secondary"
