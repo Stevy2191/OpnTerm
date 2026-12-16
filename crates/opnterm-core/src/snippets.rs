@@ -169,6 +169,7 @@ pub fn plan_send(
                     | TabKind::Server
                     | TabKind::Scripts
                     | TabKind::Runs
+                    | TabKind::Credentials
             )
         }) && terminal_tabs(*id)
     });

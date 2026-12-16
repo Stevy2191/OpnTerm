@@ -224,7 +224,7 @@ impl HostEditor {
                             let (data, modals, w) =
                                 (this.data.clone(), this.modals.clone(), this.workspace);
                             let view =
-                                cx.new(|cx| CredentialsView::new(data, modals.clone(), w, cx));
+                                cx.new(|cx| CredentialsDialog::new(data, modals.clone(), w, cx));
                             this.modals.update(cx, |m, cx| m.show(view, cx));
                         })),
                     )

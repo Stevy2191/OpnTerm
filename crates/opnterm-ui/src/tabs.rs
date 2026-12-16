@@ -240,6 +240,11 @@ fn tab_element(
                 .text_color(ink(theme.accent))
                 .child(RUNS_GLYPH),
         ),
+        TabKind::Credentials => el.child(crate::icons::icon(
+            crate::icons::rail_item(opnterm_core::main_layout::RailItem::Credentials),
+            12.0,
+            ink(theme.accent),
+        )),
         TabKind::Host(_)
         | TabKind::Files(_)
         | TabKind::Tmux(_)

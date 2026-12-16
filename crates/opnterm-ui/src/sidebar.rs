@@ -29,7 +29,6 @@ use opnterm_state::{
     target_workspace, toggled_sort, workspace_groups, workspace_menu,
 };
 
-use crate::credentials::CredentialsView;
 use crate::dialogs::{ConfirmDialog, NameDialog};
 use crate::folder_panel::FolderPanel;
 use crate::host_editor::HostEditor;
@@ -81,6 +80,8 @@ pub enum SidebarEvent {
     /// Show the Discovery tab; Add as host puts new hosts in this
     /// workspace and folder first.
     OpenDiscovery(Option<(WorkspaceId, Option<FolderId>)>),
+    /// Show the Credentials tab on this workspace.
+    OpenCredentials(WorkspaceId),
     /// Quick connect: the search reads as an address (`user@host:port`);
     /// open a terminal on it in this workspace without saving a host.
     QuickConnect(WorkspaceId, opnterm_core::quick::QuickTarget),
@@ -952,9 +953,7 @@ impl SidebarView {
     }
 
     fn credentials(&mut self, w: WorkspaceId, cx: &mut Context<Self>) {
-        let (data, modals) = (self.data.clone(), self.modals.clone());
-        let view = cx.new(|cx| CredentialsView::new(data, modals.clone(), w, cx));
-        self.modals.update(cx, |m, cx| m.show(view, cx));
+        cx.emit(SidebarEvent::OpenCredentials(w));
     }
 
     /// The workspace "New host" and "Credentials" act on: the selection's,

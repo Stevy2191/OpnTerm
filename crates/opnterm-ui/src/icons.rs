@@ -44,6 +44,18 @@ pub fn layout_preset(p: LayoutPreset) -> &'static [u8] {
     }
 }
 
+/// The kind icons of the Credentials page's rows: key, password, agent.
+pub fn credential_kind(k: &opnterm_core::model::CredentialKind) -> &'static [u8] {
+    use opnterm_core::model::CredentialKind as K;
+    match k {
+        K::VaultKey { .. } => rail_item(RailItem::Credentials),
+        K::Agent { .. } => include_bytes!("../assets/icons/credentials/agent.svg"),
+        K::VaultPassword { .. } | K::AskEveryTime => {
+            include_bytes!("../assets/icons/credentials/password.svg")
+        }
+    }
+}
+
 /// The shared keyboard (the tab row's button and the pane badges).
 pub const KEYBOARD: &[u8] = include_bytes!("../assets/icons/keyboard.svg");
 

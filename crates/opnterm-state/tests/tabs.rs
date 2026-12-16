@@ -238,6 +238,26 @@ fn one_discovery_tab_per_window() {
 }
 
 #[test]
+fn one_credentials_tab_per_window() {
+    let mut w = Workbench::new();
+    let (c, new) = w.open_credentials();
+    assert!(new);
+    assert_eq!(w.tab(c).unwrap().title, "Credentials");
+    assert_eq!(w.tab(c).unwrap().status, TabStatus::Connected);
+    let l = w.open(TabKind::Local, "l".into());
+    assert_eq!(w.active_tab(), Some(l));
+    // Opening it again focuses the same tab.
+    assert_eq!(w.open_credentials(), (c, false));
+    assert_eq!(w.active_tab(), Some(c));
+    assert_eq!(
+        w.tabs().filter(|t| t.kind == TabKind::Credentials).count(),
+        1
+    );
+    w.close(c);
+    assert!(w.open_credentials().1);
+}
+
+#[test]
 fn one_server_tab_per_window() {
     let mut w = Workbench::new();
     let (s, new) = w.open_server();

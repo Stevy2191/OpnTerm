@@ -38,6 +38,9 @@ pub enum TabKind {
     /// The scripts run from this computer and their output (one per
     /// window, #19).
     Runs,
+    /// The saved credentials of a workspace: list, detail, install a key
+    /// (one per window).
+    Credentials,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabStatus {
@@ -95,6 +98,8 @@ pub const SERVER_TAB_TITLE: &str = "Server";
 pub const SCRIPTS_TAB_TITLE: &str = "Scripts";
 /// Title of the Runs tab.
 pub const RUNS_TAB_TITLE: &str = "Runs";
+/// Title of the Credentials tab.
+pub const CREDENTIALS_TAB_TITLE: &str = "Credentials";
 
 /// Title of a new local terminal tab.
 pub const LOCAL_TAB_TITLE: &str = if cfg!(target_os = "macos") {
@@ -425,6 +430,24 @@ impl Workbench {
             return (id, false);
         }
         let id = self.open(TabKind::Runs, RUNS_TAB_TITLE.to_string());
+        self.set_status(id, TabStatus::Connected);
+        (id, true)
+    }
+
+    /// Shows the Credentials tab: activates the open one, or opens it in
+    /// the focused pane (one per window). Returns the tab and whether it
+    /// was opened now.
+    pub fn open_credentials(&mut self) -> (TabId, bool) {
+        if let Some(id) = self
+            .tabs
+            .values()
+            .find(|t| t.kind == TabKind::Credentials)
+            .map(|t| t.id)
+        {
+            self.activate(id);
+            return (id, false);
+        }
+        let id = self.open(TabKind::Credentials, CREDENTIALS_TAB_TITLE.to_string());
         self.set_status(id, TabStatus::Connected);
         (id, true)
     }

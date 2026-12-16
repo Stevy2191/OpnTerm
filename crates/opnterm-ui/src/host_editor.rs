@@ -29,7 +29,7 @@ use opnterm_state::{
 };
 
 use crate::connector::ConnectorHandle;
-use crate::credentials::CredentialsView;
+use crate::credentials::CredentialsDialog;
 use crate::dialogs::{ConfirmDialog, Dismissed, NameDialog};
 use crate::folder_panel::FolderPanel;
 use crate::modal::ModalLayer;

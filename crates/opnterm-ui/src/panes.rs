@@ -42,6 +42,8 @@ pub struct PaneContent {
     pub scripts: HashMap<TabId, Entity<crate::scripts_view::ScriptsView>>,
     /// The Runs tab's view (one per window), by tab (#19).
     pub runs: HashMap<TabId, Entity<crate::runs_view::RunsView>>,
+    /// The Credentials tab's page (one per window), by tab.
+    pub credentials: HashMap<TabId, Entity<crate::credentials::CredentialsView>>,
 }
 
 /// Renders a [`Workbench`] layout: pane cards 6 px apart, or one pane.
@@ -412,6 +414,17 @@ fn pane_body(pane: PaneId, active: Option<TabId>, cx: &Ctx) -> AnyElement {
             .into_any_element();
     }
     if let Some(view) = active.and_then(|t| cx.content.scripts.get(&t)).cloned() {
+        return pane_div
+            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .justify_start()
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(view)
+            .into_any_element();
+    }
+    if let Some(view) = active.and_then(|t| cx.content.credentials.get(&t)).cloned() {
         return pane_div
             .min_w_0()
             .min_h_0()

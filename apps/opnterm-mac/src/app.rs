@@ -369,6 +369,10 @@ struct AppConnector {
 }
 
 impl Connector for AppConnector {
+    fn exec(&self, plan: ConnectPlan, command: String, cx: &mut App, done: opnterm_ui::ExecDone) {
+        self.run(plan, command, cx, done);
+    }
+
     fn test(&self, plan: ConnectPlan, cx: &mut App, done: TestDone) {
         let prompter = Arc::new(GpuiPrompter::new(
             self.prompts.clone(),
@@ -400,6 +404,52 @@ impl Connector for AppConnector {
             .detach();
     }
 }
+
+impl AppConnector {
+    fn run(&self, plan: ConnectPlan, command: String, cx: &mut App, done: opnterm_ui::ExecDone) {
+        let prompter = Arc::new(GpuiPrompter::new(
+            self.prompts.clone(),
+            plan.host.name.clone(),
+            plan.username_hint.clone(),
+        ));
+        let target = target(
+            &plan,
+            None,
+            opnterm_ui::networks::dialer(self.data.read(cx), &plan),
+        );
+        let data = self.data.clone();
+        let workspace = plan.host.workspace;
+        cx.global::<Runtime>()
+            .spawn_bridged(
+                cx,
+                async move {
+                    let r = async {
+                        let (client, _) = opnterm_connect::open_client(&target, prompter.clone())
+                            .await
+                            .map_err(|e| error_text(&e))?;
+                        let out =
+                            tokio::time::timeout(INSTALL_WAIT, client.exec_output(&command)).await;
+                        client.close().await;
+                        match out {
+                            Ok(Ok(o)) => Ok((o.status, o.stdout, o.stderr)),
+                            Ok(Err(e)) => Err(e.to_string()),
+                            Err(_) => Err("the host did not answer in time".to_string()),
+                        }
+                    }
+                    .await;
+                    (r, prompter.take_trusted_keys())
+                },
+                move |(result, key), cx| {
+                    save_trusted_key(&data, workspace, key, cx);
+                    done(result, cx)
+                },
+            )
+            .detach();
+    }
+}
+
+/// How long a command run for the Credentials page may take once signed in.
+const INSTALL_WAIT: Duration = Duration::from_secs(30);
 
 /// Runs network scans on the tokio runtime and hands their events to the
 /// Discovery tab on the main thread.
@@ -2254,7 +2304,8 @@ impl Shell {
         let server = kind == Some(TabKind::Server);
         let scripts = kind == Some(TabKind::Scripts);
         let runs = kind == Some(TabKind::Runs);
-        if dashboard || discovery || server || scripts || runs {
+        let credentials = kind == Some(TabKind::Credentials);
+        if dashboard || discovery || server || scripts || runs || credentials {
             line.connection = if dashboard {
                 "Dashboard"
             } else if discovery {
@@ -2263,6 +2314,8 @@ impl Shell {
                 "Scripts"
             } else if runs {
                 "Runs"
+            } else if credentials {
+                "Credentials"
             } else {
                 "Server"
             }
@@ -2552,6 +2605,7 @@ impl Shell {
             || self.content.server.keys().any(|t| !open.contains(t))
             || self.content.scripts.keys().any(|t| !open.contains(t))
             || self.content.runs.keys().any(|t| !open.contains(t))
+            || self.content.credentials.keys().any(|t| !open.contains(t))
         {
             let content = Rc::make_mut(&mut self.content);
             content.terminals.retain(|t, _| open.contains(t));
@@ -2569,6 +2623,7 @@ impl Shell {
             content.server.retain(|t, _| open.contains(t));
             content.scripts.retain(|t, _| open.contains(t));
             content.runs.retain(|t, _| open.contains(t));
+            content.credentials.retain(|t, _| open.contains(t));
         }
         for v in closed_tmux {
             v.update(cx, |v, cx| v.close(cx));
@@ -2837,6 +2892,7 @@ impl Shell {
         match wb.active_tab().and_then(|t| wb.tab(t)).map(|t| t.kind) {
             Some(TabKind::Dashboard) => Some(RailItem::Dashboard),
             Some(TabKind::Discovery) => Some(RailItem::Discovery),
+            Some(TabKind::Credentials) => Some(RailItem::Credentials),
             _ => None,
         }
     }
@@ -2888,6 +2944,7 @@ impl Shell {
                 elsewhere,
             } => self.workspace_removed(name, hosts, *elsewhere, cx),
             SidebarEvent::OpenDiscovery(dest) => self.open_discovery(*dest, cx),
+            SidebarEvent::OpenCredentials(ws) => self.open_credentials(*ws, cx),
             SidebarEvent::QuickConnect(ws, t) => self.quick_connect(*ws, t, cx),
             SidebarEvent::SignInAgain(ws) => {
                 let (data, modals) = (self.data.clone(), self.modals.clone());
@@ -2998,6 +3055,24 @@ impl Shell {
             let view =
                 cx.new(|cx| opnterm_ui::scripts_view::ScriptsView::new(data, modals, ws, cx));
             Rc::make_mut(&mut self.content).scripts.insert(tab, view);
+        }
+        cx.notify();
+    }
+
+    /// Shows the Credentials tab (one per window) on `ws`.
+    fn open_credentials(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        let mut opened = None;
+        self.update(cx, |w| opened = Some(w.open_credentials()));
+        let Some((tab, _)) = opened else { return };
+        match self.content.credentials.get(&tab) {
+            Some(view) => view.update(cx, |v, cx| v.set_workspace(ws, cx)),
+            None => {
+                let (data, modals) = (self.data.clone(), self.modals.clone());
+                let view = cx.new(|cx| opnterm_ui::CredentialsView::new(data, modals, ws, cx));
+                Rc::make_mut(&mut self.content)
+                    .credentials
+                    .insert(tab, view);
+            }
         }
         cx.notify();
     }
@@ -4418,6 +4493,7 @@ impl Shell {
                 | TabKind::Discovery
                 | TabKind::Server
                 | TabKind::Scripts
+                | TabKind::Credentials
                 | TabKind::Runs => false,
             })
             .map(|t| t.id)

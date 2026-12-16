@@ -79,8 +79,8 @@ pub use backup_restore::{
     BackupDialog, RestoreDialog, export_workspace_dialog, open_backup, open_restore,
     restore_in_progress,
 };
-pub use connector::{Connector, ConnectorHandle, TestDone};
-pub use credentials::{CredentialDialog, CredentialsView};
+pub use connector::{Connector, ConnectorHandle, ExecDone, ExecResult, TestDone};
+pub use credentials::{CredentialDialog, CredentialsDialog, CredentialsView, InstallDialog};
 pub use dashboard::{DashboardEvent, DashboardView};
 pub use dialogs::{ConfirmDialog, Dismissed, HostKeyChangedDialog, PromptDialog, PromptRequest};
 pub use discovery::DiscoveryView;
