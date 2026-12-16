@@ -185,7 +185,7 @@ impl Core {
     /// thread: a phone that is not signed in, or a server that keeps
     /// nothing for the host, changes nothing.
     pub(crate) fn push_host_scope(&self, host: &Host) {
-        let req = {
+        let scope = {
             let data = self.data();
             let (Some(snap), Some(w)) = (
                 data.snapshot(host.workspace),
@@ -193,19 +193,50 @@ impl Core {
             ) else {
                 return;
             };
-            opnterm_core::inherit::kept_scopes(
-                std::slice::from_ref(host),
-                &snap.folders,
-                &w.defaults,
-                None,
-            )
-            .pop()
-            .map(|(_, scope)| opnterm_sync::level2::scope_request(&scope))
+            opnterm_core::inherit::keeps_credential(host, &snap.folders, &w.defaults)
+                .then(|| opnterm_core::inherit::monitor_scope(host, &snap.folders, &w.defaults))
         };
-        let Some(req) = req else {
-            return;
+        if let Some(scope) = scope {
+            self.push_scope(host.id.0, &scope);
+        }
+    }
+
+    /// Tells the server the scope of each kept host of workspace `ws` whose
+    /// Collect metrics or Ignore mounts a save of a folder's Host settings
+    /// or of the Host defaults changed (`before`: taken ahead of the save).
+    /// Hosts that override the setting are left alone. Best effort.
+    pub(crate) fn push_changed_scopes(
+        &self,
+        ws: WorkspaceId,
+        before: &opnterm_core::inherit::ScopeSnapshot,
+    ) {
+        let scopes = {
+            let data = self.data();
+            let (Some(snap), Some(w)) = (data.snapshot(ws), data.workspace(ws)) else {
+                return;
+            };
+            opnterm_core::inherit::changed_scopes(before, (&snap.hosts, &snap.folders, &w.defaults))
         };
-        let id = host.id.0;
+        for (id, scope) in scopes {
+            self.push_scope(id.0, &scope);
+        }
+    }
+
+    /// The workspace as it is now, for [`Self::push_changed_scopes`].
+    pub(crate) fn scopes_before(
+        data: &AppData,
+        ws: WorkspaceId,
+    ) -> Option<opnterm_core::inherit::ScopeSnapshot> {
+        let (snap, w) = (data.snapshot(ws)?, data.workspace(ws)?);
+        Some(opnterm_core::inherit::ScopeSnapshot::new(
+            &snap.hosts,
+            &snap.folders,
+            &w.defaults,
+        ))
+    }
+
+    fn push_scope(&self, id: uuid::Uuid, scope: &opnterm_core::inherit::MonitorScope) {
+        let req = opnterm_sync::level2::scope_request(scope);
         #[cfg(test)]
         self.scope_log
             .lock()
@@ -1196,6 +1227,84 @@ mod tests {
         // 60 s is the app default interval; no main mount is an empty string.
         assert_eq!(req.monitor.status_check_secs, Some(60));
         assert_eq!(req.monitor.main_mount.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn saving_host_defaults_on_the_phone_tells_the_server_the_hosts_they_change() {
+        use crate::host_sections::HostSectionsInput;
+        use opnterm_core::model::{Inheritable, ServerSessions};
+        let (_dir, core) = core();
+        core.create_vault("correct horse".into()).unwrap();
+        let inherits = core.save_host(input("inherits")).unwrap();
+        let overrides = core.save_host(input("overrides")).unwrap();
+        let ws_id = core.hosts().unwrap()[0].workspace_id.clone();
+        let ws = WorkspaceId(Uuid::parse_str(&ws_id).unwrap());
+        {
+            let mut data = core.data();
+            let mut d = data.workspace(ws).unwrap().defaults.clone();
+            d.server_sessions = Inheritable::Value(ServerSessions::Stored);
+            data.save_workspace_defaults(ws, &d).unwrap();
+            let mut h = data
+                .snapshot(ws)
+                .unwrap()
+                .hosts
+                .iter()
+                .find(|h| h.id.0.to_string() == overrides)
+                .cloned()
+                .unwrap();
+            h.settings.metrics = Inheritable::Value(true);
+            data.save_host(&h).unwrap();
+        }
+        core.scope_log.lock().unwrap().clear();
+        let info = core.workspace_defaults(ws_id.clone()).unwrap();
+        let same = HostSectionsInput {
+            keepalive: info.keepalive.own.clone(),
+            scrollback: info.scrollback.own.clone(),
+            font_size: info.font_size.own.clone(),
+            log_session: info.log_session.own,
+            device_profile: info.device_profile.own.clone(),
+            sudo_autofill: info.sudo_autofill.own,
+            metrics: info.metrics.own,
+            forwards: info.forwards.clone(),
+            start_tunnels: info.start_tunnels,
+            tmux: info.tmux.own,
+            use_agent: info.use_agent.own,
+            agent_forwarding: info.agent_forwarding.own,
+            command_history: info.command_history.own,
+            su_autofill: info.su_autofill.own,
+            container_alerts: info.container_alerts.own,
+            job_alerts: info.job_alerts.own,
+            keepalive_max_misses: info.keepalive_max_misses.own.clone(),
+            on_drop: info.on_drop.own.clone(),
+            on_exit: info.on_exit.own.clone(),
+            status_checks: info.status_checks.own.clone(),
+            startup_snippet: info.startup_snippet.own.clone(),
+            main_mount: info.main_mount.own.clone(),
+            proxy_command: info.proxy_command.own.clone(),
+            ignore_mounts: info.ignore_mounts.own.clone(),
+            watch_paths: info.watch_paths.clone(),
+            env: info.env.clone(),
+            quick_actions: info.quick_actions.clone(),
+            legacy_algorithms: info.legacy_algorithms.own,
+        };
+        // Something the scope does not track: nothing is sent.
+        let other = HostSectionsInput {
+            scrollback: "5000".into(),
+            ..same.clone()
+        };
+        assert!(core.save_workspace_defaults(ws_id.clone(), other).unwrap());
+        assert!(core.scope_log.lock().unwrap().is_empty());
+        // Collect metrics off in the defaults: the host that inherits it is
+        // told, the one that sets its own is not.
+        let off = HostSectionsInput {
+            metrics: Some(false),
+            ..same
+        };
+        assert!(core.save_workspace_defaults(ws_id, off).unwrap());
+        let log = core.scope_log.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].0.to_string(), inherits);
+        assert_eq!(log[0].1.metrics, Some(false));
     }
 
     #[test]

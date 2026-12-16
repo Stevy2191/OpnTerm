@@ -169,6 +169,7 @@ impl FolderPanel {
         let folder = self.folder.clone();
         let apply = self.apply_to_own;
         let ws = self.workspace;
+        let before = crate::level2_dialogs::scopes_before(&self.data, ws, cx);
         let r = self.data.update(cx, |d, cx| {
             let r = d.save_folder(&folder).and_then(|()| {
                 if !apply {
@@ -187,12 +188,7 @@ impl FolderPanel {
             Ok(()) => {
                 // Hosts below inherit this folder's Monitoring settings: the
                 // server learns what they resolve to now.
-                crate::level2_dialogs::push_workspace_scopes(
-                    &self.data,
-                    self.workspace,
-                    Some(self.folder.id),
-                    cx,
-                );
+                crate::level2_dialogs::push_changed_scopes(&self.data, ws, before, cx);
                 cx.emit(Dismissed)
             }
             Err(e) => {

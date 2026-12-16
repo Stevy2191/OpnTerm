@@ -634,52 +634,131 @@ fn monitor_scope_resolves_host_folder_defaults_app() {
     );
 }
 
+fn kept_host(w: &Workspace, f: Option<FolderId>) -> Host {
+    let mut h = host(w, f);
+    h.settings.server_sessions = Inheritable::Value(ServerSessions::Stored);
+    h
+}
+
+fn ids(v: &[(HostId, MonitorScope)]) -> Vec<HostId> {
+    v.iter().map(|(h, _)| *h).collect()
+}
+
 #[test]
-fn folder_and_defaults_changes_reach_the_hosts_the_server_keeps() {
+fn changed_scopes_folder_change_reaches_inheriting_kept_hosts() {
     let w = ws();
     let lab = folder(&w, "Lab", None);
     let inner = folder(&w, "Inner", Some(lab.id));
     let other = folder(&w, "Other", None);
-    let kept = |f: Option<FolderId>| {
-        let mut h = host(&w, f);
-        h.settings.server_sessions = Inheritable::Value(ServerSessions::Stored);
-        h
-    };
-    let (a, b, c) = (
-        kept(Some(lab.id)),
-        kept(Some(inner.id)),
-        kept(Some(other.id)),
+    let a = kept_host(&w, Some(inner.id));
+    let b = kept_host(&w, Some(other.id));
+    let hosts = vec![a.clone(), b];
+    let before = vec![lab.clone(), inner.clone(), other.clone()];
+    let mut lab2 = lab;
+    lab2.defaults.metrics = Inheritable::Value(false);
+    lab2.defaults.ignore_mounts = Inheritable::Value(vec!["/rom".into()]);
+    let after = vec![lab2, inner, other];
+    let d = w.defaults.clone();
+    let got = changed_scopes(
+        &ScopeSnapshot::new(&hosts, &before, &d),
+        (&hosts, &after, &d),
     );
-    // Not kept on the server: never sent.
-    let mut local = host(&w, Some(lab.id));
-    local.settings.server_sessions = Inheritable::Value(ServerSessions::Off);
-    let hosts = vec![a.clone(), b.clone(), c.clone(), local];
-    let folders = vec![lab.clone(), inner, other];
-    let ids = |v: Vec<(HostId, MonitorScope)>| v.into_iter().map(|(h, _)| h).collect::<Vec<_>>();
-    // A folder's Host settings changed: the hosts below it, at any depth.
-    assert_eq!(
-        ids(kept_scopes(&hosts, &folders, &w.defaults, Some(lab.id))),
-        [a.id, b.id]
+    assert_eq!(ids(&got), [a.id]);
+    assert!(!got[0].1.metrics);
+    assert_eq!(got[0].1.ignore_mounts, ["/rom"]);
+}
+
+#[test]
+fn changed_scopes_defaults_change_reaches_inheriting_kept_hosts() {
+    let w = ws();
+    let f = folder(&w, "F", None);
+    let a = kept_host(&w, None);
+    let b = kept_host(&w, Some(f.id));
+    let hosts = vec![a.clone(), b.clone()];
+    let folders = vec![f];
+    let before = w.defaults.clone();
+    let mut after = w.defaults.clone();
+    after.metrics = Inheritable::Value(false);
+    let got = changed_scopes(
+        &ScopeSnapshot::new(&hosts, &folders, &before),
+        (&hosts, &folders, &after),
     );
-    // The workspace's Host defaults changed: every kept host, with what it
-    // resolves to now.
-    let mut defaults = w.defaults.clone();
-    defaults.container_alerts = Inheritable::Value(false);
-    let all = kept_scopes(&hosts, &folders, &defaults, None);
-    assert_eq!(ids(all.clone()), [a.id, b.id, c.id]);
-    assert!(all.iter().all(|(_, s)| !s.containers));
-    // A host inheriting server sessions from a folder counts too.
-    let mut folders = folders;
-    folders[0].defaults.server_sessions = Inheritable::Value(ServerSessions::Stored);
-    let mut inherits = host(&w, Some(lab.id));
-    inherits.settings.server_sessions = Inheritable::Inherit;
-    assert_eq!(
-        ids(kept_scopes(
-            &[inherits.clone()],
-            &folders,
-            &w.defaults,
-            None
-        )),
-        [inherits.id]
+    assert_eq!(ids(&got), [a.id, b.id]);
+    // Nothing changed: nothing to send.
+    assert!(
+        changed_scopes(
+            &ScopeSnapshot::new(&hosts, &folders, &before),
+            (&hosts, &folders, &before)
+        )
+        .is_empty()
     );
+}
+
+#[test]
+fn changed_scopes_skips_overriding_and_unrelated_settings() {
+    let w = ws();
+    let f = folder(&w, "F", None);
+    let mut overrides = kept_host(&w, Some(f.id));
+    overrides.settings.metrics = Inheritable::Value(true);
+    overrides.settings.ignore_mounts = Inheritable::Value(vec![]);
+    let inherits = kept_host(&w, Some(f.id));
+    let hosts = vec![overrides, inherits.clone()];
+    let before = vec![f.clone()];
+    let mut f2 = f;
+    f2.defaults.metrics = Inheritable::Value(false);
+    f2.defaults.ignore_mounts = Inheritable::Value(vec!["/x".into()]);
+    let after = vec![f2];
+    let d = w.defaults.clone();
+    let got = changed_scopes(
+        &ScopeSnapshot::new(&hosts, &before, &d),
+        (&hosts, &after, &d),
+    );
+    assert_eq!(ids(&got), [inherits.id]);
+    // A change to something the scope pushes but this does not track.
+    let mut f3 = before[0].clone();
+    f3.defaults.container_alerts = Inheritable::Value(false);
+    assert!(
+        changed_scopes(
+            &ScopeSnapshot::new(&hosts, &before, &d),
+            (&hosts, &[f3], &d)
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn changed_scopes_skips_hosts_the_server_does_not_keep() {
+    let w = ws();
+    let f = folder(&w, "F", None);
+    let mut off = host(&w, Some(f.id));
+    off.settings.server_sessions = Inheritable::Value(ServerSessions::Off);
+    let hosts = vec![off];
+    let before = vec![f.clone()];
+    let mut f2 = f;
+    f2.defaults.metrics = Inheritable::Value(false);
+    let d = w.defaults.clone();
+    assert!(
+        changed_scopes(
+            &ScopeSnapshot::new(&hosts, &before, &d),
+            (&hosts, &[f2], &d)
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn changed_scopes_includes_a_host_that_just_became_kept() {
+    let w = ws();
+    let f = folder(&w, "F", None);
+    let mut off = host(&w, Some(f.id));
+    off.settings.server_sessions = Inheritable::Value(ServerSessions::Off);
+    let mut on = off.clone();
+    on.settings.server_sessions = Inheritable::Value(ServerSessions::Stored);
+    let folders = vec![f];
+    let d = w.defaults.clone();
+    let got = changed_scopes(
+        &ScopeSnapshot::new(&[off], &folders, &d),
+        (&[on.clone()], &folders, &d),
+    );
+    assert_eq!(ids(&got), [on.id]);
 }

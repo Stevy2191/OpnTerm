@@ -435,14 +435,22 @@ pub fn server_scope(
         .then(|| monitor_of(ws, host))
 }
 
-/// [`server_scope`] of every host of `ws` that a change of a folder's Host
-/// settings (`within`) or of the workspace's Host defaults (`None`) can
-/// affect.
+/// The state to compare with after a save of a folder's Host settings or
+/// of the workspace's Host defaults: see [`server_scopes`].
+pub fn scopes_before(ws: &WorkspaceView) -> opnterm_core::inherit::ScopeSnapshot {
+    opnterm_core::inherit::ScopeSnapshot::new(&ws.hosts, &ws.folders, &ws.workspace_ref().defaults)
+}
+
+/// [`server_scope`] of each kept host of `ws` whose Collect metrics or
+/// Ignore mounts that save changed (`before`: from [`scopes_before`]).
 pub fn server_scopes(
     ws: &WorkspaceView,
-    within: Option<opnterm_core::ids::FolderId>,
+    before: &opnterm_core::inherit::ScopeSnapshot,
 ) -> Vec<(HostId, opnterm_core::inherit::MonitorScope)> {
-    opnterm_core::inherit::kept_scopes(&ws.hosts, &ws.folders, &ws.workspace_ref().defaults, within)
+    opnterm_core::inherit::changed_scopes(
+        before,
+        (&ws.hosts, &ws.folders, &ws.workspace_ref().defaults),
+    )
 }
 
 /// The trusted keys for one hop.

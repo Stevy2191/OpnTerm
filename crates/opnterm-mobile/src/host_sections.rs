@@ -836,17 +836,26 @@ impl Core {
         workspace_id: String,
         input: HostSectionsInput,
     ) -> Result<bool, MobileError> {
-        let mut data = self.data();
-        let (ws, own, _) = defaults_info(&data, &workspace_id)?;
-        let mut next = own.clone();
-        apply_sections(&mut next, &input, Protocol::Ssh)?;
-        // Defaults hold no forwards of their own.
-        next.forwards = own.forwards.clone();
-        next.start_tunnels = own.start_tunnels;
-        if next == own {
-            return Ok(false);
+        let (ws, before) = {
+            let mut data = self.data();
+            let (ws, own, _) = defaults_info(&data, &workspace_id)?;
+            let mut next = own.clone();
+            apply_sections(&mut next, &input, Protocol::Ssh)?;
+            // Defaults hold no forwards of their own.
+            next.forwards = own.forwards.clone();
+            next.start_tunnels = own.start_tunnels;
+            if next == own {
+                return Ok(false);
+            }
+            let before = Self::scopes_before(&data, ws);
+            data.save_workspace_defaults(ws, &next)?;
+            (ws, before)
+        };
+        // Hosts inheriting Monitoring settings from here: the server learns
+        // what they resolve to now.
+        if let Some(before) = before {
+            self.push_changed_scopes(ws, &before);
         }
-        data.save_workspace_defaults(ws, &next)?;
         Ok(true)
     }
 }

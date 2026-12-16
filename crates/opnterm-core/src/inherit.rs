@@ -257,34 +257,68 @@ pub fn monitor_scope(host: &Host, folders: &[Folder], defaults: &HostSettings) -
     }
 }
 
-/// The scope to tell the server for each host that keeps its credential
-/// there (server sessions resolve to Stored), after a folder's Host
-/// settings or the workspace's Host defaults changed. `within`: only the
-/// hosts inside that folder (any depth); `None`: every host (the
-/// workspace defaults changed). Hosts the server keeps nothing for are
-/// included when they resolve to Stored: the server ignores them.
-pub fn kept_scopes(
-    hosts: &[Host],
-    folders: &[Folder],
-    defaults: &HostSettings,
-    within: Option<FolderId>,
-) -> Vec<(HostId, MonitorScope)> {
+/// Whether `host` keeps its credential on the server: server sessions
+/// resolve to Stored for it.
+pub fn keeps_credential(host: &Host, folders: &[Folder], defaults: &HostSettings) -> bool {
     let app = HostSettings::app_defaults();
-    hosts
-        .iter()
-        .filter(|h| match within {
-            None => true,
-            Some(f) => folder_chain(folders, h.folder).iter().any(|c| c.id == f),
+    let chain = folder_chain(folders, host.folder);
+    let layers: Vec<(&HostSettings, Source)> = std::iter::once((&host.settings, Source::Host))
+        .chain(chain.iter().map(|f| (&f.defaults, Source::Folder(f.id))))
+        .chain([(defaults, Source::Workspace), (&app, Source::App)])
+        .collect();
+    pick(&layers, |s| &s.server_sessions).value == ServerSessions::Stored
+}
+
+/// A workspace's hosts, folders and Host defaults as they were before a
+/// save, for [`changed_scopes`].
+#[derive(Clone, Debug)]
+pub struct ScopeSnapshot {
+    hosts: Vec<Host>,
+    folders: Vec<Folder>,
+    defaults: HostSettings,
+}
+
+impl ScopeSnapshot {
+    pub fn new(hosts: &[Host], folders: &[Folder], defaults: &HostSettings) -> Self {
+        Self {
+            hosts: hosts.to_vec(),
+            folders: folders.to_vec(),
+            defaults: defaults.clone(),
+        }
+    }
+}
+
+/// The scope to tell the server after a save that may have changed
+/// Collect metrics or Ignore mounts through a folder's Host settings or
+/// the workspace's Host defaults (or the hosts themselves): each host that
+/// keeps its credential on the server (server sessions resolve to Stored,
+/// judged after the save) and whose resolved `metrics` or `ignore_mounts`
+/// differ from before, with its new [`MonitorScope`]. A host that
+/// overrides the setting resolves to the same value before and after, so
+/// it is not returned. A host that is new, or that just became Stored, is
+/// returned: the server has no scope for it yet. `before` is taken just
+/// ahead of the save with [`ScopeSnapshot::new`]; `after` is the
+/// workspace's hosts, folders and Host defaults once it is saved.
+pub fn changed_scopes(
+    before: &ScopeSnapshot,
+    after: (&[Host], &[Folder], &HostSettings),
+) -> Vec<(HostId, MonitorScope)> {
+    let (bh, bf, bd) = (&before.hosts[..], &before.folders[..], &before.defaults);
+    let (ah, af, ad) = after;
+    ah.iter()
+        .filter(|h| keeps_credential(h, af, ad))
+        .filter_map(|h| {
+            let now = monitor_scope(h, af, ad);
+            let was = bh
+                .iter()
+                .find(|b| b.id == h.id)
+                .filter(|b| keeps_credential(b, bf, bd))
+                .map(|b| monitor_scope(b, bf, bd));
+            match was {
+                Some(w) if w.metrics == now.metrics && w.ignore_mounts == now.ignore_mounts => None,
+                _ => Some((h.id, now)),
+            }
         })
-        .filter(|h| {
-            let chain = folder_chain(folders, h.folder);
-            let layers: Vec<(&HostSettings, Source)> = std::iter::once((&h.settings, Source::Host))
-                .chain(chain.iter().map(|f| (&f.defaults, Source::Folder(f.id))))
-                .chain([(defaults, Source::Workspace), (&app, Source::App)])
-                .collect();
-            pick(&layers, |s| &s.server_sessions).value == ServerSessions::Stored
-        })
-        .map(|h| (h.id, monitor_scope(h, folders, defaults)))
         .collect()
 }
 

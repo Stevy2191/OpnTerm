@@ -644,6 +644,7 @@ impl HostEditor {
             return true;
         }
         let ws = self.workspace;
+        let before = crate::level2_dialogs::scopes_before(&self.data, ws, cx);
         let r = self.data.update(cx, |d, cx| {
             let r = d.save_workspace_defaults(ws, &settings);
             if r.is_ok() {
@@ -657,7 +658,7 @@ impl HostEditor {
                 self.opened_defaults = Some(settings.clone());
                 // Hosts inheriting Monitoring settings from here: the server
                 // learns what they resolve to now.
-                crate::level2_dialogs::push_workspace_scopes(&self.data, ws, None, cx);
+                crate::level2_dialogs::push_changed_scopes(&self.data, ws, before, cx);
                 cx.notify();
                 true
             }
