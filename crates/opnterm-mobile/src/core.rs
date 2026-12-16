@@ -1235,6 +1235,11 @@ mod tests {
         core.lock();
         assert!(!core.is_unlocked());
         assert_eq!(core.hosts(), Err(MobileError::Locked));
+        // The lock screen still lists the phone's workspaces.
+        assert!(core.workspaces().is_empty());
+        let phone = core.phone_workspaces();
+        assert_eq!(phone.len(), 1);
+        assert!(phone[0].server.is_none());
         assert_eq!(core.unlock("wrong".into()), Err(MobileError::WrongPassword));
         core.unlock("correct horse".into()).unwrap();
         core.lock();
@@ -1404,6 +1409,14 @@ mod tests {
             .unwrap()
             .is_empty()
         );
+        // Duplicate keeps the secret and picks a free name.
+        let copy = core.duplicate_credential(cid.clone()).unwrap();
+        let all = core.credentials();
+        assert_eq!(all.len(), 2);
+        let dup = all.iter().find(|c| c.id == copy).unwrap();
+        assert!(dup.name == "Ops copy" && dup.has_secret && dup.kind == "password");
+        assert!(dup.used_by.is_empty());
+        core.delete_credential(copy).unwrap();
         core.delete_credential(cid).unwrap();
         assert!(core.credentials().is_empty());
         // Quick connect: kept in memory, or saved.

@@ -340,6 +340,35 @@ impl Core {
         Ok(c.id.0.to_string())
     }
 
+    /// Copies a credential, secret included, as "<name> copy" (see
+    /// [`duplicate_credential_name`]); returns the copy's id. The secret
+    /// never leaves the core.
+    pub fn duplicate_credential(&self, id: String) -> Result<String, MobileError> {
+        let cid = CredentialId(parse_id(&id)?);
+        let mut data = self.data();
+        let (ws, old) = data
+            .workspaces()
+            .iter()
+            .filter(|w| data.is_unlocked(w.id))
+            .find_map(|w| {
+                data.snapshot(w.id)
+                    .and_then(|s| s.credentials.iter().find(|c| c.id == cid).cloned())
+                    .map(|c| (w.id, c))
+            })
+            .ok_or(MobileError::NotFound)?;
+        let names: Vec<String> = data
+            .snapshot(ws)
+            .map(|s| s.credentials.iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_default();
+        let copy = Credential {
+            id: CredentialId::new(),
+            name: opnterm_core::credentials::duplicate_name(&names, &old.name),
+            ..old
+        };
+        data.save_credential(&copy)?;
+        Ok(copy.id.0.to_string())
+    }
+
     /// Deletes a saved credential; the hosts using it have none after.
     pub fn delete_credential(&self, id: String) -> Result<(), MobileError> {
         let cid = CredentialId(parse_id(&id)?);

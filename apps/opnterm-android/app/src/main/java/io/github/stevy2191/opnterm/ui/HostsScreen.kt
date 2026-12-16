@@ -135,7 +135,6 @@ fun HostsScreen(state: AppState) {
     var customizing by remember { mutableStateOf(false) }
     var showAlerts by remember { mutableStateOf(false) }
     var quick by remember { mutableStateOf(false) }
-    var credentials by remember { mutableStateOf(false) }
     // Select hosts: the chosen ids; Reorder hosts: arrows on each row.
     var selecting by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf(setOf<String>()) }
@@ -225,7 +224,7 @@ fun HostsScreen(state: AppState) {
                                     state.setHostSort("custom")
                                 })
                                 DropdownMenuItem(text = { Text("Customize list") }, onClick = { menu = false; customizing = true })
-                                DropdownMenuItem(text = { Text("Credentials") }, onClick = { menu = false; credentials = true })
+                                DropdownMenuItem(text = { Text("Credentials") }, onClick = { menu = false; state.go(Screen.Credentials) })
                                 DropdownMenuItem(text = { Text("Refresh") }, onClick = {
                                     menu = false
                                     state.reloadHosts()
@@ -450,7 +449,6 @@ fun HostsScreen(state: AppState) {
         )
     }
     if (quick) QuickConnectSheet(state) { quick = false }
-    if (credentials) CredentialsDialog(state) { credentials = false }
 }
 
 /** Filter by tag, protocol, the server's status, pinned and running on the server. */

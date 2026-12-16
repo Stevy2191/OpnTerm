@@ -51,6 +51,10 @@ sealed interface Screen {
     data object Snippets : Screen
     data object Networks : Screen
     data object Servers : Screen
+    /** The saved passwords and keys (Settings' Credentials); Back returns to Settings. */
+    data object Credentials : Screen
+    /** One credential's page; Back returns to the list. */
+    data class Credential(val id: String) : Screen
     data object Sessions : Screen
     data object Tools : Screen
     data object Settings : Screen
@@ -692,6 +696,14 @@ class AppState(app: Application) : AndroidViewModel(app) {
         syncNow()
     }
 
+    /** Copies a credential (secret included, inside the core); `done` gets the copy's id. */
+    fun duplicateCredential(id: String, done: (String) -> Unit) = run {
+        val copy = withContext(Dispatchers.Default) { core.duplicateCredential(id) }
+        _credentials.value = withContext(Dispatchers.Default) { core.credentials() }
+        done(copy)
+        syncNow()
+    }
+
     fun deleteCredential(id: String) = run {
         withContext(Dispatchers.Default) { core.deleteCredential(id) }
         _credentials.value = withContext(Dispatchers.Default) { core.credentials() }
@@ -716,6 +728,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         _screen.value = screen
         if (screen == Screen.Hosts || screen == Screen.Home) reloadHosts()
         if (screen == Screen.Servers) reloadServers()
+        if (screen == Screen.Credentials || screen is Screen.Credential) reloadCredentials()
         if (screen == Screen.Networks) reloadNetworks()
     }
 

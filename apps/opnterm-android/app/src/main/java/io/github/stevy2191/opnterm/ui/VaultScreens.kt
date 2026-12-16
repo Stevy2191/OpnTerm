@@ -5,6 +5,23 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -52,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.stevy2191.opnterm.AppState
 import io.github.stevy2191.opnterm.Screen
 import io.github.stevy2191.opnterm.security.BiometricVault
+import uniffi.opnterm_mobile.WorkspaceInfo
 
 @Composable
 private fun Centered(content: @Composable () -> Unit) {
@@ -78,7 +96,7 @@ private fun Title(text: String, sub: String? = null) {
 }
 
 @Composable
-fun PasswordField(value: String, label: String, onChange: (String) -> Unit, onDone: (() -> Unit)? = null) {
+fun PasswordField(value: String, label: String, onChange: (String) -> Unit, modifier: Modifier = Modifier, onDone: (() -> Unit)? = null) {
     OutlinedTextField(
         value = value,
         onValueChange = onChange,
@@ -90,7 +108,7 @@ fun PasswordField(value: String, label: String, onChange: (String) -> Unit, onDo
             imeAction = if (onDone != null) ImeAction.Done else ImeAction.Next,
         ),
         keyboardActions = KeyboardActions(onDone = { onDone?.invoke() }),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     )
 }
 
@@ -171,13 +189,25 @@ fun RecoveryScreen(state: AppState, screen: Screen.Recovery, activity: FragmentA
     }
 }
 
+/**
+ * The lock screen: "<workspace> is locked", the fingerprint first when it
+ * is on ("Touch the sensor", offered straight away once), then the master
+ * password. With no fingerprint (off, or none enrolled) the password field
+ * has the focus and the sensor is not shown; a cancelled prompt leaves the
+ * password as it was. Switch workspace lists the workspaces on this phone.
+ */
 @Composable
 fun UnlockScreen(state: AppState, activity: FragmentActivity) {
     var password by rememberSaveable { mutableStateOf("") }
     var recovery by rememberSaveable { mutableStateOf(false) }
     var key by rememberSaveable { mutableStateOf("") }
     val busy by state.busy.collectAsStateWithLifecycle()
+    val pick by state.workspacePick.collectAsStateWithLifecycle()
     val bio = state.biometric
+    val sensor = bio.enabled && bio.available()
+    val phone = remember { runCatching { state.core.phoneWorkspaces() }.getOrDefault(emptyList()) }
+    val shown = phone.firstOrNull { it.id == pick } ?: phone.firstOrNull()
+    val focus = remember { FocusRequester() }
 
     fun biometricUnlock() {
         bio.unlock(activity) { result ->
@@ -186,44 +216,130 @@ fun UnlockScreen(state: AppState, activity: FragmentActivity) {
         }
     }
 
-    // Offer the fingerprint straight away when it's on.
+    // Offer the fingerprint straight away when it's on; otherwise the
+    // password field is where to type.
     LaunchedEffect(Unit) {
-        if (bio.enabled && bio.available()) biometricUnlock()
+        if (sensor) biometricUnlock() else if (!recovery) runCatching { focus.requestFocus() }
     }
 
+    UnlockContent(
+        workspaceName = shown?.name ?: "OpnTerm",
+        sensor = sensor,
+        password = password,
+        onPassword = { password = it },
+        recovery = recovery,
+        recoveryKey = key,
+        onRecoveryKey = { key = it },
+        busy = busy,
+        phone = phone,
+        shownId = shown?.id,
+        focus = focus,
+        onTouch = { biometricUnlock() },
+        onUnlockPassword = { unlockWithPassword(state, password, activity) },
+        onUnlockRecovery = { state.unlockWithRecovery(key) },
+        onToggleRecovery = { recovery = !recovery },
+        onPickWorkspace = { state.setWorkspacePick(it) },
+        footer = { ErrorAndBusyColumn(state) },
+    )
+}
+
+/** The lock screen's layout, from plain values (so it can be previewed). */
+@Composable
+internal fun UnlockContent(
+    workspaceName: String,
+    sensor: Boolean,
+    password: String,
+    onPassword: (String) -> Unit,
+    recovery: Boolean,
+    recoveryKey: String,
+    onRecoveryKey: (String) -> Unit,
+    busy: Boolean,
+    phone: List<WorkspaceInfo>,
+    shownId: String?,
+    focus: FocusRequester,
+    onTouch: () -> Unit,
+    onUnlockPassword: () -> Unit,
+    onUnlockRecovery: () -> Unit,
+    onToggleRecovery: () -> Unit,
+    onPickWorkspace: (String) -> Unit,
+    footer: @Composable () -> Unit,
+) {
     Centered {
-        Title("Unlock OpnTerm")
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "$workspaceName is locked",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("locked-title"),
+            )
+            Text(
+                "Unlock to see your hosts and sessions. Sessions on your server keep running.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
         if (!recovery) {
-            PasswordField(password, "Master password", { password = it }) { unlockWithPassword(state, password, activity) }
+            if (sensor) {
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        Modifier
+                            .size(84.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.13f))
+                            .border(1.dp, MaterialTheme.colorScheme.primary, CircleShape)
+                            .clickable(onClickLabel = "Unlock with fingerprint") { onTouch() }
+                            .testTag("fingerprint"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Filled.Fingerprint, contentDescription = "Unlock with fingerprint", modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                    Text("Touch the sensor")
+                }
+            }
+            PasswordField(
+                password,
+                if (sensor) "Or type your master password" else "Master password",
+                onPassword,
+                modifier = Modifier.focusRequester(focus),
+            ) { onUnlockPassword() }
             Button(
-                onClick = { unlockWithPassword(state, password, activity) },
+                onClick = onUnlockPassword,
                 enabled = !busy && password.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Unlock") }
-            if (bio.enabled && bio.available()) {
-                OutlinedButton(onClick = { biometricUnlock() }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Filled.Fingerprint, contentDescription = null)
-                    Spacer(Modifier.height(0.dp).padding(4.dp))
-                    Text("Use fingerprint")
-                }
-            }
-            TextButton(onClick = { recovery = true }) { Text("Use recovery key") }
         } else {
             OutlinedTextField(
-                value = key,
-                onValueChange = { key = it },
+                value = recoveryKey,
+                onValueChange = onRecoveryKey,
                 label = { Text("Recovery key") },
                 modifier = Modifier.fillMaxWidth(),
                 minLines = 2,
             )
             Button(
-                onClick = { state.unlockWithRecovery(key) },
-                enabled = !busy && key.isNotBlank(),
+                onClick = onUnlockRecovery,
+                enabled = !busy && recoveryKey.isNotBlank(),
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Unlock") }
-            TextButton(onClick = { recovery = false }) { Text("Use master password") }
         }
-        ErrorAndBusyColumn(state)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onToggleRecovery) { Text(if (recovery) "Use master password" else "Use recovery key") }
+            Box {
+                var menu by remember { mutableStateOf(false) }
+                TextButton(onClick = { menu = true }) { Text("Switch workspace") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    phone.forEach { w ->
+                        DropdownMenuItem(
+                            text = { Text(w.name + (w.server?.let { " \u00b7 $it" } ?: "")) },
+                            leadingIcon = { if (w.id == shownId) Icon(Icons.Filled.Check, "Shown") else Spacer(Modifier.size(24.dp)) },
+                            onClick = { menu = false; onPickWorkspace(w.id) },
+                        )
+                    }
+                }
+            }
+        }
+        footer()
     }
 }
 

@@ -818,6 +818,27 @@ impl Core {
         v
     }
 
+    /// Every workspace on this phone, locked or not (Local first): what the
+    /// lock screen's "Switch workspace" lists. Only workspaces already on
+    /// this phone; nothing is fetched.
+    pub fn phone_workspaces(&self) -> Vec<WorkspaceInfo> {
+        let data = self.data();
+        let mut v: Vec<WorkspaceInfo> = data
+            .workspaces()
+            .iter()
+            .map(|w| WorkspaceInfo {
+                id: w.id.0.to_string(),
+                name: w.name.clone(),
+                server: data
+                    .account_of(w.id)
+                    .and_then(|a| data.account(a))
+                    .map(|r| r.email.clone()),
+            })
+            .collect();
+        v.sort_by_key(|w| w.server.is_some());
+        v
+    }
+
     /// Unlocks a server account whose password differs from the vault's.
     pub fn unlock_server(&self, id: String, password: String) -> Result<(), MobileError> {
         let a = account_id(&id)?;

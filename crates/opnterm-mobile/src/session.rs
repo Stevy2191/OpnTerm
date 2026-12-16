@@ -402,6 +402,9 @@ fn size(cols: u16, rows: u16) -> TermSize {
     }
 }
 
+/// A command's stdout, stderr and exit status.
+type ExecParts = (Vec<u8>, Vec<u8>, Option<u32>);
+
 impl Session {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -616,6 +619,36 @@ impl Session {
                     ))
                     .map_err(|e| MobileError::Invalid(e.user_message()))?;
                 Ok((out.stdout, out.status))
+            }
+        }
+    }
+
+    /// Runs `command` like [`Session::exec`] but keeps stdout and stderr
+    /// apart (the server's command route has only stdout).
+    pub(crate) fn exec_parts(&self, command: &str) -> Result<ExecParts, MobileError> {
+        let (client, handle) = self
+            .state()
+            .client
+            .clone()
+            .ok_or_else(|| MobileError::Invalid("Not connected".into()))?;
+        match client {
+            Commands::Direct(client) => {
+                let out = handle
+                    .block_on(client.exec_output(command))
+                    .map_err(|e| MobileError::Invalid(e.to_string()))?;
+                Ok((out.stdout, out.stderr, out.status))
+            }
+            Commands::Server {
+                client,
+                shared,
+                session,
+            } => {
+                let out = handle
+                    .block_on(opnterm_sync::server_session_exec(
+                        &client, &shared, session, command,
+                    ))
+                    .map_err(|e| MobileError::Invalid(e.user_message()))?;
+                Ok((out.stdout.into_bytes(), Vec::new(), out.status))
             }
         }
     }
@@ -1391,6 +1424,19 @@ impl Session {
 /// call them off the main thread.
 #[uniffi::export]
 impl Session {
+    /// Adds `public_key` to the signed-in user's `authorized_keys` on this
+    /// session's host (no terminal; open it with `Core::open_tmux`). Safe to
+    /// repeat: a key already there is left alone. Carries only the public
+    /// key. Call off the main thread.
+    pub fn install_public_key(
+        &self,
+        public_key: String,
+    ) -> Result<crate::keys::InstallOutcome, MobileError> {
+        let (stdout, stderr, status) =
+            self.exec_parts(&opnterm_core::credentials::install_command(&public_key))?;
+        crate::keys::install_result(status, stdout, stderr)
+    }
+
     pub fn tmux_sessions(&self) -> Result<TmuxListing, MobileError> {
         let (text, status) = self.exec(&tmux_list_command())?;
         if status == Some(TMUX_MISSING_STATUS) {

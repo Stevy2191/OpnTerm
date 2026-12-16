@@ -47,6 +47,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.opnterm_mobile.CredentialInfo
 import uniffi.opnterm_mobile.CredentialInput
+import uniffi.opnterm_mobile.GeneratedKey
+import uniffi.opnterm_mobile.KeyKind
+import uniffi.opnterm_mobile.WorkspaceInfo
 import uniffi.opnterm_mobile.QuickInput
 
 /**
@@ -54,7 +57,7 @@ import uniffi.opnterm_mobile.QuickInput
  * (null: none yet); `shown` its public half once it reads.
  */
 @Composable
-fun KeyPicker(passphrase: String, onKey: (String) -> Unit, note: String?) {
+fun KeyPicker(passphrase: String, onKey: (String) -> Unit, note: String?, pasteLabel: String = "Paste") {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var problem by remember { mutableStateOf<String?>(null) }
@@ -77,7 +80,7 @@ fun KeyPicker(passphrase: String, onKey: (String) -> Unit, note: String?) {
                 val clip = context.getSystemService(android.content.ClipboardManager::class.java).primaryClip
                 val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
                 if (text.isNullOrBlank()) problem = "Copy a private key first." else { onKey(text); problem = null }
-            }) { Text("Paste") }
+            }) { Text(pasteLabel) }
         }
         (problem ?: note)?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -179,79 +182,108 @@ fun QuickConnectSheet(state: AppState, onClose: () -> Unit) {
     }
 }
 
-/** Credentials (#103): the saved passwords and keys, which hosts use them; add, edit, delete. */
-@Composable
-fun CredentialsDialog(state: AppState, onClose: () -> Unit) {
-    val list by state.credentials.collectAsStateWithLifecycle()
-    var editing by remember { mutableStateOf<CredentialInfo?>(null) }
-    var adding by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf<CredentialInfo?>(null) }
-    LaunchedEffect(Unit) { state.reloadCredentials() }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("Credentials") },
-        text = {
-            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (list.isEmpty()) {
-                    Text(
-                        "No saved credentials yet. A saved password or key can be shared by several hosts: change it once, for all of them.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                list.forEach { c ->
-                    Column(Modifier.fillMaxWidth().clickable { editing = c }.padding(vertical = 8.dp)) {
-                        Text(c.name, style = MaterialTheme.typography.bodyLarge)
-                        val how = when (c.kind) {
-                            "password" -> "Password"
-                            "key" -> "SSH key"
-                            "ask" -> "Asked each time"
-                            else -> "Made on the desktop"
-                        }
-                        Text(
-                            listOfNotNull(c.username.ifBlank { null }, how).joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Text(
-                            if (c.usedBy.isEmpty()) "Not used by any host" else "Used by " + c.usedBy.joinToString(", "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    HorizontalDivider()
-                }
-                OutlinedButton(onClick = { adding = true }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("New credential") }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Done") } },
-    )
-    if (adding || editing != null) {
-        CredentialEditor(state, editing, onDelete = { deleting = it; editing = null }) { adding = false; editing = null }
-    }
-    deleting?.let { c ->
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete credential?") },
-            text = { Text(uniffi.opnterm_mobile.deleteCredentialQuestion(c.name, c.usedBy)) },
-            confirmButton = { TextButton(onClick = { state.deleteCredential(c.id); deleting = null }) { Text("Delete") } },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
-        )
-    }
+/** "ED25519" for `ssh-ed25519 AAAA…`, "RSA" for `ssh-rsa …`. */
+private fun keyAlgorithm(publicKey: String): String =
+    publicKey.trim().substringBefore(' ').removePrefix("ssh-").uppercase()
+
+/** What the credential editor holds while it is open. */
+internal class CredentialForm(c: CredentialInfo?, var workspaceId: String) {
+    var name by mutableStateOf(c?.name ?: "")
+    var username by mutableStateOf(c?.username ?: "")
+    var useKey by mutableStateOf(c?.kind == "key")
+    var password by mutableStateOf("")
+    var key by mutableStateOf<String?>(null)
+    var passphrase by mutableStateOf("")
+    var notes by mutableStateOf(c?.notes ?: "")
+    var kind by mutableStateOf(KeyKind.ED25519)
+    var generating by mutableStateOf(false)
+    var generated by mutableStateOf<GeneratedKey?>(null)
+    var genProblem by mutableStateOf<String?>(null)
 }
 
+/**
+ * The credential editor: new (`c` null) or changes. A key is pasted,
+ * imported or generated here (Ed25519 or RSA 4096, with an optional
+ * passphrase that encrypts it); the private key is never shown.
+ * `workspace`: where a new one goes (else the default workspace).
+ */
 @Composable
-private fun CredentialEditor(state: AppState, c: CredentialInfo?, onDelete: (CredentialInfo) -> Unit, onClose: () -> Unit) {
+internal fun CredentialEditor(
+    state: AppState,
+    c: CredentialInfo?,
+    workspace: String?,
+    onDelete: (CredentialInfo) -> Unit,
+    onClose: () -> Unit,
+) {
     val workspaces by state.workspaces.collectAsStateWithLifecycle()
-    var workspaceId by remember { mutableStateOf(c?.workspaceId ?: state.defaultWorkspace() ?: workspaces.firstOrNull()?.id ?: "") }
-    var name by remember { mutableStateOf(c?.name ?: "") }
-    var username by remember { mutableStateOf(c?.username ?: "") }
-    var useKey by remember { mutableStateOf(c?.kind == "key") }
-    var password by remember { mutableStateOf("") }
-    var key by remember { mutableStateOf<String?>(null) }
-    var passphrase by remember { mutableStateOf("") }
-    val (pubKey, problem) = keyNote(key, passphrase)
+    val scope = rememberCoroutineScope()
+    val form = remember {
+        CredentialForm(c, c?.workspaceId ?: workspace ?: state.defaultWorkspace() ?: workspaces.firstOrNull()?.id ?: "")
+    }
+    // A generated key is known good; a pasted one is checked (a passphrase
+    // can take a moment to try, so only when the key or passphrase changes).
+    val (pubKey, problem) = remember(form.key, form.passphrase, form.generated) {
+        form.generated?.let { it.publicKey to null } ?: keyNote(form.key, form.passphrase)
+    }
+    CredentialEditorDialog(
+        form = form,
+        c = c,
+        workspaces = workspaces,
+        pubKey = pubKey,
+        problem = problem,
+        onGenerate = {
+            form.generating = true
+            form.genProblem = null
+            val comment = (form.username.trim().ifEmpty { "phone" }) + "@opnterm"
+            val pass = form.passphrase.ifEmpty { null }
+            val kind = form.kind
+            scope.launch {
+                val r = withContext(Dispatchers.Default) { runCatching { uniffi.opnterm_mobile.generateKey(kind, comment, pass) } }
+                form.generating = false
+                r.onSuccess { form.generated = it; form.key = it.privateKey }
+                    .onFailure { form.genProblem = it.message ?: "Couldn't make a key" }
+            }
+        },
+        onDelete = onDelete,
+        onSave = {
+            state.saveCredential(
+                CredentialInput(
+                    id = c?.id,
+                    workspaceId = form.workspaceId,
+                    name = form.name,
+                    username = form.username,
+                    password = when {
+                        form.useKey -> null
+                        c?.kind == "password" -> form.password.ifEmpty { null }
+                        else -> form.password
+                    },
+                    privateKey = when {
+                        form.useKey -> form.key
+                        c?.kind == "key" -> ""
+                        else -> null
+                    },
+                    passphrase = if (form.useKey && form.key != null) form.passphrase else null,
+                    notes = form.notes,
+                ),
+            ) { onClose() }
+        },
+        onClose = onClose,
+    )
+}
+
+/** The editor's dialog, from its form (no state of its own besides the form's). */
+@Composable
+internal fun CredentialEditorDialog(
+    form: CredentialForm,
+    c: CredentialInfo?,
+    workspaces: List<WorkspaceInfo>,
+    pubKey: String?,
+    problem: String?,
+    onGenerate: () -> Unit,
+    onDelete: (CredentialInfo) -> Unit,
+    onSave: () -> Unit,
+    onClose: () -> Unit,
+) {
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(if (c == null) "New credential" else "Edit credential") },
@@ -260,57 +292,64 @@ private fun CredentialEditor(state: AppState, c: CredentialInfo?, onDelete: (Cre
                 if (c == null && workspaces.size > 1) {
                     Text("Workspace", style = MaterialTheme.typography.labelMedium)
                     Picker(
-                        workspaces.firstOrNull { it.id == workspaceId }?.name ?: "Choose",
+                        workspaces.firstOrNull { it.id == form.workspaceId }?.name ?: "Choose",
                         workspaces.map { it.name + (it.server?.let { " (synced)" } ?: "") to it.id },
-                    ) { workspaceId = it }
+                    ) { form.workspaceId = it }
                 }
-                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(username, { username = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(form.name, { form.name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(form.username, { form.username = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Text("Signs in with", style = MaterialTheme.typography.labelMedium)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf(false to "Password", true to "SSH key").forEachIndexed { i, (k, l) ->
-                        SegmentedButton(selected = useKey == k, onClick = { useKey = k }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(l) }
+                    listOf(false to "Password", true to "Key").forEachIndexed { i, (k, l) ->
+                        SegmentedButton(selected = form.useKey == k, onClick = { form.useKey = k }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(l) }
                     }
                 }
-                if (useKey) {
-                    c?.publicKey?.takeIf { key == null }?.let {
+                if (form.useKey) {
+                    c?.publicKey?.takeIf { form.key == null }?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
-                    KeyPicker(passphrase, { key = it }, problem ?: pubKey?.let { "Key: $it" })
-                    if (problem != null) PasswordField(passphrase, "Key passphrase (if it has one)", { passphrase = it })
+                    KeyPicker(
+                        form.passphrase,
+                        { form.key = it; form.generated = null },
+                        problem ?: form.genProblem ?: pubKey?.takeIf { form.generated == null }?.let { "Key: $it" },
+                        pasteLabel = "Paste from clipboard",
+                    )
+                    Text("Type", style = MaterialTheme.typography.labelMedium)
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                        listOf(KeyKind.ED25519 to "Ed25519", KeyKind.RSA4096 to "RSA 4096").forEachIndexed { i, (k, l) ->
+                            SegmentedButton(selected = form.kind == k, onClick = { form.kind = k }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(l) }
+                        }
+                    }
+                    OutlinedButton(onClick = onGenerate, enabled = !form.generating, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (form.generating) "Generating\u2026" else "Generate new key")
+                    }
+                    form.generated?.let {
+                        Text("\u2713 ${keyAlgorithm(it.publicKey)} ${it.fingerprint} created", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "Generated on this device. Copy the public key or install it on hosts afterwards.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (form.generated == null && (form.key == null || problem != null)) {
+                        PasswordField(form.passphrase, "Passphrase (optional)", { form.passphrase = it })
+                    }
                 } else {
                     PasswordField(
-                        password,
+                        form.password,
                         if (c?.kind == "password") "New password (blank keeps it)" else "Password (blank: asked each time)",
-                        { password = it },
+                        { form.password = it },
                     )
                 }
+                OutlinedTextField(form.notes, { form.notes = it }, label = { Text("Notes") }, minLines = 2, modifier = Modifier.fillMaxWidth())
                 if (c != null) TextButton(onClick = { onDelete(c) }) { Text("Delete credential", color = MaterialTheme.colorScheme.error) }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = name.isNotBlank() && workspaceId.isNotEmpty() && (!useKey || pubKey != null || c?.kind == "key"),
-                onClick = {
-                    state.saveCredential(
-                        CredentialInput(
-                            id = c?.id,
-                            workspaceId = workspaceId,
-                            name = name,
-                            username = username,
-                            password = when {
-                                useKey -> null
-                                c?.kind == "password" -> password.ifEmpty { null }
-                                else -> password
-                            },
-                            privateKey = when {
-                                useKey -> key
-                                c?.kind == "key" -> ""
-                                else -> null
-                            },
-                            passphrase = if (useKey && key != null) passphrase else null,
-                        ),
-                    ) { onClose() }
-                },
+                enabled = form.name.isNotBlank() && form.workspaceId.isNotEmpty() && !form.generating &&
+                    (!form.useKey || pubKey != null || c?.kind == "key"),
+                onClick = onSave,
             ) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Memory
@@ -267,6 +268,9 @@ fun SettingsScreen(state: AppState) {
                         else -> "${servers.size} servers"
                     },
                 ) { state.go(Screen.Servers) }
+            }
+            item {
+                Row(Icons.Filled.Key, "Credentials", "Passwords and keys your hosts share") { state.go(Screen.Credentials) }
             }
             item {
                 val unread by state.unreadNotices.collectAsStateWithLifecycle()
