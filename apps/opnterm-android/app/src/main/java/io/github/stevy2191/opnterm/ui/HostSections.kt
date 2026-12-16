@@ -111,6 +111,9 @@ class SectionsDraft(info: HostSectionsInfo) {
     )
 }
 
+/** What a value set here is called: "Set on this host", or on Host defaults "Set for the workspace". */
+val LocalOwnLabel = androidx.compose.runtime.compositionLocalOf { "Set on this host" }
+
 @Composable
 private fun Hint(text: String) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -126,7 +129,7 @@ fun InheritedSwitch(own: Boolean?, inheritedOn: Boolean, inherited: String, enab
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                if (own == null) inherited else "Set on this host",
+                if (own == null) inherited else LocalOwnLabel.current,
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
@@ -165,7 +168,7 @@ fun NumberSetting(label: String, value: String, inherited: String, onChange: (St
             value, onChange,
             label = { Text(label) },
             placeholder = { Text("Inherit") },
-            supportingText = { if (value.isBlank()) Text(inherited) else Text("Set on this host") },
+            supportingText = { if (value.isBlank()) Text(inherited) else Text(LocalOwnLabel.current) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth(),
@@ -189,8 +192,8 @@ fun OptTextSetting(label: String, own: String?, inherited: String, nothing: Stri
                 Text(
                     when (own) {
                         null -> inherited
-                        "" -> "Set on this host: $nothing"
-                        else -> "Set on this host"
+                        "" -> "${LocalOwnLabel.current}: $nothing"
+                        else -> LocalOwnLabel.current
                     },
                 )
             },

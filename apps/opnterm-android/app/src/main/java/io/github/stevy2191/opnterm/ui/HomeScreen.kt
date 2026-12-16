@@ -85,10 +85,10 @@ private val tabs: List<Triple<Screen, String, ImageVector>> = listOf(
     Triple(Screen.Settings, "Settings", Icons.Filled.Settings),
 )
 
-/** The tab a screen belongs to: Snippets and Networks are Tools', Servers and Credentials are Settings'. */
+/** The tab a screen belongs to: Snippets is Tools'; Networks, Servers, Credentials and the Settings pages are Settings'. */
 fun tabOf(screen: Screen): Screen? = when (screen) {
-    Screen.Snippets, Screen.Networks -> Screen.Tools
-    Screen.Servers, Screen.Credentials, is Screen.Credential -> Screen.Settings
+    Screen.Snippets -> Screen.Tools
+    Screen.Networks, Screen.Servers, Screen.Credentials, is Screen.Credential, is Screen.SettingsPage -> Screen.Settings
     Screen.Search -> Screen.Home
     else -> tabs.firstOrNull { it.first == screen }?.first
 }

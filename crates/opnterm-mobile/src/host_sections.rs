@@ -733,6 +733,124 @@ pub(crate) fn editor_rows() -> Vec<EditorRow> {
         .collect()
 }
 
+/// One section of Host defaults (page 5): Connection, Terminal, Monitoring,
+/// Routing or Security, with the editor rows that inherit.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HostDefaultsSection {
+    /// The id of the section in [`EditorRow::section`] ("Terminal").
+    pub id: String,
+    pub label: String,
+    pub rows: Vec<EditorRow>,
+}
+
+/// The sections of Host defaults and the host-editor rows in each, from the
+/// shared model (`opnterm_core::settings_nav::host_defaults_sections`).
+#[uniffi::export]
+pub fn host_defaults_sections() -> Vec<HostDefaultsSection> {
+    let all = editor_rows();
+    opnterm_core::settings_nav::host_defaults_sections()
+        .into_iter()
+        .map(|(label, ids)| HostDefaultsSection {
+            id: label.into(),
+            label: label.into(),
+            rows: ids
+                .into_iter()
+                .filter_map(|id| {
+                    let id = format!("{id:?}");
+                    all.iter().find(|r| r.id == id).cloned()
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// A workspace's Host defaults as the editor sections hold them: the
+/// workspace's own values, and what each inherits from the app.
+fn defaults_info(
+    data: &opnterm_state::AppData,
+    workspace_id: &str,
+) -> Result<(WorkspaceId, HostSettings, HostSectionsInfo), MobileError> {
+    let (mut host, ws) = editor_host(data, None, workspace_id, "")?;
+    let workspace = data.workspace(ws).ok_or(MobileError::NotFound)?;
+    let own = workspace.defaults.clone();
+    host.settings = own.clone();
+    // With no defaults of its own, so "inherited" says what the app gives.
+    let bare = Workspace {
+        defaults: HostSettings::default(),
+        ..workspace.clone()
+    };
+    let info = sections_info(&host, &[], &bare, data.snippets(ws));
+    Ok((ws, own, info))
+}
+
+/// Short names of what a workspace's defaults set, for the Settings row.
+fn defaults_summary(d: &HostSettings) -> String {
+    let set: [(&str, bool); 12] = [
+        ("keepalive", d.keepalive_secs != Inheritable::Inherit),
+        ("scrollback", d.scrollback != Inheritable::Inherit),
+        ("font size", d.font_size != Inheritable::Inherit),
+        ("tmux", d.tmux != Inheritable::Inherit),
+        ("metrics", d.metrics != Inheritable::Inherit),
+        ("status checks", d.status_check_secs != Inheritable::Inherit),
+        ("on drop", d.on_drop != Inheritable::Inherit),
+        ("on exit", d.on_exit != Inheritable::Inherit),
+        ("device type", d.device_profile != Inheritable::Inherit),
+        ("proxy", d.proxy_command != Inheritable::Inherit),
+        ("agent", d.use_agent != Inheritable::Inherit),
+        (
+            "alerts",
+            d.container_alerts != Inheritable::Inherit || d.job_alerts != Inheritable::Inherit,
+        ),
+    ];
+    let names: Vec<&str> = set.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
+    match names.len() {
+        0 if *d == HostSettings::default() => "Nothing set, hosts use the app's defaults".into(),
+        0 => "Set".into(),
+        1..=3 => names.join(" \u{b7} "),
+        n => format!("{} \u{b7} {} more", names[..2].join(" \u{b7} "), n - 2),
+    }
+}
+
+#[uniffi::export]
+impl Core {
+    /// Host defaults of `workspace_id` as the host editor's sections hold
+    /// them: `own` is the workspace's value, `inherited` what the app gives.
+    pub fn workspace_defaults(
+        &self,
+        workspace_id: String,
+    ) -> Result<HostSectionsInfo, MobileError> {
+        let data = self.data();
+        defaults_info(&data, &workspace_id).map(|(_, _, info)| info)
+    }
+
+    /// One line for the Settings row: what the defaults set.
+    pub fn workspace_defaults_summary(&self, workspace_id: String) -> Result<String, MobileError> {
+        let data = self.data();
+        defaults_info(&data, &workspace_id).map(|(_, own, _)| defaults_summary(&own))
+    }
+
+    /// Saves Host defaults. Nothing is written when nothing changed.
+    /// Returns whether something was saved.
+    pub fn save_workspace_defaults(
+        &self,
+        workspace_id: String,
+        input: HostSectionsInput,
+    ) -> Result<bool, MobileError> {
+        let mut data = self.data();
+        let (ws, own, _) = defaults_info(&data, &workspace_id)?;
+        let mut next = own.clone();
+        apply_sections(&mut next, &input, Protocol::Ssh)?;
+        // Defaults hold no forwards of their own.
+        next.forwards = own.forwards.clone();
+        next.start_tunnels = own.start_tunnels;
+        if next == own {
+            return Ok(false);
+        }
+        data.save_workspace_defaults(ws, &next)?;
+        Ok(true)
+    }
+}
+
 /// The host being edited (or a bare new one in the folder) and its workspace.
 fn editor_host(
     data: &opnterm_state::AppData,
@@ -842,6 +960,38 @@ mod tests {
             settings,
         };
         (host, ws)
+    }
+
+    #[test]
+    fn host_defaults_sections_are_the_inheriting_rows() {
+        let s = host_defaults_sections();
+        let labels: Vec<_> = s.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Connection",
+                "Terminal",
+                "Monitoring",
+                "Routing",
+                "Security"
+            ]
+        );
+        let all: Vec<&str> = s
+            .iter()
+            .flat_map(|s| s.rows.iter().map(|r| r.id.as_str()))
+            .collect();
+        assert!(all.contains(&"Scrollback") && all.contains(&"Metrics"));
+        assert!(!all.contains(&"Address") && !all.contains(&"HostKey"));
+        assert!(s.iter().all(|s| s.rows.iter().all(|r| r.section == s.id)));
+    }
+
+    #[test]
+    fn host_defaults_summary_names_what_is_set() {
+        let mut d = HostSettings::default();
+        assert!(defaults_summary(&d).starts_with("Nothing set"));
+        d.scrollback = Inheritable::Value(5000);
+        d.metrics = Inheritable::Value(true);
+        assert_eq!(defaults_summary(&d), "scrollback \u{b7} metrics");
     }
 
     #[test]

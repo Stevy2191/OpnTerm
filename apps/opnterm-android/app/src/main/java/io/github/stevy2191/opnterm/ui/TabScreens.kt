@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Timer
@@ -150,7 +149,6 @@ private fun SectionTitle(text: String) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ToolsScreen(state: AppState) {
-    val networksLine by state.networksLine.collectAsStateWithLifecycle()
     var picking by remember { mutableStateOf<HostTool?>(null) }
     val approvalsWaiting by state.approvalsWaiting.collectAsStateWithLifecycle()
     val servers by state.servers.collectAsStateWithLifecycle()
@@ -159,7 +157,6 @@ fun ToolsScreen(state: AppState) {
     val alerts = servers.filter { scope == AppState.SCOPE_ALL || scope == it.id }.sumOf { cards[it.id]?.alerts?.size ?: 0 }
     androidx.activity.compose.BackHandler { state.go(Screen.Home) }
     LaunchedEffect(Unit) {
-        state.reloadNetworksLine()
         state.reloadApprovalsWaiting()
         state.reloadServerCards()
     }
@@ -204,7 +201,6 @@ fun ToolsScreen(state: AppState) {
             Row(Icons.Filled.Cloud, "Backup destinations", "Where Runs save files: SMB shares, SFTP folders, this phone") {
                 state.go(Screen.Destinations)
             }
-            Row(Icons.Filled.Share, "Networks", networksLine ?: "WireGuard networks to reach hosts through") { state.go(Screen.Networks) }
 
             // Only with a linked server.
             if (servers.isNotEmpty()) {
@@ -233,112 +229,5 @@ fun ToolsScreen(state: AppState) {
                 "tunnels" -> state.go(Screen.Tunnels(h.id))
             }
         }
-    }
-}
-
-/** Settings: linked servers and the phone's own settings. */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SettingsScreen(state: AppState) {
-    val servers by state.servers.collectAsStateWithLifecycle()
-    val autoLock by state.autoLockMinutes.collectAsStateWithLifecycle()
-    val pasteImages by state.pasteImages.collectAsStateWithLifecycle()
-    val hostStats by state.hostStats.collectAsStateWithLifecycle()
-    val closeServerTab by state.sessions.closeSetting.collectAsStateWithLifecycle()
-    var choosingCloseServerTab by remember { mutableStateOf(false) }
-    val update by state.updater.state.collectAsStateWithLifecycle()
-    var choosingAutoLock by remember { mutableStateOf(false) }
-    var appearance by remember { mutableStateOf(false) }
-    var credits by remember { mutableStateOf(false) }
-    var terminalTheme by remember { mutableStateOf(false) }
-    var keyboard by remember { mutableStateOf(false) }
-    val keyRows by state.keyRows.collectAsStateWithLifecycle()
-    val look by state.look.collectAsStateWithLifecycle()
-    androidx.activity.compose.BackHandler { state.go(Screen.Home) }
-    Scaffold(topBar = { TopAppBar(title = { Text("Settings") }) }) { pad ->
-        LazyColumn(Modifier.fillMaxSize().padding(pad)) {
-            item { UpdateBanner(state, update) }
-            item {
-                Row(
-                    Icons.Filled.Cloud,
-                    "Servers",
-                    when (servers.size) {
-                        0 -> "Sync hosts and snippets with an OpnTerm server"
-                        1 -> AppState.serverLabel(servers[0])
-                        else -> "${servers.size} servers"
-                    },
-                ) { state.go(Screen.Servers) }
-            }
-            item {
-                Row(Icons.Filled.Key, "Credentials", "Passwords and keys your hosts share") { state.go(Screen.Credentials) }
-            }
-            item {
-                val unread by state.unreadNotices.collectAsStateWithLifecycle()
-                LaunchedEffect(Unit) { state.reloadUnreadNotices() }
-                Row(
-                    Icons.Filled.Notifications,
-                    "Notifications",
-                    if (unread > 0) "$unread new" else "Push from your servers through ntfy",
-                ) { state.go(Screen.Notifications) }
-            }
-            item { Section("Security") }
-            item { Row(Icons.Filled.Lock, "Lock now", "Open sessions keep running") { state.lock() } }
-            item { Row(Icons.Filled.Timer, "Auto-lock", AppState.autoLockLabel(autoLock)) { choosingAutoLock = true } }
-            item { Section("Appearance") }
-            item {
-                val name = remember(look, servers) { lookLabel(state) }
-                Row(Icons.Filled.Palette, "Theme", name + if (look.accent != null) " \u00b7 own accent" else "") { appearance = true }
-            }
-            item { Section("Terminal") }
-            item {
-                val name = remember(look, servers) { terminalThemeLabel(state) }
-                Row(Icons.Filled.Palette, "Terminal theme", "$name. A host can have its own, in its About.") { terminalTheme = true }
-            }
-            item {
-                Row(Icons.Filled.Keyboard, "Keyboard", "The keys of each page of the key row") { keyboard = true }
-            }
-            item {
-                Row(
-                    Icons.Filled.ContentPaste,
-                    "Paste images",
-                    "Copy a pasted or shared image to the host and type its path",
-                    trailing = { Switch(checked = pasteImages, onCheckedChange = { state.setPasteImages(it) }) },
-                ) { state.setPasteImages(!pasteImages) }
-            }
-            item {
-                Row(
-                    Icons.Filled.Memory,
-                    "Host stats",
-                    "Show the host's CPU, memory and root disk under its name, every 3 seconds",
-                    trailing = { Switch(checked = hostStats, onCheckedChange = { state.setHostStats(it) }) },
-                ) { state.setHostStats(!hostStats) }
-            }
-            item {
-                Row(Icons.Filled.CloudOff, "When I close a server tab", closeServerTabLabel(closeServerTab)) {
-                    choosingCloseServerTab = true
-                }
-            }
-            item { Section("About") }
-            if (state.updater.supported) {
-                item { Row(Icons.Filled.SystemUpdate, "Check for updates") { state.checkForUpdates(force = true) } }
-            }
-            item {
-                Row(Icons.Filled.Info, "OpnTerm ${BuildConfig.VERSION_NAME}" + if (BuildConfig.DEBUG) " (debug)" else "")
-            }
-            item { Row(Icons.Filled.Palette, "Colour themes", "Their authors and licences") { credits = true } }
-        }
-    }
-    if (choosingCloseServerTab) {
-        CloseServerTabDialog(
-            closeServerTab,
-            onChoose = { state.sessions.setCloseServerTab(it); choosingCloseServerTab = false },
-        ) { choosingCloseServerTab = false }
-    }
-    if (appearance) AppearanceDialog(state) { appearance = false }
-    if (credits) ThemeCreditsDialog { credits = false }
-    if (terminalTheme) TerminalThemeDialog(state) { terminalTheme = false }
-    if (keyboard) KeyboardSettingsDialog(keyRows, onSave = { state.setKeyRows(it) }) { keyboard = false }
-    if (choosingAutoLock) {
-        AutoLockDialog(autoLock, onChoose = { state.setAutoLock(it); choosingAutoLock = false }) { choosingAutoLock = false }
     }
 }

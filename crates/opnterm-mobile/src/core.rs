@@ -1253,6 +1253,89 @@ mod tests {
     }
 
     #[test]
+    fn host_defaults_save_only_changes_and_hosts_inherit_them() {
+        use crate::host_sections::HostSectionsInput;
+        let (_dir, core) = core();
+        core.create_vault("correct horse".into()).unwrap();
+        let pve = core.save_host(input("pve")).unwrap();
+        let ws = core.hosts().unwrap()[0].workspace_id.clone();
+        let info = core.workspace_defaults(ws.clone()).unwrap();
+        assert!(info.scrollback.own.is_empty());
+        assert_eq!(info.scrollback.inherited, "10000 lines (from app default)");
+        let same = HostSectionsInput {
+            keepalive: info.keepalive.own.clone(),
+            scrollback: info.scrollback.own.clone(),
+            font_size: info.font_size.own.clone(),
+            log_session: info.log_session.own,
+            device_profile: info.device_profile.own.clone(),
+            sudo_autofill: info.sudo_autofill.own,
+            metrics: info.metrics.own,
+            forwards: info.forwards.clone(),
+            start_tunnels: info.start_tunnels,
+            tmux: info.tmux.own,
+            use_agent: info.use_agent.own,
+            agent_forwarding: info.agent_forwarding.own,
+            command_history: info.command_history.own,
+            su_autofill: info.su_autofill.own,
+            container_alerts: info.container_alerts.own,
+            job_alerts: info.job_alerts.own,
+            keepalive_max_misses: info.keepalive_max_misses.own.clone(),
+            on_drop: info.on_drop.own.clone(),
+            on_exit: info.on_exit.own.clone(),
+            status_checks: info.status_checks.own.clone(),
+            startup_snippet: info.startup_snippet.own.clone(),
+            main_mount: info.main_mount.own.clone(),
+            proxy_command: info.proxy_command.own.clone(),
+            ignore_mounts: info.ignore_mounts.own.clone(),
+            watch_paths: info.watch_paths.clone(),
+            env: info.env.clone(),
+            quick_actions: info.quick_actions.clone(),
+            legacy_algorithms: info.legacy_algorithms.own,
+        };
+        // No change writes nothing.
+        assert!(
+            !core
+                .save_workspace_defaults(ws.clone(), same.clone())
+                .unwrap()
+        );
+        let changed = HostSectionsInput {
+            scrollback: "5000".into(),
+            ..same.clone()
+        };
+        assert!(core.save_workspace_defaults(ws.clone(), changed).unwrap());
+        assert!(
+            !core
+                .save_workspace_defaults(
+                    ws.clone(),
+                    HostSectionsInput {
+                        scrollback: "5000".into(),
+                        ..same.clone()
+                    }
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            core.workspace_defaults_summary(ws.clone()).unwrap(),
+            "scrollback"
+        );
+        // A host shows it as from Host defaults.
+        let sections = core
+            .host_sections(Some(pve), ws.clone(), String::new())
+            .unwrap();
+        assert_eq!(
+            sections.scrollback.inherited,
+            "5000 lines (from Host defaults)"
+        );
+        // Back to inherited.
+        assert!(core.save_workspace_defaults(ws.clone(), same).unwrap());
+        assert!(
+            core.workspace_defaults_summary(ws)
+                .unwrap()
+                .starts_with("Nothing set")
+        );
+    }
+
+    #[test]
     fn about_round_trips_moves_tags_and_orders() {
         use crate::hosts_about::{FeatureSetting, HostAboutInput};
         let (_dir, core) = core();

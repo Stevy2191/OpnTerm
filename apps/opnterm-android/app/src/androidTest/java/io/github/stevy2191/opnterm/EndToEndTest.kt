@@ -146,10 +146,10 @@ class EndToEndTest {
      * scanner just closing), the app has no Compose screen yet and the
      * lookup throws: that counts as not there yet.
      */
-    private fun waitForText(text: String, timeoutMs: Long = 30_000) =
+    private fun waitForText(text: String, timeoutMs: Long = 30_000, substring: Boolean = false) =
         waitFor(timeoutMs) {
             try {
-                rule.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+                rule.onAllNodes(hasText(text, substring = substring)).fetchSemanticsNodes().isNotEmpty()
             } catch (e: IllegalStateException) {
                 false
             }
@@ -305,9 +305,32 @@ class EndToEndTest {
         waitForText("Servers")
         shot("5-settings")
 
+        // Settings is grouped: This phone and Synced (their labels are drawn
+        // in capitals), then About. Rows below the fold are scrolled to
+        // first, a tap outside the window is lost.
+        waitFor { rule.onAllNodes(hasText("This phone", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
+        waitFor { rule.onAllNodes(hasText("Synced", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
+        // Host defaults: the workspace's defaults in the host editor's sections.
+        rule.onNodeWithText("Host defaults").performScrollTo().performClick()
+        waitForText("What every host in this workspace starts with", substring = true)
+        waitForText("Terminal")
+        shot("5-host-defaults")
+        rule.onNodeWithContentDescription("Back").performClick()
+        // General holds Notifications (moved from the top of the list).
+        rule.onNodeWithText("General").performScrollTo().performClick()
+        waitForText("Notifications")
+        rule.onNodeWithContentDescription("Back").performClick()
+        // About: the links, and the note that nothing about the hosts is sent.
+        rule.onNodeWithText("About").performScrollTo().performClick()
+        waitForText("Star on GitHub")
+        waitForText("Report a problem")
+        waitForText("Opens in your browser. Nothing about your hosts is sent.")
+        shot("5-about")
+        rule.onNodeWithContentDescription("Back").performClick()
+
         // Link a server > Scan QR code opens the camera, and coming back
         // leaves the dialog open (it once closed the app).
-        rule.onNodeWithText("Servers").performClick()
+        rule.onNodeWithText("Servers").performScrollTo().performClick()
         rule.onNodeWithTag("link-server").performClick()
         waitForText("Scan QR code")
         val instr = InstrumentationRegistry.getInstrumentation()
@@ -348,7 +371,7 @@ class EndToEndTest {
 
         // Credentials (Settings): the list, a new password credential, its
         // page, a copy of it, then a generated key and the install picker.
-        rule.onNodeWithText("Credentials").performClick()
+        rule.onNodeWithText("Credentials").performScrollTo().performClick()
         waitForText("Synced to all your devices, end-to-end encrypted.")
         shot("6a-credentials-empty")
         rule.onNodeWithContentDescription("New credential").performClick()

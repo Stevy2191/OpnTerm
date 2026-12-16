@@ -58,6 +58,13 @@ sealed interface Screen {
     data object Sessions : Screen
     data object Tools : Screen
     data object Settings : Screen
+    /**
+     * One page of Settings: "general", "appearance", "terminal", "unlock",
+     * "workspaces", "host-defaults" or "about" (Servers, Networks and
+     * Credentials have their own). `row`: the row to scroll to, from a
+     * search. Back returns to Settings.
+     */
+    data class SettingsPage(val key: String, val row: String? = null) : Screen
     /** Search across open sessions, hosts and snippets (from Home). */
     data object Search : Screen
     /** A host's files, over the SFTP of an open SSH session; Back returns to Tools or the terminal. */
