@@ -490,6 +490,14 @@ pub struct PendingUpdate {
 
 impl Global for UpdateOffer {}
 
+/// Bumped when Settings deletes a Touch ID item, so the Dashboard's
+/// locked state re-reads the keychain (it only does when the workspace
+/// shown changes otherwise).
+#[derive(Default)]
+pub struct TouchIdChanged(pub u32);
+
+impl Global for TouchIdChanged {}
+
 /// The Settings page.
 pub struct SettingsView {
     _check: Subscription,
@@ -521,6 +529,10 @@ pub struct SettingsView {
     defaults_ws: Option<WorkspaceId>,
     /// "Copy" on About's Version row was clicked.
     version_copied: bool,
+    /// The workspaces that keep a Touch ID item. Read from the keychain
+    /// when Settings opens, on Security and after the switch; never while
+    /// rendering.
+    touch_id: Vec<WorkspaceId>,
 }
 
 impl Focusable for SettingsView {
@@ -563,7 +575,7 @@ impl SettingsView {
             }
             TextFieldEvent::Submit => {}
         });
-        SettingsView {
+        let mut v = SettingsView {
             _check: cx.observe_global::<UpdateCheck>(|_, cx| cx.notify()),
             _offer: cx.observe_global::<UpdateOffer>(|_, cx| cx.notify()),
             data,
@@ -586,7 +598,25 @@ impl SettingsView {
             defaults: None,
             defaults_ws: None,
             version_copied: false,
-        }
+            touch_id: Vec::new(),
+        };
+        v.refresh_touch_id(cx);
+        v
+    }
+
+    /// Reads which workspaces keep a Touch ID item (Mac only).
+    fn refresh_touch_id(&mut self, cx: &App) {
+        self.touch_id = if cfg!(target_os = "macos") && opnterm_vault::biometric::supported() {
+            self.data
+                .read(cx)
+                .workspaces()
+                .iter()
+                .filter(|w| opnterm_vault::biometric::has(w.id.0))
+                .map(|w| w.id)
+                .collect()
+        } else {
+            Vec::new()
+        };
     }
 
     /// Whether any workspace is a server one, and whether the signed-in
@@ -641,6 +671,9 @@ impl SettingsView {
         self.scroll.set_offset(point(px(0.0), px(0.0)));
         ROW_TOPS.with(|m| m.borrow_mut().clear());
         self.pending_scroll = row.map(|r| (r, 0));
+        if page == SettingsPage::Security {
+            self.refresh_touch_id(cx);
+        }
         match page {
             SettingsPage::HostDefaults if rebuild_defaults => self.open_defaults(cx),
             SettingsPage::Workspaces => self
@@ -2007,7 +2040,7 @@ impl SettingsView {
             .read(cx)
             .workspaces()
             .iter()
-            .filter(|w| opnterm_vault::biometric::has(w.id.0))
+            .filter(|w| self.touch_id.contains(&w.id))
             .map(|w| (w.id, w.name.clone()))
             .collect();
         if enrolled.is_empty() {
@@ -2041,8 +2074,14 @@ impl SettingsView {
                          fingerprints turns it off too; the password always works.",
                     ),
                     switch(("touch-id", i), true, true, theme).on_click(cx.listener(
-                        move |_, _, _, cx| {
+                        move |this, _, _, cx| {
                             opnterm_vault::biometric::forget(id.0);
+                            this.refresh_touch_id(cx);
+                            if cx.has_global::<TouchIdChanged>() {
+                                cx.update_global::<TouchIdChanged, _>(|g, _| g.0 += 1);
+                            } else {
+                                cx.set_global(TouchIdChanged(1));
+                            }
                             cx.notify();
                         },
                     )),

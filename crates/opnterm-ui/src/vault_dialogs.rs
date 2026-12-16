@@ -28,6 +28,9 @@ use crate::widgets::{
     modal_panel,
 };
 
+/// Shown when Touch ID cannot unlock and the password is needed.
+const TOUCH_ID_AGAIN: &str = "Touch ID needs your password again.";
+
 fn title(t: impl Into<SharedString>) -> gpui::Div {
     div()
         .text_size(px(16.0))
@@ -676,8 +679,14 @@ impl UnlockDialog {
         match e {
             BioError::Cancelled => {}
             // `unlock` forgot the item already for `Invalidated`.
-            BioError::Invalidated | BioError::NotAvailable => self.touch_id_enrolled = false,
-            BioError::Other(e) => eprintln!("OpnTerm: Touch ID unlock failed: {e}"),
+            BioError::Invalidated | BioError::NotAvailable => {
+                self.touch_id_enrolled = false;
+                self.flow.error = Some(TOUCH_ID_AGAIN.into());
+            }
+            BioError::Other(e) => {
+                eprintln!("OpnTerm: Touch ID unlock failed: {e}");
+                self.flow.error = Some(TOUCH_ID_AGAIN.into());
+            }
         }
     }
 
@@ -816,6 +825,7 @@ impl UnlockDialog {
                         opnterm_vault::biometric::forget(this.workspace.0);
                         this.touch_id_enrolled = false;
                         this.flow.busy = false;
+                        this.flow.error = Some(TOUCH_ID_AGAIN.into());
                         cx.notify();
                         return;
                     }

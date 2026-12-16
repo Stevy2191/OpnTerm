@@ -119,11 +119,7 @@ pub async fn put(
     let json = serde_json::to_string(b).map_err(AppError::internal)?;
     let (uid, fp, metrics) = (user.uid.clone(), key.fingerprint.clone(), req.metrics);
     // Absent from an older app: the list the server has stays.
-    let ignore = req
-        .ignore_mounts
-        .as_ref()
-        .map(|l| serde_json::to_string(l).map_err(AppError::internal))
-        .transpose()?;
+    let ignore = ignore_json(req.ignore_mounts.as_deref())?;
     let extras = Cols::of(&req.monitor)?;
     let ended = state
         .db
@@ -201,11 +197,7 @@ pub async fn put_scope(
     ApiJson(req): ApiJson<ScopeRequest>,
 ) -> Result<Json<Empty>, AppError> {
     let host = host_id(&host)?;
-    let ignore = req
-        .ignore_mounts
-        .as_ref()
-        .map(|l| serde_json::to_string(l).map_err(AppError::internal))
-        .transpose()?;
+    let ignore = ignore_json(req.ignore_mounts.as_deref())?;
     let extras = Cols::of(&req.monitor)?;
     let (uid, metrics) = (user.uid.clone(), req.metrics);
     let ended = state
@@ -364,6 +356,29 @@ pub(crate) async fn open(state: &State, uid: &str, host: Uuid) -> Result<Target,
 }
 
 /// Most watched paths one host may have, and the longest one.
+/// The most Ignore mounts entries a host keeps, and the longest one.
+const MAX_IGNORE_ENTRIES: usize = 64;
+const MAX_IGNORE_LEN: usize = 4096;
+
+/// The ignore list as stored (`None` from an older app: the list stays),
+/// or a 400 for a list that is too long.
+fn ignore_json(list: Option<&[String]>) -> Result<Option<String>, AppError> {
+    let Some(l) = list else { return Ok(None) };
+    if l.len() > MAX_IGNORE_ENTRIES {
+        return Err(AppError::bad_request(
+            "the ignore list has more than 64 entries",
+        ));
+    }
+    if l.iter().any(|e| e.len() > MAX_IGNORE_LEN) {
+        return Err(AppError::bad_request(
+            "an ignore list entry is longer than 4096 bytes",
+        ));
+    }
+    serde_json::to_string(l)
+        .map(Some)
+        .map_err(AppError::internal)
+}
+
 const MAX_WATCH_PATHS: usize = 32;
 const MAX_PATH_LEN: usize = 512;
 /// The status check intervals the server runs (seconds); `0` is off.

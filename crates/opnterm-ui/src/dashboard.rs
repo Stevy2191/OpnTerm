@@ -358,6 +358,10 @@ impl DashboardView {
             cx.observe(&data, |v: &mut Self, _, cx| v.data_changed(cx)),
             // Only the limits matter here (cheap to compare).
             cx.observe_global::<AppSettings>(|v: &mut Self, cx| v.data_changed(cx)),
+            // Settings turned a Touch ID item off.
+            cx.observe_global::<crate::settings::TouchIdChanged>(|v: &mut Self, cx| {
+                v.refresh_touch_id(true, cx)
+            }),
             cx.observe(&workbench, |v: &mut Self, wb, cx| {
                 let shown = dashboard_shown(wb.read(cx));
                 if shown != v.visible {

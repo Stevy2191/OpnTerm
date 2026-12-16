@@ -1105,6 +1105,8 @@ impl AppData {
                 self.store.set_account_header(a, &header)?;
                 for w in self.workspaces_of(a) {
                     self.headers.insert(w, header.clone());
+                    // The password kept behind Touch ID is out of date.
+                    opnterm_vault::biometric::forget(w.0);
                 }
                 if let Some(row) = self.accounts.iter_mut().find(|r| r.id == a) {
                     row.vault_header = header;
@@ -1128,9 +1130,11 @@ impl AppData {
                     .collect();
                 self.store.set_vault_header(ws, &header)?;
                 self.headers.insert(ws, header.clone());
+                opnterm_vault::biometric::forget(ws.0);
                 for w in siblings {
                     self.store.set_vault_header(w, &header)?;
                     self.headers.insert(w, header.clone());
+                    opnterm_vault::biometric::forget(w.0);
                 }
             }
         }

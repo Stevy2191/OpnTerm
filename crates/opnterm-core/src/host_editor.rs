@@ -347,7 +347,7 @@ static ROWS: &[Row] = &[
         id: RowId::IgnoreMounts,
         section: Section::Monitoring,
         label: "Ignore mounts",
-        help: "Hidden from disk usage and never alert. Read-only images like these are always 100 %.",
+        help: "Hidden from disk usage and never alert. Mount paths, like /rom. Disk types aren't matched yet.",
         field: Some(InheritField::IgnoreMounts),
     },
     Row {

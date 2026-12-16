@@ -773,6 +773,15 @@ fn the_scope_changes_without_the_credential() {
     // Metrics off alone; the list stays.
     assert_eq!(scope(json!({"metrics": false})).0, 200);
     assert!(!kept(&s, &a)[0]["metrics"].as_bool().unwrap());
+    // A list that is too long is refused, and the stored one stays.
+    let (st, body) = scope(json!({"ignore_mounts": vec!["/m"; 65]}));
+    assert_eq!(st, 400, "{body}");
+    assert!(body.to_string().contains("64 entries"), "{body}");
+    let (st, body) = scope(json!({"ignore_mounts": ["x".repeat(4097)]}));
+    assert_eq!(st, 400, "{body}");
+    assert!(body.to_string().contains("4096 bytes"), "{body}");
+    assert_eq!(scope(json!({"ignore_mounts": vec!["/m"; 64]})).0, 200);
+    assert_eq!(scope(json!({"ignore_mounts": ["/rom"]})).0, 200);
     // Nothing kept for another host: nothing to change, and no error (clients
     // send it on every host save).
     let other = Uuid::new_v4();

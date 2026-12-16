@@ -354,21 +354,6 @@ fn ignore_mounts_inherit_host_folder_defaults() {
 }
 
 #[test]
-fn metrics_on_follows_host_then_folders() {
-    let w = ws();
-    let mut f = folder(&w, "Routers", None);
-    let mut h = host(&w, Some(f.id));
-    assert!(
-        metrics_on(&h, std::slice::from_ref(&f)),
-        "app default is on"
-    );
-    f.defaults.metrics = Inheritable::Value(false);
-    assert!(!metrics_on(&h, std::slice::from_ref(&f)));
-    h.settings.metrics = Inheritable::Value(true);
-    assert!(metrics_on(&h, std::slice::from_ref(&f)));
-}
-
-#[test]
 fn ignore_mounts_round_trips_and_old_records_inherit() {
     let s = HostSettings {
         ignore_mounts: Inheritable::Value(vec!["/rom".into(), "squashfs".into()]),

@@ -44,7 +44,7 @@ copies into the plan workspace as `mockups/`:
   Android) or in browser storage (web).
 - `ignore_mounts` is a **synced** host setting. It is inherited host, then folder, then
   workspace defaults. It is resolved in `opnterm-core::inherit`, never in an app.
-- A host with metrics off (`Features.metrics == Some(false)` after resolving) is checked
+- A host with metrics off (the Collect metrics setting, `settings.metrics == false` after resolving; not `Features.metrics`, which only picks the phone's Host Metrics list) is checked
   for up/down only. It raises no CPU, memory, disk or container alert anywhere: desktop,
   web, the server's monitor, or the Android server card.
 - Copy, verbatim:
@@ -103,8 +103,8 @@ copies into the plan workspace as `mockups/`:
     The old `attention` becomes `attention_in(.., &AlertScope::ALL)`.
   - `pub fn mount_ignored(mount: &str, fs_type: Option<&str>, ignore: &[String]) -> bool`.
   - `inherit::ignore_mounts(host: &Host, folders: &[Folder], defaults: &HostSettings) -> Vec<String>`.
-  - `inherit::metrics_on(host, folders) -> bool`, which reuses `Features::shows` and the
-    resolution page 1 used.
+  - `inherit::metrics_on(host, folders) -> bool`, which resolves the Collect metrics setting
+    (`settings.metrics`).
 
 - [ ] **Step 1: Write failing tests.**
   - `metrics_off_raises_only_reachability`: an Up sample at 100 % disk, 95 % memory and
