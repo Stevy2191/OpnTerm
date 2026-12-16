@@ -42,6 +42,19 @@ def days(b, n):
     b.close_settings()
 
 
+def days_at_once(b, n):
+    """Changes the days the moment the page shows the field, while Recovery
+    still holds the account loading: the edit must be kept, not dropped."""
+    b.open_settings("Users & invites")
+    b.wait("document.querySelector('#remember-days') && !document.querySelector('#remember-days').disabled",
+           "the Remember me field")
+    b.js("""(() => { const e = document.querySelector('#remember-days');
+        e.value = %s; e.dispatchEvent(new Event('change', {bubbles: true})); })()""" % json.dumps(str(n)))
+    b.wait("!!document.querySelector('#recovery-state')", "Recovery to load", 60)
+    b.wait("document.querySelector('.settings-page .admin')?.dataset.busy == 'false'", "the save to finish", 30)
+    b.close_settings()
+
+
 def sign_out(b):
     b.settings("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
@@ -80,6 +93,18 @@ with Browser(1200, 800) as b:
     b.shot("w20-2-server.png")
     b.close_settings()
     print("3 the status bar links to the check; Server and updates shows:", cmd)
+
+    # An edit made at once, while Recovery loads, is kept (it reaches the server).
+    days_at_once(b, 14)
+    b.call("Page.reload")
+    b.wait(READY, "the page again")
+    b.wait(f"{H1} == 'Locked'", "resumed, locked", 30)
+    b.sign_in()
+    b.admin("Sign-in")
+    kept = b.js("document.querySelector('#remember-days').value")
+    assert kept == "14", "an edit made while Recovery loaded was lost: " + repr(kept)
+    b.close_settings()
+    print("3b an edit made right after the page opened is kept:", kept, "days")
 
     # A shorter period applies to this browser at its next reload.
     days(b, 7)

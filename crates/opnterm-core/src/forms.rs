@@ -306,6 +306,24 @@ pub fn parse_misses(text: &str) -> Result<Inheritable<u32>, InvalidNumber> {
 /// What an invalid "Give up after" says, on every client.
 pub const MISSES_INVALID: &str = "Give up after must be a whole number of 1 or more.";
 
+/// What the Ignore mounts list may not exceed: the server refuses more (see
+/// `opnterm_proto::level2`), so every client refuses to save it first.
+pub fn ignore_mounts_error(list: &[String]) -> Option<String> {
+    use opnterm_proto::level2::{MAX_IGNORE_ENTRIES, MAX_IGNORE_LEN};
+    let entries = list.iter().filter(|e| !e.trim().is_empty());
+    if entries.clone().count() > MAX_IGNORE_ENTRIES {
+        return Some(format!(
+            "Ignore mounts: at most {MAX_IGNORE_ENTRIES} entries."
+        ));
+    }
+    if entries.into_iter().any(|e| e.trim().len() > MAX_IGNORE_LEN) {
+        return Some(format!(
+            "Ignore mounts: an entry is longer than {MAX_IGNORE_LEN} characters."
+        ));
+    }
+    None
+}
+
 /// Whether `name` is a valid environment variable name.
 pub fn valid_env_name(name: &str) -> bool {
     !name.is_empty()
@@ -349,6 +367,27 @@ mod editor_text_tests {
         assert_eq!(parse_misses("3"), Ok(Inheritable::Value(3)));
         assert!(parse_misses("0").is_err());
         assert!(parse_misses("x").is_err());
+    }
+
+    #[test]
+    fn ignore_mounts_limits() {
+        let ok: Vec<String> = (0..64).map(|i| format!("/m{i}")).collect();
+        assert_eq!(ignore_mounts_error(&ok), None);
+        let mut many = ok.clone();
+        many.push("/one-more".into());
+        assert_eq!(
+            ignore_mounts_error(&many).as_deref(),
+            Some("Ignore mounts: at most 64 entries.")
+        );
+        assert_eq!(ignore_mounts_error(&["x".repeat(4096)]), None);
+        assert_eq!(
+            ignore_mounts_error(&["x".repeat(4097)]).as_deref(),
+            Some("Ignore mounts: an entry is longer than 4096 characters.")
+        );
+        // Blank entries are dropped on save, so they do not count.
+        let mut blanks = ok;
+        blanks.extend(["".into(), "  ".into()]);
+        assert_eq!(ignore_mounts_error(&blanks), None);
     }
 
     #[test]

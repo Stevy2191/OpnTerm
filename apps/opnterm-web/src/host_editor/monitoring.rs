@@ -287,7 +287,7 @@ fn ignore(p: Props) -> impl IntoView {
     view! {
         <div class="he-stack">
             <div class="chips">{chips}</div>
-            {adder("Ignore mounts", "/rom or squashfs", "+ Mount or filesystem type", f.ignore_input, add)}
+            {adder("Ignore mounts", "/rom", "+ Mount", f.ignore_input, add)}
             {move || if is_own() {
                 view! {
                     <span class="caption he-note">

@@ -562,7 +562,13 @@ pub(crate) fn apply_sections(
     settings.proxy_command = opt_setting(input.proxy_command.as_deref());
     settings.ignore_mounts = match &input.ignore_mounts {
         None => Inheritable::Inherit,
-        Some(l) => Inheritable::Value(clean_list(l)),
+        Some(l) => {
+            let l = clean_list(l);
+            if let Some(e) = opnterm_core::forms::ignore_mounts_error(&l) {
+                return Err(MobileError::Invalid(e));
+            }
+            Inheritable::Value(l)
+        }
     };
     settings.watch_paths = clean_list(&input.watch_paths);
     settings.env = input
@@ -1014,6 +1020,20 @@ mod tests {
             info.status_checks.inherited,
             "Every 1 min (from app default)"
         );
+    }
+
+    #[test]
+    fn too_long_ignore_lists_are_refused() {
+        let (host, ws) = bare(HostSettings::default());
+        let info = sections_info(&host, &[], &ws, &[]);
+        let mut s = host.settings.clone();
+        let mut input = input_of(&info);
+        input.ignore_mounts = Some((0..65).map(|i| format!("/m{i}")).collect());
+        let e = apply_sections(&mut s, &input, Protocol::Ssh).unwrap_err();
+        assert!(e.to_string().contains("at most 64 entries"), "{e}");
+        input.ignore_mounts = Some(vec!["x".repeat(4097)]);
+        let e = apply_sections(&mut s, &input, Protocol::Ssh).unwrap_err();
+        assert!(e.to_string().contains("longer than 4096"), "{e}");
     }
 
     #[test]

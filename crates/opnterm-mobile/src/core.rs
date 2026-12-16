@@ -1308,6 +1308,56 @@ mod tests {
     }
 
     #[test]
+    fn moving_hosts_into_a_folder_tells_the_server_their_new_scope() {
+        use opnterm_core::model::{Inheritable, ServerSessions};
+        let (_dir, core) = core();
+        core.create_vault("correct horse".into()).unwrap();
+        let moved = core.save_host(input("moved")).unwrap();
+        let ws_id = core.hosts().unwrap()[0].workspace_id.clone();
+        let ws = WorkspaceId(Uuid::parse_str(&ws_id).unwrap());
+        // The server keeps the hosts; a folder turns Collect metrics off.
+        let folder = core
+            .new_folder(ws_id.clone(), None, "Quiet".into())
+            .unwrap();
+        {
+            let mut data = core.data();
+            let mut d = data.workspace(ws).unwrap().defaults.clone();
+            d.server_sessions = Inheritable::Value(ServerSessions::Stored);
+            data.save_workspace_defaults(ws, &d).unwrap();
+            let mut f = data
+                .snapshot(ws)
+                .unwrap()
+                .folders
+                .iter()
+                .find(|f| f.id.0.to_string() == folder)
+                .cloned()
+                .unwrap();
+            f.defaults.metrics = Inheritable::Value(false);
+            data.save_folder(&f).unwrap();
+        }
+        core.scope_log.lock().unwrap().clear();
+        // Into the folder: the host's scope changes, so the server is told.
+        assert_eq!(
+            core.move_hosts(vec![moved.clone()], ws_id.clone(), Some(folder))
+                .unwrap(),
+            1
+        );
+        {
+            let log = core.scope_log.lock().unwrap();
+            assert_eq!(log.len(), 1);
+            assert_eq!(log[0].0.to_string(), moved);
+            assert_eq!(log[0].1.metrics, Some(false));
+        }
+        // Back to the top: the scope returns to the default.
+        core.scope_log.lock().unwrap().clear();
+        core.move_hosts(vec![moved.clone()], ws_id.clone(), None)
+            .unwrap();
+        let log = core.scope_log.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].1.metrics, Some(true));
+    }
+
+    #[test]
     fn quick_hosts_connect_like_saved_ones() {
         let (_dir, core) = core();
         core.create_vault("correct horse".into()).unwrap();

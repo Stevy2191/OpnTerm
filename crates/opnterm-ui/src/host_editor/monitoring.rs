@@ -198,15 +198,11 @@ impl HostEditor {
                 line()
                     .child(div().w(px(220.0)).child(self.ignore_input.clone()))
                     .child(
-                        button(
-                            "ignore-add",
-                            "+ Mount or filesystem type",
-                            ButtonKind::Secondary,
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.take_list_input(super::ListInput::Ignore, cx)
-                        })),
+                        button("ignore-add", "+ Mount", ButtonKind::Secondary, theme).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.take_list_input(super::ListInput::Ignore, cx)
+                            }),
+                        ),
                     ),
             )
             .child(note(a, &cur, ctx, theme, cx))

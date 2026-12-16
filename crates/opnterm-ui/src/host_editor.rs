@@ -258,11 +258,7 @@ impl HostEditor {
                 .mono()
                 .placeholder("/ or the fullest mount")
         });
-        let ignore_input = cx.new(|cx| {
-            TextField::new("", cx)
-                .mono()
-                .placeholder("/rom or squashfs")
-        });
+        let ignore_input = cx.new(|cx| TextField::new("", cx).mono().placeholder("/rom"));
         let watch_input = cx.new(|cx| TextField::new("", cx).mono().placeholder("/config"));
         let env_input = cx.new(|cx| TextField::new("", cx).mono().placeholder("NAME=value"));
         let action_label = cx.new(|cx| TextField::new("", cx).placeholder("Label"));
@@ -585,6 +581,11 @@ impl HostEditor {
             self.main_mount.read(cx).text(),
             matches!(self.form.settings.main_mount, Inheritable::Value(None)),
         );
+        if let Inheritable::Value(l) = &self.form.settings.ignore_mounts
+            && let Some(e) = opnterm_core::forms::ignore_mounts_error(l)
+        {
+            errs.push(e);
+        }
         match parse_proxy_command(self.proxy_mode, self.proxy_command.read(cx).text()) {
             Ok(v) => self.form.settings.proxy_command = v,
             Err(e) => errs.push(e),

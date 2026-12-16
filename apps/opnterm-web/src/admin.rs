@@ -44,6 +44,22 @@ impl Admin {
             .with_value(|a| a.as_ref().map(|a| a.shared()))
     }
 
+    /// The session, once nothing else holds the account (the Recovery part
+    /// does while it loads, and a sync does), so a change made meanwhile is
+    /// kept and not dropped. `None` when signed out or still busy after a while.
+    async fn shared_when_free(&self) -> Option<SharedSession> {
+        for _ in 0..150 {
+            if let Some(s) = self.shared() {
+                return Some(s);
+            }
+            if self.ctx.screen.get_untracked() == crate::app::Screen::SignIn {
+                return None;
+            }
+            browser::sleep_ms(100).await;
+        }
+        None
+    }
+
     /// Runs `work` against the server, then `done` with its answer; a
     /// failure shows at the top of the area.
     fn act<T, Fut>(
@@ -67,13 +83,16 @@ impl Admin {
         T: 'static,
         Fut: Future<Output = Result<T, SyncError>> + 'static,
     {
-        let Some(shared) = self.shared() else {
-            return;
-        };
         self.working.set(true);
         self.problem.set(None);
         self.note.set(None);
         leptos::task::spawn_local(async move {
+            let Some(shared) = self.shared_when_free().await else {
+                self.working.set(false);
+                // Show the saved state again, not the unsaved edit.
+                failed();
+                return;
+            };
             let res = work(shared).await;
             self.working.set(false);
             match res {

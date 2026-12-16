@@ -417,6 +417,11 @@ impl Form {
             self.main_none.get_untracked(),
         );
         out.ignore_mounts = self.ignore.get_untracked();
+        if let Inheritable::Value(l) = &out.ignore_mounts
+            && let Some(e) = opnterm_web_core::core::forms::ignore_mounts_error(l)
+        {
+            return Err(e);
+        }
         out.watch_paths = self.watch.get_untracked();
         out.env = self.env.get_untracked();
         out.quick_actions = self.actions.get_untracked();

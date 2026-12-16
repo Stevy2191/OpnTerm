@@ -481,6 +481,9 @@ impl SidebarView {
             Some(s) => plan_move(s, item.node, target),
             None => return,
         };
+        // Into a folder with other Monitoring settings: the server learns the
+        // scope of each kept host that resolves differently now.
+        let before = crate::level2_dialogs::scopes_before(&self.data, w, cx);
         let r = match planned {
             Ok(None) => Ok(()),
             Ok(Some(record)) => self
@@ -496,6 +499,9 @@ impl SidebarView {
                 .map_err(|e| e.to_string()),
             Err(e) => Err(drop_error_text(e).to_string()),
         };
+        if r.is_ok() {
+            crate::level2_dialogs::push_changed_scopes(&self.data, w, before, cx);
+        }
         if let (Ok(()), DropTarget::Node(NodeRef::Folder(f), DropPlace::Into)) = (&r, target) {
             self.expanded.insert(f);
         }

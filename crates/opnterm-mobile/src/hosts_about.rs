@@ -14,6 +14,7 @@ use opnterm_core::order::OrderKey;
 use opnterm_core::secret::Secret;
 use opnterm_metrics::Attention;
 use opnterm_metrics::api::ServerMetrics;
+use opnterm_state::AppData;
 
 use crate::core::{Core, parse_id};
 use crate::error::MobileError;
@@ -393,57 +394,14 @@ impl Core {
             .filter(|f| !f.is_empty())
             .map(|f| parse_id(&f).map(FolderId))
             .transpose()?;
-        let mut data = self.data();
-        let mut moved = 0u32;
-        // By the workspace each host is in now.
-        let mut by_ws: Vec<(WorkspaceId, Vec<HostId>)> = Vec::new();
-        for id in &ids {
-            let uuid = parse_id(id)?;
-            let ws = Self::host_workspace(&data, uuid)?;
-            match by_ws.iter_mut().find(|(w, _)| *w == ws) {
-                Some((_, v)) => v.push(HostId(uuid)),
-                None => by_ws.push((ws, vec![HostId(uuid)])),
-            }
-        }
-        for (ws, hosts) in by_ws {
-            if ws == target {
-                let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
-                if into.is_some_and(|f| !snap.folders.iter().any(|x| x.id == f)) {
-                    return Err(MobileError::NotFound);
-                }
-                let mut key = snap
-                    .hosts
-                    .iter()
-                    .filter(|h| h.folder == into)
-                    .map(|h| h.order_key.clone())
-                    .max();
-                let changed: Vec<Host> = snap
-                    .hosts
-                    .iter()
-                    .filter(|h| hosts.contains(&h.id) && h.folder != into)
-                    .cloned()
-                    .map(|mut h| {
-                        h.folder = into;
-                        let k = OrderKey::between(key.as_ref(), None);
-                        h.order_key = k.clone();
-                        key = Some(k);
-                        h
-                    })
-                    .collect();
-                moved += hosts.len() as u32;
-                data.save_hosts(ws, &changed)?;
-            } else {
-                let n = data.move_to(
-                    ws,
-                    target,
-                    &Selection {
-                        folders: Vec::new(),
-                        hosts,
-                    },
-                    into,
-                )?;
-                moved += n as u32;
-            }
+        // A folder's Monitoring settings may differ from the old one's: the
+        // server learns what the moved hosts resolve to now.
+        let before = Self::scopes_before(&self.data(), target);
+        let moved = move_hosts_in(&mut self.data(), &ids, target, into)?;
+        if moved > 0
+            && let Some(before) = before
+        {
+            self.push_changed_scopes(target, &before);
         }
         Ok(moved)
     }
@@ -548,6 +506,66 @@ impl Core {
         data.save_host(&h)?;
         Ok(())
     }
+}
+
+fn move_hosts_in(
+    data: &mut AppData,
+    ids: &[String],
+    target: WorkspaceId,
+    into: Option<FolderId>,
+) -> Result<u32, MobileError> {
+    let mut moved = 0u32;
+    // By the workspace each host is in now.
+    let mut by_ws: Vec<(WorkspaceId, Vec<HostId>)> = Vec::new();
+    for id in ids {
+        let uuid = parse_id(id)?;
+        let ws = Core::host_workspace(data, uuid)?;
+        match by_ws.iter_mut().find(|(w, _)| *w == ws) {
+            Some((_, v)) => v.push(HostId(uuid)),
+            None => by_ws.push((ws, vec![HostId(uuid)])),
+        }
+    }
+    for (ws, hosts) in by_ws {
+        if ws == target {
+            let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
+            if into.is_some_and(|f| !snap.folders.iter().any(|x| x.id == f)) {
+                return Err(MobileError::NotFound);
+            }
+            let mut key = snap
+                .hosts
+                .iter()
+                .filter(|h| h.folder == into)
+                .map(|h| h.order_key.clone())
+                .max();
+            let changed: Vec<Host> = snap
+                .hosts
+                .iter()
+                .filter(|h| hosts.contains(&h.id) && h.folder != into)
+                .cloned()
+                .map(|mut h| {
+                    h.folder = into;
+                    let k = OrderKey::between(key.as_ref(), None);
+                    h.order_key = k.clone();
+                    key = Some(k);
+                    h
+                })
+                .collect();
+            moved += hosts.len() as u32;
+            data.save_hosts(ws, &changed)?;
+        } else {
+            let n = data.move_to(
+                ws,
+                target,
+                &Selection {
+                    folders: Vec::new(),
+                    hosts,
+                },
+                into,
+            )?;
+            moved += n as u32;
+        }
+    }
+    Ok(moved)
 }
 
 #[cfg(test)]
