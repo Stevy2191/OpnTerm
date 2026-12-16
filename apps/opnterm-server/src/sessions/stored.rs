@@ -128,8 +128,8 @@ pub async fn put(
             c.execute(
                 "INSERT INTO stored_credentials (user_id, host, bundle, key_fp, protocol,
                  address, port, metrics, ignore_mounts, created, updated,
-                 containers, main_mount, watch_paths, status_secs)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?9, ?9, ?11, ?12, ?13, ?14)
+                 containers, main_mount, watch_paths, status_secs, job_alerts)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?9, ?9, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT (user_id, host) DO UPDATE SET bundle = excluded.bundle,
                  key_fp = excluded.key_fp, protocol = excluded.protocol,
                  address = excluded.address, port = excluded.port,
@@ -138,7 +138,8 @@ pub async fn put(
                  containers = COALESCE(excluded.containers, containers),
                  main_mount = COALESCE(excluded.main_mount, main_mount),
                  watch_paths = COALESCE(excluded.watch_paths, watch_paths),
-                 status_secs = COALESCE(excluded.status_secs, status_secs)",
+                 status_secs = COALESCE(excluded.status_secs, status_secs),
+                 job_alerts = COALESCE(excluded.job_alerts, job_alerts)",
                 params![
                     uid,
                     host.to_string(),
@@ -153,7 +154,8 @@ pub async fn put(
                     extras.containers,
                     extras.main_mount,
                     extras.watch_paths,
-                    extras.status_secs
+                    extras.status_secs,
+                    extras.job_alerts
                 ],
             )?;
             // Metrics off: the server stops checking the host, so an alert
@@ -209,7 +211,8 @@ pub async fn put_scope(
                  containers = COALESCE(?6, containers),
                  main_mount = COALESCE(?7, main_mount),
                  watch_paths = COALESCE(?8, watch_paths),
-                 status_secs = COALESCE(?9, status_secs)
+                 status_secs = COALESCE(?9, status_secs),
+                 job_alerts = COALESCE(?10, job_alerts)
                  WHERE user_id = ?1 AND host = ?2",
                 params![
                     uid,
@@ -220,7 +223,8 @@ pub async fn put_scope(
                     extras.containers,
                     extras.main_mount,
                     extras.watch_paths,
-                    extras.status_secs
+                    extras.status_secs,
+                    extras.job_alerts
                 ],
             )?;
             if n == 0 {
@@ -386,6 +390,7 @@ pub(crate) const MAX_STATUS_SECS: u32 = 3600;
 /// The Monitoring settings as stored: `None` leaves the column alone.
 struct Cols {
     containers: Option<bool>,
+    job_alerts: Option<bool>,
     main_mount: Option<String>,
     watch_paths: Option<String>,
     status_secs: Option<u32>,
@@ -408,6 +413,7 @@ impl Cols {
             .transpose()?;
         Ok(Cols {
             containers: m.containers,
+            job_alerts: m.job_alerts,
             main_mount: m
                 .main_mount
                 .as_ref()
@@ -436,6 +442,8 @@ pub(crate) struct Kept {
     pub ignore_mounts: Vec<String>,
     /// Container alerts on.
     pub containers: bool,
+    /// Scheduled job alerts on: the probe also looks for failed jobs.
+    pub job_alerts: bool,
     /// The mount the DISK ring shows (only for the apps; alerts ignore it).
     pub main_mount: Option<String>,
     /// Extra paths the probe reports.
@@ -482,7 +490,7 @@ pub(crate) async fn all(state: &State) -> Result<Vec<Kept>, AppError> {
         .call(|c| {
             let mut st = c.prepare(
                 "SELECT user_id, host, protocol, metrics, ignore_mounts, containers, main_mount,
-                 watch_paths, status_secs FROM stored_credentials",
+                 watch_paths, status_secs, job_alerts FROM stored_credentials",
             )?;
             let rows = st.query_map([], |r| {
                 Ok((
@@ -495,11 +503,13 @@ pub(crate) async fn all(state: &State) -> Result<Vec<Kept>, AppError> {
                     r.get::<_, Option<String>>(6)?,
                     r.get::<_, Option<String>>(7)?,
                     r.get::<_, Option<u32>>(8)?,
+                    r.get::<_, Option<bool>>(9)?,
                 ))
             })?;
             let mut out = Vec::new();
             for row in rows {
-                let (user, h, p, metrics, ignore, containers, main_mount, watch, status) = row?;
+                let (user, h, p, metrics, ignore, containers, main_mount, watch, status, jobs) =
+                    row?;
                 let (ignore_mounts, containers, main_mount, watch_paths, status_secs) =
                     Kept::scope_from(ignore, containers, main_mount, watch, status);
                 if let Ok(host) = Uuid::parse_str(&h) {
@@ -510,6 +520,7 @@ pub(crate) async fn all(state: &State) -> Result<Vec<Kept>, AppError> {
                         metrics,
                         ignore_mounts,
                         containers,
+                        job_alerts: jobs.unwrap_or(false),
                         main_mount,
                         watch_paths,
                         status_secs,

@@ -1,0 +1,7 @@
+@@opnterm-failed certbot.timer
+Result=exit-code
+ExecMainStatus=1
+@@opnterm-failed backup-offsite.timer
+Result=timeout
+ExecMainStatus=0
+@@opnterm-cron 2026-12-16T15:10:03+0000 web-01 CRON[4411]: (sysadmin) /usr/local/bin/sync.sh exited with status 23

@@ -26,6 +26,7 @@ mod notices;
 mod quick;
 mod run_book;
 mod runs;
+mod scheduled_jobs;
 mod screen;
 mod scripts;
 mod server;
@@ -71,6 +72,11 @@ pub use networks::{
     preview_network_conf,
 };
 pub use runs::{RunDetail, RunHost, RunInput, RunSummary, RunTargetChoice};
+pub use scheduled_jobs::{
+    JobInfo, JobInput, JobInputDefaults, JobsFilter, JobsKind, JobsListing, job_cron_preview,
+    job_delete_confirm, job_input_defaults, job_new_id, job_schedule_words, job_when_text,
+    jobs_failed_names, jobs_failed_probe_command, jobs_shown,
+};
 pub use screen::{Run, Screen, ScreenRow};
 pub use server::{LinkCheck, LinkStep, PairInfo, ServerInfo, WorkspaceInfo, read_pair_code};
 pub use server_sessions::{ServerSessionRow, ServerSessionsInfo};

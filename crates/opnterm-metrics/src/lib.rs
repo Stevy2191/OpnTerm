@@ -29,7 +29,7 @@ pub use detail::{
 pub use opnterm_core::history_point::HistoryPoint;
 pub use probe::{
     Container, ContainerState, CpuCounters, Disk, DockerState, Mem, PROBE_COMMAND, ProbeResult,
-    parse_probe, probe_command,
+    parse_probe, probe_command, probe_command_in,
 };
 pub use sample::{HostSample, HostStatus, MetricsIssue, ProbeError, SampleSource, newer};
 #[cfg(feature = "check")]

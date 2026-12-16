@@ -23,6 +23,10 @@ pub struct MonitorExtras {
     /// Container alerts. Left out: what the server has stays (on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub containers: Option<bool>,
+    /// Scheduled job alerts: the server also checks the host for failed
+    /// cron jobs and timers. Left out: what the server has stays (off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_alerts: Option<bool>,
     /// The mount the Dashboard's DISK ring shows; an empty string is "the
     /// fullest". Alerts do not use it: it travels so every device shows
     /// the same ring for the server's samples.

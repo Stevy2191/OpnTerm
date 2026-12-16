@@ -67,6 +67,7 @@ pub(crate) struct HostScope {
     probe: bool,
     ignore_mounts: Vec<String>,
     containers: bool,
+    jobs: bool,
 }
 
 pub(crate) type Scopes = HashMap<String, HostScope>;
@@ -87,6 +88,7 @@ fn scopes_of(views: &[HostView]) -> Scopes {
                     probe: v.coverage == Coverage::Metrics,
                     ignore_mounts: v.ignore_mounts.clone(),
                     containers: v.container_alerts,
+                    jobs: v.job_alerts,
                 },
             )
         })
@@ -104,6 +106,7 @@ pub(crate) fn scoped_attention(h: &HostMetrics, scopes: &Scopes) -> Vec<Attentio
         probe: s.probe,
         ignore_mounts: &s.ignore_mounts,
         containers: s.containers,
+        jobs: s.jobs,
         main_mount: None,
     };
     h.attention_in_scope(&scope)
@@ -259,6 +262,7 @@ mod tests {
                 probe,
                 ignore_mounts: ignore.iter().map(|s| s.to_string()).collect(),
                 containers: true,
+                jobs: true,
             },
         )])
     }

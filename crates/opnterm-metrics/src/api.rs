@@ -48,6 +48,7 @@ impl HostMetrics {
                 }
                 Attention::CpuHigh | Attention::MemHigh => scope.probe,
                 Attention::Container { .. } => scope.probe && scope.containers,
+                Attention::Job { .. } => scope.probe && scope.jobs,
             })
             .cloned()
             .collect()

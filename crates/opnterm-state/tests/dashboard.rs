@@ -40,6 +40,7 @@ fn view(ws: WorkspaceId, name: &str, folder: Option<(FolderId, &str)>) -> HostVi
         coverage: Coverage::Metrics,
         ignore_mounts: Vec::new(),
         container_alerts: true,
+        job_alerts: false,
         main_mount: None,
         same_as: None,
         also_in: Vec::new(),
@@ -77,6 +78,7 @@ fn probe(cpu: f32, mem_pct: u64, disk_pct: u64) -> ProbeResult {
         cpu_counters: None,
         cores: None,
         os_name: None,
+        failed_jobs: Vec::new(),
     }
 }
 

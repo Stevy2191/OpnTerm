@@ -1,0 +1,15 @@
+@@opnterm-now
+1797437796 +0000
+@@opnterm-crontab root
+# m h dom mon dow command
+0 2 * * * /usr/local/bin/backup.sh
+*/15 * * * * rsync -a /data nas:/backup
+0 3 * * 0 docker system prune -f
+@@opnterm-rc 0
+@@opnterm-crontab root
+# m h dom mon dow command
+0 2 * * * /usr/local/bin/backup.sh
+*/15 * * * * rsync -a /data nas:/backup
+0 3 * * 0 docker system prune -f
+@@opnterm-rc 0
+@@opnterm-log none

@@ -165,3 +165,84 @@ pub const MORE_MENU: [&str; 7] = [
 ];
 
 pub const LOCAL_LABEL: &str = "local shell · always here";
+
+/// A tool of a host's tab: the strip under the host header (Terminal,
+/// Files, Services, Docker, tmux, Tunnels, Metrics). Switching happens in
+/// place, not by opening a tab per tool.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolKind {
+    Terminal,
+    Files,
+    Services,
+    Docker,
+    Tmux,
+    Tunnels,
+    Metrics,
+}
+
+impl ToolKind {
+    /// The strip's order.
+    pub const ORDER: [ToolKind; 7] = [
+        ToolKind::Terminal,
+        ToolKind::Files,
+        ToolKind::Services,
+        ToolKind::Docker,
+        ToolKind::Tmux,
+        ToolKind::Tunnels,
+        ToolKind::Metrics,
+    ];
+
+    /// The strip's label: "Terminal", "Files", "Services", "Docker",
+    /// "tmux", "Tunnels", "Metrics".
+    pub fn label(self) -> &'static str {
+        match self {
+            ToolKind::Terminal => "Terminal",
+            ToolKind::Files => "Files",
+            ToolKind::Services => "Services",
+            ToolKind::Docker => "Docker",
+            ToolKind::Tmux => "tmux",
+            ToolKind::Tunnels => "Tunnels",
+            ToolKind::Metrics => "Metrics",
+        }
+    }
+
+    /// The host button that opens this tool.
+    pub fn action(self) -> HostAction {
+        match self {
+            ToolKind::Terminal => HostAction::Terminal,
+            ToolKind::Files => HostAction::Files,
+            ToolKind::Services => HostAction::Services,
+            ToolKind::Docker => HostAction::Docker,
+            ToolKind::Tmux => HostAction::Tmux,
+            ToolKind::Tunnels => HostAction::Tunnels,
+            ToolKind::Metrics => HostAction::Metrics,
+        }
+    }
+
+    /// The tool a host button opens (`More` is a menu, not a tool).
+    pub fn of_action(a: HostAction) -> Option<ToolKind> {
+        match a {
+            HostAction::Terminal => Some(ToolKind::Terminal),
+            HostAction::Files => Some(ToolKind::Files),
+            HostAction::Services => Some(ToolKind::Services),
+            HostAction::Docker => Some(ToolKind::Docker),
+            HostAction::Tmux => Some(ToolKind::Tmux),
+            HostAction::Tunnels => Some(ToolKind::Tunnels),
+            HostAction::Metrics => Some(ToolKind::Metrics),
+            HostAction::More => None,
+        }
+    }
+}
+
+/// The tools a host's tab strip shows, in the strip's order: the host
+/// buttons that apply to it ([`card_actions`]: its protocol, and the
+/// Features it has switched on), without More. Telnet and serial hosts
+/// have only the terminal; RDP and VNC hosts open their own window, so
+/// the strip is empty.
+pub fn tools_for(protocol: Protocol, features: &Features, has: CardHas) -> Vec<ToolKind> {
+    let actions = card_actions(protocol, features, has);
+    ToolKind::ORDER
+        .into_iter()
+        .filter(|t| actions.contains(&t.action()))
+        .collect()
+}

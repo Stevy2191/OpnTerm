@@ -517,3 +517,45 @@ Linux 6.8
         (1_000_000, 250_000)
     );
 }
+
+#[test]
+fn failed_jobs_are_probed_only_when_asked_and_raise_one_alert_each() {
+    use opnterm_metrics::{AlertScope, Attention, attention_in, probe_command_in};
+    assert_eq!(probe_command_in(&[], false), probe_command(&[]));
+    let on = probe_command_in(&[], true);
+    assert!(on.contains("@@jobs") && on.trim_end().ends_with("echo '@@end'"));
+    let out = "@@uptime\n10.0 1.0\n@@jobs\n@@opnterm-failed a.timer\nResult=exit-code\nExecMainStatus=3\n@@opnterm-failed b.timer\nResult=timeout\n@@end\n";
+    let p = parse_probe(out);
+    assert_eq!(p.failed_jobs.len(), 2);
+    let s = HostSample {
+        host: opnterm_core::ids::HostId::new(),
+        at_ms: 1,
+        source: SampleSource::App,
+        status: HostStatus::Up,
+        rtt_ms: Some(1),
+        probe: Some(p),
+        refused: false,
+        issue: None,
+    };
+    let jobs = |scope: &AlertScope| {
+        attention_in(&s, &[], 1, scope)
+            .into_iter()
+            .filter(|a| matches!(a, Attention::Job { .. }))
+            .count()
+    };
+    assert_eq!(jobs(&AlertScope::ALL), 2);
+    assert_eq!(
+        jobs(&AlertScope {
+            jobs: false,
+            ..AlertScope::ALL
+        }),
+        0
+    );
+    assert_eq!(
+        jobs(&AlertScope {
+            probe: false,
+            ..AlertScope::ALL
+        }),
+        0
+    );
+}

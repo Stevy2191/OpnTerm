@@ -562,6 +562,11 @@ ALTER TABLE stored_credentials ADD COLUMN main_mount TEXT;
 ALTER TABLE stored_credentials ADD COLUMN watch_paths TEXT;
 ALTER TABLE stored_credentials ADD COLUMN status_secs INTEGER;
 ",
+    // Scheduled job alerts (page 6): the server also checks the host for
+    // failed cron jobs and timers. NULL until an app sends it: off.
+    "
+ALTER TABLE stored_credentials ADD COLUMN job_alerts INTEGER;
+",
 ];
 
 /// The newest schema version this server knows.

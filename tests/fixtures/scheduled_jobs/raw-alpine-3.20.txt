@@ -1,0 +1,50 @@
+== no crontab (root)
+# do daily/weekly/monthly maintenance
+# min	hour	day	month	weekday	command
+*/15	*	*	*	*	run-parts /etc/periodic/15min
+0	*	*	*	*	run-parts /etc/periodic/hourly
+0	2	*	*	*	run-parts /etc/periodic/daily
+0	3	*	*	6	run-parts /etc/periodic/weekly
+0	5	1	*	*	run-parts /etc/periodic/monthly
+
+rc=0
+== crontab -l (root)
+# m h dom mon dow command
+0 2 * * * /usr/local/bin/backup.sh
+*/15 * * * * rsync -a /data nas:/backup
+0 3 * * 0 docker system prune -f
+rc=0
+== /etc/crontabs
+total 20
+drwxr-xr-x    1 root     root          4096 Dec 16 16:07 .
+drwxr-xr-x    1 root     root          4096 Dec 16 16:07 ..
+-rw-------    1 root     root             5 Dec 16 16:07 cron.update
+-rw-------    1 root     root           134 Dec 16 16:07 root
+# m h dom mon dow command
+0 2 * * * /usr/local/bin/backup.sh
+*/15 * * * * rsync -a /data nas:/backup
+0 3 * * 0 docker system prune -f
+== periodic
+total 32
+drwxr-xr-x    7 root     root          4096 Apr 15  2026 .
+drwxr-xr-x    1 root     root          4096 Dec 16 16:07 ..
+drwxr-xr-x    2 root     root          4096 Apr 15  2026 15min
+drwxr-xr-x    2 root     root          4096 Apr 15  2026 daily
+drwxr-xr-x    2 root     root          4096 Apr 15  2026 hourly
+drwxr-xr-x    2 root     root          4096 Apr 15  2026 monthly
+drwxr-xr-x    2 root     root          4096 Apr 15  2026 weekly
+== cron.d
+ls: /etc/cron.d: No such file or directory
+== as non-root
+crontab: must be suid to work properly
+rc=1
+total 20
+drwxr-xr-x    1 root     root          4096 Dec 16 16:07 .
+drwxr-xr-x    1 root     root          4096 Dec 16 16:07 ..
+-rw-------    1 root     root             5 Dec 16 16:07 cron.update
+-rw-------    1 root     root           134 Dec 16 16:07 root
+== systemctl
+no systemctl
+no journalctl
+== busybox
+BusyBox v1.36.1 (2025-11-23 14:32:18 UTC) multi-call binary.

@@ -229,6 +229,8 @@ pub struct MonitorScope {
     pub ignore_mounts: Vec<String>,
     /// Container alerts.
     pub containers: bool,
+    /// Scheduled job alerts: a failed cron job or timer raises an alert.
+    pub job_alerts: bool,
     /// The mount the DISK ring shows; `None` is the fullest.
     pub main_mount: Option<String>,
     /// Extra paths whose usage is reported (host-only).
@@ -251,6 +253,7 @@ pub fn monitor_scope(host: &Host, folders: &[Folder], defaults: &HostSettings) -
         metrics: pick(&layers, |s| &s.metrics).value,
         ignore_mounts: pick(&layers, |s| &s.ignore_mounts).value,
         containers: pick(&layers, |s| &s.container_alerts).value,
+        job_alerts: pick(&layers, |s| &s.job_alerts).value,
         main_mount: pick(&layers, |s| &s.main_mount).value,
         watch_paths: host.settings.watch_paths.clone(),
         status_check_secs: pick(&layers, |s| &s.status_check_secs).value,

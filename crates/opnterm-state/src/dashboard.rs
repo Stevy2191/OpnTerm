@@ -107,6 +107,8 @@ pub struct HostView {
     pub ignore_mounts: Vec<String>,
     /// Container alerts on (the host's "Container alerts" setting).
     pub container_alerts: bool,
+    /// Scheduled job alerts on (the host's "Scheduled job alerts" setting).
+    pub job_alerts: bool,
     /// The host's "Main disk": the mount the DISK ring shows.
     pub main_mount: Option<String>,
     /// The first host, in another workspace, that is the same machine
@@ -774,7 +776,7 @@ fn severity(a: &Attention) -> u8 {
         Attention::Down => 0,
         Attention::HostKeyChanged => 1,
         Attention::DiskHigh { critical: true, .. } => 2,
-        Attention::Container { .. } => 3,
+        Attention::Container { .. } | Attention::Job { .. } => 3,
         Attention::DiskHigh { .. } => 4,
         Attention::MemHigh => 5,
         Attention::CpuHigh => 6,
@@ -811,6 +813,10 @@ pub fn attention_text(a: &Attention, row: Option<&HostRow>) -> String {
             };
             format!("container {name} {what}")
         }
+        Attention::Job { name, exit } => match exit {
+            Some(code) => format!("job {name} failed (exit {code})"),
+            None => format!("job {name} failed"),
+        },
         Attention::NeedsSignIn => "Sign in needed".into(),
         Attention::HostKeyChanged => "Host key changed".into(),
     }
@@ -1087,6 +1093,7 @@ pub fn build_from_history_with(
                     probe: coverage == Coverage::Metrics,
                     ignore_mounts: &h.ignore_mounts,
                     containers: h.container_alerts,
+                    jobs: h.job_alerts,
                     main_mount: h.main_mount.as_deref(),
                 };
                 match verdicts.get(&h.host) {
@@ -1520,6 +1527,7 @@ fn walk(
                     coverage: coverage_of(h, snap, ws),
                     ignore_mounts: scope.ignore_mounts,
                     container_alerts: scope.containers,
+                    job_alerts: scope.job_alerts,
                     main_mount: scope.main_mount,
                     same_as: None,
                     also_in: Vec::new(),
@@ -1754,6 +1762,7 @@ fn short_status(a: &Attention) -> &'static str {
         Attention::DiskHigh { critical: true, .. } => "Disk full",
         Attention::DiskHigh { .. } => "Disk high",
         Attention::Container { .. } => "Container down",
+        Attention::Job { .. } => "Job failed",
         Attention::NeedsSignIn => "Sign in needed",
         Attention::HostKeyChanged => "Host key changed",
     }

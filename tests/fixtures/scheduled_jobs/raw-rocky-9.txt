@@ -1,0 +1,42 @@
+== no crontab (root)
+/var/spool/cron: No such file or directory
+/var/spool/cron: created
+no crontab for root
+rc=1
+== crontab -l (root)
+# m h dom mon dow command
+MAILTO=ops@example.com
+
+0 2 * * * /usr/local/bin/backup.sh
+*/15 * * * * /usr/bin/rsync -a /data nas:/backup
+0 3 * * 0 docker system prune -f
+rc=0
+== spool
+total 20
+drwx------ 2 root root 4096 Dec 16 16:07 .
+drwxr-xr-x 1 root root 4096 Dec 16 16:07 ..
+-rw------- 1 root root  167 Dec 16 16:07 root
+-rw------- 1 root root   25 Dec 16 16:07 sysadmin
+== sysadmin crontab
+30 4 * * * /usr/bin/true
+== cron.d
+total 16
+drwxr-xr-x 2 root root 4096 Dec 16 16:07 .
+drwxr-xr-x 1 root root 4096 Dec 16 16:07 ..
+-rw-r--r-- 1 root root  128 Dec 29  2025 0hourly
+-- /etc/cron.d/0hourly
+# Run the hourly jobs
+SHELL=/bin/bash
+PATH=/sbin:/bin:/usr/sbin:/usr/bin
+MAILTO=root
+01 * * * * root run-parts /etc/cron.hourly
+== as non-root
+30 4 * * * /usr/bin/true
+rc=0
+ls: cannot open directory '/var/spool/cron': Permission denied
+== systemctl
+no systemctl
+no journalctl
+== log
+ls: cannot access '/var/log/cron': No such file or directory
+ls: cannot access '/var/log/syslog': No such file or directory

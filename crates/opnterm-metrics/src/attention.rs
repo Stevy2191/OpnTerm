@@ -7,6 +7,8 @@
 //! - **CPU** ≥ 90 % for 5 minutes: see [`attention`] for the exact rule.
 //! - **Memory** ≥ 90 %, any **disk** ≥ 90 % (≥ 95 % critical).
 //! - A **container** `unhealthy`, `restarting` or exited with a non-zero code.
+//! - A **scheduled job** that failed, one alert per job, only where the
+//!   host's "Scheduled job alerts" is on.
 //! - **Needs sign-in once** and **host key changed**.
 //!
 //! Percentages are floored: 89.9 % is 89 %, not 90 %.
@@ -40,6 +42,12 @@ pub enum Attention {
     Container {
         name: String,
         state: ContainerState,
+    },
+    /// A scheduled job failed (its last run). Only with Scheduled job
+    /// alerts on.
+    Job {
+        name: String,
+        exit: Option<i32>,
     },
     NeedsSignIn,
     HostKeyChanged,
@@ -75,6 +83,9 @@ pub struct AlertScope<'a> {
     /// Container rules (unhealthy, restarting, failed exit) apply: the
     /// host's "Container alerts".
     pub containers: bool,
+    /// Scheduled job failures raise alerts: the host's "Scheduled job
+    /// alerts".
+    pub jobs: bool,
     /// The host's "Main disk": the mount the Dashboard's DISK ring shows.
     /// Alerts look at every mount; see [`ring_disk`] for the ring.
     pub main_mount: Option<&'a str>,
@@ -86,6 +97,7 @@ impl AlertScope<'_> {
         probe: true,
         ignore_mounts: &[],
         containers: true,
+        jobs: true,
         main_mount: None,
     };
 }
@@ -261,6 +273,14 @@ pub fn attention_in(
                     state: c.state,
                 });
             }
+        }
+    }
+    if scope.jobs {
+        for j in &probe.failed_jobs {
+            out.push(Attention::Job {
+                name: j.name.clone(),
+                exit: j.exit,
+            });
         }
     }
     out

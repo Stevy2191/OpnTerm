@@ -14,7 +14,8 @@ use opnterm_core::model::Host;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
 use opnterm_metrics::{
-    DETAIL_COMMAND, HostDetail, ProbeError, ProbeResult, parse_detail, parse_probe, probe_command,
+    DETAIL_COMMAND, HostDetail, ProbeError, ProbeResult, parse_detail, parse_probe,
+    probe_command_in,
 };
 use opnterm_ssh::client::{ExecOutput, Prompter, SshClient, SshError};
 use opnterm_ssh::known_hosts::HostKeyStatus;
@@ -144,7 +145,18 @@ pub async fn run_probe_watching(
     timeout: Duration,
     watch_paths: &[String],
 ) -> Result<ProbeResult, ProbeError> {
-    let command = probe_command(watch_paths);
+    run_probe_scoped(client, timeout, watch_paths, false).await
+}
+
+/// [`run_probe_watching`] that also checks for failed scheduled jobs
+/// (`jobs`: the host's "Scheduled job alerts" is on).
+pub async fn run_probe_scoped(
+    client: &SshClient,
+    timeout: Duration,
+    watch_paths: &[String],
+    jobs: bool,
+) -> Result<ProbeResult, ProbeError> {
+    let command = probe_command_in(watch_paths, jobs);
     match tokio::time::timeout(timeout, client.exec_output(&command)).await {
         Ok(Ok(out)) => probe_output(&out),
         Ok(Err(e)) => Err(exec_error(&e, client.is_closed())),

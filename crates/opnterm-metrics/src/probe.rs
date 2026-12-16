@@ -30,7 +30,25 @@ echo '@@end'
 /// absolute or holds a control character is left out, and the rest is
 /// single-quoted, so nothing in a setting can run as a command.
 pub fn probe_command(watch_paths: &[String]) -> String {
+    probe_command_in(watch_paths, false)
+}
+
+/// [`probe_command`] that also runs the failed-jobs check (`jobs`: the
+/// host's "Scheduled job alerts" is on): a `@@jobs` section with what
+/// [`opnterm_core::scheduled_jobs::failed_jobs_probe`] prints. Off, the
+/// command is the one every host always had.
+pub fn probe_command_in(watch_paths: &[String], jobs: bool) -> String {
     let mut cmd = PROBE_COMMAND.to_owned();
+    if jobs {
+        let at = cmd.rfind("echo '@@end'").unwrap_or(cmd.len());
+        cmd.insert_str(
+            at,
+            &format!(
+                "echo '@@jobs'; {} 2>/dev/null\n",
+                opnterm_core::scheduled_jobs::failed_jobs_probe()
+            ),
+        );
+    }
     let paths: Vec<&str> = watch_paths
         .iter()
         .map(|p| p.trim())
@@ -82,6 +100,12 @@ pub struct ProbeResult {
     /// `Ubuntu 24.04.1 LTS`. `None` as for `cores`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os_name: Option<String>,
+    /// Scheduled jobs that failed (cron lines of the last hour that say so,
+    /// systemd timers whose service last failed). Only probed where the
+    /// host's "Scheduled job alerts" is on; none otherwise, and in samples
+    /// stored before it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_jobs: Vec<opnterm_core::scheduled_jobs::FailedJob>,
 }
 
 impl ProbeResult {
@@ -190,6 +214,9 @@ pub fn parse_probe(output: &str) -> ProbeResult {
                     .filter(|n| *n > 0)
             }
             "osrel" => result.os_name = crate::detail::parse_os_release(&lines),
+            "jobs" => {
+                result.failed_jobs = opnterm_core::scheduled_jobs::parse_failed(&lines.join("\n"))
+            }
             _ => {}
         }
     }
@@ -197,7 +224,7 @@ pub fn parse_probe(output: &str) -> ProbeResult {
 }
 
 const SECTIONS: &[&str] = &[
-    "os", "uptime", "load", "cpu", "mem", "df", "watch", "docker", "nproc", "osrel", "end",
+    "os", "uptime", "load", "cpu", "mem", "df", "watch", "docker", "nproc", "osrel", "jobs", "end",
 ];
 
 /// Splits the output at its `@@name` marker lines. Lines before the first marker

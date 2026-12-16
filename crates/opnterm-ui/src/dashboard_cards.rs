@@ -223,6 +223,7 @@ fn reason_parts(
         Attention::MemHigh => (pct(mem.map(|m| m.to_string())), "Memory".into()),
         Attention::CpuHigh => (pct(cpu.map(|c| format!("{c:.0}"))), "CPU".into()),
         Attention::Container { .. } => ("Docker".into(), text.to_string()),
+        Attention::Job { .. } => ("Job failed".into(), text.to_string()),
         Attention::NeedsSignIn => ("Sign in needed".into(), String::new()),
         Attention::HostKeyChanged => ("Host key changed".into(), String::new()),
     }

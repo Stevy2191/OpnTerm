@@ -1,0 +1,16 @@
+@@opnterm-now
+1797437796 +0000
+@@opnterm-crontab sysadmin
+0 3 * * 0 docker system prune -f
+30 4 * * * /usr/bin/true
+@@opnterm-rc 0
+@@opnterm-denied
+@@opnterm-crond /etc/cron.d/e2scrub_all
+10 3 * * * root /sbin/e2scrub_all -A -r
+@@opnterm-log syslog
+Dec 13 03:00:01 web-02 CRON[3011]: (sysadmin) CMD (docker system prune -f)
+Dec 14 04:30:01 web-02 CRON[3302]: (sysadmin) CMD (/usr/bin/true)
+Dec 15 04:30:01 web-02 CRON[3517]: (sysadmin) CMD (/usr/bin/true)
+Dec 15 04:30:02 web-02 CRON[3517]: (sysadmin) exited with status 2
+Dec 16 03:10:01 web-02 CRON[3688]: (root) CMD (/sbin/e2scrub_all -A -r)
+Dec 16 04:30:01 web-02 CRON[3721]: (sysadmin) CMD (/usr/bin/true)

@@ -1,0 +1,9 @@
+@@opnterm-now
+1797437796 +0000
+@@opnterm-crontab sysadmin
+@@opnterm-rc 1
+@@opnterm-denied
+@@opnterm-denied
+@@opnterm-denied
+@@opnterm-denied
+@@opnterm-log none

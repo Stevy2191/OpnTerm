@@ -170,3 +170,72 @@ fn a_narrow_card_keeps_terminal_and_more() {
     assert_eq!(fit_actions(all, 0), vec![Terminal, More]);
     assert_eq!(fit_actions(vec![More], 0), vec![More]);
 }
+
+#[test]
+fn the_tool_strip_is_the_host_buttons_that_apply_in_the_strips_order() {
+    use ToolKind::*;
+    use opnterm_core::about::Features;
+    use opnterm_core::main_layout::{ToolKind, tools_for};
+    // A plain SSH host: what its card shows (no Docker, Services, Tunnels).
+    assert_eq!(
+        tools_for(Protocol::Ssh, &Features::default(), has()),
+        vec![Terminal, Files, Tmux, Metrics]
+    );
+    // Everything on: the strip's own order, not the card's.
+    let on = Features {
+        docker: Some(true),
+        services: Some(true),
+        ..Features::default()
+    };
+    let fwd = CardHas {
+        forwards: true,
+        ..has()
+    };
+    assert_eq!(
+        tools_for(Protocol::Ssh, &on, fwd),
+        vec![Terminal, Files, Services, Docker, Tmux, Tunnels, Metrics]
+    );
+    assert_eq!(tools_for(Protocol::Ssh, &on, fwd), ToolKind::ORDER.to_vec());
+    // Switched off by the user, or metrics not collected: gone.
+    let off = Features {
+        files: Some(false),
+        tmux: Some(false),
+        ..Features::default()
+    };
+    assert_eq!(
+        tools_for(Protocol::Ssh, &off, has()),
+        vec![Terminal, Metrics]
+    );
+    let none = CardHas {
+        metrics: false,
+        ..has()
+    };
+    assert!(!tools_for(Protocol::Ssh, &on, none).contains(&Metrics));
+    // A running tunnel keeps Tunnels on the strip.
+    let no_tunnels = Features {
+        tunnels: Some(false),
+        ..Features::default()
+    };
+    let running = CardHas {
+        tunnel_running: true,
+        ..fwd
+    };
+    assert!(tools_for(Protocol::Ssh, &no_tunnels, running).contains(&Tunnels));
+    // Other protocols: the terminal only, or nothing (own window).
+    assert_eq!(tools_for(Protocol::Telnet, &on, fwd), vec![Terminal]);
+    assert_eq!(tools_for(Protocol::Serial, &on, fwd), vec![Terminal]);
+    assert!(tools_for(Protocol::Rdp, &on, fwd).is_empty());
+    assert!(tools_for(Protocol::Vnc, &on, fwd).is_empty());
+    // The labels are the mockup's, and every tool maps to a host button and back.
+    let labels: Vec<&str> = ToolKind::ORDER.iter().map(|t| t.label()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Terminal", "Files", "Services", "Docker", "tmux", "Tunnels", "Metrics"
+        ]
+    );
+    for t in ToolKind::ORDER {
+        assert_eq!(ToolKind::of_action(t.action()), Some(t));
+    }
+    assert_eq!(ToolKind::of_action(HostAction::More), None);
+}

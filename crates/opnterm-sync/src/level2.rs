@@ -57,6 +57,7 @@ pub async fn store_credential<T: Transport>(
 pub fn extras_of(m: &opnterm_core::inherit::MonitorScope) -> opnterm_proto::level2::MonitorExtras {
     opnterm_proto::level2::MonitorExtras {
         containers: Some(m.containers),
+        job_alerts: Some(m.job_alerts),
         main_mount: Some(m.main_mount.clone().unwrap_or_default()),
         watch_paths: Some(m.watch_paths.clone()),
         // 0 is off on the wire.

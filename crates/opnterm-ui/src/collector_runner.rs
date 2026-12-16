@@ -80,7 +80,7 @@ use std::time::Duration;
 
 use gpui::{App, AsyncApp, BorrowAppContext, Entity, Global};
 use opnterm_connect::{
-    Client, Dialer, NeverPrompt, Target, open_client, probe_error, run_detail, run_probe_watching,
+    Client, Dialer, NeverPrompt, Target, open_client, probe_error, run_detail, run_probe_scoped,
     tcp_check_via,
 };
 use opnterm_core::ids::{HostId, WorkspaceId};
@@ -1397,9 +1397,10 @@ fn start(data: &Entity<AppData>, job: Job, cx: &mut App) {
             };
             let target = target(&plan, dialer);
             let watch = plan.monitor.watch_paths.clone();
+            let jobs = plan.monitor.job_alerts;
             spawn_async(
                 cx,
-                probe(host, w.token, w.routed, target, kept, prompter, watch),
+                probe(host, w.token, w.routed, target, kept, prompter, watch, jobs),
             )
         }
     };
@@ -1448,6 +1449,7 @@ async fn probe(
     kept: SharedKept,
     prompter: Arc<NeverPrompt>,
     watch: Vec<String>,
+    jobs: bool,
 ) -> Outcome {
     // A kept connection may have died unnoticed (the computer slept): then
     // sign in again once, at once.
@@ -1455,7 +1457,7 @@ async fn probe(
     let reused = lock(&kept).get(host, token, &mut stale);
     stale.into_iter().for_each(close_later);
     if let Some(client) = reused {
-        match run_probe_watching(&client, PROBE_TIMEOUT, &watch).await {
+        match run_probe_scoped(&client, PROBE_TIMEOUT, &watch, jobs).await {
             Ok(p) => return Outcome::Probed(p),
             // The connection is fine: only this run failed. It stays kept
             // (a page's detail may be using it).
@@ -1478,7 +1480,7 @@ async fn probe(
         Ok(c) => c,
         Err(e) => return Outcome::Failed(e),
     };
-    let result = run_probe_watching(&client, PROBE_TIMEOUT, &watch).await;
+    let result = run_probe_scoped(&client, PROBE_TIMEOUT, &watch, jobs).await;
     let alive = match &result {
         Ok(_) => true,
         Err(e) => !client.is_closed() && (keeps_connection(*e) || (routed && e.host_answered())),
@@ -1941,6 +1943,7 @@ mod tests {
             cpu_counters: None,
             cores: None,
             os_name: None,
+            failed_jobs: Vec::new(),
         }
     }
 

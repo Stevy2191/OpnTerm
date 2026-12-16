@@ -324,6 +324,7 @@ const NO_PROBE: AlertScope<'static> = AlertScope {
     probe: false,
     ignore_mounts: &[],
     containers: true,
+    jobs: true,
     main_mount: None,
 };
 
@@ -439,6 +440,7 @@ fn containers_off_no_container_alerts() {
     );
     let off = AlertScope {
         containers: false,
+        jobs: true,
         ..AlertScope::ALL
     };
     assert!(attention_in(&s, &[], NOW, &off).is_empty());

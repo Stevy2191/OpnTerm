@@ -172,6 +172,7 @@ pub fn dashboard(ws: &WorkspaceView, m: &ServerMetrics, filter: &str, now_ms: i6
             probe: crate::connect::settings(ws, h).metrics.value,
             ignore_mounts: &mon.ignore_mounts,
             containers: mon.containers,
+            jobs: mon.job_alerts,
             main_mount: mon.main_mount.as_deref(),
         };
         let row = row(h.id, h.name.clone(), address, hm, &scope, now_ms);
@@ -274,6 +275,10 @@ pub fn attention_text(a: &Attention, cpu: Option<f32>, mem: Option<u8>) -> Strin
             };
             format!("Container {name} {what}")
         }
+        Attention::Job { name, exit } => match exit {
+            Some(code) => format!("Job {name} failed (exit {code})"),
+            None => format!("Job {name} failed"),
+        },
         Attention::NeedsSignIn => "Sign in needed".into(),
         Attention::HostKeyChanged => "Host key changed".into(),
     }
@@ -738,7 +743,7 @@ fn severity(a: &Attention) -> u8 {
         Attention::Down => 0,
         Attention::HostKeyChanged => 1,
         Attention::DiskHigh { critical: true, .. } => 2,
-        Attention::Container { .. } => 3,
+        Attention::Container { .. } | Attention::Job { .. } => 3,
         Attention::DiskHigh { .. } => 4,
         Attention::MemHigh => 5,
         Attention::CpuHigh => 6,
@@ -783,6 +788,7 @@ pub fn status_text(r: &Row) -> String {
             Attention::DiskHigh { critical: true, .. } => "Disk full",
             Attention::DiskHigh { .. } => "Disk high",
             Attention::Container { .. } => "Container down",
+            Attention::Job { .. } => "Job failed",
             Attention::NeedsSignIn => "Sign in needed",
             Attention::HostKeyChanged => "Host key changed",
         }
@@ -831,6 +837,7 @@ pub fn reason_parts(r: &Row) -> (String, String, usize) {
             "CPU".into(),
         ),
         Attention::Container { .. } => ("Docker".to_string(), r.attention[i].clone()),
+        Attention::Job { .. } => ("Job failed".to_string(), r.attention[i].clone()),
         Attention::NeedsSignIn => ("Sign in needed".to_string(), String::new()),
         Attention::HostKeyChanged => ("Host key changed".to_string(), String::new()),
     };
