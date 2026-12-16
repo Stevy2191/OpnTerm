@@ -24,7 +24,7 @@ def rect(b, sel):
 
 
 def texts(b, sel):
-    return b.js("[...window.__top().querySelectorAll(%s)].map(x => x.innerText.trim())" % json.dumps(sel))
+    return b.js("[...(window.__top() || document).querySelectorAll(%s)].map(x => x.innerText.trim())" % json.dumps(sel))
 
 
 def escape(b):
@@ -265,8 +265,9 @@ with Browser(390, 844, mobile=True, scale=2) as b:
     b.shot("w12-8-phone.png")
     b.cancel()
     b.wait("!document.querySelector('.modal')", "closed")
-    b.open_settings("Account")
-    assert rect(b, ".settings-page")[0] <= 390 - 16, rect(b, ".settings-page")
+    b.open_settings("Workspaces")
+    # The page fills the width (it is not a dialog with a margin).
+    assert rect(b, ".settings-page")[0] <= 390, rect(b, ".settings-page")
     assert b.js("document.documentElement.scrollWidth") <= 390
     b.shot("w12-9-phone-settings.png")
     b.close_settings()

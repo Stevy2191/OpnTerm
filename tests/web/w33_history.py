@@ -151,7 +151,7 @@ with Browser(1300, 900) as b:
     assert b.js(ROWS) == 0, titles(b)
     print("6 Clear run history asked first and emptied it for good")
 
-    b.admin("Sign-in")
+    b.admin("Server sessions")
     b.wait("document.querySelector('#history-days') && !document.querySelector('#history-days').disabled",
            "the run history days field")
     for typed, saved in (("30", "30"), ("999", "365")):

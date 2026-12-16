@@ -108,7 +108,8 @@ with Browser(1300, 900) as b:
     print("4 Send test reached the ntfy server on the topic, with the token")
     b.close_settings()
 
-    # The test is in the list too (still open: so it is read at once).
+    # The test is in the list too (opened now, so it is read at once).
+    b.js("document.querySelector('#notices-bell').click()")
     b.wait("(document.querySelector('#notice-list')?.innerText || '').includes('Test notification')",
            "the test in the list", 30)
     b.wait("!document.querySelector('#notices-bell .bell-count')", "the count to stay clear")

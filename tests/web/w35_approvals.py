@@ -140,6 +140,7 @@ with Browser(1400, 950) as a:
         send()
         a.wait("(%s).includes('Waiting for approval')" % WAIT_BAR, "waiting again", 30)
         o.sync_now()
+        server_page(o)
         o.wait("!!document.querySelector('#approvals-waiting .approval')", "the second request", 30)
         set_value(o, "#approvals-waiting .approval-reason", "not now")
         o.js("document.querySelector('#approvals-waiting .approval-deny').click()")

@@ -82,7 +82,7 @@ with Browser(1300, 900) as b:
     with open(mine, "rb") as f:
         assert f.read(8) == b"OPNBKUP\0"
     b.save()
-    b.wait("window.__top()?.classList.contains('settings')", "back to Settings")
+    b.wait("!document.querySelector('.modal') && !!document.querySelector('.settings-page')", "back to Settings")
     print("1 Back up OpnTerm: Lab, with a passphrase checked as in the app, downloaded")
 
     # Restore the app's backup: an export file is refused first.
@@ -117,7 +117,7 @@ with Browser(1300, 900) as b:
     b.wait("window.__top()?.querySelector('p.ok')?.innerText == '1 workspace restored.'", "the restore", 30)
     assert "Workspaces: Lab (restored)" in b.js("window.__top().innerText")
     b.save()
-    b.wait("window.__top()?.classList.contains('settings')", "back to Settings")
+    b.wait("!document.querySelector('.modal') && !!document.querySelector('.settings-page')", "back to Settings")
     b.close_settings()
     names = b.workspaces()
     assert "Lab (restored)" in names, names

@@ -173,6 +173,9 @@ with Browser(1300, 860) as b:
     b.shot("w14-6-copper.png")
     print("7 Copper: a gold connector tab, the silkscreened title", after)
 
+    # The lock closed the terminal: open one again for the default skin's frame.
+    b.js("window.__row('modern').querySelector('.term-btn').click()")
+    b.wait("window.__screen(0).includes('$')", "the prompt again", 30)
     b.skin("default-dark")
     assert attrs(b)["tab"] == "rect"
     assert style(b, ".tabview:not(.hidden) .term-wrap", "margin-top") == "0px"

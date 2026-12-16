@@ -30,11 +30,15 @@ def days(b, n):
     b.admin("Sign-in")
     b.wait("document.querySelector('#remember-days') && !document.querySelector('#remember-days').disabled",
            "the Remember me field")
+    # A change made while the page is still loading is ignored: let it settle.
+    b.wait("document.querySelector('.settings-page .admin')?.dataset.busy == 'false'", "the page to settle", 30)
     b.js("""(() => { const e = document.querySelector('#remember-days');
         e.value = %s; e.dispatchEvent(new Event('change', {bubbles: true})); })()""" % json.dumps(str(n)))
     b.wait("document.querySelector('#remember-days').value == %s"
            " && !document.querySelector('#remember-days').disabled" % json.dumps(str(n)),
            "the period saved", 30)
+    # The server has it once the page is not busy (leaving earlier could drop the save).
+    b.wait("document.querySelector('.settings-page .admin')?.dataset.busy == 'false'", "the save to finish", 30)
     b.close_settings()
 
 

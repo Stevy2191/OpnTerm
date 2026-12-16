@@ -78,8 +78,10 @@ window.__seg = (text, part) => {
 };
 window.__segval = (text) => window.__field(text).querySelector('.segment.current')?.innerText.trim();
 // The top dialog's tab `name`.
+// (or, with no dialog open, the Settings page's: Host defaults has them).
 window.__tab = (name) => {
-  const t = [...window.__top().querySelectorAll('.modal-tab')].find(t => t.innerText.trim() === name);
+  const root = window.__top() || document.querySelector('.settings-page') || document;
+  const t = [...root.querySelectorAll('.modal-tab')].find(t => t.innerText.trim() === name);
   if (!t) throw new Error('no tab ' + name);
   t.click();
 };
@@ -353,6 +355,11 @@ class Page:
         self.open_settings(section)
         self.wait("document.querySelector('.settings-page .admin')?.dataset.busy == 'false'",
                   "Settings, " + section, 60)
+        if section == "Users & invites":
+            # Recovery loads last and holds the account meanwhile: a change made
+            # to the page's settings before that is silently dropped.
+            self.wait("!!document.querySelector('#recovery-state')",
+                      "Recovery to load", 60)
 
     def sync_now(self):
         """Sync now, in Settings, Workspaces."""
@@ -361,12 +368,17 @@ class Page:
         self.close_settings()
 
     def skin(self, key):
-        """Picks skin `key` in Settings, Appearance."""
+        """Picks skin `key` in Settings, Appearance, and goes back to the
+        terminal tab that was shown (Settings is a page, not a dialog)."""
+        tab = self.js("[...document.querySelectorAll('.tabstrip .tab:not(.page-tab)')]"
+                      ".findIndex(t => t.classList.contains('current'))")
         self.open_settings("Appearance")
         self.js("document.querySelector('.skin-choice[data-skin=%s]').click()" % json.dumps(key))
         self.wait("document.querySelector('.skin-choice.current')?.dataset.skin == %s" % json.dumps(key),
                   "the skin " + key)
         self.close_settings()
+        if tab >= 0:
+            self.js("document.querySelectorAll('.tabstrip .tab:not(.page-tab) .tab-name')[%d].click()" % tab)
 
     def sign_in(self, password=PASSWORD, wait=True):
         """Signs in; after a reload the page resumes its session locked

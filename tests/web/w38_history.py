@@ -152,6 +152,7 @@ with Browser(1400, 900) as b:
     assert b.js("document.querySelector('#keep-history').checked")
     b.js("document.querySelector('#keep-history').click()")
     b.close_settings()
+    b.js("document.querySelector('.tabstrip .tab:not(.page-tab) .tab-name').click()")
     b.wait(HIST + ".length == 0", "the history cleared")
     b.type("echo not-kept")
     wait_screen(b, "not-kept", "the command")
