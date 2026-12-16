@@ -45,6 +45,12 @@ def font_ready(b, family):
 
 
 def panel_look(b, what):
+    # The panel grows as its fonts and footer settle: measure once the
+    # footer's bottom has reached the panel's.
+    b.wait("document.fonts.status == 'loaded' && (() => { const p = " + PANEL + ","
+           " f = p?.querySelector('.screen-foot'); return !!f && Math.abs("
+           "f.getBoundingClientRect().bottom - p.getBoundingClientRect().bottom) < 2; })()",
+           what + ": the footer at the panel's bottom")
     r = b.js(PANEL + ".getBoundingClientRect().toJSON()")
     vw, vh = b.js("[innerWidth, innerHeight]")
     assert r["width"] == 440, (what, r)
