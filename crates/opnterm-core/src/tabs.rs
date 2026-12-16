@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use crate::ids::HostId;
+use crate::main_layout::ToolKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TabId(pub u64);
@@ -44,6 +45,49 @@ pub enum TabKind {
     /// Settings: the grouped pages, search and About (one per window).
     Settings,
 }
+impl TabKind {
+    /// The host a terminal or tool tab belongs to.
+    pub fn host(&self) -> Option<HostId> {
+        match self {
+            TabKind::Host(h)
+            | TabKind::Files(h)
+            | TabKind::Tmux(h)
+            | TabKind::Services(h)
+            | TabKind::Docker(h)
+            | TabKind::Metrics(h) => Some(*h),
+            _ => None,
+        }
+    }
+
+    /// The tool a host's terminal or tool tab shows. The old tab kinds
+    /// (`Files(host)`, `Services(host)`, ...) are kept for saved window
+    /// state: they restore as that host's tab with this tool chosen.
+    pub fn tool(&self) -> Option<ToolKind> {
+        match self {
+            TabKind::Host(_) => Some(ToolKind::Terminal),
+            TabKind::Files(_) => Some(ToolKind::Files),
+            TabKind::Tmux(_) => Some(ToolKind::Tmux),
+            TabKind::Services(_) => Some(ToolKind::Services),
+            TabKind::Docker(_) => Some(ToolKind::Docker),
+            TabKind::Metrics(_) => Some(ToolKind::Metrics),
+            _ => None,
+        }
+    }
+}
+
+/// One entry of the tab strip: a host's tab with the tools it has open.
+/// A host's terminal tab and its tool tabs (Files, Services, Docker, tmux,
+/// Metrics) in a pane show as one entry: its tools switch in place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabEntry {
+    /// The tab the entry is drawn from (the host's terminal tab when it
+    /// has one in the pane, else its first tool tab), and closed through.
+    pub lead: TabId,
+    /// Every tab of the entry, the lead first, in the pane's order.
+    pub members: Vec<TabId>,
+    pub host: Option<HostId>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabStatus {
     Connecting,
@@ -510,6 +554,92 @@ impl Workbench {
         (id, true)
     }
 
+    /// The strip's entries of `pane`: one per tab, except that the tool
+    /// tabs of a host join its terminal tab (or, with no terminal tab in
+    /// the pane, its first tool tab).
+    pub fn entries(&self, pane: PaneId) -> Vec<TabEntry> {
+        let Some((ids, _)) = self.pane(pane) else {
+            return Vec::new();
+        };
+        let kind = |t: TabId| self.tabs.get(&t).map(|t| t.kind);
+        let is_tool = |k: TabKind| k.tool().is_some_and(|t| t != ToolKind::Terminal);
+        // The lead of each host that has tool tabs here.
+        let lead_of = |h: HostId| -> Option<TabId> {
+            ids.iter()
+                .copied()
+                .find(|t| kind(*t) == Some(TabKind::Host(h)))
+                .or_else(|| {
+                    ids.iter()
+                        .copied()
+                        .find(|t| kind(*t).is_some_and(|k| is_tool(k) && k.host() == Some(h)))
+                })
+        };
+        let mut out: Vec<TabEntry> = Vec::new();
+        for t in ids.iter().copied() {
+            let Some(k) = kind(t) else { continue };
+            if is_tool(k) {
+                let h = k.host().expect("a tool tab has a host");
+                if lead_of(h) != Some(t) {
+                    continue;
+                }
+            }
+            let host = k.host();
+            let mut members = vec![t];
+            if let Some(h) = host {
+                // Only the first terminal tab of a host takes its tools.
+                if lead_of(h) == Some(t) {
+                    members.extend(ids.iter().copied().filter(|m| {
+                        *m != t && kind(*m).is_some_and(|k| is_tool(k) && k.host() == Some(h))
+                    }));
+                }
+            }
+            out.push(TabEntry {
+                lead: t,
+                members,
+                host,
+            });
+        }
+        out
+    }
+
+    /// The entry (of the pane `tab` is in) that holds `tab`.
+    pub fn entry_of(&self, tab: TabId) -> Option<TabEntry> {
+        let pane = self.pane_of(tab)?;
+        self.entries(pane)
+            .into_iter()
+            .find(|e| e.members.contains(&tab))
+    }
+
+    /// The open tab of `host` that shows `tool`, preferring `pane` (the
+    /// last one when a host has several, as Files may).
+    pub fn tool_tab(&self, host: HostId, tool: ToolKind, pane: Option<PaneId>) -> Option<TabId> {
+        let of_tool = |t: &&Tab| t.kind.host() == Some(host) && t.kind.tool() == Some(tool);
+        let mut found: Vec<TabId> = self.tabs.values().filter(of_tool).map(|t| t.id).collect();
+        found.sort_by_key(|t| t.0);
+        if let Some(p) = pane
+            && let Some(t) = found
+                .iter()
+                .rev()
+                .find(|t| self.pane_of(**t) == Some(p))
+                .copied()
+        {
+            return Some(t);
+        }
+        found.last().copied()
+    }
+
+    /// Closes an entry: its tool tabs, then its lead (which asks first
+    /// when it has running forwards, see [`Self::request_close`]).
+    pub fn request_close_entry(&mut self, lead: TabId) -> bool {
+        let Some(entry) = self.entry_of(lead) else {
+            return self.request_close(lead);
+        };
+        for m in entry.members.iter().filter(|m| **m != entry.lead) {
+            self.close(*m);
+        }
+        self.request_close(entry.lead)
+    }
+
     /// Whether `tab` is the active tab of some pane (shown).
     pub fn is_shown(&self, tab: TabId) -> bool {
         fn walk(l: &Layout, tab: TabId) -> bool {
@@ -821,7 +951,7 @@ impl Workbench {
     }
 
     /// Every pane id, in layout order.
-    fn pane_ids(&self) -> Vec<PaneId> {
+    pub fn pane_ids(&self) -> Vec<PaneId> {
         let mut parts = Vec::new();
         collect_panes(&self.layout, &mut parts);
         parts.into_iter().map(|(id, _, _)| id).collect()

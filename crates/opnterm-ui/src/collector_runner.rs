@@ -1441,6 +1441,7 @@ fn fail_now(job: Job, cx: &mut App) {
 /// Connections are closed in the background, so a hung disconnect never
 /// holds a probe slot. A routed host that gives no metrics keeps its
 /// connection all the same: it is what says the host is up.
+#[allow(clippy::too_many_arguments)]
 async fn probe(
     host: HostId,
     token: u64,

@@ -17,7 +17,7 @@ use gpui::{
 use opnterm_connect::{ConnectError, ForwardWatch, Opened};
 use opnterm_core::forward::ForwardStatus;
 use opnterm_core::ids::{HostId, WorkspaceId};
-use opnterm_core::main_layout::{DRAWER, Drawer, RailItem};
+use opnterm_core::main_layout::{CardHas, DRAWER, Drawer, RailItem, ToolKind, tools_for};
 use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{SessionHandle, TermSize};
@@ -985,6 +985,12 @@ impl Shell {
             _observe: observe,
             content: Rc::new(PaneContent {
                 dashboard: Some(dashboard),
+                on_tool: Some({
+                    let this = cx.weak_entity();
+                    Rc::new(move |tab, tool, cx: &mut App| {
+                        let _ = this.update(cx, |shell, cx| shell.pick_tool(tab, tool, cx));
+                    })
+                }),
                 ..PaneContent::default()
             }),
             starting: HashSet::new(),
@@ -1344,7 +1350,15 @@ impl Shell {
         };
         let mut v = Vec::new();
         for t in self.workbench.read(cx).tabs() {
-            v.push(entry(Kind::Tab, &t.title, String::new(), T::Tab(t.id)));
+            // A host's tools are tabs of its host tab: picking one shows
+            // that tool there.
+            let title = match t.kind.tool() {
+                Some(tool) if tool != ToolKind::Terminal => {
+                    format!("{} \u{b7} {}", t.title, tool.label())
+                }
+                _ => t.title.clone(),
+            };
+            v.push(entry(Kind::Tab, &title, String::new(), T::Tab(t.id)));
         }
         {
             let data = self.data.read(cx);
@@ -2950,15 +2964,27 @@ impl Shell {
             SidebarEvent::RunQuick(workspace, host, command) => {
                 self.run_quick(*workspace, *host, command, cx)
             }
+            // A host's tools open on its tab: the pane that holds it.
             SidebarEvent::OpenFiles(workspace, host) => {
+                self.focus_host_entry(*host, cx);
                 self.open_files(*workspace, *host, None, cx)
             }
-            SidebarEvent::OpenTmux(workspace, host) => self.open_tmux(*workspace, *host, cx),
+            SidebarEvent::OpenTmux(workspace, host) => {
+                self.focus_host_entry(*host, cx);
+                self.open_tmux(*workspace, *host, cx)
+            }
             SidebarEvent::OpenServices(workspace, host) => {
+                self.focus_host_entry(*host, cx);
                 self.open_services(*workspace, *host, cx)
             }
-            SidebarEvent::OpenDocker(workspace, host) => self.open_docker(*workspace, *host, cx),
-            SidebarEvent::OpenMetrics(workspace, host) => self.open_metrics(*workspace, *host, cx),
+            SidebarEvent::OpenDocker(workspace, host) => {
+                self.focus_host_entry(*host, cx);
+                self.open_docker(*workspace, *host, cx)
+            }
+            SidebarEvent::OpenMetrics(workspace, host) => {
+                self.focus_host_entry(*host, cx);
+                self.open_metrics(*workspace, *host, cx)
+            }
             SidebarEvent::OpenLocal => self.update(cx, |w| {
                 w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
             }),
@@ -3035,6 +3061,148 @@ impl Shell {
         let (data, modals, ws) = (self.data.clone(), self.modals.clone(), ht.workspace);
         let view = cx.new(|cx| opnterm_ui::HostEditor::from_quick(data, modals, ws, &host, cx));
         self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// The workspace of `host` (saved hosts, and quick-connect ones).
+    fn workspace_of_host(&self, host: HostId, cx: &gpui::App) -> Option<WorkspaceId> {
+        if let Some(h) = self.quick_hosts.get(&host) {
+            return Some(h.workspace);
+        }
+        let d = self.data.read(cx);
+        d.workspaces()
+            .iter()
+            .find(|w| {
+                d.snapshot(w.id)
+                    .is_some_and(|s| s.hosts.iter().any(|h| h.id == host))
+            })
+            .map(|w| w.id)
+    }
+
+    /// Makes the pane that holds `host`'s tab the focused one (so its tool
+    /// opens there, on the same host tab), when the focused pane has none.
+    fn focus_host_entry(&mut self, host: HostId, cx: &mut Context<Self>) {
+        let wb = self.workbench.read(cx);
+        let focused = wb.focused();
+        let mut other = None;
+        for t in wb.tabs().filter(|t| t.kind.host() == Some(host)) {
+            match wb.pane_of(t.id) {
+                Some(p) if p == focused => return,
+                Some(p) => other = other.or(Some(p)),
+                None => {}
+            }
+        }
+        if let Some(p) = other {
+            self.update(cx, |w| w.focus(p));
+        }
+    }
+
+    /// The tool strip's click: shows `tool` on the host tab that was showing
+    /// `tab`: the tool's tab if open, else it opens in that pane.
+    fn pick_tool(&mut self, tab: TabId, tool: ToolKind, cx: &mut Context<Self>) {
+        let (host, pane) = {
+            let wb = self.workbench.read(cx);
+            let Some(host) = wb.tab(tab).and_then(|t| t.kind.host()) else {
+                return;
+            };
+            (host, wb.pane_of(tab))
+        };
+        let Some(workspace) = self.workspace_of_host(host, cx) else {
+            return;
+        };
+        if let Some(p) = pane {
+            self.update(cx, |w| w.focus(p));
+        }
+        // The tool already open on this host's tab.
+        let open = self.workbench.read(cx).tool_tab(host, tool, pane);
+        match tool {
+            ToolKind::Terminal => match open {
+                Some(t) => self.update(cx, |w| w.activate(t)),
+                None => self.open_host(workspace, host, cx),
+            },
+            ToolKind::Files => match open {
+                Some(t) => self.update(cx, |w| w.activate(t)),
+                None => self.open_files(workspace, host, None, cx),
+            },
+            ToolKind::Services => self.open_services(workspace, host, cx),
+            ToolKind::Docker => self.open_docker(workspace, host, cx),
+            ToolKind::Tmux => self.open_tmux(workspace, host, cx),
+            ToolKind::Metrics => self.open_metrics(workspace, host, cx),
+            ToolKind::Tunnels => {
+                if self.tunnels.holds(host) {
+                    self.stop_tunnel(host, cx)
+                } else {
+                    self.start_tunnel(workspace, host, cx)
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// The tool strips of the host tabs, as the hosts' Features and what
+    /// is open now say; the panes draw them.
+    fn refresh_tool_strips(&mut self, cx: &mut Context<Self>) {
+        let mut strips = HashMap::new();
+        {
+            let wb = self.workbench.read(cx);
+            let d = self.data.read(cx);
+            for e in wb.entries(wb.focused()).into_iter().chain(
+                // The other panes' entries too.
+                wb.pane_ids()
+                    .into_iter()
+                    .filter(|p| *p != wb.focused())
+                    .flat_map(|p| wb.entries(p)),
+            ) {
+                let Some(host_id) = e.host else { continue };
+                let found = self
+                    .quick_hosts
+                    .get(&host_id)
+                    .map(|h| (h, None))
+                    .or_else(|| {
+                        d.workspaces().iter().find_map(|w| {
+                            let snap = d.snapshot(w.id)?;
+                            let h = snap.hosts.iter().find(|h| h.id == host_id)?;
+                            Some((h, Some((snap, w))))
+                        })
+                    });
+                let Some((host, snap)) = found else { continue };
+                let has = CardHas {
+                    forwards: !host.settings.forwards.is_empty(),
+                    tunnel_running: self.tunnels.holds(host_id),
+                    metrics: snap.is_some_and(|(snap, w)| {
+                        opnterm_state::dashboard::coverage_of(host, snap, w)
+                            == opnterm_state::dashboard::Coverage::Metrics
+                    }),
+                };
+                let mut tools = tools_for(host.protocol, &host.settings.about.features, has);
+                // A tool that is open stays in the strip even when the
+                // host's Features hide its button now.
+                for m in &e.members {
+                    if let Some(t) = wb.tab(*m).and_then(|t| t.kind.tool())
+                        && !tools.contains(&t)
+                    {
+                        tools.push(t);
+                    }
+                }
+                tools.sort_by_key(|t| ToolKind::ORDER.iter().position(|o| o == t));
+                if tools.is_empty() {
+                    continue;
+                }
+                strips.insert(
+                    e.lead,
+                    opnterm_ui::tool_strip::ToolStrip {
+                        name: host.name.clone(),
+                        address: host.address.clone(),
+                        tools: tools
+                            .into_iter()
+                            .map(|t| (t, t == ToolKind::Tunnels && self.tunnels.holds(host_id)))
+                            .collect(),
+                    },
+                );
+            }
+        }
+        if self.content.strips != strips {
+            Rc::make_mut(&mut self.content).strips = strips;
+        }
     }
 
     /// Shows the Discovery tab (one per window); Add as host puts new
@@ -3173,6 +3341,12 @@ impl Shell {
         let Some((name, Protocol::Ssh)) = found else {
             return;
         };
+        // One tmux tool per host: shown again if open.
+        let open = self.workbench.read(cx).tool_tab(host, ToolKind::Tmux, None);
+        if let Some(t) = open {
+            self.update(cx, |w| w.activate(t));
+            return;
+        }
         let mut tab = None;
         self.update(cx, |w| {
             tab = Some(w.open(TabKind::Tmux(host), name.clone()))
@@ -3294,6 +3468,10 @@ impl Shell {
             &view,
             move |this: &mut Shell, _, ev: &opnterm_ui::services_view::ServicesEvent, cx| match ev {
                 opnterm_ui::services_view::ServicesEvent::Reconnect => this.start_tmux(tab, cx),
+                // A cron.d file or a timer unit is edited in Files.
+                opnterm_ui::services_view::ServicesEvent::OpenInFiles(dir) => {
+                    this.open_files(workspace, host, Some(dir.clone()), cx)
+                }
             },
         );
         self.subscriptions.insert(tab, sub);
@@ -3746,6 +3924,18 @@ impl Shell {
         start_at: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        // Files is one tool of the host's tab: shown again when open
+        // (unless "Files here" asks for a folder).
+        if start_at.is_none() {
+            let open = self
+                .workbench
+                .read(cx)
+                .tool_tab(host, ToolKind::Files, None);
+            if let Some(t) = open {
+                self.update(cx, |w| w.activate(t));
+                return;
+            }
+        }
         // An approval rule may hold opening Files (#110).
         let item = opnterm_ui::approvals::Item::new(
             workspace,
@@ -4553,6 +4743,7 @@ impl Shell {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus_active_terminal(window, cx);
+        self.refresh_tool_strips(cx);
         let theme = Theme::get(cx).clone();
         let status = self.status(cx);
         let snippets_open = AppSettings::get(cx).snippets_open;

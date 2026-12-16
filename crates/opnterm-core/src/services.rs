@@ -574,10 +574,23 @@ pub fn logs_command(unit: &str, q: &LogQuery) -> Option<String> {
     if !valid_unit(unit) {
         return None;
     }
-    let mut cmd = format!(
-        "journalctl -u {} --no-pager -o short-iso --show-cursor",
-        shell_quote(unit)
-    );
+    journal_lines(Some(unit), q)
+}
+
+/// The whole system journal (every unit), in the same form as
+/// [`logs_command`]: the Journal tab of Services.
+pub fn journal_command(q: &LogQuery) -> Option<String> {
+    journal_lines(None, q)
+}
+
+fn journal_lines(unit: Option<&str>, q: &LogQuery) -> Option<String> {
+    let mut cmd = match unit {
+        Some(u) => format!(
+            "journalctl -u {} --no-pager -o short-iso --show-cursor",
+            shell_quote(u)
+        ),
+        None => "journalctl --no-pager -o short-iso --show-cursor".to_string(),
+    };
     match &q.after {
         Some(c) => cmd.push_str(&format!(" --after-cursor {}", shell_quote(c))),
         None => cmd.push_str(&format!(" -n {}", q.lines.clamp(1, MAX_LOG_LINES))),

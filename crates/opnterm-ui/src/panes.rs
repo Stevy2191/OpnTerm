@@ -30,6 +30,10 @@ pub struct PaneContent {
     /// Docker tabs (#106).
     pub docker: HashMap<TabId, Entity<crate::docker_view::DockerView>>,
     pub messages: HashMap<TabId, String>,
+    /// The tool strips of host tabs, by the tab each entry leads with.
+    pub strips: HashMap<TabId, crate::tool_strip::ToolStrip>,
+    /// What picking a tool in a strip does (the Shell shows or opens it).
+    pub on_tool: Option<crate::tool_strip::OnTool>,
     /// The window's Dashboard (shown by its Dashboard tab).
     pub dashboard: Option<Entity<crate::dashboard::DashboardView>>,
     /// Metrics tabs' pages by tab.
@@ -106,7 +110,7 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                 .into_any_element()
         }
         Layout::Pane { id, active, .. } => {
-            let body = pane_body(*id, *active, cx);
+            let body = with_strip(pane_body(*id, *active, cx), *active, cx);
             if cx.split {
                 pane_card(*id, *active, body, cx)
             } else {
@@ -114,6 +118,39 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
             }
         }
     }
+}
+
+/// A host tab's body under its tool strip.
+fn with_strip(body: AnyElement, active: Option<TabId>, cx: &Ctx) -> AnyElement {
+    let Some(tab) = active else { return body };
+    let Some(entry) = cx.wb.entry_of(tab) else {
+        return body;
+    };
+    let Some(strip) = cx.content.strips.get(&entry.lead) else {
+        return body;
+    };
+    let t = cx.wb.tab(tab);
+    let status = cx
+        .wb
+        .tab(entry.lead)
+        .map(|t| crate::tabs::status_color(&t.status, cx.theme))
+        .unwrap_or(cx.theme.text_muted);
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .min_w_0()
+        .min_h_0()
+        .child(crate::tool_strip::tool_strip(
+            strip,
+            status,
+            tab,
+            t.and_then(|t| t.kind.tool()),
+            cx.content.on_tool.clone(),
+            cx.theme,
+        ))
+        .child(div().flex().flex_1().min_w_0().min_h_0().child(body))
+        .into_any_element()
 }
 
 /// A pane among several: a card with 8 px corners and a 24 px header (the

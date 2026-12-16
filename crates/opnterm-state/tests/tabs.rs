@@ -620,3 +620,74 @@ fn sharing_ends_when_fewer_than_two_live_terminals_remain() {
     assert_eq!(wb.shared_live_count(), 0);
     assert_eq!(wb.input_targets(t1), [t1]);
 }
+
+/// Review focus 5: a window saved by 0.5 with separate Files, Docker,
+/// Services, tmux and Metrics tabs restores as host tabs with those tools
+/// chosen, and nothing is lost.
+#[test]
+fn old_tool_tabs_fold_into_their_host_tab() {
+    use opnterm_core::main_layout::ToolKind;
+    let (h1, h2) = (HostId::new(), HostId::new());
+    let mut wb = Workbench::new();
+    let web = wb.open(TabKind::Host(h1), "web".into());
+    let files = wb.open(TabKind::Files(h1), "web".into());
+    let docker = wb.open(TabKind::Docker(h1), "web".into());
+    let services = wb.open(TabKind::Services(h1), "web".into());
+    let tmux = wb.open(TabKind::Tmux(h1), "web".into());
+    let metrics = wb.open(TabKind::Metrics(h1), "web".into());
+    // A host with no terminal tab: its first tool tab leads.
+    let db_files = wb.open(TabKind::Files(h2), "db".into());
+    let db_docker = wb.open(TabKind::Docker(h2), "db".into());
+    let local = wb.open(TabKind::Local, "l".into());
+    let pane = wb.focused();
+
+    let entries = wb.entries(pane);
+    assert_eq!(entries.len(), 3, "a host tab per host, and the local one");
+    assert_eq!(entries[0].lead, web);
+    assert_eq!(
+        entries[0].members,
+        vec![web, files, docker, services, tmux, metrics]
+    );
+    assert_eq!(entries[1].lead, db_files);
+    assert_eq!(entries[1].members, vec![db_files, db_docker]);
+    assert_eq!(entries[2].lead, local);
+    // Nothing is lost: every old tab is still open.
+    assert_eq!(wb.tabs().count(), 9);
+
+    // Each tool is reachable from its host's tab, and the tool shown is
+    // the one of the active tab.
+    for (tool, tab) in [
+        (ToolKind::Terminal, web),
+        (ToolKind::Files, files),
+        (ToolKind::Docker, docker),
+        (ToolKind::Services, services),
+        (ToolKind::Tmux, tmux),
+        (ToolKind::Metrics, metrics),
+    ] {
+        assert_eq!(wb.tool_tab(h1, tool, Some(pane)), Some(tab));
+        wb.activate(tab);
+        let a = wb.active_tab().unwrap();
+        assert_eq!(wb.tab(a).unwrap().kind.tool(), Some(tool));
+        assert_eq!(wb.entry_of(a).unwrap().lead, web);
+    }
+    assert_eq!(wb.tool_tab(h2, ToolKind::Services, Some(pane)), None);
+
+    // Closing the host's tab closes its tools with it; the other host and
+    // the local tab stay.
+    wb.request_close_entry(web);
+    assert_eq!(wb.tabs().count(), 3);
+    assert_eq!(wb.entries(pane).len(), 2);
+}
+
+#[test]
+fn a_second_terminal_tab_of_a_host_has_no_tools_of_its_own() {
+    let h = HostId::new();
+    let mut wb = Workbench::new();
+    let a = wb.open(TabKind::Host(h), "web".into());
+    let b = wb.open(TabKind::Host(h), "web".into());
+    let f = wb.open(TabKind::Files(h), "web".into());
+    let entries = wb.entries(wb.focused());
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].members, vec![a, f]);
+    assert_eq!(entries[1].members, vec![b]);
+}

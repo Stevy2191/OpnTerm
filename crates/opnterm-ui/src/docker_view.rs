@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Docker tab of an SSH host (#106): its containers grouped by Compose
-//! project, filtered and searched, with state, uptime, ports and use;
+//! The Docker tool of an SSH host (#106), in the layout of mockup
+//! `ToolDocker`: Containers (a table per Compose stack, with Restart stack,
+//! Pull & redeploy and Down), Stacks, Images, Volumes and Networks tabs,
+//! and the selected container's logs docked below. Its containers grouped
+//! by Compose project, filtered and searched, with state, uptime, ports and use;
 //! container actions (Remove asks) and project actions (Down asks); a
 //! container's logs (follow, last N, search, timestamps, download), live
 //! stats, inspect (environment values hidden until clicked) and Shell; and
@@ -62,6 +65,8 @@ enum State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     Containers,
+    /// One row per Compose project, with its actions.
+    Stacks,
     Resources(ResourceKind),
 }
 
@@ -87,6 +92,8 @@ pub struct DockerView {
     /// Docker runs through sudo (the user may not use it).
     sudo: bool,
     section: Section,
+    /// The Prune… menu of the Containers and Stacks tabs is open.
+    prune_menu: bool,
     containers: Vec<Container>,
     resources: Option<Resources>,
     filter: ContainerFilter,
@@ -160,6 +167,7 @@ impl DockerView {
             state: State::Connecting,
             sudo: false,
             section: Section::Containers,
+            prune_menu: false,
             containers: Vec::new(),
             resources: None,
             filter: ContainerFilter::All,
@@ -529,6 +537,7 @@ impl DockerView {
 
     fn set_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
+        self.prune_menu = false;
         self.note = None;
         if matches!(section, Section::Resources(_)) && self.resources.is_none() {
             self.load_resources(cx);
@@ -673,7 +682,31 @@ impl DockerView {
         });
     }
 
+    /// "Pull & redeploy": pulls the stack's images, then brings it up
+    /// again with them (`up -d` recreates what changed).
+    fn redeploy(&mut self, p: Project, cx: &mut Context<Self>) {
+        let (p1, p2) = (p.clone(), p.clone());
+        self.change(
+            move |a| {
+                let pull = project_command(ProjectAction::Pull, &p1, a)?;
+                let up = project_command(ProjectAction::Up, &p1, a)?;
+                Some(format!("{pull} && {up}"))
+            },
+            format!("Pulling and redeploying {}\u{2026}", p.name),
+            move |_| format!("Pulled and redeployed {}.", p2.name),
+            (
+                format!("Pull & redeploy {}", p.name),
+                Again::Project {
+                    name: p.name.clone(),
+                    action: ProjectAction::Pull,
+                },
+            ),
+            cx,
+        );
+    }
+
     fn prune(&mut self, kind: ResourceKind, cx: &mut Context<Self>) {
+        self.prune_menu = false;
         self.confirm_then(Some(kind.prune_question()), "Remove", cx, move |v, cx| {
             v.change(
                 move |a| Some(prune_command(kind, a)),
@@ -732,124 +765,326 @@ impl DockerView {
         }
     }
 
-    fn container_list(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    /// The column titles of a stack's table.
+    fn table_head(theme: &Theme) -> gpui::Div {
+        let h = |t: &'static str, w: Option<f32>| {
+            let d = div()
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text_muted)
+                .child(t);
+            match w {
+                Some(w) => d.w(px(w)).flex_shrink_0(),
+                None => d.flex_1().min_w(px(160.0)),
+            }
+        };
+        div()
+            .flex()
+            .flex_row()
+            .gap(px(10.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .border_b_1()
+            .border_color(theme.border)
+            .child(h("CONTAINER", None))
+            .child(h("STATE", Some(150.0)))
+            .child(h("PORTS", Some(140.0)))
+            .child(h("CPU", Some(56.0)))
+            .child(h("MEMORY", Some(84.0)))
+            .child(div().w(px(150.0)).flex_shrink_0())
+    }
+
+    /// A stack's buttons: Restart stack, Pull & redeploy and Down (the
+    /// Stacks tab also has Up and Pull).
+    fn stack_buttons(
+        &self,
+        gi: usize,
+        p: &Project,
+        all: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        #[derive(Clone, Copy)]
+        enum B {
+            Up,
+            Restart,
+            Pull,
+            Redeploy,
+            Down,
+        }
+        let mut list = Vec::new();
+        if all {
+            list.push((B::Up, "Up"));
+        }
+        list.push((B::Restart, "Restart stack"));
+        if all {
+            list.push((B::Pull, "Pull"));
+        }
+        list.push((B::Redeploy, "Pull & redeploy"));
+        list.push((B::Down, "Down"));
+        let mut row = div().flex().flex_row().flex_shrink_0().gap(px(6.0));
+        for (ai, (b, label)) in list.into_iter().enumerate() {
+            let p = p.clone();
+            let btn = button(
+                ("docker-proj", gi * 10 + ai),
+                label,
+                ButtonKind::Secondary,
+                theme,
+            )
+            .h(px(24.0))
+            .px(px(8.0))
+            .text_size(px(11.0));
+            row = row.child(if self.busy {
+                disabled(btn)
+            } else {
+                btn.on_click(cx.listener(move |this, _, _, cx| match b {
+                    B::Up => this.project_action(ProjectAction::Up, p.clone(), cx),
+                    B::Restart => this.project_action(ProjectAction::Restart, p.clone(), cx),
+                    B::Pull => this.project_action(ProjectAction::Pull, p.clone(), cx),
+                    B::Redeploy => this.redeploy(p.clone(), cx),
+                    B::Down => this.project_action(ProjectAction::Down, p.clone(), cx),
+                }))
+            });
+        }
+        row
+    }
+
+    /// A link in a row's last column.
+    fn row_link(
+        id: (&'static str, usize),
+        label: &'static str,
+        enabled: bool,
+        theme: &Theme,
+    ) -> gpui::Stateful<gpui::Div> {
+        let d = div()
+            .id(id)
+            .text_size(px(11.0))
+            .text_color(theme.accent)
+            .child(label);
+        if enabled {
+            d.cursor_pointer().hover(|s| s.text_color(theme.text))
+        } else {
+            disabled(d)
+        }
+    }
+
+    /// The Containers tab: a table per Compose stack (then the containers
+    /// of none), the selected row lit.
+    fn containers_table(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let q = self.search.read(cx).text().to_string();
         let groups = grouped(&self.containers, self.filter, &q);
         let mut list = div()
             .id("docker-list")
             .flex()
             .flex_col()
-            .gap(px(1.0))
-            .p(px(8.0))
+            .flex_1()
+            .min_h_0()
+            .gap(px(14.0))
+            .px(px(20.0))
+            .pb(px(12.0))
             .overflow_y_scroll();
         let mut i = 0usize;
         for (gi, (project, cs)) in groups.iter().enumerate() {
+            let mut group = div().flex().flex_col();
             let head = match project {
-                Some(p) => {
-                    let mut row = div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(4.0))
-                        .pt(px(8.0))
-                        .pb(px(2.0))
-                        .px(px(6.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(80.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(p.name.clone()),
-                        );
-                    for (ai, a) in ProjectAction::ALL.into_iter().enumerate() {
-                        let p = (*p).clone();
-                        let b = button(
-                            ("docker-proj", gi * 10 + ai),
-                            a.label(),
-                            ButtonKind::Secondary,
-                            theme,
-                        )
-                        .h(px(22.0))
-                        .text_size(px(11.0));
-                        row = row.child(if self.busy {
-                            disabled(b)
-                        } else {
-                            b.on_click(cx.listener(move |this, _, _, cx| {
-                                this.project_action(a, p.clone(), cx)
-                            }))
-                        });
-                    }
-                    row
-                }
+                Some(p) => div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .pb(px(6.0))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("\u{25be} {}", p.name)),
+                    )
+                    .child(caption(
+                        format!(
+                            "compose \u{b7} {} container{}",
+                            cs.len(),
+                            if cs.len() == 1 { "" } else { "s" }
+                        ),
+                        theme,
+                    ))
+                    .child(div().flex_1())
+                    .child(self.stack_buttons(gi, p, false, theme, cx)),
                 None if groups.len() > 1 => div()
-                    .pt(px(8.0))
-                    .px(px(6.0))
+                    .pb(px(6.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Not in a project"),
                 None => div(),
             };
-            list = list.child(head);
+            group = group.child(head).child(Self::table_head(theme));
             for c in cs {
                 let on = self.selected.as_ref() == Some(&c.name);
-                let name = c.name.clone();
-                let use_text = match (&c.cpu, &c.memory) {
-                    (Some(cpu), Some(mem)) => format!(" \u{b7} {cpu} \u{b7} {mem}"),
-                    _ => String::new(),
-                };
-                list = list.child(
+                let (n1, n2, n3) = (c.name.clone(), c.name.clone(), c.name.clone());
+                let memory = c
+                    .memory
+                    .as_deref()
+                    .map(|m| m.split(" / ").next().unwrap_or(m).to_string());
+                let shell_ok =
+                    c.state.up() && c.state != opnterm_core::docker::ContainerState::Paused;
+                let restart_ok = ContainerAction::Restart.fits(c) && !self.busy;
+                group = group.child(
                     div()
                         .id(("docker-row", i))
                         .flex()
                         .flex_row()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(10.0))
                         .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(5.0))
+                        .py(px(6.0))
+                        .border_b_1()
+                        .border_color(theme.border)
                         .cursor_pointer()
-                        .when(on, |d| d.bg(theme.accent_soft).text_color(theme.text))
+                        .when(on, |d| d.bg(theme.accent_soft))
                         .when(!on, |d| d.hover(|h| h.bg(theme.bg_input)))
-                        .child(crate::chrome::status_dot(
-                            Self::tone_color(c.state.tone(), theme),
-                            8.0,
-                            theme,
-                        ))
                         .child(
                             div()
                                 .flex_1()
-                                .min_w_0()
+                                .min_w(px(160.0))
                                 .flex()
-                                .flex_col()
+                                .flex_row()
+                                .gap(px(8.0))
+                                .child(div().pt(px(4.0)).child(crate::chrome::status_dot(
+                                    Self::tone_color(c.state.tone(), theme),
+                                    8.0,
+                                    theme,
+                                )))
                                 .child(
                                     div()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .when(c.state.problem(), |d| d.text_color(theme.danger))
-                                        .child(c.name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(theme.text_muted)
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .child(format!(
-                                            "{} \u{b7} {}{use_text}",
-                                            c.state.label(),
-                                            c.uptime()
-                                        )),
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .when(c.state.problem(), |d| {
+                                                    d.text_color(theme.danger)
+                                                })
+                                                .child(c.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(theme.text_muted)
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .text_ellipsis()
+                                                .child(c.image.clone()),
+                                        ),
                                 ),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| this.select(name.clone(), cx))),
+                        .child(
+                            div()
+                                .w(px(150.0))
+                                .flex_shrink_0()
+                                .text_size(px(12.0))
+                                .text_color(if c.state.problem() {
+                                    theme.danger
+                                } else {
+                                    theme.text
+                                })
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(format!("{} \u{b7} {}", c.state.label(), c.uptime())),
+                        )
+                        .child(
+                            div()
+                                .w(px(140.0))
+                                .flex_shrink_0()
+                                .font_family(theme.mono_font.clone())
+                                .text_size(px(11.0))
+                                .text_color(theme.text_muted)
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .child(if c.ports.is_empty() {
+                                    "\u{2014}".to_string()
+                                } else {
+                                    c.ports.clone()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .w(px(56.0))
+                                .flex_shrink_0()
+                                .text_size(px(12.0))
+                                .child(c.cpu.clone().unwrap_or_else(|| "\u{2014}".into())),
+                        )
+                        .child(
+                            div()
+                                .w(px(84.0))
+                                .flex_shrink_0()
+                                .text_size(px(12.0))
+                                .child(memory.unwrap_or_else(|| "\u{2014}".into())),
+                        )
+                        .child(
+                            div()
+                                .w(px(150.0))
+                                .flex_shrink_0()
+                                .flex()
+                                .flex_row()
+                                .justify_end()
+                                .gap(px(10.0))
+                                .child(
+                                    Self::row_link(("docker-logs-link", i), "Logs", true, theme)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.select(n1.clone(), cx);
+                                            this.set_pane(Pane::Logs, cx);
+                                        })),
+                                )
+                                .child({
+                                    let l = Self::row_link(
+                                        ("docker-shell-link", i),
+                                        "Shell",
+                                        shell_ok,
+                                        theme,
+                                    );
+                                    if shell_ok {
+                                        l.on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.select(n2.clone(), cx);
+                                            this.shell(cx);
+                                        }))
+                                    } else {
+                                        l
+                                    }
+                                })
+                                .child({
+                                    let l = Self::row_link(
+                                        ("docker-restart-link", i),
+                                        "Restart",
+                                        restart_ok,
+                                        theme,
+                                    );
+                                    if restart_ok {
+                                        l.on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.select(n3.clone(), cx);
+                                            this.container_action(ContainerAction::Restart, cx);
+                                        }))
+                                    } else {
+                                        l
+                                    }
+                                }),
+                        )
+                        .on_click({
+                            let name = c.name.clone();
+                            cx.listener(move |this, _, _, cx| this.select(name.clone(), cx))
+                        }),
                 );
                 i += 1;
             }
+            list = list.child(group);
         }
         if i == 0 {
-            list = list.child(div().p(px(8.0)).child(caption(
+            list = list.child(div().py(px(8.0)).child(caption(
                 if self.containers.is_empty() {
                     "No containers on this host."
                 } else {
@@ -861,6 +1096,81 @@ impl DockerView {
         list
     }
 
+    /// The Stacks tab: one row per Compose project with all its actions.
+    fn stacks_table(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let q = self.search.read(cx).text().to_string();
+        let groups = grouped(&self.containers, ContainerFilter::All, &q);
+        let mut list = div()
+            .id("docker-stacks")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .px(px(20.0))
+            .pb(px(12.0))
+            .overflow_y_scroll();
+        let mut n = 0;
+        for (gi, (project, cs)) in groups.iter().enumerate() {
+            let Some(p) = project else { continue };
+            n += 1;
+            let running = cs.iter().filter(|c| c.state.up()).count();
+            let problems = cs.iter().filter(|c| c.state.problem()).count();
+            let mut summary = format!(
+                "{} container{} \u{b7} {running} running",
+                cs.len(),
+                if cs.len() == 1 { "" } else { "s" }
+            );
+            if problems > 0 {
+                summary.push_str(&format!(" \u{b7} {problems} with problems"));
+            }
+            list = list.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .py(px(10.0))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(crate::chrome::status_dot(
+                        if problems > 0 {
+                            theme.danger
+                        } else if running == cs.len() {
+                            theme.success
+                        } else {
+                            theme.warning
+                        },
+                        8.0,
+                        theme,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(p.name.clone()),
+                            )
+                            .child(caption(summary, theme)),
+                    )
+                    .child(self.stack_buttons(gi, p, true, theme, cx)),
+            );
+        }
+        if n == 0 {
+            list = list.child(div().py(px(8.0)).child(caption(
+                if self.containers.is_empty() {
+                    "No containers on this host."
+                } else {
+                    "No Compose stacks here."
+                },
+                theme,
+            )));
+        }
+        list
+    }
     fn mono_box(
         &self,
         id: &'static str,
@@ -912,8 +1222,9 @@ impl DockerView {
         d
     }
 
-    fn logs_pane(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let q = self.log_search.read(cx).text().to_string();
+    /// The log toolbar: line count, follow, timestamps, refresh, download
+    /// and the search.
+    fn logs_toolbar(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let mut counts = segments(theme);
         for (i, n) in LINE_CHOICES.into_iter().enumerate() {
             counts = counts.child(
@@ -941,53 +1252,63 @@ impl DockerView {
                 },
                 theme,
             )
-            .h(px(28.0))
+            .h(px(26.0))
         };
+        div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .gap(px(8.0))
+            .child(counts)
+            .child(
+                toggle("docker-follow", "Follow live", self.follow).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.follow = !this.follow;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                toggle("docker-ts", "Timestamps", self.timestamps).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.timestamps = !this.timestamps;
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                button(
+                    "docker-logs-refresh",
+                    "Refresh",
+                    ButtonKind::Secondary,
+                    theme,
+                )
+                .h(px(26.0))
+                .on_click(cx.listener(|this, _, _, cx| this.load_logs(cx))),
+            )
+            .child(
+                button("docker-download", "Download", ButtonKind::Secondary, theme)
+                    .h(px(26.0))
+                    .on_click(cx.listener(|this, _, _, cx| this.download(cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(160.0))
+                    .child(self.log_search.clone()),
+            )
+    }
+
+    fn logs_pane(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let q = self.log_search.read(cx).text().to_string();
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(counts)
-                    .child(
-                        toggle("docker-follow", "Follow live", self.follow).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.follow = !this.follow;
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(toggle("docker-ts", "Timestamps", self.timestamps).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.timestamps = !this.timestamps;
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        button(
-                            "docker-logs-refresh",
-                            "Refresh",
-                            ButtonKind::Secondary,
-                            theme,
-                        )
-                        .h(px(28.0))
-                        .on_click(cx.listener(|this, _, _, cx| this.load_logs(cx))),
-                    )
-                    .child(
-                        button("docker-download", "Download", ButtonKind::Secondary, theme)
-                            .h(px(28.0))
-                            .on_click(cx.listener(|this, _, _, cx| this.download(cx))),
-                    ),
-            )
-            .child(self.log_search.clone())
+            .child(self.logs_toolbar(theme, cx))
             .child(self.mono_box(
                 "docker-logs",
                 shown_logs(&self.logs, &q, self.timestamps),
@@ -995,7 +1316,6 @@ impl DockerView {
                 theme,
             ))
     }
-
     fn inspect_pane(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let mut d = div()
             .id("docker-inspect")
@@ -1073,17 +1393,25 @@ impl DockerView {
         d.child(Self::rows(i.labels.clone(), theme))
     }
 
-    fn container_detail(&self, c: &Container, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+    /// The selected container's dock below the table: its name, actions,
+    /// and Logs (follow, search, timestamps, download), Stats or Inspect.
+    fn dock(&self, c: &Container, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let mut actions = div().flex().flex_row().flex_wrap().gap(px(6.0));
         for (i, a) in ContainerAction::ALL.into_iter().enumerate() {
-            let b = button(("docker-act", i), a.label(), ButtonKind::Secondary, theme).h(px(28.0));
+            let b = button(("docker-act", i), a.label(), ButtonKind::Secondary, theme)
+                .h(px(24.0))
+                .px(px(8.0))
+                .text_size(px(11.0));
             actions = actions.child(if a.fits(c) && !self.busy {
                 b.on_click(cx.listener(move |this, _, _, cx| this.container_action(a, cx)))
             } else {
                 disabled(b)
             });
         }
-        let shell = button("docker-shell", "Shell", ButtonKind::Primary, theme).h(px(28.0));
+        let shell = button("docker-shell", "Shell", ButtonKind::Primary, theme)
+            .h(px(24.0))
+            .px(px(8.0))
+            .text_size(px(11.0));
         actions = actions.child(
             if c.state.up() && c.state != opnterm_core::docker::ContainerState::Paused {
                 shell.on_click(cx.listener(|this, _, _, cx| this.shell(cx)))
@@ -1105,15 +1433,9 @@ impl DockerView {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_pane(p, cx))),
             );
         }
-        let mut facts = vec![
-            ("Image".to_string(), c.image.clone()),
-            ("Status".to_string(), c.status.clone()),
-        ];
-        if !c.ports.is_empty() {
-            facts.push(("Ports".into(), c.ports.clone()));
-        }
+        let mut facts = format!("{} \u{b7} {}", c.image, c.status);
         if let (Some(p), Some(s)) = (&c.project, &c.service) {
-            facts.push(("Compose".into(), format!("{} \u{b7} {s}", p.name)));
+            facts.push_str(&format!(" \u{b7} {} \u{b7} {s}", p.name));
         }
         let body = match self.pane {
             Pane::Logs => self.logs_pane(theme, cx).into_any_element(),
@@ -1139,29 +1461,58 @@ impl DockerView {
             Pane::Inspect => self.inspect_pane(theme, cx).into_any_element(),
         };
         div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .h(px(330.0))
+            .flex_shrink_0()
+            .w_full()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .p(px(14.0))
+            .gap(px(8.0))
+            .px(px(20.0))
+            .py(px(12.0))
+            .border_t_1()
+            .border_color(theme.border)
+            .bg(theme.bg_sidebar)
             .child(
                 div()
-                    .text_size(px(15.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(SharedString::from(format!(
-                        "{} \u{b7} {}",
-                        self.host_name, c.name
-                    ))),
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(SharedString::from(c.name.clone())),
+                    )
+                    .child(caption(
+                        if self.pane == Pane::Logs && self.follow {
+                            "logs \u{b7} following".to_string()
+                        } else {
+                            match self.pane {
+                                Pane::Logs => "logs",
+                                Pane::Stats => "stats",
+                                Pane::Inspect => "inspect",
+                            }
+                            .to_string()
+                        },
+                        theme,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_size(px(11.0))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(facts)),
+                    )
+                    .child(div().w(px(230.0)).flex_shrink_0().child(panes)),
             )
-            .child(Self::rows(facts, theme).text_size(px(12.0)))
             .child(actions)
             .children(self.note_line(theme))
-            .child(div().w(px(260.0)).child(panes))
             .child(div().flex().flex_col().flex_1().min_h_0().child(body))
     }
-
     fn note_line(&self, theme: &Theme) -> Option<gpui::Div> {
         self.note.clone().map(|(t, err)| {
             if err {
@@ -1228,8 +1579,13 @@ impl DockerView {
                 }
             }
         }
-        let prune =
-            button("docker-prune", "Prune unused", ButtonKind::Secondary, theme).h(px(28.0));
+        let prune = button(
+            "docker-prune",
+            "Prune\u{2026}",
+            ButtonKind::Secondary,
+            theme,
+        )
+        .h(px(28.0));
         div()
             .flex_1()
             .min_w_0()
@@ -1263,6 +1619,102 @@ impl DockerView {
             )
             .children(self.note_line(theme))
             .child(list)
+    }
+}
+
+impl DockerView {
+    /// "4 containers · 1 restarting", or the stacks' count.
+    fn counts_text(&self) -> String {
+        match self.section {
+            Section::Containers => {
+                let n = self.containers.len();
+                let restarting = self
+                    .containers
+                    .iter()
+                    .filter(|c| c.state == opnterm_core::docker::ContainerState::Restarting)
+                    .count();
+                let mut t = format!("{n} container{}", if n == 1 { "" } else { "s" });
+                if restarting > 0 {
+                    t.push_str(&format!(" \u{b7} {restarting} restarting"));
+                }
+                t
+            }
+            Section::Stacks => {
+                let mut names: Vec<&str> = self
+                    .containers
+                    .iter()
+                    .filter_map(|c| c.project.as_ref().map(|p| p.name.as_str()))
+                    .collect();
+                names.sort_unstable();
+                names.dedup();
+                format!(
+                    "{} stack{}",
+                    names.len(),
+                    if names.len() == 1 { "" } else { "s" }
+                )
+            }
+            Section::Resources(_) => String::new(),
+        }
+    }
+
+    /// "Prune…" on the Containers and Stacks tabs: which kind to prune.
+    fn prune_button(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let btn = button(
+            "docker-prune-menu",
+            "Prune\u{2026}",
+            ButtonKind::Secondary,
+            theme,
+        )
+        .h(px(28.0));
+        let btn = if self.busy {
+            disabled(btn)
+        } else {
+            btn.on_click(cx.listener(|this, _, _, cx| {
+                this.prune_menu = !this.prune_menu;
+                cx.notify();
+            }))
+        };
+        let mut wrap = div().relative().flex_shrink_0().child(btn);
+        if self.prune_menu {
+            let mut list = div()
+                .id("docker-prune-list")
+                .occlude()
+                .flex()
+                .flex_col()
+                .min_w(px(160.0))
+                .p(px(4.0))
+                .rounded(px(8.0))
+                .bg(theme.bg_panel)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_lg()
+                .text_color(theme.text)
+                .font_family(theme.ui_font.clone())
+                .text_size(theme.ui_size)
+                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                    this.prune_menu = false;
+                    cx.notify();
+                }));
+            for (i, kind) in ResourceKind::ALL.into_iter().enumerate() {
+                list = list.child(
+                    div()
+                        .id(("docker-prune-item", i))
+                        .flex()
+                        .items_center()
+                        .h(px(28.0))
+                        .px(px(10.0))
+                        .rounded(px(5.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(theme.accent_soft))
+                        .child(format!("Unused {}", kind.label().to_lowercase()))
+                        .on_click(cx.listener(move |this, _, _, cx| this.prune(kind, cx))),
+                );
+            }
+            wrap = wrap.child(div().absolute().top(px(32.0)).right_0().child(
+                gpui::deferred(gpui::anchored().snap_to_window().child(list)).with_priority(1),
+            ));
+        }
+        wrap
     }
 }
 
@@ -1311,6 +1763,7 @@ impl Render for DockerView {
         let mut sections = segments(&theme);
         let all = [
             (Section::Containers, "Containers"),
+            (Section::Stacks, "Stacks"),
             (Section::Resources(ResourceKind::Images), "Images"),
             (Section::Resources(ResourceKind::Volumes), "Volumes"),
             (Section::Resources(ResourceKind::Networks), "Networks"),
@@ -1327,76 +1780,98 @@ impl Render for DockerView {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_section(s, cx))),
             );
         }
-        let mut left = div()
-            .w(px(380.0))
-            .h_full()
+        let mut bar = div()
             .flex()
-            .flex_col()
+            .flex_row()
             .flex_shrink_0()
-            .gap(px(6.0))
-            .border_r_1()
-            .border_color(theme.border)
-            .bg(theme.bg_sidebar)
-            .child(
+            .items_center()
+            .gap(px(10.0))
+            .px(px(20.0))
+            .py(px(12.0))
+            .child(div().w(px(400.0)).flex_shrink_0().child(sections));
+        let in_list = matches!(self.section, Section::Containers | Section::Stacks);
+        if in_list {
+            bar = bar.child(
                 div()
-                    .px(px(14.0))
-                    .pt(px(12.0))
-                    .child(crate::chrome::section_header(
-                        if self.sudo {
-                            "Docker (through sudo)"
-                        } else {
-                            "Docker"
-                        },
+                    .w(px(240.0))
+                    .flex_shrink_0()
+                    .child(self.search.clone()),
+            );
+        }
+        if self.section == Section::Containers {
+            let mut filters = segments(&theme);
+            for (i, f) in ContainerFilter::ALL.into_iter().enumerate() {
+                filters = filters.child(
+                    segment(
+                        ("docker-filter", i),
+                        f.label(),
+                        self.filter == f,
+                        true,
                         &theme,
-                    )),
-            )
-            .child(div().px(px(10.0)).child(sections));
-        let right = match self.section {
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.filter = f;
+                        cx.notify();
+                    })),
+                );
+            }
+            bar = bar.child(div().flex_shrink_0().child(filters));
+        }
+        bar = bar.child(div().flex_1());
+        if self.sudo {
+            bar = bar.child(caption("through sudo", &theme));
+        }
+        bar = bar.child(caption(self.counts_text(), &theme));
+        if in_list {
+            bar = bar.child(self.prune_button(&theme, cx));
+        }
+        let body = match self.section {
             Section::Containers => {
-                let mut filters = segments(&theme);
-                for (i, f) in ContainerFilter::ALL.into_iter().enumerate() {
-                    filters = filters.child(
-                        segment(
-                            ("docker-filter", i),
-                            f.label(),
-                            self.filter == f,
-                            true,
-                            &theme,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.filter = f;
-                            cx.notify();
-                        })),
-                    );
-                }
-                left = left
-                    .child(div().px(px(10.0)).child(filters))
-                    .child(div().px(px(10.0)).child(self.search.clone()))
-                    .child(self.container_list(&theme, cx).flex_1().min_h_0());
+                let mut col = div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(self.containers_table(&theme, cx));
                 match self.selected().cloned() {
-                    Some(c) => self.container_detail(&c, &theme, cx),
-                    None => div()
-                        .flex_1()
-                        .p(px(14.0))
-                        .children(self.note_line(&theme))
-                        .child(caption("Pick a container.", &theme)),
+                    Some(c) => col = col.child(self.dock(&c, &theme, cx)),
+                    None => {
+                        col = col.child(
+                            div()
+                                .px(px(20.0))
+                                .pb(px(10.0))
+                                .children(self.note_line(&theme))
+                                .child(caption("Pick a container to read its logs.", &theme)),
+                        )
+                    }
                 }
+                col
             }
-            Section::Resources(kind) => {
-                left = left.child(div().px(px(14.0)).child(caption(
-                    "Sizes and what uses each one. Prune removes the ones nothing uses.",
-                    &theme,
-                )));
-                self.resources_pane(kind, &theme, cx)
-            }
+            Section::Stacks => div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(self.stacks_table(&theme, cx))
+                .children(
+                    self.note_line(&theme)
+                        .map(|n| div().px(px(20.0)).pb(px(10.0)).child(n)),
+                ),
+            Section::Resources(kind) => self.resources_pane(kind, &theme, cx),
         };
         div()
             .size_full()
             .flex()
-            .flex_row()
+            .flex_col()
             .bg(theme.bg)
-            .child(left)
-            .child(right)
+            .child(bar)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(body),
+            )
             .into_any_element()
     }
 }

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Services tab of an SSH host (#107): its systemd services with their
+//! The Services tool of an SSH host (#107), with three sub-tabs: Services,
+//! Scheduled jobs (`jobs`, mockup `ToolScheduledJobs`) and Journal (the
+//! whole system journal). Services: its systemd services with their
 //! state and boot setting, filtered and searched, failed and pinned ones
 //! first; Start, Stop, Restart, Reload, Enable and Disable (Stop and
 //! Disable ask first; root through the host's sudo password); and a
@@ -21,8 +23,8 @@ use opnterm_core::run_history::{Again, RunEntry, RunKind};
 use opnterm_core::services::{
     LogQuery, NO_SYSTEMD_STATUS, NO_SYSTEMD_TEXT, Service, ServiceAction, ServiceDetail,
     ServiceFilter, ServiceState, action_command, action_error, detail_command, detail_rows,
-    list_command, logs_command, parse_detail, parse_logs, parse_services, search_logs,
-    shown_services, toggle_pin, unit_file_command,
+    journal_command, list_command, logs_command, parse_detail, parse_logs, parse_services,
+    search_logs, shown_services, toggle_pin, unit_file_command,
 };
 use opnterm_state::AppData;
 
@@ -33,10 +35,15 @@ use crate::theme::Theme;
 use crate::tmux_view::RemoteTmux;
 use crate::widgets::{ButtonKind, button, caption, disabled, error_text, segment, segments};
 
+mod jobs;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServicesEvent {
     /// Sign in again after a failure.
     Reconnect,
+    /// Open the folder `path` of the host in its Files tool (a cron.d file
+    /// or a timer unit is edited there).
+    OpenInFiles(String),
 }
 
 /// How often the list refreshes.
@@ -55,6 +62,14 @@ enum State {
     Ready,
 }
 
+/// The sub-tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SvcTab {
+    Services,
+    Jobs,
+    Journal,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pane {
     Status,
@@ -63,6 +78,8 @@ enum Pane {
 }
 
 pub struct ServicesView {
+    tab: SvcTab,
+    jobs: jobs::JobsState,
     host_name: String,
     data: Entity<AppData>,
     workspace: WorkspaceId,
@@ -109,7 +126,11 @@ impl ServicesView {
         let poll = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(LIST_EVERY).await;
-                if this.update(cx, |v, cx| v.refresh(cx)).is_err() {
+                let alive = this.update(cx, |v, cx| {
+                    v.refresh(cx);
+                    v.jobs_poll(cx);
+                });
+                if alive.is_err() {
                     break;
                 }
             }
@@ -152,7 +173,17 @@ impl ServicesView {
                 }
             }),
         ];
+        let jobs = jobs::JobsState::new(cx);
+        let jobs_sub = cx.subscribe(&jobs.search, |_, _, e: &TextFieldEvent, cx| {
+            if matches!(e, TextFieldEvent::Changed) {
+                cx.notify()
+            }
+        });
+        let mut subs = subs;
+        subs.push(jobs_sub);
         ServicesView {
+            tab: SvcTab::Services,
+            jobs,
             host_name,
             data,
             workspace,
@@ -190,6 +221,11 @@ impl ServicesView {
         self.remote = Some(remote);
         self.state = State::Ready;
         self.refresh(cx);
+        if self.tab == SvcTab::Jobs {
+            self.jobs_load(cx);
+        } else if self.tab == SvcTab::Journal {
+            self.load_logs(cx);
+        }
         cx.notify();
     }
 
@@ -254,7 +290,7 @@ impl ServicesView {
                 Ok((text, _)) => {
                     v.state = State::Ready;
                     v.services = parse_services(&text);
-                    if v.selected.is_none() {
+                    if v.selected.is_none() && v.tab == SvcTab::Services {
                         let first = shown_services(&v.services, v.filter, "", &v.host_bits(cx).1)
                             .first()
                             .map(|s| s.unit.clone());
@@ -354,11 +390,33 @@ impl ServicesView {
         }
     }
 
+    /// Whether the log being read is still the one on screen: the whole
+    /// journal (Journal tab) or `unit`'s.
+    fn log_is(&self, journal: bool, unit: &str) -> bool {
+        if journal {
+            self.tab == SvcTab::Journal
+        } else {
+            self.tab != SvcTab::Journal && self.selected.as_deref() == Some(unit)
+        }
+    }
+
     fn load_logs(&mut self, cx: &mut Context<Self>) {
-        let Some(unit) = self.selected.clone() else {
-            return;
+        let journal = self.tab == SvcTab::Journal;
+        let unit = if journal {
+            String::new()
+        } else {
+            let Some(unit) = self.selected.clone() else {
+                return;
+            };
+            unit
         };
-        let Some(cmd) = logs_command(&unit, &self.log_query(None, cx)) else {
+        let query = self.log_query(None, cx);
+        let cmd = if journal {
+            journal_command(&query)
+        } else {
+            logs_command(&unit, &query)
+        };
+        let Some(cmd) = cmd else {
             self.note = Some((
                 "That time is not one journalctl reads: try 2026-12-08 10:00, -1h or today.".into(),
                 true,
@@ -368,7 +426,7 @@ impl ServicesView {
         };
         let had_password = self.partial && self.host_bits(cx).0.is_some();
         self.run(cmd, cx, move |v, r, cx| {
-            if v.selected.as_ref() != Some(&unit) {
+            if !v.log_is(journal, &unit) {
                 return;
             }
             match r {
@@ -392,19 +450,39 @@ impl ServicesView {
     }
 
     fn follow_tick(&mut self, cx: &mut Context<Self>) {
-        if !self.follow || self.pane != Pane::Logs || self.acting {
+        let journal = self.tab == SvcTab::Journal;
+        let showing = match self.tab {
+            SvcTab::Journal => true,
+            SvcTab::Services => self.pane == Pane::Logs,
+            SvcTab::Jobs => false,
+        };
+        if !self.follow || !showing || self.acting {
             return;
         }
-        let (Some(unit), Some(cursor)) = (self.selected.clone(), self.cursor.clone()) else {
+        let Some(cursor) = self.cursor.clone() else {
             return;
         };
-        let Some(cmd) = logs_command(&unit, &self.log_query(Some(cursor), cx)) else {
+        let unit = if journal {
+            String::new()
+        } else {
+            let Some(unit) = self.selected.clone() else {
+                return;
+            };
+            unit
+        };
+        let query = self.log_query(Some(cursor), cx);
+        let cmd = if journal {
+            journal_command(&query)
+        } else {
+            logs_command(&unit, &query)
+        };
+        let Some(cmd) = cmd else {
             return;
         };
         self.acting = true;
         self.run(cmd, cx, move |v, r, cx| {
             v.acting = false;
-            if v.selected.as_ref() != Some(&unit) {
+            if !v.log_is(journal, &unit) {
                 return;
             }
             if let Ok((text, _)) = r {
@@ -436,6 +514,42 @@ impl ServicesView {
                 cx.notify();
             }
         });
+    }
+
+    /// Switches the sub-tab: Services, Scheduled jobs or Journal.
+    fn set_tab(&mut self, tab: SvcTab, cx: &mut Context<Self>) {
+        if self.tab == tab {
+            return;
+        }
+        self.tab = tab;
+        self.note = None;
+        // The log on screen is another one now.
+        self.logs.clear();
+        self.cursor = None;
+        self.partial = false;
+        self.follow = false;
+        match tab {
+            SvcTab::Services => {
+                if self.selected.is_none() {
+                    let pinned = self.host_bits(cx).1;
+                    let first = shown_services(&self.services, self.filter, "", &pinned)
+                        .first()
+                        .map(|s| s.unit.clone());
+                    if let Some(u) = first {
+                        self.select(u, cx);
+                    }
+                } else {
+                    self.load_pane(cx);
+                }
+            }
+            SvcTab::Jobs => {
+                if !self.jobs.loaded {
+                    self.jobs_load(cx);
+                }
+            }
+            SvcTab::Journal => self.load_logs(cx),
+        }
+        cx.notify();
     }
 
     fn set_pane(&mut self, pane: Pane, cx: &mut Context<Self>) {
@@ -828,38 +942,26 @@ impl ServicesView {
     }
 }
 
-impl Render for ServicesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx).clone();
-        let message = match &self.state {
-            State::Connecting => Some((format!("Connecting to {}\u{2026}", self.host_name), false)),
-            State::Failed(e) => Some((e.clone(), true)),
-            State::NoSystemd => Some((NO_SYSTEMD_TEXT.to_string(), false)),
-            State::Ready => None,
-        };
-        if let Some((text, failed)) = message {
-            let mut d = div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(12.0))
-                .bg(theme.bg)
-                .text_color(theme.text_muted)
-                .child(text);
-            if failed {
-                d = d.child(
-                    button("svc-reconnect", "Reconnect", ButtonKind::Primary, &theme)
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ServicesEvent::Reconnect))),
-                );
-            }
-            return d.into_any_element();
-        }
-        let mut filters = segments(&theme);
+impl ServicesView {
+    fn centered(text: String, theme: &Theme) -> gpui::Div {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.0))
+            .bg(theme.bg)
+            .text_color(theme.text_muted)
+            .child(text)
+    }
+
+    /// The Services sub-tab: the list on the left, a service on the right.
+    fn services_body(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let mut filters = segments(theme);
         for (i, f) in ServiceFilter::ALL.into_iter().enumerate() {
             filters = filters.child(
-                segment(("svc-filter", i), f.label(), self.filter == f, true, &theme).on_click(
+                segment(("svc-filter", i), f.label(), self.filter == f, true, theme).on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.filter = f;
                         cx.notify();
@@ -881,18 +983,18 @@ impl Render for ServicesView {
                 div()
                     .px(px(14.0))
                     .pt(px(12.0))
-                    .child(crate::chrome::section_header("Services", &theme)),
+                    .child(crate::chrome::section_header("Services", theme)),
             )
             .child(div().px(px(10.0)).child(filters))
             .child(div().px(px(10.0)).child(self.search.clone()))
-            .child(self.list(&theme, cx).flex_1().min_h_0());
+            .child(self.list(theme, cx).flex_1().min_h_0());
         let right = match self.selected_service().cloned() {
             None => div()
                 .flex_1()
                 .p(px(14.0))
-                .child(caption("Pick a service.", &theme)),
+                .child(caption("Pick a service.", theme)),
             Some(s) => {
-                let mut panes = segments(&theme);
+                let mut panes = segments(theme);
                 for (i, (p, label)) in [
                     (Pane::Status, "Status"),
                     (Pane::Logs, "Logs"),
@@ -902,15 +1004,15 @@ impl Render for ServicesView {
                 .enumerate()
                 {
                     panes = panes.child(
-                        segment(("svc-pane", i), label, self.pane == p, true, &theme)
+                        segment(("svc-pane", i), label, self.pane == p, true, theme)
                             .on_click(cx.listener(move |this, _, _, cx| this.set_pane(p, cx))),
                     );
                 }
                 let title: SharedString = format!("{} \u{b7} {}", self.host_name, s.name()).into();
                 let body = match self.pane {
-                    Pane::Status => self.status_pane(&theme).into_any_element(),
-                    Pane::Logs => self.logs_pane(&theme, cx).into_any_element(),
-                    Pane::UnitFile => self.unit_pane(&theme).into_any_element(),
+                    Pane::Status => self.status_pane(theme).into_any_element(),
+                    Pane::Logs => self.logs_pane(theme, cx).into_any_element(),
+                    Pane::UnitFile => self.unit_pane(theme).into_any_element(),
                 };
                 div()
                     .flex_1()
@@ -927,27 +1029,114 @@ impl Render for ServicesView {
                             .child(title),
                     )
                     .when(!s.description.is_empty(), |d| {
-                        d.child(caption(s.description.clone(), &theme))
+                        d.child(caption(s.description.clone(), theme))
                     })
-                    .child(self.actions(&s, &theme, cx))
+                    .child(self.actions(&s, theme, cx))
                     .children(self.note.clone().map(|(t, err)| {
                         if err {
-                            error_text(t, &theme)
+                            error_text(t, theme)
                         } else {
-                            caption(t, &theme)
+                            caption(t, theme)
                         }
                     }))
                     .child(div().w(px(320.0)).child(panes))
                     .child(div().flex().flex_col().flex_1().min_h_0().child(body))
             }
         };
+        div().size_full().flex().flex_row().child(left).child(right)
+    }
+
+    /// The Journal sub-tab: the whole system journal, with the same
+    /// controls as a service's logs.
+    fn journal_body(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .size_full()
             .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .px(px(20.0))
+            .pb(px(14.0))
+            .child(self.logs_pane(theme, cx))
+            .children(self.note.clone().map(|(t, err)| {
+                if err {
+                    error_text(t, theme)
+                } else {
+                    caption(t, theme)
+                }
+            }))
+    }
+}
+
+impl Render for ServicesView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let message = match &self.state {
+            State::Connecting => Some((format!("Connecting to {}\u{2026}", self.host_name), false)),
+            State::Failed(e) => Some((e.clone(), true)),
+            State::NoSystemd | State::Ready => None,
+        };
+        if let Some((text, failed)) = message {
+            let mut d = Self::centered(text, &theme);
+            if failed {
+                d = d.child(
+                    button("svc-reconnect", "Reconnect", ButtonKind::Primary, &theme)
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ServicesEvent::Reconnect))),
+                );
+            }
+            return d.into_any_element();
+        }
+        // Scheduled jobs reads crontabs too, so it shows on a host
+        // without systemd; the others need it.
+        let no_systemd = matches!(self.state, State::NoSystemd);
+        let mut tabs = segments(&theme);
+        for (i, (t, label)) in [
+            (SvcTab::Services, "Services"),
+            (SvcTab::Jobs, "Scheduled jobs"),
+            (SvcTab::Journal, "Journal"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tabs = tabs.child(
+                segment(("svc-tab", i), label, self.tab == t, true, &theme)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_tab(t, cx))),
+            );
+        }
+        let mut bar = div()
+            .flex()
             .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(20.0))
+            .py(px(12.0))
+            .child(div().flex_shrink_0().child(tabs));
+        if self.tab == SvcTab::Jobs {
+            bar = self.jobs_toolbar(bar, &theme, cx);
+        }
+        let body = match self.tab {
+            SvcTab::Services | SvcTab::Journal if no_systemd => {
+                Self::centered(NO_SYSTEMD_TEXT.to_string(), &theme)
+            }
+            SvcTab::Services => self.services_body(&theme, cx),
+            SvcTab::Journal => self.journal_body(&theme, cx),
+            SvcTab::Jobs => self.jobs_body(&theme, cx),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
             .bg(theme.bg)
-            .child(left)
-            .child(right)
+            .child(bar)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(body),
+            )
             .into_any_element()
     }
 }

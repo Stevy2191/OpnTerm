@@ -85,7 +85,7 @@ fn tab_menu(
                     cx.set_global(TabMenu(None));
                     match item {
                         Item::Close => workbench.update(cx, |w, cx| {
-                            w.request_close(id);
+                            w.request_close_entry(id);
                             cx.notify();
                         }),
                         Item::CloseEnding | Item::CloseKeeping => {
@@ -143,6 +143,7 @@ fn tab_element(
     tab: &Tab,
     active: bool,
     attention: bool,
+    lone: bool,
     workbench: &Entity<Workbench>,
     theme: &Theme,
 ) -> Div {
@@ -300,7 +301,10 @@ fn tab_element(
             .bg(theme.warning);
         el = el.child(if gold_finger { on_chip(mark) } else { mark });
     }
+    // A tool tab on its own says which tool it is; a host's tab with its
+    // tools shows them in the tool strip instead.
     let badge = match tab.kind {
+        _ if !lone => None,
         TabKind::Files(_) => Some("FILES"),
         TabKind::Tmux(_) => Some("TMUX"),
         TabKind::Services(_) => Some("SERVICES"),
@@ -353,9 +357,10 @@ fn tab_element(
             .child("\u{00d7}")
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                // A tab with running forwards asks first (see Workbench).
+                // A tab with running forwards asks first (see Workbench);
+                // a host's tab closes its tools with it.
                 workbench.update(cx, |w, cx| {
-                    w.request_close(id);
+                    w.request_close_entry(id);
                     cx.notify();
                 });
             })
@@ -377,6 +382,8 @@ impl RenderOnce for TabStrip {
             .map(|(t, a)| (t.to_vec(), a))
             .unwrap_or_default();
         let tabs: Vec<Tab> = ids.iter().filter_map(|t| wb.tab(*t).cloned()).collect();
+        // A host's tool tabs join its terminal tab: one entry per host.
+        let entries = wb.entries(wb.focused());
 
         // The title bar's bottom line is drawn here as the first child rather
         // than as a border: GPUI paints borders after children, so a border
@@ -401,14 +408,20 @@ impl RenderOnce for TabStrip {
                     .h(px(1.0))
                     .bg(theme.border),
             );
-        for tab in &tabs {
+        for entry in &entries {
+            let Some(tab) = tabs.iter().find(|t| t.id == entry.lead) else {
+                continue;
+            };
             let id = tab.id;
+            let here = active.is_some_and(|a| entry.members.contains(&a));
+            let attention = entry.members.iter().any(|m| wb.needs_attention(*m));
             let workbench = self.workbench.clone();
             strip = strip.child(
                 tab_element(
                     tab,
-                    active == Some(id),
-                    wb.needs_attention(id),
+                    here,
+                    attention,
+                    entry.members.len() == 1,
                     &self.workbench,
                     &theme,
                 )
@@ -421,7 +434,13 @@ impl RenderOnce for TabStrip {
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
                     workbench.update(cx, |w, cx| {
-                        w.activate(id);
+                        // Already showing one of the host's tools: stay.
+                        let showing = w.entry_of(id).is_some_and(|e| {
+                            w.active_tab().is_some_and(|a| e.members.contains(&a))
+                        });
+                        if !showing {
+                            w.activate(id);
+                        }
                         cx.notify();
                     });
                 }),

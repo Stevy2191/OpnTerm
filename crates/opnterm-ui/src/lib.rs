@@ -67,6 +67,7 @@ pub mod text_field;
 pub mod theme;
 pub mod titlebar;
 pub mod tmux_view;
+pub mod tool_strip;
 pub mod transfer;
 pub mod tunnels_dialog;
 pub mod unlock_anim;
