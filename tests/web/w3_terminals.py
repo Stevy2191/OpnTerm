@@ -222,6 +222,10 @@ with Browser(1300, 800) as b:
     n = b.js("document.querySelectorAll('.tab-close').length")
     b.js("document.querySelector('.tab-close').click()")
     b.wait("document.querySelectorAll('.tab-close').length == %d" % (n - 1), "a tab closed")
+    # A closed tab reloads "Running on the server"; let that answer come
+    # before signing out, or the server can end the session first and the
+    # request is refused (a 401 in the console).
+    time.sleep(1.5)
     b.settings("Sign out")
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
     assert b.js("document.querySelectorAll('.xterm').length") == 0, "terminals left after signing out"
