@@ -10,6 +10,7 @@ pretends to be Docker and refuses users other than root."""
 import json
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import Browser  # noqa: E402
@@ -52,7 +53,16 @@ with Browser(1300, 860) as b:
 
     def to_tab(title, ready=True):
         b.js("document.querySelector('.tool-strip .tool[data-tool=Docker]').click()")
-        b.wait("!!document.querySelector('%s%s')" % (TAB, " .dk-sections" if ready else ""), "the Docker tab", 30)
+        want = "!!document.querySelector('%s%s')" % (TAB, " .dk-sections" if ready else "")
+        # The vault can be busy for a moment (the shell tab just opened);
+        # the page says to try again, so Refresh as a person would.
+        busy = "document.querySelector('%s')?.innerText.includes('The vault is busy')" % TAB
+        for _ in range(3):
+            if b.wait("%s || %s" % (want, busy), "the Docker tab", 30) and not b.js(busy):
+                break
+            time.sleep(1)
+            b.js("[...document.querySelectorAll('%s button')].find(x => x.innerText.trim() == 'Refresh')?.click()" % TAB)
+        b.wait(want, "the Docker tab", 30)
 
     def search(sel, value):
         b.js("(() => { const i = document.querySelector(%s); i.value = %s;"
@@ -142,8 +152,11 @@ with Browser(1300, 860) as b:
     text_in(RIGHT, "shop is down.", "the project down")
     asked = b.js("window.__asked")
     assert any(a.startswith("Take the project shop down?") for a in asked), asked
-    b.js("[...document.querySelectorAll('%s .dk-project')].find(p => p.innerText.includes('shop'))"
-         ".querySelectorAll('button').forEach(x => x.innerText.trim() == 'Up' && x.click())" % TAB)
+    # Up shows once the list has read the stopped containers again.
+    up = ("[...document.querySelectorAll('%s .dk-project')].find(p => p.innerText.includes('shop'))"
+          "?.querySelectorAll('button') || []" % TAB)
+    b.wait("[...(%s)].some(x => x.innerText.trim() == 'Up')" % up, "the project's Up button")
+    b.js("[...(%s)].forEach(x => x.innerText.trim() == 'Up' && x.click())" % up)
     text_in(RIGHT, "shop is up.", "the project up")
     print("8 project Down (asked first) and Up")
 

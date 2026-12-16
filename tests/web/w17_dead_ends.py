@@ -29,6 +29,14 @@ def show(b, name):
 
 
 def connect(b, name):
+    """Opens `name` afresh. The row's button shows the host's tab when it
+    has one (the tool strip), so a tab left from an earlier try is closed
+    first."""
+    tab = ("[...document.querySelectorAll('.tabstrip .tab:not(.page-tab)')]"
+           ".find(t => t.querySelector('.tab-title')?.innerText.trim() == %s)" % json.dumps(name))
+    if b.js("!!" + tab):
+        b.js(tab + ".querySelector('.tab-close').click()")
+        b.wait("!" + tab, "the old tab of " + name + " closed", 20)
     show(b, name)
     b.js("window.__row(%s).querySelector('.term-btn').click()" % json.dumps(name))
 

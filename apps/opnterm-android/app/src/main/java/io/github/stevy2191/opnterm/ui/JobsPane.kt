@@ -405,7 +405,7 @@ private fun JobSheetPanel(
         name = name.trim(),
         command = command.trim(),
         kind = kind,
-        days = days.map { it.toUByte() },
+        days = days.map { it.toByte() }.toByteArray(),
         hour = hour.trim().toUByteOrNull() ?: 255.toUByte(),
         minute = minute.trim().toUByteOrNull() ?: 255.toUByte(),
         dayOfMonth = dom.trim().toUByteOrNull() ?: 255.toUByte(),
