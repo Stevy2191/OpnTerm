@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The traffic displays ("flow rates") of the slim status bars, one per
 //! built-in skin: Default Dark's forge heat bars, Default Light's waveform,
-//! Classic's RX/TX lights and Copper's ammeter. Steampunk's gauges and
-//! Cursed's heartbeat live in the parent module.
+//! Classic's RX/TX lights and Copper's ammeter. Cursed's heartbeat lives in the parent module.
 //!
 //! Every colour comes from the skin. The bar redraws when the tab's
 //! [`Throughput`] changes (about once a second), so nothing here animates

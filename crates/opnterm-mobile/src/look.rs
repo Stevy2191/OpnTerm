@@ -189,6 +189,8 @@ impl Skins {
 
     /// The skin `key` names; `None` for one this version doesn't know.
     fn find(&self, key: &str) -> Option<Skin> {
+        // A removed skin (Steampunk) is its replacement (Default Dark).
+        let key = opnterm_core::look::migrate_skin_key(key);
         Builtin::from_key(key).map(|b| builtin(b).skin).or_else(|| {
             self.imported
                 .iter()
@@ -410,13 +412,24 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_steampunk_is_default_dark_in_either_mode() {
+        let skins = Skins::new(&[]);
+        for dark in [true, false] {
+            assert_eq!(
+                ui_colors(&skins.chosen(&prefs("steampunk"), dark)).bg,
+                ui_colors(&builtin(Builtin::DefaultDark).skin).bg
+            );
+        }
+    }
+
+    #[test]
     fn choices_list_skins_themes_and_imported_skins() {
         let src = include_str!("../../opnterm-skin/skins/copper/skin.toml")
             .replace("name = \"Copper Circuit\"", "name = \"My Copper\"");
         let synced = opnterm_skin::synced_skin("my-copper", src, None).unwrap();
         let skins = Skins::new(&[synced]);
         let c = skins.choices();
-        assert!(c.iter().any(|t| t.key == "steampunk" && t.kind == "skin"));
+        assert!(c.iter().any(|t| t.key == "cursed" && t.kind == "skin"));
         assert!(c.iter().any(|t| t.key == "nord" && t.kind == "theme"));
         let mine = c.iter().find(|t| t.key == "user:my-copper").unwrap();
         assert_eq!(

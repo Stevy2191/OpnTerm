@@ -1,5 +1,33 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
+
+/// Reads a variant value, leniently: a value this version does not know (a
+/// removed variant, or one from a newer OpnTerm) becomes the type's
+/// `Default`, so a skin that names it still loads, with that part plain.
+pub(crate) fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Maybe<T> {
+        Known(T),
+        Unknown(String),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Maybe::<T>::deserialize(d)? {
+        Maybe::Known(v) => v,
+        Maybe::Unknown(s) => {
+            log::debug!("skin: unknown variant value {s:?}, using the plain one");
+            T::default()
+        }
+        Maybe::Other(_) => {
+            log::debug!("skin: variant value is not a string, using the plain one");
+            T::default()
+        }
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -7,7 +35,6 @@ pub enum TabShape {
     #[default]
     Rect,
     Arched,
-    Tag,
     /// A gold-plated edge-connector finger: the active tab is gold with
     /// dark text (Copper Circuit).
     Connector,
@@ -21,8 +48,6 @@ pub enum StatusBarStyle {
     /// A small bar sparkline and "↓ … ↑ …".
     #[default]
     Plain,
-    /// Round brass gauges for traffic in and out (Steampunk).
-    Instruments,
     /// An ECG line drawn from the last minute of traffic (Cursed).
     Heartbeat,
     /// Heat bars that glow from iron through copper to ember (Default Dark).
@@ -37,9 +62,8 @@ pub enum StatusBarStyle {
 
 impl StatusBarStyle {
     /// Every style, in the order the docs list them.
-    pub const ALL: [StatusBarStyle; 7] = [
+    pub const ALL: [StatusBarStyle; 6] = [
         StatusBarStyle::Plain,
-        StatusBarStyle::Instruments,
         StatusBarStyle::Heartbeat,
         StatusBarStyle::Forge,
         StatusBarStyle::Waveform,
@@ -51,7 +75,6 @@ impl StatusBarStyle {
     pub fn key(self) -> &'static str {
         match self {
             StatusBarStyle::Plain => "plain",
-            StatusBarStyle::Instruments => "instruments",
             StatusBarStyle::Heartbeat => "heartbeat",
             StatusBarStyle::Forge => "forge",
             StatusBarStyle::Waveform => "waveform",
@@ -66,7 +89,6 @@ impl StatusBarStyle {
 pub enum ButtonStyle {
     #[default]
     Flat,
-    Pill,
     Seal,
     /// Gold-plated like a connector finger (Copper Circuit).
     Connector,
@@ -77,23 +99,33 @@ pub enum ButtonStyle {
 pub enum SectionHeaderStyle {
     #[default]
     Label,
-    Plaque,
     Blackletter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(default)]
 pub struct Variants {
+    #[serde(deserialize_with = "lenient")]
     pub tab: TabShape,
+    #[serde(deserialize_with = "lenient")]
     pub status_bar: StatusBarStyle,
+    #[serde(deserialize_with = "lenient")]
     pub button: ButtonStyle,
+    #[serde(deserialize_with = "lenient")]
     pub section_header: SectionHeaderStyle,
+    #[serde(deserialize_with = "lenient")]
     pub frame: FrameStyle,
+    #[serde(deserialize_with = "lenient")]
     pub title: TitleStyle,
+    #[serde(deserialize_with = "lenient")]
     pub status_dot: DotStyle,
+    #[serde(deserialize_with = "lenient")]
     pub terminal_frame: TerminalFrame,
+    #[serde(deserialize_with = "lenient")]
     pub card: CardStyle,
-    /// The unlock animation "Match skin" plays (`None`: Molten pour).
+    /// The unlock animation "Match skin" plays (`None`: none, the skin
+    /// unlocks straight to the Dashboard).
+    #[serde(deserialize_with = "lenient")]
     pub unlock: Option<crate::unlock::UnlockStyle>,
 }
 
@@ -103,8 +135,6 @@ pub struct Variants {
 pub enum FrameStyle {
     #[default]
     None,
-    /// A brass gradient border (Steampunk).
-    Brass,
     /// A blood line with drips under the title bar (Cursed).
     Drips,
     /// A circuit board: faint gold traces and solder points behind the
@@ -119,8 +149,6 @@ pub enum FrameStyle {
 pub enum TitleStyle {
     #[default]
     Plain,
-    /// Spaced capitals on an engraved plate, with gears.
-    Nameplate,
     /// The display font, between two skulls.
     Blackletter,
     /// A silkscreened board label: "OPNTERM · <SKIN NAME>" in small
@@ -134,8 +162,6 @@ pub enum TitleStyle {
 pub enum DotStyle {
     #[default]
     Dot,
-    /// An amber glow.
-    Bulb,
     /// A small flame.
     Candle,
     /// A square solder pad with a ring.
@@ -148,8 +174,6 @@ pub enum DotStyle {
 pub enum TerminalFrame {
     #[default]
     None,
-    /// A riveted brass bezel.
-    Porthole,
     /// A dark mirror with a red inner glow.
     Mirror,
     /// A gold-bordered component outline with a solder point in each
@@ -163,8 +187,6 @@ pub enum TerminalFrame {
 pub enum CardStyle {
     #[default]
     Card,
-    /// Ruled parchment.
-    IndexCard,
     /// Dark stone.
     Slab,
 }

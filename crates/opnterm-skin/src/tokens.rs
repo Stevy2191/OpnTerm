@@ -65,3 +65,16 @@ pub struct Tokens {
     /// Headings and the title in decorated skins (`None`: the UI font).
     pub display_font: Option<String>,
 }
+
+impl Tokens {
+    /// The colour of usage rings, bars and gauges: the optional `meter`
+    /// colour, else `accent`. Danger and warning colours still override it
+    /// over a threshold.
+    pub fn meter(&self) -> Rgba {
+        self.colors
+            .get("meter")
+            .or_else(|| self.colors.get("accent"))
+            .copied()
+            .unwrap_or_default()
+    }
+}

@@ -51,23 +51,24 @@ highlighting. Export a built-in skin to get a working example. The format is in
   `blood.dark`, `gold`, `gold.dark`, `trace` (`gold` also colours folder names and
   icons in the sidebar)
 - `[tokens]` sets fonts and sizes, and `display_font` for headings
-- `[variants]` picks the decorations: `tab` (rect, arched, tag, connector), `status_bar`
-  (plain, instruments, heartbeat, forge, waveform, lights, current: how the bar shows
-  the tab's traffic), `button` (flat, pill, seal, connector), `section_header` (label,
-  plaque, blackletter), `frame` (none, brass, drips, circuit), `title` (plain,
-  nameplate, blackletter, silkscreen), `status_dot` (dot, bulb, candle, pad),
-  `terminal_frame` (none, porthole, mirror, component), `card` (card, index_card, slab).
+- `[variants]` picks the decorations: `tab` (rect, arched, connector), `status_bar`
+  (plain, heartbeat, forge, waveform, lights, current: how the bar shows
+  the tab's traffic), `button` (flat, seal, connector), `section_header` (label,
+  blackletter), `frame` (none, drips, circuit), `title` (plain,
+  blackletter, silkscreen), `status_dot` (dot, candle, pad),
+  `terminal_frame` (none, mirror, component), `card` (card, slab). A value this
+  version does not know (such as Steampunk's removed styles) is drawn plain; the skin
+  still loads.
   Copper Circuit uses the circuit set: a board of gold traces (`circuit`), gold
   connector-finger tabs and buttons (`connector`), a silkscreen label in the title bar
   (`silkscreen`), square solder-pad status lights (`pad`) and a component outline
   around the terminal (`component`). They are new after OpnTerm 0.3.0: older
   versions refuse a skin that uses them, so set `min_app_version` to the first
   release that has them
-- `[variants]` also takes `unlock` (molten_pour, torn_open, pressure_release,
-  real_blood, live_wire): the animation played when the vault unlocks while Settings >
-  Appearance > Unlock animation is "Match skin" (the default). Steampunk uses
-  `pressure_release`, Cursed `real_blood` and Copper Circuit `live_wire`; a skin
-  without it gets Molten pour. New after OpnTerm 0.3.0; older versions ignore it, so
+- `[variants]` also takes `unlock` (real_blood): the animation played when the vault
+  unlocks while Settings >
+  Appearance > Unlock animation is "Match skin" (the default). Cursed uses
+  `real_blood`; a skin without it unlocks straight to the Dashboard. New after OpnTerm 0.3.0; older versions ignore it, so
   unlike the circuit set it needs no newer `min_app_version`
 - `[highlight]` gives the highlighting slots their colours
 - `strings.toml` changes wording (`new_host`, `search_hosts`, `vault_locked`,
@@ -83,9 +84,8 @@ redistribute, with their license.
 
 Settings > Appearance > Unlock animation picks what plays when the vault unlocks, over
 the change from the unlock dialog to the Dashboard (or whatever "On start, open"
-shows): Match skin (the default: the skin's `unlock` variant, else Molten pour),
-Molten pour, Torn open, Pressure release, Real blood, Live wire, or Off. Each lasts at
-most 3.5 s, starts after the vault is already unlocked, and stops at once on any
+shows): Match skin (the default: Real blood on Cursed, nothing on any other skin) or
+Off. The animation lasts at most 3.5 s, starts after the vault is already unlocked, and stops at once on any
 click or key.
 
 It is skipped when the system asks for less motion: on macOS, System Settings >

@@ -48,7 +48,6 @@ pub enum SkinChoice {
     /// The original cyan Default Dark.
     Classic,
     Copper,
-    Steampunk,
     Cursed,
     /// A colour theme (#112): Dracula, Nord… on the default layout.
     Theme(Builtin),
@@ -61,13 +60,12 @@ pub enum SkinChoice {
 
 impl SkinChoice {
     /// The built-in choices, in the order Settings lists them.
-    pub const ALL: [SkinChoice; 7] = [
+    pub const ALL: [SkinChoice; 6] = [
         SkinChoice::DefaultDark,
         SkinChoice::DefaultLight,
         SkinChoice::MatchSystem,
         SkinChoice::Classic,
         SkinChoice::Copper,
-        SkinChoice::Steampunk,
         SkinChoice::Cursed,
     ];
 
@@ -78,7 +76,6 @@ impl SkinChoice {
             Self::MatchSystem => "match-system".into(),
             Self::Classic => "classic".into(),
             Self::Copper => "copper".into(),
-            Self::Steampunk => "steampunk".into(),
             Self::Cursed => "cursed".into(),
             Self::Theme(b) => b.key().into(),
             Self::User(id) => format!("user:{id}"),
@@ -87,6 +84,9 @@ impl SkinChoice {
     }
 
     pub fn from_key(s: &str) -> Self {
+        // A removed skin (Steampunk) is its replacement (Default Dark), so
+        // saving writes the new key.
+        let s = opnterm_core::look::migrate_skin_key(s);
         if let Some(c) = Self::ALL.into_iter().find(|c| c.key() == s) {
             return c;
         }
@@ -114,7 +114,6 @@ impl SkinChoice {
             .into(),
             Self::Classic => "Classic".into(),
             Self::Copper => "Copper Circuit".into(),
-            Self::Steampunk => "Steampunk".into(),
             Self::Cursed => "Cursed".into(),
             Self::Theme(b) => b.title().into(),
             Self::User(id) => id.clone(),

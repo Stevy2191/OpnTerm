@@ -25,20 +25,55 @@ pub const USER_PREFIX: &str = "user:";
 /// The most an imported skin's synced files may hold, together.
 pub const MAX_SKIN_BYTES: usize = 64 * 1024;
 
+/// Skins that were removed, with the built-in that replaces each. A saved
+/// theme key naming one loads the replacement and saves back its key.
+pub const REMOVED_SKINS: &[(&str, &str)] = &[("steampunk", "default-dark")];
+
+/// `key`, or the skin that replaced it if it was removed (Steampunk is
+/// Default Dark now). Any other key, known or not, is returned as it is.
+pub fn migrate_skin_key(key: &str) -> &str {
+    REMOVED_SKINS
+        .iter()
+        .find(|(old, _)| *old == key)
+        .map_or(key, |(_, new)| new)
+}
+
+fn migrated_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let key = String::deserialize(d)?;
+    Ok(migrate_skin_key(&key).to_string())
+}
+
+fn migrated_light_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let key = String::deserialize(d)?;
+    Ok(match migrate_skin_key(&key) {
+        // A removed dark skin in the light slot reads as the default light.
+        k if k != key => "default-light".to_string(),
+        k => k.to_string(),
+    })
+}
+
+fn migrated_opt_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.map(|k| migrate_skin_key(&k).to_string()))
+}
+
 /// The synced look. Theme values are keys: a built-in's (`dracula`,
-/// `steampunk`), [`SYSTEM`], or `user:<id>` for an imported skin. A key
+/// `nord`), [`SYSTEM`], or `user:<id>` for an imported skin. A key
 /// this version doesn't know shows the default and is kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Look {
+    #[serde(deserialize_with = "migrated_key")]
     pub theme: String,
     /// What [`SYSTEM`] uses in light mode.
+    #[serde(deserialize_with = "migrated_light_key")]
     pub light: String,
     /// What [`SYSTEM`] uses in dark mode.
+    #[serde(deserialize_with = "migrated_key")]
     pub dark: String,
     /// `#rrggbb` on top of the theme; `None`: the theme's own.
     pub accent: Option<String>,
     /// The terminal's theme; `None`: the interface theme's colours.
+    #[serde(deserialize_with = "migrated_opt_key")]
     pub terminal: Option<String>,
 }
 
@@ -170,6 +205,24 @@ pub fn skin_id(ws: WorkspaceId, id: &str) -> Uuid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_saved_on_steampunk_reads_as_default_dark() {
+        let old = r#"{"theme":"steampunk","light":"steampunk","dark":"steampunk","terminal":"steampunk"}"#;
+        let l: Look = serde_json::from_str(old).unwrap();
+        assert_eq!(l.theme, "default-dark");
+        assert_eq!(l.light, "default-light");
+        assert_eq!(l.dark, "default-dark");
+        assert_eq!(l.terminal.as_deref(), Some("default-dark"));
+        // Saving writes the new key.
+        let saved = serde_json::to_string(&l).unwrap();
+        assert!(!saved.contains("steampunk"), "{saved}");
+        // Other keys, known or not, are kept as they are.
+        let l: Look = serde_json::from_str(r#"{"theme":"from-the-future","dark":"nord"}"#).unwrap();
+        assert_eq!(l.theme, "from-the-future");
+        assert_eq!(l.dark, "nord");
+        assert_eq!(migrate_skin_key("user:steampunk"), "user:steampunk");
+    }
 
     #[test]
     fn system_switches_between_the_chosen_pair() {

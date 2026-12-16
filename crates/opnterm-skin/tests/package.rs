@@ -59,21 +59,18 @@ fn refused(bytes: &[u8]) -> PackageError {
 
 #[test]
 fn roundtrip_builtin_export_import() {
-    let bytes = write_package(&SkinSource::Builtin(Builtin::Steampunk)).unwrap();
+    let bytes = write_package(&SkinSource::Builtin(Builtin::Cursed)).unwrap();
     let pkg = read_package(&bytes).unwrap();
-    assert_eq!(pkg.id, "steampunk");
-    assert_eq!(pkg.skin.skin.variants.frame, FrameStyle::Brass);
-    assert_eq!(
-        pkg.skin.skin.strings.get("vault_locked", false),
-        "Vault sealed \u{2014} turn the key"
-    );
+    assert_eq!(pkg.id, "cursed");
+    assert_eq!(pkg.skin.skin.variants.frame, FrameStyle::Drips);
+    assert_eq!(pkg.skin.skin.strings.get("new_host", false), "Summon host");
     let dir = tempfile::tempdir().unwrap();
     let at = install(&pkg, dir.path(), false).unwrap();
     let again = load_skin_dir(&at).unwrap();
-    assert_eq!(again.skin.manifest.name, "Steampunk");
+    assert_eq!(again.skin.manifest.name, "Cursed");
     // An installed skin exports and imports again.
     let back = read_package(&write_package(&SkinSource::Dir(at)).unwrap()).unwrap();
-    assert_eq!(back.id, "steampunk");
+    assert_eq!(back.id, "cursed");
 }
 
 #[test]

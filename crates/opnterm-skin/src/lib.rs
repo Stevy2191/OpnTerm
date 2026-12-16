@@ -216,13 +216,18 @@ pub fn changed_strings(strings: &Strings) -> Vec<(String, String)> {
 pub fn summary(skin: &Skin) -> opnterm_core::look::SkinSummary {
     let rgba = |c: Rgba| [c.r, c.g, c.b, c.a];
     let t = &skin.tokens;
+    let mut colors: Vec<(String, [u8; 4])> = t
+        .colors
+        .iter()
+        .map(|(k, v)| (k.clone(), rgba(*v)))
+        .collect();
+    // `meter` always resolved (else the accent), for the web page.
+    if !t.colors.contains_key("meter") {
+        colors.push(("meter".to_string(), rgba(t.meter())));
+    }
     opnterm_core::look::SkinSummary {
         name: skin.manifest.name.clone(),
-        colors: t
-            .colors
-            .iter()
-            .map(|(k, v)| (k.clone(), rgba(*v)))
-            .collect(),
+        colors,
         ansi: skin.ansi.iter().map(|c| rgba(*c)).collect(),
         highlight: Slot::ALL
             .iter()
@@ -301,7 +306,6 @@ pub enum Builtin {
     /// The original cyan Default Dark, kept for those who prefer it.
     Classic,
     Copper,
-    Steampunk,
     Cursed,
     // Colour themes (#112): well-known palettes on the default layout.
     Dracula,
@@ -324,7 +328,6 @@ impl Builtin {
             Builtin::DefaultLight => "default-light",
             Builtin::Classic => "classic",
             Builtin::Copper => "copper",
-            Builtin::Steampunk => "steampunk",
             Builtin::Cursed => "cursed",
             Builtin::Dracula => "dracula",
             Builtin::CatppuccinMocha => "catppuccin-mocha",
@@ -346,7 +349,6 @@ impl Builtin {
             Builtin::DefaultLight => "Default Light",
             Builtin::Classic => "Classic",
             Builtin::Copper => "Copper Circuit",
-            Builtin::Steampunk => "Steampunk",
             Builtin::Cursed => "Cursed",
             Builtin::Dracula => "Dracula",
             Builtin::CatppuccinMocha => "Catppuccin Mocha",
@@ -380,10 +382,6 @@ impl Builtin {
             Builtin::DefaultLight => (include_str!("../skins/default-light/skin.toml"), None),
             Builtin::Classic => (include_str!("../skins/classic/skin.toml"), None),
             Builtin::Copper => (include_str!("../skins/copper/skin.toml"), None),
-            Builtin::Steampunk => (
-                include_str!("../skins/steampunk/skin.toml"),
-                Some(include_str!("../skins/steampunk/strings.toml")),
-            ),
             Builtin::Cursed => (
                 include_str!("../skins/cursed/skin.toml"),
                 Some(include_str!("../skins/cursed/strings.toml")),
@@ -408,7 +406,6 @@ const SKINS: &[Builtin] = &[
     Builtin::DefaultLight,
     Builtin::Classic,
     Builtin::Copper,
-    Builtin::Steampunk,
     Builtin::Cursed,
 ];
 

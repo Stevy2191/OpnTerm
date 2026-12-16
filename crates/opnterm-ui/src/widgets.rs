@@ -43,15 +43,6 @@ pub fn button(
     match kind {
         ButtonKind::Primary => match theme.variants.button {
             ButtonStyle::Flat => b.bg(theme.accent),
-            // A brass pill.
-            ButtonStyle::Pill => {
-                let (light, mid, _) = crate::chrome::brass(theme);
-                b.rounded_full().bg(gpui::linear_gradient(
-                    180.0,
-                    gpui::linear_color_stop(light, 0.0),
-                    gpui::linear_color_stop(mid, 1.0),
-                ))
-            }
             // A gold-plated connector finger.
             ButtonStyle::Connector => {
                 let (gold, gold_dark, _) = crate::chrome::gold(theme);

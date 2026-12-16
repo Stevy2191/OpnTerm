@@ -12,24 +12,18 @@
 //! - It is skipped when the system asks for reduced motion
 //!   ([`opnterm_sysevents::reduce_motion`], read off the UI thread).
 
-mod live_wire;
-mod molten_pour;
-mod pressure_release;
 mod real_blood;
-mod torn_open;
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, BorderStyle, Bounds, BoxShadow, Context, Corners, Entity, EventEmitter,
     FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement, PathBuilder, Pixels, Point,
     Render, Rgba, SharedString, Styled, Task, TextAlign, TextRun, Window, canvas, div, fill, font,
     point, px, quad, size,
 };
-use opnterm_core::model::WorkspaceKind;
 use opnterm_skin::{UnlockAnimation, UnlockStyle};
 use opnterm_state::AppData;
 
@@ -90,58 +84,6 @@ impl Playback {
     }
 }
 
-/// Real steps shown by Torn open's boot lines.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct BootInfo {
-    /// Hosts in the unlocked workspaces.
-    pub hosts: usize,
-    /// The server of an unlocked server workspace ("term.example.com").
-    pub server: Option<String>,
-}
-
-impl BootInfo {
-    pub fn from_data(data: &AppData) -> Self {
-        let mut info = BootInfo::default();
-        for ws in data.workspaces() {
-            let Some(snap) = data.snapshot(ws.id) else {
-                continue;
-            };
-            info.hosts += snap.hosts.len();
-            if info.server.is_none()
-                && let WorkspaceKind::Server { url } = &ws.kind
-            {
-                info.server = Some(server_host(url));
-            }
-        }
-        info
-    }
-
-    /// The boot lines: (text, status).
-    pub fn lines(&self) -> Vec<(String, &'static str)> {
-        let hosts = match self.hosts {
-            1 => "Loading 1 host".to_string(),
-            n => format!("Loading {n} hosts"),
-        };
-        let mut v = vec![("Unlocking vault".to_string(), "ok"), (hosts, "done")];
-        if let Some(s) = &self.server {
-            v.push((format!("Syncing with {s}"), "ok"));
-        }
-        v
-    }
-}
-
-/// "https://term.example.com:8443/x" → "term.example.com".
-fn server_host(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
-    let host = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(v6),
-        None => host.split(':').next().unwrap_or(host),
-    };
-    host.to_string()
-}
-
 // ----- reduced motion, read off the UI thread -----
 
 /// 0: not read yet, 1: no, 2: reduce.
@@ -197,7 +139,6 @@ pub struct UnlockOverlayDone;
 /// it on [`UnlockOverlayDone`].
 pub struct UnlockOverlay {
     playback: Playback,
-    info: Rc<BootInfo>,
     /// The skin when it started, cloned once (not on every frame).
     theme: Rc<Theme>,
     done: bool,
@@ -209,18 +150,17 @@ impl EventEmitter<UnlockOverlayDone> for UnlockOverlay {}
 impl UnlockOverlay {
     /// The overlay for an unlock that just happened, or `None` when nothing
     /// should play (Off, or reduced motion).
-    pub fn start(data: &Entity<AppData>, cx: &mut App) -> Option<Entity<UnlockOverlay>> {
+    pub fn start(_data: &Entity<AppData>, cx: &mut App) -> Option<Entity<UnlockOverlay>> {
         let setting = AppSettings::get(cx).unlock_animation;
         let skin = Theme::get(cx).variants.unlock;
         let reduce = system_reduces_motion();
         // Read it again for the next unlock (the setting may change).
         prefetch_reduce_motion();
         let style = choose(setting, skin, reduce)?;
-        let info = BootInfo::from_data(data.read(cx));
-        Some(cx.new(|cx| UnlockOverlay::new(style, info, cx)))
+        Some(cx.new(|cx| UnlockOverlay::new(style, cx)))
     }
 
-    pub fn new(style: UnlockStyle, info: BootInfo, cx: &mut Context<Self>) -> Self {
+    pub fn new(style: UnlockStyle, cx: &mut Context<Self>) -> Self {
         let playback = Playback::new(style, Instant::now());
         let duration = playback.duration();
         let timer = cx.spawn(async move |this, cx| {
@@ -229,7 +169,6 @@ impl UnlockOverlay {
         });
         UnlockOverlay {
             playback,
-            info: Rc::new(info),
             theme: Rc::new(Theme::get(cx).clone()),
             done: false,
             _timer: timer,
@@ -266,7 +205,6 @@ impl Render for UnlockOverlay {
         }
         let theme = self.theme.clone();
         let playback = self.playback;
-        let info = self.info.clone();
         div()
             .id("unlock-animation")
             .absolute()
@@ -285,14 +223,9 @@ impl Render for UnlockOverlay {
                             t,
                             b: bounds,
                             theme: &theme,
-                            info: &info,
                         };
                         match playback.style {
-                            UnlockStyle::MoltenPour => molten_pour::paint(&f, window, cx),
-                            UnlockStyle::TornOpen => torn_open::paint(&f, window, cx),
-                            UnlockStyle::PressureRelease => pressure_release::paint(&f, window, cx),
                             UnlockStyle::RealBlood => real_blood::paint(&f, window, cx),
-                            UnlockStyle::LiveWire => live_wire::paint(&f, window, cx),
                         }
                         // The next frame, only while the overlay is alive.
                         window.request_animation_frame();
@@ -300,32 +233,6 @@ impl Render for UnlockOverlay {
                 )
                 .size_full(),
             )
-            .when(playback.style == UnlockStyle::PressureRelease, |d| {
-                let t = playback.elapsed_ms(Instant::now());
-                let theme = self.theme.clone();
-                let info = self.info.clone();
-                d.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .opacity(pressure_release::steam_opacity(t))
-                        .child(
-                            canvas(
-                                |_, _, _| {},
-                                move |bounds, _, window, _| {
-                                    let f = Frame {
-                                        t: playback.elapsed_ms(Instant::now()),
-                                        b: bounds,
-                                        theme: &theme,
-                                        info: &info,
-                                    };
-                                    pressure_release::paint_steam(&f, window);
-                                },
-                            )
-                            .size_full(),
-                        ),
-                )
-            })
             .into_any_element()
     }
 }
@@ -338,7 +245,6 @@ pub(crate) struct Frame<'a> {
     pub t: f32,
     pub b: Bounds<Pixels>,
     pub theme: &'a Theme,
-    pub info: &'a BootInfo,
 }
 
 impl Frame<'_> {
@@ -449,21 +355,6 @@ impl Frame<'_> {
         }
     }
 
-    pub fn polygon(&self, window: &mut Window, pts: &[(f32, f32)], c: impl Into<gpui::Background>) {
-        if pts.len() < 3 {
-            return;
-        }
-        let mut pb = PathBuilder::fill();
-        pb.move_to(self.p(pts[0].0, pts[0].1));
-        for &(x, y) in &pts[1..] {
-            pb.line_to(self.p(x, y));
-        }
-        pb.close();
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, c);
-        }
-    }
-
     pub fn polyline(
         &self,
         window: &mut Window,
@@ -552,22 +443,6 @@ impl Frame<'_> {
     }
 }
 
-/// Paints `f` with everything clipped to the rectangle (x, y, w, h).
-pub(crate) fn clipped(
-    frame: &Frame,
-    window: &mut Window,
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
-    f: impl FnOnce(&mut Window),
-) {
-    let mask = gpui::ContentMask {
-        bounds: frame.rect(x, y, w, h),
-    };
-    window.with_content_mask(Some(mask), f);
-}
-
 /// `#rrggbb` with an alpha.
 pub(crate) fn hex(rgb: u32, a: f32) -> Hsla {
     let mut c: Hsla = gpui::rgb(rgb).into();
@@ -634,13 +509,6 @@ pub(crate) fn rnd(i: f32, seed: f32, m: f32) -> f32 {
     (v.rem_euclid(1.0)) * m
 }
 
-/// Rotates (x, y) by `deg` degrees around (cx, cy).
-pub(crate) fn rotate(p: (f32, f32), c: (f32, f32), deg: f32) -> (f32, f32) {
-    let (s, co) = deg.to_radians().sin_cos();
-    let (dx, dy) = (p.0 - c.0, p.1 - c.1);
-    (c.0 + dx * co - dy * s, c.1 + dx * s + dy * co)
-}
-
 /// The first `frac` (0..1) of a polyline, by length.
 pub(crate) fn partial(pts: &[(f32, f32)], frac: f32) -> Vec<(f32, f32)> {
     let total = length(pts);
@@ -664,193 +532,12 @@ pub(crate) fn partial(pts: &[(f32, f32)], frac: f32) -> Vec<(f32, f32)> {
     out
 }
 
-/// The part of a polyline between fractions `a` and `b` of its length.
-pub(crate) fn segment(pts: &[(f32, f32)], a: f32, b: f32) -> Vec<(f32, f32)> {
-    let a = a.clamp(0.0, 1.0);
-    let b = b.clamp(a, 1.0);
-    let head = partial(pts, b);
-    let total = length(pts);
-    let skip = total * a;
-    let mut out = Vec::new();
-    let mut run = 0.0;
-    for w in head.windows(2) {
-        let seg = dist(w[0], w[1]);
-        if run + seg >= skip {
-            if out.is_empty() {
-                let k = if seg > 0.0 { (skip - run) / seg } else { 0.0 };
-                out.push((lerp(w[0].0, w[1].0, k), lerp(w[0].1, w[1].1, k)));
-            }
-            out.push(w[1]);
-        }
-        run += seg;
-    }
-    out
-}
-
 pub(crate) fn length(pts: &[(f32, f32)]) -> f32 {
     pts.windows(2).map(|w| dist(w[0], w[1])).sum()
 }
 
 fn dist(a: (f32, f32), b: (f32, f32)) -> f32 {
     ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt()
-}
-
-/// The generic card (Molten pour, Torn open): the unlock dialog as it was
-/// when it closed, "Unlocking…" on its button.
-pub(crate) struct CardLook {
-    pub bg: Hsla,
-    pub border: Hsla,
-    pub text: Hsla,
-    pub muted: Hsla,
-    pub input: Hsla,
-    pub accent: Hsla,
-    pub accent_text: Hsla,
-}
-
-impl CardLook {
-    pub fn from_theme(t: &Theme) -> Self {
-        CardLook {
-            bg: t.bg_sidebar,
-            border: t.border,
-            text: t.text,
-            muted: t.text_muted,
-            input: t.bg_input,
-            accent: t.accent,
-            accent_text: t.accent_text,
-        }
-    }
-}
-
-/// The dialog's frame at (x, y, w, h), with nothing inside.
-pub(crate) fn card_frame(
-    f: &Frame,
-    window: &mut Window,
-    (x, y, w, h): (f32, f32, f32, f32),
-    look: &CardLook,
-) {
-    f.soft(
-        window,
-        x,
-        y + 10.0,
-        w,
-        h,
-        14.0,
-        hex(0x000000, 0.35),
-        24.0,
-        0.0,
-    );
-    f.rounded(window, x, y, w, h, 14.0, look.bg, Some((1.0, look.border)));
-}
-
-/// The dialog's contents: title, field, buttons. `a` fades them.
-pub(crate) fn card_contents(
-    f: &Frame,
-    window: &mut Window,
-    cx: &mut App,
-    (x, y, w, _h): (f32, f32, f32, f32),
-    look: &CardLook,
-    a: f32,
-    dy: f32,
-) {
-    if a <= 0.0 {
-        return;
-    }
-    let ui = f.theme.ui_font.clone();
-    let title = f.theme.strings.get("unlock", false).to_string();
-    let y = y + dy;
-    f.text(
-        window,
-        cx,
-        title,
-        x + 22.0,
-        y + 20.0,
-        17.0,
-        alpha(look.text, a),
-        &ui,
-        FontWeight::SEMIBOLD,
-    );
-    f.text(
-        window,
-        cx,
-        "Master password",
-        x + 22.0,
-        y + 56.0,
-        12.0,
-        alpha(look.muted, a),
-        &ui,
-        FontWeight::NORMAL,
-    );
-    f.rounded(
-        window,
-        x + 22.0,
-        y + 78.0,
-        w - 44.0,
-        34.0,
-        8.0,
-        alpha(look.input, a),
-        Some((1.0, alpha(look.border, a))),
-    );
-    for i in 0..10 {
-        f.circle(
-            window,
-            x + 38.0 + i as f32 * 12.0,
-            y + 95.0,
-            3.0,
-            alpha(look.muted, a),
-        );
-    }
-    // Footer: a line, Cancel and the primary button.
-    f.fill(
-        window,
-        x + 1.0,
-        y + 150.0,
-        w - 2.0,
-        1.0,
-        alpha(look.border, a),
-    );
-    let bw = 112.0;
-    f.rounded(
-        window,
-        x + w - 22.0 - bw,
-        y + 170.0,
-        bw,
-        32.0,
-        8.0,
-        alpha(look.accent, a),
-        None,
-    );
-    f.text(
-        window,
-        cx,
-        "Unlocking\u{2026}",
-        x + w - 22.0 - bw + 18.0,
-        y + 177.0,
-        13.0,
-        alpha(look.accent_text, a),
-        &ui,
-        FontWeight::SEMIBOLD,
-    );
-    f.rounded(
-        window,
-        x + w - 22.0 - bw - 92.0,
-        y + 170.0,
-        82.0,
-        32.0,
-        8.0,
-        gpui::transparent_black(),
-        Some((1.0, alpha(look.border, a))),
-    );
-    f.text(
-        window,
-        cx,
-        f.theme.strings.get("cancel", false).to_string(),
-        x + w - 22.0 - bw - 76.0,
-        y + 177.0,
-        13.0,
-        alpha(look.muted, a),
-        &ui,
-        FontWeight::NORMAL,
-    );
 }
 
 #[cfg(test)]
@@ -861,28 +548,25 @@ mod tests {
     fn choose_respects_reduced_motion_and_off() {
         use UnlockAnimation::*;
         use UnlockStyle::*;
-        assert_eq!(choose(MatchSkin, None, false), Some(MoltenPour));
+        assert_eq!(choose(MatchSkin, None, false), None);
         assert_eq!(choose(MatchSkin, Some(RealBlood), false), Some(RealBlood));
-        assert_eq!(
-            choose(Specific(TornOpen), Some(RealBlood), false),
-            Some(TornOpen)
-        );
-        assert_eq!(choose(Off, None, false), None);
+        assert_eq!(choose(Specific(RealBlood), None, false), Some(RealBlood));
+        assert_eq!(choose(Off, Some(RealBlood), false), None);
         // Reduced motion skips every choice.
         for a in UnlockAnimation::ALL {
-            assert_eq!(choose(a, Some(LiveWire), true), None, "{a:?}");
+            assert_eq!(choose(a, Some(RealBlood), true), None, "{a:?}");
         }
     }
 
     #[test]
     fn playback_ends_on_time_or_when_skipped() {
         let t0 = Instant::now();
-        let mut p = Playback::new(UnlockStyle::TornOpen, t0);
-        assert_eq!(p.duration(), Duration::from_millis(2550));
+        let mut p = Playback::new(UnlockStyle::RealBlood, t0);
+        assert_eq!(p.duration(), Duration::from_millis(3400));
         assert!(!p.finished(t0));
-        assert!(!p.finished(t0 + Duration::from_millis(2549)));
-        assert!(p.finished(t0 + Duration::from_millis(2550)));
-        assert_eq!(p.elapsed_ms(t0 + Duration::from_secs(60)), 2550.0);
+        assert!(!p.finished(t0 + Duration::from_millis(3399)));
+        assert!(p.finished(t0 + Duration::from_millis(3400)));
+        assert_eq!(p.elapsed_ms(t0 + Duration::from_secs(60)), 3400.0);
         assert!((p.elapsed_ms(t0 + Duration::from_millis(500)) - 500.0).abs() < 0.01);
         // A click or a key: finished at once, whatever the time.
         p.skip();
@@ -895,40 +579,6 @@ mod tests {
     }
 
     #[test]
-    fn boot_lines_use_real_steps() {
-        let info = BootInfo {
-            hosts: 14,
-            server: None,
-        };
-        let lines: Vec<_> = info.lines().into_iter().map(|(t, _)| t).collect();
-        assert_eq!(lines, ["Unlocking vault", "Loading 14 hosts"]);
-        let info = BootInfo {
-            hosts: 1,
-            server: Some("term.s6node.com".into()),
-        };
-        let lines: Vec<_> = info.lines().into_iter().map(|(t, _)| t).collect();
-        assert_eq!(
-            lines,
-            [
-                "Unlocking vault",
-                "Loading 1 host",
-                "Syncing with term.s6node.com"
-            ]
-        );
-    }
-
-    #[test]
-    fn server_host_from_url() {
-        assert_eq!(server_host("https://term.s6node.com"), "term.s6node.com");
-        assert_eq!(
-            server_host("https://term.example.com:8443/x?y"),
-            "term.example.com"
-        );
-        assert_eq!(server_host("http://[::1]:8080/"), "::1");
-        assert_eq!(server_host("term.local"), "term.local");
-    }
-
-    #[test]
     fn timing_curves() {
         assert_eq!(bezier(0.5, 0.0, 0.3, 1.0, 0.0), 0.0);
         assert_eq!(bezier(0.5, 0.0, 0.3, 1.0, 1.0), 1.0);
@@ -938,9 +588,6 @@ mod tests {
         let line = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)];
         assert_eq!(partial(&line, 0.5), vec![(0.0, 0.0), (10.0, 0.0)]);
         assert_eq!(partial(&line, 0.25), vec![(0.0, 0.0), (5.0, 0.0)]);
-        let s = segment(&line, 0.25, 0.75);
-        assert_eq!(s.first(), Some(&(5.0, 0.0)));
-        assert_eq!(s.last(), Some(&(10.0, 5.0)));
         for i in 0..50 {
             let r = rnd(i as f32, 12.9898, 10.0);
             assert!((0.0..10.0).contains(&r));

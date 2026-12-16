@@ -232,7 +232,6 @@ pub fn builtin_of(c: &SkinChoice, system_dark: bool) -> Builtin {
     match c {
         SkinChoice::Classic => Builtin::Classic,
         SkinChoice::Copper => Builtin::Copper,
-        SkinChoice::Steampunk => Builtin::Steampunk,
         SkinChoice::Cursed => Builtin::Cursed,
         SkinChoice::Theme(b) => *b,
         _ if c.is_dark(system_dark) => Builtin::DefaultDark,

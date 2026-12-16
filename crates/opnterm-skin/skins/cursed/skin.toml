@@ -23,11 +23,11 @@ radius = 6.0
 "bg" = "#0b0607"
 "bg.sidebar" = "#060304"
 "bg.titlebar" = "#070304"
-"bg.panel" = "#140a0c"
+"bg.panel" = "#1d0e11"
 "bg.input" = "#060203"
-"border" = "#3a1418"
+"border" = "#5a2026"
 "text" = "#e8dccb"
-"text.muted" = "#a8908a"
+"text.muted" = "#b8a29b"
 "accent" = "#c41e2a"
 "accent.text" = "#fff1e8"
 "accent.soft" = "#c41e2a33"
@@ -40,6 +40,8 @@ radius = 6.0
 "blood.dark" = "#6a060e"
 "ember" = "#ff4a3d"
 "glow" = "#ff4a3d"
+# Usage rings, bars and gauges (bone), so red means only trouble.
+"meter" = "#d9c7b0"
 
 [variants]
 tab = "arched"

@@ -297,6 +297,42 @@ fn skin_choice_keys_roundtrip_and_unknown_kept() {
 }
 
 #[test]
+fn a_saved_steampunk_skin_loads_default_dark_and_saves_it() {
+    assert_eq!(SkinChoice::from_key("steampunk"), SkinChoice::DefaultDark);
+    for key in ["skin", "system_light", "system_dark", "terminal_theme"] {
+        let f = SettingsFile::parse(&format!(r#"{{"version":1,"{key}":"steampunk"}}"#));
+        assert!(!f.to_json().contains("steampunk"), "{key}");
+    }
+    let f = SettingsFile::parse(r#"{"version":1,"skin":"steampunk"}"#);
+    assert_eq!(f.settings.skin, SkinChoice::DefaultDark);
+    assert!(f.to_json().contains(r#""skin": "default-dark""#));
+    // The synced look does the same, both ways.
+    let mut s = Settings::default();
+    s.set_look(&opnterm_core::look::Look {
+        theme: "steampunk".into(),
+        ..opnterm_core::look::Look::default()
+    });
+    assert_eq!(s.skin, SkinChoice::DefaultDark);
+    assert_eq!(s.look().theme, "default-dark");
+    // Steampunk is no longer offered.
+    assert!(SkinChoice::ALL.iter().all(|c| c.key() != "steampunk"));
+}
+
+#[test]
+fn removed_unlock_animations_read_as_match_skin_and_save_so() {
+    use opnterm_skin::UnlockAnimation;
+    for old in ["molten_pour", "torn_open", "pressure_release", "live_wire"] {
+        let f = SettingsFile::parse(&format!(r#"{{"version":1,"unlock_animation":"{old}"}}"#));
+        assert_eq!(
+            f.settings.unlock_animation,
+            UnlockAnimation::MatchSkin,
+            "{old}"
+        );
+        assert!(f.to_json().contains(r#""unlock_animation": "match_skin""#));
+    }
+}
+
+#[test]
 fn sidebar_width_saved_and_clamped() {
     let f = SettingsFile::parse(r#"{"version":1,"sidebar_width":9000,"sidebar_collapsed":true}"#);
     assert_eq!(f.settings.sidebar_width(), 600.0);

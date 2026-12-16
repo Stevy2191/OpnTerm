@@ -306,16 +306,21 @@ pub struct Look {
 }
 
 fn stored(key: &str) -> Option<String> {
-    storage().and_then(|s| s.get_item(key).ok().flatten())
+    let s = storage()?;
+    let value = s.get_item(key).ok().flatten()?;
+    // A removed skin (Steampunk) reads as its replacement, and is saved so.
+    let now = opnterm_web_core::look::migrate_key(&value);
+    if now != value {
+        let _ = s.set_item(key, now);
+    }
+    Some(now.to_string())
 }
 
 impl Look {
     /// Reads the setting, applies it, and follows the system's light or
     /// dark mode while "Match system" is chosen.
     pub fn new() -> Look {
-        let key = storage()
-            .and_then(|s| s.get_item(KEY).ok().flatten())
-            .unwrap_or_else(|| SYSTEM.to_string());
+        let key = stored(KEY).unwrap_or_else(|| SYSTEM.to_string());
         let me = Look {
             key: RwSignal::new(key),
             changed: RwSignal::new(0),

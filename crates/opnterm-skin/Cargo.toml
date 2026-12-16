@@ -17,6 +17,7 @@ package = ["dep:zip"]
 opnterm-core = { path = "../opnterm-core", default-features = false }
 opnterm-highlight = { path = "../opnterm-highlight" }
 serde.workspace = true
+log = "0.4"
 toml = "0.8"
 semver = "1"
 # deflate only: no bzip2/zstd/aes code for a format that holds TOML and fonts.

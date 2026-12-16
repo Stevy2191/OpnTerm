@@ -129,12 +129,11 @@ pub(crate) fn status_color(status: &TabStatus, theme: &Theme) -> Hsla {
 }
 
 /// Applies the skin's tab shape: square-topped, a tombstone arch
-/// (Arched) or a brass-edged tag (Tag).
+/// (Arched) or a connector finger.
 fn shape(d: Div, shape: TabShape, theme: &Theme) -> Div {
     match shape {
         TabShape::Rect => d.rounded_t(theme.radius),
         TabShape::Arched => d.rounded_t(px(16.0)),
-        TabShape::Tag => d.rounded_t(px(9.0)),
         TabShape::Connector => d.rounded_t(px(3.0)),
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Bytes in and out of a session per second, for the Steampunk gauges and
+//! Bytes in and out of a session per second, for the status-bar gauges and
 //! the Cursed heartbeat.
 
 use std::collections::VecDeque;

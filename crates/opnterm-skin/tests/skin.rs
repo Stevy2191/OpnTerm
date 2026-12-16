@@ -172,12 +172,11 @@ fn all_builtins_load_without_warnings() {
         assert!(l.warnings.is_empty(), "{b:?}: {:?}", l.warnings);
         assert_eq!(Builtin::from_key(b.key()), Some(*b));
     }
-    let s = builtin(Builtin::Steampunk).skin;
-    assert_eq!(s.variants.tab, TabShape::Tag);
-    assert_eq!(s.variants.frame, FrameStyle::Brass);
-    assert_eq!(s.variants.card, CardStyle::IndexCard);
-    assert_eq!(s.tokens.display_font.as_deref(), Some("Cinzel"));
     let c = builtin(Builtin::Cursed).skin;
+    assert_eq!(c.variants.tab, TabShape::Arched);
+    assert_eq!(c.variants.frame, FrameStyle::Drips);
+    assert_eq!(c.variants.card, CardStyle::Slab);
+    assert_eq!(c.tokens.display_font.as_deref(), Some("Grenze Gotisch"));
     assert_eq!(c.variants.status_bar, StatusBarStyle::Heartbeat);
     assert_eq!(c.variants.terminal_frame, TerminalFrame::Mirror);
     assert_eq!(
@@ -202,20 +201,15 @@ fn cursed_wording_and_plain_toggle() {
     assert_eq!(c.strings.get("new_host", true), "New host");
     assert_eq!(c.strings.get("snippets", false), "Incantations");
     assert_eq!(c.strings.get("send", true), "Send");
-    let s = builtin(Builtin::Steampunk).skin;
-    assert_eq!(
-        s.strings.get("vault_locked", false),
-        "Vault sealed \u{2014} turn the key"
-    );
 }
 
 #[test]
 fn extra_color_lookup_with_fallback() {
-    let s = builtin(Builtin::Steampunk).skin;
+    let s = builtin(Builtin::Copper).skin;
     let fallback = Rgba::rgb(1, 2, 3);
     assert_eq!(
         s.color_or("brass", fallback),
-        Rgba::parse("#b8923f").unwrap()
+        Rgba::parse("#c9a24a").unwrap()
     );
     assert_eq!(s.color_or("blood", fallback), fallback);
 }
@@ -240,7 +234,6 @@ fn every_builtin_has_its_own_status_bar() {
         (Builtin::DefaultLight, StatusBarStyle::Waveform),
         (Builtin::Classic, StatusBarStyle::Lights),
         (Builtin::Copper, StatusBarStyle::Current),
-        (Builtin::Steampunk, StatusBarStyle::Instruments),
         (Builtin::Cursed, StatusBarStyle::Heartbeat),
     ];
     for (b, style) in want {
@@ -268,12 +261,13 @@ fn every_status_bar_value_parses() {
         let skin = parse_skin(&s, None).unwrap().skin;
         assert_eq!(skin.variants.status_bar, style);
     }
-    // An unknown value is still refused, as before.
+    // An unknown value loads plain (lenient).
     let bad = format!(
         "{}\n[variants]\nstatus_bar = \"lava\"\n",
         doc("0.1.0", GOOD)
     );
-    assert!(parse_skin(&bad, None).is_err());
+    let v = parse_skin(&bad, None).unwrap().skin.variants;
+    assert_eq!(v.status_bar, StatusBarStyle::Plain);
 }
 
 #[test]
@@ -295,14 +289,12 @@ fn tab_key(v: TabShape) -> &'static str {
     match v {
         TabShape::Rect => "rect",
         TabShape::Arched => "arched",
-        TabShape::Tag => "tag",
         TabShape::Connector => "connector",
     }
 }
 fn button_key(v: ButtonStyle) -> &'static str {
     match v {
         ButtonStyle::Flat => "flat",
-        ButtonStyle::Pill => "pill",
         ButtonStyle::Seal => "seal",
         ButtonStyle::Connector => "connector",
     }
@@ -310,14 +302,12 @@ fn button_key(v: ButtonStyle) -> &'static str {
 fn section_header_key(v: SectionHeaderStyle) -> &'static str {
     match v {
         SectionHeaderStyle::Label => "label",
-        SectionHeaderStyle::Plaque => "plaque",
         SectionHeaderStyle::Blackletter => "blackletter",
     }
 }
 fn frame_key(v: FrameStyle) -> &'static str {
     match v {
         FrameStyle::None => "none",
-        FrameStyle::Brass => "brass",
         FrameStyle::Drips => "drips",
         FrameStyle::Circuit => "circuit",
     }
@@ -325,7 +315,6 @@ fn frame_key(v: FrameStyle) -> &'static str {
 fn title_key(v: TitleStyle) -> &'static str {
     match v {
         TitleStyle::Plain => "plain",
-        TitleStyle::Nameplate => "nameplate",
         TitleStyle::Blackletter => "blackletter",
         TitleStyle::Silkscreen => "silkscreen",
     }
@@ -333,7 +322,6 @@ fn title_key(v: TitleStyle) -> &'static str {
 fn status_dot_key(v: DotStyle) -> &'static str {
     match v {
         DotStyle::Dot => "dot",
-        DotStyle::Bulb => "bulb",
         DotStyle::Candle => "candle",
         DotStyle::Pad => "pad",
     }
@@ -341,7 +329,6 @@ fn status_dot_key(v: DotStyle) -> &'static str {
 fn terminal_frame_key(v: TerminalFrame) -> &'static str {
     match v {
         TerminalFrame::None => "none",
-        TerminalFrame::Porthole => "porthole",
         TerminalFrame::Mirror => "mirror",
         TerminalFrame::Component => "component",
     }
@@ -349,7 +336,6 @@ fn terminal_frame_key(v: TerminalFrame) -> &'static str {
 fn card_key(v: CardStyle) -> &'static str {
     match v {
         CardStyle::Card => "card",
-        CardStyle::IndexCard => "index_card",
         CardStyle::Slab => "slab",
     }
 }
@@ -364,36 +350,28 @@ type VariantSlot = (
 
 fn variant_slots() -> Vec<VariantSlot> {
     vec![
-        ("tab", vec!["rect", "arched", "tag", "connector"], |v| {
+        ("tab", vec!["rect", "arched", "connector"], |v| {
             tab_key(v.tab)
         }),
-        ("button", vec!["flat", "pill", "seal", "connector"], |v| {
+        ("button", vec!["flat", "seal", "connector"], |v| {
             button_key(v.button)
         }),
-        (
-            "section_header",
-            vec!["label", "plaque", "blackletter"],
-            |v| section_header_key(v.section_header),
-        ),
-        ("frame", vec!["none", "brass", "drips", "circuit"], |v| {
+        ("section_header", vec!["label", "blackletter"], |v| {
+            section_header_key(v.section_header)
+        }),
+        ("frame", vec!["none", "drips", "circuit"], |v| {
             frame_key(v.frame)
         }),
-        (
-            "title",
-            vec!["plain", "nameplate", "blackletter", "silkscreen"],
-            |v| title_key(v.title),
-        ),
-        ("status_dot", vec!["dot", "bulb", "candle", "pad"], |v| {
+        ("title", vec!["plain", "blackletter", "silkscreen"], |v| {
+            title_key(v.title)
+        }),
+        ("status_dot", vec!["dot", "candle", "pad"], |v| {
             status_dot_key(v.status_dot)
         }),
-        (
-            "terminal_frame",
-            vec!["none", "porthole", "mirror", "component"],
-            |v| terminal_frame_key(v.terminal_frame),
-        ),
-        ("card", vec!["card", "index_card", "slab"], |v| {
-            card_key(v.card)
+        ("terminal_frame", vec!["none", "mirror", "component"], |v| {
+            terminal_frame_key(v.terminal_frame)
         }),
+        ("card", vec!["card", "slab"], |v| card_key(v.card)),
     ]
 }
 
@@ -416,7 +394,7 @@ fn every_variant_value_parses_and_is_documented() {
         let docs_list = format!("`{slot}` ({})", values.join(", "));
         assert!(docs.contains(&docs_list), "CUSTOMIZING.md: {docs_list}");
     }
-    // Unknown values are still refused, as before.
+    // Unknown values load plain (lenient), they are not errors.
     for slot in [
         "tab",
         "frame",
@@ -425,8 +403,9 @@ fn every_variant_value_parses_and_is_documented() {
         "terminal_frame",
         "button",
     ] {
-        let bad = format!("{}\n[variants]\n{slot} = \"lava\"\n", doc("0.1.0", GOOD));
-        assert!(parse_skin(&bad, None).is_err(), "{slot}");
+        let text = format!("{}\n[variants]\n{slot} = \"lava\"\n", doc("0.1.0", GOOD));
+        let v = parse_skin(&text, None).unwrap().skin.variants;
+        assert_eq!(v, Variants::default(), "{slot}");
     }
 }
 
@@ -577,7 +556,7 @@ fn a_skin_without_terminal_colours_takes_them_from_the_interface() {
 
 #[test]
 fn the_terminal_can_take_another_themes_colours() {
-    let ui = builtin(Builtin::Steampunk).skin;
+    let ui = builtin(Builtin::Cursed).skin;
     let term = builtin(Builtin::Dracula).skin;
     let s = ui.with_terminal_of(&term);
     assert_eq!(s.ansi, term.ansi);
@@ -624,4 +603,101 @@ fn every_builtin_title_is_its_manifest_name() {
     for b in builtins() {
         assert_eq!(b.title(), builtin(*b).skin.manifest.name, "{b:?}");
     }
+}
+
+// ---- Skins 0.6.0: Steampunk removed, lenient variants, meter, Cursed contrast ----
+
+const REMOVED_VARIANTS: &str = r#"
+[variants]
+tab = "tag"
+status_bar = "instruments"
+button = "pill"
+section_header = "plaque"
+frame = "brass"
+title = "nameplate"
+status_dot = "bulb"
+terminal_frame = "porthole"
+card = "index_card"
+unlock = "pressure_release"
+"#;
+
+#[test]
+fn steampunk_is_gone_and_fifteen_skins_remain() {
+    assert_eq!(Builtin::from_key("steampunk"), None);
+    assert_eq!(builtins().len(), 15);
+    assert!(builtins().iter().all(|b| b.key() != "steampunk"));
+}
+
+#[test]
+fn a_custom_skin_naming_removed_variants_loads_plain() {
+    let text = format!("{}{REMOVED_VARIANTS}", doc("0.1.0", GOOD));
+    let v = parse_skin(&text, None).unwrap().skin.variants;
+    assert_eq!(v, Variants::default());
+    assert_eq!(v.tab, TabShape::Rect);
+    assert_eq!(v.status_bar, StatusBarStyle::Plain);
+    assert_eq!(v.button, ButtonStyle::Flat);
+    assert_eq!(v.section_header, SectionHeaderStyle::Label);
+    assert_eq!(v.frame, FrameStyle::None);
+    assert_eq!(v.title, TitleStyle::Plain);
+    assert_eq!(v.status_dot, DotStyle::Dot);
+    assert_eq!(v.terminal_frame, TerminalFrame::None);
+    assert_eq!(v.card, CardStyle::Card);
+    assert_eq!(v.unlock, None);
+}
+
+#[test]
+fn known_variants_still_load_beside_unknown_ones() {
+    let text = format!(
+        "{}[variants]\ntab = \"connector\"\nbutton = \"pill\"\nframe = \"circuit\"\nunlock = \"real_blood\"\n",
+        doc("0.1.0", GOOD)
+    );
+    let v = parse_skin(&text, None).unwrap().skin.variants;
+    assert_eq!(v.tab, TabShape::Connector);
+    assert_eq!(v.button, ButtonStyle::Flat);
+    assert_eq!(v.frame, FrameStyle::Circuit);
+    assert_eq!(v.unlock, Some(UnlockStyle::RealBlood));
+}
+
+#[test]
+fn meter_falls_back_to_accent() {
+    for b in builtins() {
+        let s = builtin(*b).skin;
+        let want = if *b == Builtin::Cursed {
+            Rgba::parse("#d9c7b0").unwrap()
+        } else {
+            s.tokens.colors["accent"]
+        };
+        assert_eq!(s.tokens.meter(), want, "{b:?}");
+        if *b != Builtin::Cursed {
+            assert!(!s.tokens.colors.contains_key("meter"), "{b:?}");
+        }
+    }
+    // A custom skin that sets it gets it.
+    let colors = GOOD.split("[colors]").nth(1).unwrap();
+    let colors = format!("\"meter\" = \"#112233\"\n{colors}");
+    let s = parse_skin(&doc("0.1.0", &colors), None).unwrap().skin;
+    assert_eq!(s.tokens.meter(), Rgba::rgb(0x11, 0x22, 0x33));
+    // An accent override moves the fallback, not an explicit meter.
+    let plain = builtin(Builtin::Nord).skin;
+    let accent = Rgba::rgb(1, 2, 3);
+    assert_eq!(plain.with_accent(accent).tokens.meter(), accent);
+}
+
+#[test]
+fn cursed_text_is_readable_and_cards_lift_off_the_background() {
+    let s = builtin(Builtin::Cursed).skin;
+    let c = &s.tokens.colors;
+    assert_eq!(c["bg.panel"], Rgba::parse("#1d0e11").unwrap());
+    assert_eq!(c["border"], Rgba::parse("#5a2026").unwrap());
+    assert_eq!(c["text.muted"], Rgba::parse("#b8a29b").unwrap());
+    for fg in ["text", "text.muted"] {
+        for bg in ["bg", "bg.panel"] {
+            let ratio = contrast_ratio(c[fg], c[bg]);
+            assert!(ratio >= 4.5, "{fg} on {bg}: {ratio}");
+        }
+    }
+    // The border shows on the panel (ring tracks come from it).
+    assert!(contrast_ratio(c["border"], c["bg.panel"]) >= 1.4);
+    // The bone meter reads on the panel.
+    assert!(contrast_ratio(s.tokens.meter(), c["bg.panel"]) >= 4.5);
 }

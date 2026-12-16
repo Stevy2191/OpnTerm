@@ -154,7 +154,6 @@ pub fn skinned_status_bar(line: Option<&StatusLine>, traffic: &Throughput, theme
     use opnterm_skin::StatusBarStyle as S;
     match theme.variants.status_bar {
         S::Plain => status_bar(line, traffic, theme),
-        S::Instruments => gauges::instruments(line, traffic, theme),
         S::Heartbeat => gauges::heartbeat(line, traffic, theme),
         S::Forge => slim_bar(line, theme, || flow::forge(traffic, theme)),
         S::Waveform => slim_bar(line, theme, || flow::waveform(traffic, theme)),

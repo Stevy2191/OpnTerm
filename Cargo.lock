@@ -5654,6 +5654,7 @@ dependencies = [
 name = "opnterm-skin"
 version = "0.5.0"
 dependencies = [
+ "log",
  "opnterm-core",
  "opnterm-highlight",
  "semver",

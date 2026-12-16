@@ -56,7 +56,6 @@ radius = 6.0
 [variants]
 tab = "connector"
 status_bar = "current"
-unlock = "live_wire"
 button = "connector"
 section_header = "label"
 frame = "circuit"

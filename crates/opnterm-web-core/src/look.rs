@@ -192,7 +192,14 @@ fn user_skin_data(id: &str, s: &opnterm_core::look::SkinSummary) -> &'static Ski
 }
 
 /// The skin or theme `key` names: a built-in or an imported one.
+/// A saved skin key, with a removed skin (Steampunk) as its replacement.
+pub fn migrate_key(key: &str) -> &str {
+    opnterm_core::look::migrate_skin_key(key)
+}
+
 pub fn find(key: &str) -> Option<&'static SkinData> {
+    // A removed skin (Steampunk) is its replacement (Default Dark).
+    let key = migrate_key(key);
     data::SKINS.iter().find(|s| s.key == key).or_else(|| {
         USER.with(|u| {
             u.borrow()
@@ -419,6 +426,8 @@ pub fn palette_with(skin: &SkinData, terminal: Option<&SkinData>, accent: Option
         ),
         ("--ember", css(or("ember", c("warning")))),
         ("--glow", css(or("glow", c("warning")))),
+        // Usage rings and bars: the skin's `meter`, else the accent.
+        ("--meter", css(or("meter", c("accent")))),
     ]);
     let (term, highlight) = match terminal {
         Some(t) => term_of(t, None),
@@ -641,7 +650,8 @@ mod tests {
         let names: Vec<String> = choices().into_iter().map(|c| c.1).collect();
         assert_eq!(names[0], "Match system");
         assert!(names.contains(&"Default Dark".to_string()));
-        assert!(names.contains(&"Steampunk".to_string()));
+        assert!(names.contains(&"Cursed".to_string()));
+        assert!(!names.contains(&"Steampunk".to_string()));
         assert_eq!(resolve(SYSTEM, true).key, "default-dark");
         assert_eq!(resolve(SYSTEM, false).key, "default-light");
         assert_eq!(resolve("copper", false).key, "copper");
@@ -658,17 +668,15 @@ mod tests {
         assert_eq!(dark.highlight[0], 0x79b8ff);
         for s in data::SKINS {
             let p = palette(s);
-            assert_eq!(p.css.len(), 35, "{}", p.name);
+            assert_eq!(p.css.len(), 36, "{}", p.name);
         }
-        let steam = palette(resolve("steampunk", false));
-        assert!(steam.css.contains(&(
-            "--display",
-            "\"Cinzel\", \"Inter\", system-ui, -apple-system, \"Segoe UI\", sans-serif".to_string()
-        )));
-        assert!(steam.variants.contains(&("card", "index_card")));
-        assert!(steam.variants.contains(&("term-frame", "porthole")));
-        assert_eq!(steam.ui_size, 14.0);
+        // A saved Steampunk is Default Dark, whatever the system's mode.
+        assert_eq!(resolve("steampunk", false).key, "default-dark");
+        assert_eq!(resolve("steampunk", true).key, "default-dark");
+        // `meter` is the accent unless the skin sets it (Cursed: bone).
+        assert!(dark.css.contains(&("--meter", "#e8823f".to_string())));
         let cursed = palette(resolve("cursed", false));
+        assert!(cursed.css.contains(&("--meter", "#d9c7b0".to_string())));
         assert_eq!(cursed.word("new_host", false), "Summon host");
         assert_eq!(cursed.word("new_host", true), "New host");
         assert_eq!(cursed.word("lock", false), "Lock");
@@ -717,7 +725,8 @@ mod tests {
     fn themes_are_apart_from_skins_and_bring_their_terminal_colours() {
         let skins: Vec<String> = choices().into_iter().map(|c| c.0).collect();
         let themes: Vec<String> = theme_choices().into_iter().map(|c| c.0).collect();
-        assert!(skins.contains(&"steampunk".to_string()));
+        assert!(skins.contains(&"cursed".to_string()));
+        assert!(!skins.contains(&"steampunk".to_string()));
         assert!(!skins.contains(&"dracula".to_string()));
         assert_eq!(themes.len(), opnterm_skin::themes().len());
         assert_eq!(themes[0], "dracula");
@@ -735,7 +744,7 @@ mod tests {
 
     #[test]
     fn an_accent_and_a_terminal_theme_go_on_top() {
-        let base = resolve("steampunk", true);
+        let base = resolve("cursed", true);
         let p = palette_with(base, resolve("nord", true).into(), parse_hex("#3d7fe0"));
         assert!(p.css.contains(&("--accent", "#3d7fe0".to_string())));
         assert!(p.css.contains(&("--accent-text", "#000000".to_string())));
