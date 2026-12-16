@@ -82,6 +82,7 @@ pub(crate) fn open(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId,
             docker: true,
             run: None,
             server: None,
+            parent: None,
         },
         place,
         |_| {},
@@ -100,6 +101,7 @@ enum Phase {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
     Containers,
+    Stacks,
     Resources(ResourceKind),
 }
 
@@ -141,6 +143,9 @@ struct Dk {
     busy: RwSignal<bool>,
     live_busy: RwSignal<bool>,
     listing: RwSignal<bool>,
+    /// The container whose \u{22ef} menu is open, and Prune\u{2026}'s.
+    menu: RwSignal<Option<String>>,
+    prune_menu: RwSignal<bool>,
 }
 
 impl Dk {
@@ -527,6 +532,32 @@ impl Dk {
         });
     }
 
+    /// Pull & redeploy: the stack's images pulled, then brought up again.
+    fn redeploy(self, p: Project) {
+        let name = p.name.clone();
+        self.change(
+            move |a| {
+                Some(format!(
+                    "{} && {}",
+                    project_command(ProjectAction::Pull, &p, a)?,
+                    project_command(ProjectAction::Up, &p, a)?
+                ))
+            },
+            format!("Pulling and redeploying {name}\u{2026}"),
+            {
+                let name = name.clone();
+                move |_| format!("Pulled and redeployed {name}.")
+            },
+            (
+                format!("Pull & redeploy {name}"),
+                Again::Project {
+                    name,
+                    action: ProjectAction::Pull,
+                },
+            ),
+        );
+    }
+
     fn prune(self, kind: ResourceKind) {
         self.asked(Some(kind.prune_question()), "Remove", move || {
             self.change(
@@ -625,6 +656,8 @@ pub(crate) fn DockerView(id: u32, workspace: WorkspaceId, host: HostId) -> impl 
         busy: RwSignal::new(false),
         live_busy: RwSignal::new(false),
         listing: RwSignal::new(false),
+        menu: RwSignal::new(None),
+        prune_menu: RwSignal::new(false),
     };
     dk.start();
     if let Ok(h) = set_interval_with_handle(move || dk.reload(), Duration::from_secs(10)) {
@@ -646,6 +679,152 @@ pub(crate) fn DockerView(id: u32, workspace: WorkspaceId, host: HostId) -> impl 
         }
     };
 
+    // A stack's buttons: Restart stack, Pull & redeploy, Down (asks first),
+    // and Up when something of it is not running.
+    let stack_buttons = move |p: Project, all_up: bool| {
+        let (pr, pp, pd, pu) = (p.clone(), p.clone(), p.clone(), p);
+        view! {
+            <span class="dk-project-actions">
+                <button type="button" class="secondary small" disabled=move || dk.busy.get()
+                    on:click=move |_| dk.project_action(ProjectAction::Restart, pr.clone())>
+                    "Restart stack"
+                </button>
+                <button type="button" class="secondary small" disabled=move || dk.busy.get()
+                    on:click=move |_| dk.redeploy(pp.clone())>
+                    "Pull & redeploy"
+                </button>
+                <button type="button" class="secondary small" disabled=move || dk.busy.get()
+                    on:click=move |_| dk.project_action(ProjectAction::Down, pd.clone())>
+                    "Down"
+                </button>
+                {(!all_up).then(|| view! {
+                    <button type="button" class="secondary small" disabled=move || dk.busy.get()
+                        on:click=move |_| dk.project_action(ProjectAction::Up, pu.clone())>
+                        "Up"
+                    </button>
+                })}
+            </span>
+        }
+    };
+
+    let container_row = move |c: Container| {
+        let name = c.name.clone();
+        let on = {
+            let n = c.name.clone();
+            move || dk.selected.with(|x| x.as_ref() == Some(&n))
+        };
+        let (cpu, mem) = (
+            c.cpu.clone().unwrap_or_else(|| "\u{2014}".into()),
+            c.memory
+                .as_deref()
+                .and_then(|m| m.split(" / ").next())
+                .unwrap_or("\u{2014}")
+                .to_string(),
+        );
+        let ports = if c.ports.is_empty() {
+            "\u{2014}".to_string()
+        } else {
+            c.ports.clone()
+        };
+        let state = format!("{} \u{b7} {}", c.state.label(), c.uptime());
+        let (n_logs, n_shell, n_restart, n_menu) =
+            (name.clone(), name.clone(), name.clone(), name.clone());
+        let can_restart = ContainerAction::Restart.fits(&c);
+        let can_shell = c.state.up() && c.state != ContainerState::Paused;
+        let key = name.clone();
+        let open = {
+            let key = key.clone();
+            move || dk.menu.get().as_deref() == Some(key.as_str())
+        };
+        let more = {
+            let c = c.clone();
+            move || {
+                let c = c.clone();
+                view! {
+                    <div class="menu-backdrop" on:click=move |_| dk.menu.set(None)></div>
+                    <div class="job-menu" role="menu">
+                        {[
+                            ContainerAction::Start,
+                            ContainerAction::Stop,
+                            ContainerAction::Pause,
+                            ContainerAction::Unpause,
+                            ContainerAction::Remove,
+                        ]
+                            .into_iter()
+                            .filter(|a| a.fits(&c))
+                            .map(|a| {
+                                let n = c.name.clone();
+                                view! {
+                                    <button type="button" role="menuitem"
+                                        class=if a == ContainerAction::Remove { "menu-item danger" } else { "menu-item" }
+                                        on:click=move |_| {
+                                            dk.menu.set(None);
+                                            dk.select(n.clone());
+                                            dk.container_action(a);
+                                        }>
+                                        {a.label()}
+                                    </button>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                }
+            }
+        };
+        view! {
+            <tr
+                class="svc-row dk-row"
+                class:on=on
+                class:failed=c.state.problem()
+                title=c.image.clone()
+                on:click=move |_| dk.select(name.clone())
+            >
+                <td>
+                    <span class=dot_class(&c.state)></span>
+                    <span class="svc-name">{c.name.clone()}</span>
+                    <div class="muted small dk-image">{c.image.clone()}</div>
+                </td>
+                <td>{state}</td>
+                <td class="mono small">{ports}</td>
+                <td class="small">{cpu}</td>
+                <td class="small">{mem}</td>
+                <td class="dk-row-actions" on:click=move |ev| ev.stop_propagation()>
+                    <button type="button" class="ghost small dk-logs-btn"
+                        on:click=move |_| {
+                            dk.select(n_logs.clone());
+                            dk.set_pane(Pane::Logs);
+                        }>
+                        "Logs"
+                    </button>
+                    <button type="button" class="ghost small" disabled=!can_shell
+                        on:click=move |_| {
+                            dk.select(n_shell.clone());
+                            dk.shell();
+                        }>
+                        "Shell"
+                    </button>
+                    <button type="button" class="ghost small" disabled=move || !can_restart || dk.busy.get()
+                        on:click=move |_| {
+                            dk.select(n_restart.clone());
+                            dk.container_action(ContainerAction::Restart);
+                        }>
+                        "Restart"
+                    </button>
+                    <button type="button" class="ghost small dk-more" aria-label=format!("More for {n_menu}")
+                        aria-haspopup="menu"
+                        on:click=move |_| {
+                            let k = key.clone();
+                            dk.menu.update(|m| *m = if m.as_deref() == Some(k.as_str()) { None } else { Some(k) });
+                        }>
+                        "\u{22ef}"
+                    </button>
+                    <Show when=open.clone()>{more.clone()}</Show>
+                </td>
+            </tr>
+        }
+    };
+
+    // The containers, a stack at a time, each with its buttons.
     let list = move || {
         let groups: Vec<(Option<Project>, Vec<Container>)> = dk.containers.with(|l| {
             dk.search.with(|q| {
@@ -661,77 +840,121 @@ pub(crate) fn DockerView(id: u32, workspace: WorkspaceId, host: HostId) -> impl 
             } else {
                 "No container matches."
             };
-            return view! { <li class="muted">{empty}</li> }.into_any();
+            return view! { <p class="muted">{empty}</p> }.into_any();
         }
         let several = groups.len() > 1;
         groups
             .into_iter()
             .map(|(project, cs)| {
+                let all_up = cs.iter().all(|c| c.state.up());
+                let count = format!(
+                    "{}{} container{}",
+                    if project.is_some() { "compose \u{b7} " } else { "" },
+                    cs.len(),
+                    if cs.len() == 1 { "" } else { "s" }
+                );
                 let head = match project {
-                    Some(p) => {
-                        let name = p.name.clone();
-                        let actions = ProjectAction::ALL
-                            .into_iter()
-                            .map(|a| {
-                                let p = p.clone();
-                                view! {
-                                    <button
-                                        type="button"
-                                        class="secondary small"
-                                        disabled=move || dk.busy.get()
-                                        on:click=move |_| dk.project_action(a, p.clone())
-                                    >
-                                        {a.label()}
-                                    </button>
-                                }
-                            })
-                            .collect_view();
-                        Some(view! {
-                            <li class="dk-project">
-                                <span class="dk-project-name">{name}</span>
-                                <span class="dk-project-actions">{actions}</span>
-                            </li>
+                    Some(p) => Some(
+                        view! {
+                            <div class="dk-project">
+                                <b class="dk-project-name">{p.name.clone()}</b>
+                                <span class="muted small">{count}</span>
+                                <span class="spacer"></span>
+                                {stack_buttons(p, all_up)}
+                            </div>
                         }
-                        .into_any())
-                    }
+                        .into_any(),
+                    ),
                     None if several => Some(
-                        view! { <li class="dk-project"><span class="dk-project-name">"Not in a project"</span></li> }
+                        view! { <div class="dk-project"><b class="dk-project-name">"Not in a project"</b></div> }
                             .into_any(),
                     ),
                     None => None,
                 };
-                let rows = cs
-                    .into_iter()
-                    .map(|c| {
-                        let name = c.name.clone();
-                        let on = {
-                            let n = c.name.clone();
-                            move || dk.selected.with(|x| x.as_ref() == Some(&n))
-                        };
-                        let usage = match (&c.cpu, &c.memory) {
-                            (Some(cpu), Some(mem)) => format!(" \u{b7} {cpu} \u{b7} {mem}"),
-                            _ => String::new(),
-                        };
-                        let line = format!("{} \u{b7} {}{usage}", c.state.label(), c.uptime());
-                        view! {
-                            <li
-                                class="svc-row dk-row"
-                                class:on=on
-                                class:failed=c.state.problem()
-                                title=c.image.clone()
-                                on:click=move |_| dk.select(name.clone())
-                            >
-                                <span class=dot_class(&c.state)></span>
-                                <span class="svc-name">{c.name.clone()}</span>
-                                <span class="muted small">{line}</span>
-                            </li>
-                        }
-                    })
-                    .collect_view();
-                view! { {head} {rows} }.into_any()
+                let rows = cs.into_iter().map(container_row).collect_view();
+                view! {
+                    <section class="dk-stack">
+                        {head}
+                        <table class="t dk-table">
+                            <thead>
+                                <tr>
+                                    <th>"CONTAINER"</th>
+                                    <th>"STATE"</th>
+                                    <th>"PORTS"</th>
+                                    <th>"CPU"</th>
+                                    <th>"MEMORY"</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>{rows}</tbody>
+                        </table>
+                    </section>
+                }
+                .into_any()
             })
             .collect_view()
             .into_any()
+    };
+
+    // The stacks, one row each.
+    let stacks = move || {
+        let rows: Vec<(Project, usize, usize)> = dk.containers.with(|l| {
+            grouped(l, ContainerFilter::All, "")
+                .into_iter()
+                .filter_map(|(p, cs)| {
+                    p.map(|p| {
+                        (
+                            p.clone(),
+                            cs.len(),
+                            cs.iter().filter(|c| c.state.up()).count(),
+                        )
+                    })
+                })
+                .collect()
+        });
+        if rows.is_empty() {
+            return view! { <p class="muted">"No Compose stacks on this host."</p> }.into_any();
+        }
+        view! {
+            <table class="t dk-table dk-stacks">
+                <thead>
+                    <tr><th>"STACK"</th><th>"CONTAINERS"</th><th>"RUNNING"</th><th></th></tr>
+                </thead>
+                <tbody>
+                    {rows
+                        .into_iter()
+                        .map(|(p, n, up)| view! {
+                            <tr class="dk-stack-row">
+                                <td><b>{p.name.clone()}</b></td>
+                                <td>{n}</td>
+                                <td>{format!("{up} of {n}")}</td>
+                                <td class="dk-row-actions">{stack_buttons(p, up == n)}</td>
+                            </tr>
+                        })
+                        .collect_view()}
+                </tbody>
+            </table>
+        }
+        .into_any()
+    };
+
+    // "4 containers · 1 restarting".
+    let counts = move || {
+        dk.containers.with(|l| {
+            let restarting = l
+                .iter()
+                .filter(|c| c.state == ContainerState::Restarting)
+                .count();
+            let mut s = format!(
+                "{} container{}",
+                l.len(),
+                if l.len() == 1 { "" } else { "s" }
+            );
+            if restarting > 0 {
+                s.push_str(&format!(" \u{b7} {restarting} restarting"));
+            }
+            s
+        })
     };
 
     let logs = move || {
@@ -1008,11 +1231,35 @@ pub(crate) fn DockerView(id: u32, workspace: WorkspaceId, host: HostId) -> impl 
 
     let sections = [
         (Section::Containers, "Containers"),
+        (Section::Stacks, "Stacks"),
         (Section::Resources(ResourceKind::Images), "Images"),
         (Section::Resources(ResourceKind::Volumes), "Volumes"),
         (Section::Resources(ResourceKind::Networks), "Networks"),
     ];
+    let prune_menu = move || {
+        dk.prune_menu.get().then(|| {
+            view! {
+                <div class="menu-backdrop" on:click=move |_| dk.prune_menu.set(false)></div>
+                <div class="job-menu dk-prune-menu" role="menu">
+                    {[ResourceKind::Images, ResourceKind::Volumes, ResourceKind::Networks]
+                        .into_iter()
+                        .map(|k| view! {
+                            <button type="button" role="menuitem" class="menu-item"
+                                on:click=move |_| {
+                                    dk.prune_menu.set(false);
+                                    dk.prune(k);
+                                }>
+                                {format!("Unused {}", k.label().to_lowercase())}
+                            </button>
+                        })
+                        .collect_view()}
+                </div>
+            }
+        })
+    };
 
+    // Not redrawn by a refresh that finds nothing new.
+    let phase = Memo::new(move |_| dk.phase.get());
     view! {
         <div class="tmux-tab svc-tab dk-tab">
             <header class="tmux-head">
@@ -1024,13 +1271,13 @@ pub(crate) fn DockerView(id: u32, workspace: WorkspaceId, host: HostId) -> impl 
                 <button
                     type="button"
                     class="secondary"
-                    disabled=move || dk.phase.get() != Phase::Ready
+                    disabled=move || phase.get() != Phase::Ready
                     on:click=move |_| dk.reload()
                 >
                     "Refresh"
                 </button>
             </header>
-            {move || match dk.phase.get() {
+            {move || match phase.get() {
                 Phase::Connecting => view! { <p class="muted">"Connecting\u{2026}"</p> }.into_any(),
                 Phase::Closed(why) => view! { <p class="err">{why}</p> }.into_any(),
                 Phase::NoDocker => view! { <p class="muted">{NO_DOCKER_TEXT}</p> }.into_any(),
@@ -1040,44 +1287,71 @@ pub(crate) fn DockerView(id: u32, workspace: WorkspaceId, host: HostId) -> impl 
                 }
                 .into_any(),
                 Phase::Ready => view! {
-                    <div class="segs dk-sections">
-                        {sections
-                            .into_iter()
-                            .map(|(s, label)| view! {
-                                <button
-                                    type="button"
-                                    class="seg"
-                                    class:on=move || dk.section.get() == s
-                                    on:click=move |_| dk.set_section(s)
-                                >
-                                    {label}
-                                </button>
-                            })
-                            .collect_view()}
+                    <div class="dk-bar">
+                        <div class="seg-bar dk-sections" role="tablist">
+                            {sections
+                                .into_iter()
+                                .map(|(s, label)| view! {
+                                    <button
+                                        type="button"
+                                        class="seg"
+                                        role="tab"
+                                        class:on=move || dk.section.get() == s
+                                        on:click=move |_| dk.set_section(s)
+                                    >
+                                        {label}
+                                    </button>
+                                })
+                                .collect_view()}
+                        </div>
+                        <Show when=move || dk.section.get() == Section::Containers>
+                            {text_input(dk.search, "Search containers")}
+                            <div class="segs dk-filter">
+                                {ContainerFilter::ALL
+                                    .into_iter()
+                                    .map(|f| view! {
+                                        <button
+                                            type="button"
+                                            class="seg"
+                                            class:on=move || dk.filter.get() == f
+                                            on:click=move |_| dk.filter.set(f)
+                                        >
+                                            {f.label()}
+                                        </button>
+                                    })
+                                    .collect_view()}
+                            </div>
+                        </Show>
+                        <span class="spacer"></span>
+                        <span class="muted small dk-counts">{counts}</span>
+                        <span class="dk-prune">
+                            <button type="button" class="secondary small" disabled=move || dk.busy.get()
+                                aria-haspopup="menu"
+                                on:click=move |_| dk.prune_menu.update(|m| *m = !*m)>
+                                "Prune\u{2026}"
+                            </button>
+                            {prune_menu}
+                        </span>
                     </div>
                     {move || match dk.section.get() {
                         Section::Containers => view! {
-                            <div class="svc-body">
-                                <div class="svc-left">
-                                    <div class="segs">
-                                        {ContainerFilter::ALL
-                                            .into_iter()
-                                            .map(|f| view! {
-                                                <button
-                                                    type="button"
-                                                    class="seg"
-                                                    class:on=move || dk.filter.get() == f
-                                                    on:click=move |_| dk.filter.set(f)
-                                                >
-                                                    {f.label()}
-                                                </button>
-                                            })
-                                            .collect_view()}
-                                    </div>
-                                    {text_input(dk.search, "Search containers")}
-                                    <ul class="svc-list">{list}</ul>
-                                </div>
-                                <div class="svc-right">{detail}</div>
+                            <div class="dk-split">
+                                <div class="dk-top">{list}</div>
+                                {move || dk.selected.get().is_none().then(|| view! {
+                                    {move || dk.note.get().map(|(t, err)| view! {
+                                        <p class=if err { "err small" } else { "muted small" }>{t}</p>
+                                    })}
+                                })}
+                                <div class="svc-right dk-dock">{detail}</div>
+                            </div>
+                        }
+                        .into_any(),
+                        Section::Stacks => view! {
+                            <div class="dk-split">
+                                <div class="dk-top">{stacks}</div>
+                                {move || dk.note.get().map(|(t, err)| view! {
+                                    <p class=if err { "err small" } else { "muted small" }>{t}</p>
+                                })}
                             </div>
                         }
                         .into_any(),

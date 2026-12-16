@@ -50,9 +50,9 @@ with Browser(1300, 860) as b:
         return ("[...document.querySelectorAll('%s .dk-row')]"
                 ".find(r => r.querySelector('.svc-name').innerText.trim() == %s)" % (TAB, json.dumps(name)))
 
-    def to_tab(title):
-        b.js("[...document.querySelectorAll('.tabstrip .tab-title')]"
-             ".find(t => t.innerText.trim() == %s).click()" % json.dumps(title))
+    def to_tab(title, ready=True):
+        b.js("document.querySelector('.tool-strip .tool[data-tool=Docker]').click()")
+        b.wait("!!document.querySelector('%s%s')" % (TAB, " .dk-sections" if ready else ""), "the Docker tab", 30)
 
     def search(sel, value):
         b.js("(() => { const i = document.querySelector(%s); i.value = %s;"
@@ -82,7 +82,7 @@ with Browser(1300, 860) as b:
     b.js("window.__label('Sudo password').querySelector('input').value = 'opnterm'")
     b.save()
     closed("the sudo password saved")
-    to_tab("Docker: docker-box")
+    to_tab("Docker: docker-box", False)
     click_text("%s button" % TAB, "Try again")
     b.wait(NAMES + ".length == 3", "the three containers", 30)
     text_in("%s .tmux-head" % TAB, "through sudo", "the through-sudo note")
@@ -98,12 +98,12 @@ with Browser(1300, 860) as b:
     text_in("%s .dk-logs" % TAB, "shop-db-1 line 3", "its log")
     print("4 through sudo: grouped by project, the failed worker marked")
 
-    click_text("%s .svc-left .seg" % TAB, "Problems")
+    click_text("%s .dk-filter .seg" % TAB, "Problems")
     b.wait(NAMES + ".join() == 'worker'", "only the problem")
-    click_text("%s .svc-left .seg" % TAB, "All")
-    search("%s .svc-left input" % TAB, "web")
+    click_text("%s .dk-filter .seg" % TAB, "All")
+    search("%s .dk-bar > input" % TAB, "web")
     b.wait(NAMES + ".join() == 'shop-web-1'", "the search")
-    search("%s .svc-left input" % TAB, "")
+    search("%s .dk-bar > input" % TAB, "")
     b.shot("w29-docker-list.png")
     print("5 filters and search")
 

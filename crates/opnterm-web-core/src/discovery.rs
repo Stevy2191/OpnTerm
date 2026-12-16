@@ -17,10 +17,14 @@ use std::net::Ipv4Addr;
 
 use opnterm_core::ids::{HostId, WorkspaceId};
 pub use opnterm_discovery::device_kind::{DeviceKind, confidence_label};
+pub use opnterm_discovery::discovery::device_profile_hint;
 pub use opnterm_discovery::discovery::{
     Column, ConnectKind, DiscoveredDevice, browser_urls, can_wake, cell_text, export_csv,
     export_json, host_from_device, kind_text, port_list_text, ports_text, rtt_text, service_name,
     suggested_protocol, view_rows,
+};
+pub use opnterm_discovery::scan_import::{
+    ScanRow, add_label, added_text, hosts_from_rows, scan_rows,
 };
 use opnterm_discovery::wire::from_wire_as_sent;
 pub use opnterm_proto::discovery::{

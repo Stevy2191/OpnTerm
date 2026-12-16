@@ -104,6 +104,10 @@ pub(crate) struct Disc {
     pub(crate) editing: RwSignal<Option<Option<Switch>>>,
     /// Switches being polled now.
     pub(crate) polling: RwSignal<Vec<uuid::Uuid>>,
+    /// The devices ticked in the table (by address), for "Add N hosts".
+    checked: RwSignal<Vec<String>>,
+    /// Where "Add N hosts" puts them: a workspace or folder (`places`).
+    into: RwSignal<String>,
 }
 
 impl Disc {
@@ -133,6 +137,8 @@ impl Disc {
             topology: RwSignal::new(None),
             editing: RwSignal::new(None),
             polling: RwSignal::new(Vec::new()),
+            checked: RwSignal::new(Vec::new()),
+            into: RwSignal::new(String::new()),
         }
     }
 
@@ -161,6 +167,8 @@ impl Disc {
         self.topology.set(None);
         self.editing.set(None);
         self.polling.set(Vec::new());
+        self.checked.set(Vec::new());
+        self.into.set(String::new());
     }
 
     /// This account may scan.
@@ -735,6 +743,7 @@ pub(crate) fn DiscoveryPage() -> impl IntoView {
         <div class="page-body discovery-page">
             <div class="disc-head">
                 <h1>"Discovery"</h1>
+                <span class="muted disc-sub">"Find devices on your networks"</span>
                 <span class="grow"></span>
                 <div class="disc-views">{views}</div>
             </div>
@@ -816,6 +825,28 @@ fn ScanBar(status: Status) -> impl IntoView {
                         on:input=move |ev| d.targets.set(event_target_value(&ev))
                     />
                 </label>
+                <div class="field disc-presets" role="group" aria-label="Ports to try">
+                    <span class="caption">"Port preset"</span>
+                    <div class="segs">
+                        <button type="button" class="seg" class:on=move || d.ports.get().trim().is_empty()
+                            on:click=move |_| d.ports.set(String::new())>
+                            "Common ports"
+                        </button>
+                        <button type="button" class="seg" class:on=move || d.ports.get().trim() == "22"
+                            on:click=move |_| d.ports.set("22".into())>
+                            "SSH only"
+                        </button>
+                        <button type="button" class="seg"
+                            class:on=move || { let p = d.ports.get(); !p.trim().is_empty() && p.trim() != "22" }
+                            on:click=move |_| {
+                                if matches!(d.ports.get_untracked().trim(), "" | "22") {
+                                    d.ports.set("22, 80, 443".into());
+                                }
+                            }>
+                            "Custom"
+                        </button>
+                    </div>
+                </div>
                 <label class="field disc-ports">
                     <span class="caption">"Ports"</span>
                     <input
@@ -1093,7 +1124,30 @@ fn DeviceTable() -> impl IntoView {
                 <div class="table-wrap">
                     <table class="disc-table">
                         <thead>
-                            <tr>{COLUMNS.into_iter().map(|c| header(d, c)).collect_view()}</tr>
+                            <tr>
+                                <th class="col-check">
+                                    <input
+                                        type="checkbox"
+                                        aria-label="Select all"
+                                        prop:checked=move || {
+                                            let shown = shown_addrs(d);
+                                            !shown.is_empty() && d.checked.with(|c| shown.iter().all(|a| c.contains(a)))
+                                        }
+                                        on:change=move |ev| {
+                                            let on = event_target_checked(&ev);
+                                            let shown = shown_addrs(d);
+                                            d.checked.update(|c| {
+                                                c.retain(|a| !shown.contains(a));
+                                                if on {
+                                                    c.extend(shown);
+                                                }
+                                            });
+                                        }
+                                    />
+                                </th>
+                                {COLUMNS.into_iter().map(|c| header(d, c)).collect_view()}
+                                <th class="col-add"></th>
+                            </tr>
                         </thead>
                         {g.into_iter().map(|group| {
                             let count = group.rows.len();
@@ -1103,7 +1157,7 @@ fn DeviceTable() -> impl IntoView {
                             view! {
                                 <tbody>
                                     <tr class="disc-group">
-                                        <th colspan=COLUMNS.len().to_string()>
+                                        <th colspan=(COLUMNS.len() + 2).to_string()>
                                             {format!("{} \u{b7} {count}", group.label)}
                                         </th>
                                     </tr>
@@ -1111,6 +1165,10 @@ fn DeviceTable() -> impl IntoView {
                                         let addr = item.wire.addr.clone();
                                         let on = selected.as_deref() == Some(addr.as_str());
                                         let gone = matches!(item.wire.status, disc::DeviceStatus::Gone);
+                                        let check_addr = item.wire.addr.clone();
+                                        let is_saved = ctx
+                                            .with_vault(|v| !known_hosts(v, &item.dev).is_empty())
+                                            .unwrap_or(false);
                                         view! {
                                             <tr
                                                 class="disc-row"
@@ -1120,7 +1178,43 @@ fn DeviceTable() -> impl IntoView {
                                                 tabindex="0"
                                                 on:click=move |_| d.selected.set(Some(addr.clone()))
                                             >
+                                                <td class="col-check" on:click=move |ev| ev.stop_propagation()>
+                                                    <input
+                                                        type="checkbox"
+                                                        aria-label=format!("Select {check_addr}")
+                                                        prop:checked={
+                                                            let a = check_addr.clone();
+                                                            move || d.checked.with(|c| c.contains(&a))
+                                                        }
+                                                        on:change={
+                                                            let a = check_addr.clone();
+                                                            move |ev| {
+                                                                let on = event_target_checked(&ev);
+                                                                d.checked.update(|c| {
+                                                                    c.retain(|x| *x != a);
+                                                                    if on {
+                                                                        c.push(a.clone());
+                                                                    }
+                                                                });
+                                                            }
+                                                        }
+                                                    />
+                                                </td>
                                                 {COLUMNS.into_iter().map(|c| cell(ctx, &item, c)).collect_view()}
+                                                <td class="col-add" on:click=move |ev| ev.stop_propagation()>
+                                                    {if is_saved {
+                                                        view! { <span class="muted small disc-saved">"\u{2713} Saved"</span> }.into_any()
+                                                    } else {
+                                                        let item = item.clone();
+                                                        view! {
+                                                            <button type="button" class="secondary small disc-add-row"
+                                                                on:click=move |_| add(ctx, item.clone(), None)>
+                                                                "Add host"
+                                                            </button>
+                                                        }
+                                                        .into_any()
+                                                    }}
+                                                </td>
                                             </tr>
                                         }
                                     }).collect_view()}
@@ -1132,7 +1226,168 @@ fn DeviceTable() -> impl IntoView {
             }
             .into_any()
         }}
+        <AddBar />
     }
+}
+
+/// The addresses of the devices the table shows now.
+fn shown_addrs(d: Disc) -> Vec<String> {
+    let r = rows(d);
+    d.items.with(|items| {
+        r.iter()
+            .filter_map(|i| items.get(*i).map(|i| i.wire.addr.clone()))
+            .collect()
+    })
+}
+
+/// "3 selected, into [folder], Add 3 hosts": the ticked devices become
+/// hosts in the chosen folder, each once; the ones already saved are
+/// skipped.
+#[component]
+fn AddBar() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let d = ctx.disc;
+    let count = move || d.checked.with(Vec::len);
+    let options = move || {
+        let list = places(ctx);
+        let current = d.into.get();
+        let default = d
+            .open
+            .get()
+            .map(place_value)
+            .or_else(|| list.first().map(|(v, _)| v.clone()))
+            .unwrap_or_default();
+        let value = if current.is_empty() || !list.iter().any(|(v, _)| *v == current) {
+            default
+        } else {
+            current
+        };
+        list.into_iter()
+            .map(|(v, label)| {
+                let sel = v == value;
+                view! { <option value=v selected=sel>{label}</option> }
+            })
+            .collect_view()
+    };
+    let label = move || match count() {
+        1 => "Add 1 host".to_string(),
+        n => format!("Add {n} hosts"),
+    };
+    let go = move |_| {
+        let list = places(ctx);
+        let place = d.into.get_untracked();
+        let place = if list.iter().any(|(v, _)| *v == place) {
+            place
+        } else {
+            d.open
+                .get_untracked()
+                .map(place_value)
+                .or_else(|| list.first().map(|(v, _)| v.clone()))
+                .unwrap_or_default()
+        };
+        if let Some(to) = parse_place(&place) {
+            add_checked(ctx, to);
+        }
+    };
+    view! {
+        <Show when=move || !d.checked.with(Vec::is_empty)>
+            <div class="disc-addbar" role="group" aria-label="Add the selected devices">
+                <span class="disc-selected">{move || format!("{} selected", count())}</span>
+                <button type="button" class="link" on:click=move |_| d.checked.set(Vec::new())>"Clear"</button>
+                <span class="spacer"></span>
+                <span class="muted small">"into"</span>
+                <select
+                    id="disc-into"
+                    aria-label="Folder for the new hosts"
+                    on:change=move |ev| d.into.set(event_target_value(&ev))
+                >
+                    {options}
+                </select>
+                <button type="button" class="primary" id="disc-add-many" disabled=move || d.busy.get() on:click=go>
+                    {label}
+                </button>
+            </div>
+        </Show>
+    }
+}
+
+/// Adds the ticked devices to `to`: each once, the saved ones skipped,
+/// one host after the other (each synced as any new host).
+fn add_checked(ctx: Ctx, to: Dest) {
+    let d = ctx.disc;
+    let addrs = d.checked.get_untracked();
+    let devices: Vec<disc::DiscoveredDevice> = d.items.with_untracked(|items| {
+        let mut seen = std::collections::HashSet::new();
+        items
+            .iter()
+            .filter(|i| addrs.contains(&i.wire.addr) && seen.insert(i.wire.addr.clone()))
+            .map(|i| i.dev.clone())
+            .collect()
+    });
+    let planned = ctx.with_workspace(to.ws, |w| {
+        let snap = w.snapshot();
+        let rows: Vec<disc::ScanRow> =
+            disc::scan_rows(devices.iter().map(|x| x.to_found()).collect(), &snap)
+                .into_iter()
+                .filter(|r| r.selected)
+                .collect();
+        let mut hosts = disc::hosts_from_rows(&rows, to.ws, to.folder, &snap);
+        for (h, r) in hosts.iter_mut().zip(&rows) {
+            // As Add as host does: the device's own port and profile.
+            if let Some(dev) = devices.iter().find(|x| x.ip() == r.device.addr) {
+                h.protocol = disc::suggested_protocol(&dev.open_ports);
+                if let Some(p) = disc::device_profile_hint(dev) {
+                    h.settings.device_profile = opnterm_web_core::core::model::Inheritable::Value(
+                        opnterm_web_core::core::model::DeviceProfile::Named(p.into()),
+                    );
+                }
+            }
+        }
+        (hosts, rows.len())
+    });
+    let Some((hosts, n)) = planned else {
+        return d.error.set(Some("That workspace is not open.".into()));
+    };
+    let skipped = devices.len() - n;
+    let target = places(ctx)
+        .into_iter()
+        .find(|(v, _)| *v == place_value(to))
+        .map(|(_, l)| l.rsplit(" \u{203a} ").next().unwrap_or(&l).to_string())
+        .unwrap_or_default();
+    d.busy.set(true);
+    add_next(ctx, hosts, 0, skipped, target);
+}
+
+fn add_next(
+    ctx: Ctx,
+    mut hosts: Vec<opnterm_web_core::core::model::Host>,
+    done: usize,
+    skipped: usize,
+    target: String,
+) {
+    let d = ctx.disc;
+    if hosts.is_empty() {
+        let _ = d.busy.try_set(false);
+        let _ = d.checked.try_set(Vec::new());
+        let mut text = if done == 0 {
+            "Nothing new to add.".to_string()
+        } else {
+            disc::added_text(done, &target)
+        };
+        if skipped > 0 {
+            text.push_str(&format!(" {skipped} already saved."));
+        }
+        let _ = ctx.note.try_set(Some(text));
+        return;
+    }
+    let host = hosts.remove(0);
+    ctx.change(Change::Host(Box::new(host)), move |r| match r {
+        Ok(()) => add_next(ctx, hosts, done + 1, skipped, target),
+        Err(e) => {
+            let _ = d.busy.try_set(false);
+            let _ = d.error.try_set(Some(e));
+        }
+    });
 }
 
 /// The selected device: everything known, the person's own name, type

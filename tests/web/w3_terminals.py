@@ -169,7 +169,7 @@ with Browser(1300, 800) as b:
     # The host's tmux button: its sessions, each with Connect, Rename, End.
     hosts()
     b.js("window.__row('tmux-box').querySelector('.tmux-btn').click()")
-    b.wait("[...document.querySelectorAll('.tabstrip .tab-title')].some(t => t.innerText.trim() == 'tmux: tmux-box')",
+    b.wait("document.querySelector('.tool-strip .tool.on')?.innerText.trim() == 'tmux'",
            "the tmux sessions tab", 20)
     b.wait(names + ".includes('opnterm-tmux-box')", "the session in the list", 30)
     b.shot("w3-8b-tmux-sessions.png")
@@ -184,6 +184,12 @@ with Browser(1300, 800) as b:
 
     # Opening the host again with a session running: the list comes first;
     # Connect attaches to it (the mark is still there).
+    # The host's tab still has its terminal, and the row's button shows
+    # that; close the tab first so the host is opened afresh.
+    b.js("[...document.querySelectorAll('.tabstrip .tab:not(.page-tab)')]"
+         ".find(t => t.innerText.includes('tmux-box')).querySelector('.tab-close').click()")
+    b.wait("![...document.querySelectorAll('.tabstrip .tab:not(.page-tab)')].some(t => t.innerText.includes('tmux-box'))",
+           "the host's tab closed", 20)
     hosts()
     connect("tmux-box")
     b.wait(names + ".includes('work')", "the running sessions before the terminal", 30)

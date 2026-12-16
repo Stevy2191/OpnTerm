@@ -19,6 +19,7 @@ use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::connect::{ConnectPlan, PlanError, TerminalPlan, plan, plan_quick};
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
+use opnterm_web_core::core::main_layout::ToolKind;
 use opnterm_web_core::core::repo::KnownHostEntry;
 use opnterm_web_core::core::secret::Secret;
 use opnterm_web_core::core::session::CloseReason;
@@ -157,12 +158,30 @@ pub struct Tab {
     /// The session on the server this tab is attached to (server
     /// sessions). Closing the tab leaves it running there.
     pub server: Option<uuid::Uuid>,
+    /// The host tab this one is a tool of (page 6): its row in the tab
+    /// row is the host tab's, and the host's tool strip switches to it.
+    pub parent: Option<u32>,
 }
 
 impl Tab {
     /// A terminal, not a Files, tmux or Services tab.
     pub fn is_terminal(&self) -> bool {
         !self.files && self.tmux_list.is_none() && !self.services && !self.docker
+    }
+
+    /// The tool this tab shows.
+    pub fn tool(&self) -> ToolKind {
+        if self.files {
+            ToolKind::Files
+        } else if self.tmux_list.is_some() {
+            ToolKind::Tmux
+        } else if self.services {
+            ToolKind::Services
+        } else if self.docker {
+            ToolKind::Docker
+        } else {
+            ToolKind::Terminal
+        }
     }
 }
 
@@ -292,6 +311,14 @@ pub struct Terms {
     pub retrying: RwSignal<HashMap<u32, u32>>,
     /// Each terminal tab's host's quick actions (the strip over it).
     pub quick: RwSignal<HashMap<u32, Vec<opnterm_web_core::core::model::QuickAction>>>,
+    /// The next tab opened for this host joins this host tab (the tool
+    /// strip opened it): see [`Terms::add_tab`].
+    pub joining: RwSignal<Option<(HostId, u32)>>,
+    /// Which tool of each host tab was shown last (host tab id -> tab id).
+    pub face: RwSignal<HashMap<u32, u32>>,
+    /// A server file the host's Files should open in its editor (the
+    /// Scheduled jobs tool's Edit).
+    pub edit_file: RwSignal<Option<(HostId, String)>>,
 }
 
 /// What a terminal tab does on its own, kept for the tab's life (so the
@@ -368,6 +395,9 @@ impl Terms {
             behaviour: StoredValue::new_local(HashMap::new()),
             retrying: RwSignal::new(HashMap::new()),
             quick: RwSignal::new(HashMap::new()),
+            joining: RwSignal::new(None),
+            face: RwSignal::new(HashMap::new()),
+            edit_file: RwSignal::new(None),
         }
     }
 
@@ -616,6 +646,17 @@ impl Terms {
             TabKind::Host(tab.host)
         };
         let title = tab.title.clone();
+        // A tool the host's strip opened joins that host tab, in its pane.
+        let join = self
+            .joining
+            .get_untracked()
+            .filter(|(h, p)| {
+                *h == tab.host
+                    && matches!(place, Place::Here)
+                    && self.tabs.with_untracked(|t| t.iter().any(|t| t.id == *p))
+            })
+            .map(|(_, p)| p);
+        self.joining.set(None);
         let id = self
             .bench
             .try_update(|b| match place {
@@ -623,11 +664,18 @@ impl Terms {
                     .split_with(pane, dir, kind, title.clone())
                     .map(|(_, t)| t)
                     .unwrap_or_else(|| b.open(kind, title.clone())),
-                Place::Here => b.open(kind, title.clone()),
+                Place::Here => {
+                    let t = b.open(kind, title.clone());
+                    if let Some(pane) = join.and_then(|p| b.pane_of(tab_id(p))) {
+                        b.move_tab(t, pane, usize::MAX);
+                    }
+                    t
+                }
             })
             .map(|t| t.0 as u32)
             .unwrap_or(0);
         tab.id = id;
+        tab.parent = join;
         ready(id);
         self.tabs.update(|t| t.push(tab));
         self.show(Some(id));
@@ -661,6 +709,10 @@ impl Terms {
     pub fn show(&self, id: Option<u32>) {
         if let Some(id) = id {
             self.bench.update(|b| b.activate(tab_id(id)));
+            let host_tab = self.host_tab(id);
+            self.face.update(|f| {
+                f.insert(host_tab, id);
+            });
         }
         self.active.set(id);
         if let Some(id) = id {
@@ -700,15 +752,53 @@ impl Terms {
             .unwrap_or(Rect::FULL)
     }
 
-    /// Ends a tab's session and removes it. A tab attached to a session on
-    /// the server ends it there, keeps it or asks, as set (#116).
+    /// Ends a tab's session and removes it, and the tools of the host tab
+    /// with it. A tab attached to a session on the server ends it there,
+    /// keeps it or asks, as set (#116).
     pub fn close(&self, id: u32) {
         self.close_choosing(id, None);
+    }
+
+    /// The host tab `id` belongs to (itself when it is one).
+    pub fn host_tab(&self, id: u32) -> u32 {
+        self.tabs
+            .with_untracked(|t| t.iter().find(|t| t.id == id).and_then(|t| t.parent))
+            .unwrap_or(id)
+    }
+
+    /// Shows host tab `id`: the tool it showed last.
+    pub fn show_host_tab(&self, id: u32) {
+        let tool = self.face.with_untracked(|f| f.get(&id).copied());
+        let there = |t: u32| self.tabs.with_untracked(|ts| ts.iter().any(|x| x.id == t));
+        self.show(Some(tool.filter(|t| there(*t)).unwrap_or(id)));
+    }
+
+    /// The tabs of host tab `host_tab`: itself first, then its tools.
+    pub fn group(&self, host_tab: u32) -> Vec<Tab> {
+        self.tabs.with(|ts| {
+            ts.iter()
+                .filter(|t| t.id == host_tab || t.parent == Some(host_tab))
+                .cloned()
+                .collect()
+        })
     }
 
     /// [`Self::close`]; `end`: a tab's menu chose to end its session on
     /// the server (true) or keep it (false), whatever the setting.
     pub fn close_choosing(&self, id: u32, end: Option<bool>) {
+        let tools: Vec<u32> = self.tabs.with_untracked(|ts| {
+            ts.iter()
+                .filter(|t| t.parent == Some(id))
+                .map(|t| t.id)
+                .collect()
+        });
+        for t in tools {
+            self.close_choosing(t, end);
+        }
+        self.face.update(|f| {
+            f.remove(&id);
+            f.retain(|_, v| *v != id);
+        });
         let on_server = self.server_session(id);
         self.remove(id);
         if let Some((sid, tmux, name)) = on_server {
@@ -799,8 +889,13 @@ impl Terms {
 
     /// Moves a tab into `pane` (dragged onto its tab strip).
     pub fn move_to(&self, id: u32, pane: PaneId) {
-        self.bench
-            .update(|b| b.move_tab(tab_id(id), pane, usize::MAX));
+        // The host tab's tools go with it.
+        let ids: Vec<u32> = self.group(self.host_tab(id)).iter().map(|t| t.id).collect();
+        self.bench.update(|b| {
+            for t in ids {
+                b.move_tab(tab_id(t), pane, usize::MAX);
+            }
+        });
         self.show(Some(id));
     }
 
@@ -1363,6 +1458,7 @@ fn open_host_as(
             docker: false,
             run: p.run.clone(),
             server: None,
+            parent: None,
         };
         // The terminal view starts the connection once it is on the page.
         terms.add_tab(tab, place, |id| {
@@ -1864,6 +1960,7 @@ pub fn attach_running(
         docker: false,
         run: None,
         server: Some(session),
+        parent: None,
     };
     terms.add_tab(tab, Place::Here, |id| {
         PENDING.with(|m| m.borrow_mut().insert(id, p));

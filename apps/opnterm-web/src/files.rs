@@ -48,6 +48,21 @@ pub fn close(id: u32) {
     }
 }
 
+/// Shows the host's Files and opens the server file `path` in its editor
+/// (the Scheduled jobs tool's Edit of a cron.d file or a timer).
+pub(crate) fn edit_file(ctx: Ctx, workspace: WorkspaceId, host: HostId, path: String) {
+    ctx.terms.edit_file.set(Some((host, path)));
+    crate::frame::show_tool(
+        ctx,
+        workspace,
+        host,
+        opnterm_web_core::core::main_layout::ToolKind::Files,
+    );
+}
+
+/// The biggest file the editor opens.
+const EDIT_MAX: u64 = 1_000_000;
+
 /// Opens the files of `host` in a new tab, where `place` says.
 pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, place: Place) {
     if !ctx.server.get_untracked().browser_terminals() {
@@ -100,6 +115,7 @@ fn add_files_tab(
             docker: false,
             run: None,
             server: None,
+            parent: None,
         },
         place,
         move |id| {
@@ -184,6 +200,16 @@ struct Fx {
     archive_format: RwSignal<Format>,
     /// "Compressing\u{2026}" while a Compress or Extract runs.
     busy: RwSignal<Option<String>>,
+    /// The file open in the editor, its text and the text last saved.
+    edit_path: RwSignal<Option<String>>,
+    edit_text: RwSignal<String>,
+    edit_saved: RwSignal<String>,
+    edit_note: RwSignal<Option<(String, bool)>>,
+    /// Both sides (this computer's picked files and the server's) or the
+    /// server only.
+    side_by_side: RwSignal<bool>,
+    /// Files picked or dropped on this computer's side, not yet sent.
+    local: RwSignal<Vec<web_sys::File>>,
 }
 
 impl Fx {
@@ -222,6 +248,12 @@ impl Fx {
             menu: RwSignal::new(None),
             archive_format: RwSignal::new(archive::COMPRESS[0]),
             busy: RwSignal::new(None),
+            edit_path: RwSignal::new(None),
+            edit_text: RwSignal::new(String::new()),
+            edit_saved: RwSignal::new(String::new()),
+            edit_note: RwSignal::new(None),
+            side_by_side: RwSignal::new(crate::look::files_side_by_side()),
+            local: RwSignal::new(Vec::new()),
         }
     }
 
@@ -573,6 +605,75 @@ impl Fx {
             .with(|e| e.iter().find(|e| e.name == name).cloned())
     }
 
+    /// Opens the server file `path` in the editor.
+    fn edit(self, path: String) {
+        let Some(c) = self.conn() else { return };
+        self.edit_text.set(String::new());
+        self.edit_saved.set(String::new());
+        self.edit_note.set(Some(("Reading\u{2026}".into(), false)));
+        self.edit_path.set(Some(path.clone()));
+        leptos::task::spawn_local(async move {
+            let r = transfer::read_text(&c.remote, &path, EDIT_MAX).await;
+            if !self.alive() || self.edit_path.get_untracked().as_deref() != Some(path.as_str()) {
+                return;
+            }
+            match r {
+                Ok(t) => {
+                    self.edit_saved.set(t.clone());
+                    self.edit_text.set(t);
+                    self.edit_note.set(None);
+                }
+                Err(e) => self.edit_note.set(Some((e, true))),
+            }
+        });
+    }
+
+    fn edit_dirty(self) -> bool {
+        self.edit_text.get() != self.edit_saved.get()
+    }
+
+    fn save_edit(self) {
+        let (Some(path), Some(c)) = (self.edit_path.get_untracked(), self.conn()) else {
+            return;
+        };
+        let text = self.edit_text.get_untracked();
+        self.edit_note.set(Some(("Saving\u{2026}".into(), false)));
+        leptos::task::spawn_local(async move {
+            let r = transfer::write_text(&c.remote, &path, &text).await;
+            if !self.alive() {
+                return;
+            }
+            match r {
+                Ok(()) => {
+                    self.edit_saved.set(text);
+                    self.edit_note.set(Some((format!("Saved {path}."), false)));
+                    self.refresh();
+                }
+                Err(e) => self.edit_note.set(Some((e, true))),
+            }
+        });
+    }
+
+    fn close_edit(self) {
+        let leave = move || {
+            self.edit_path.set(None);
+            self.edit_note.set(None);
+        };
+        if self.edit_dirty() {
+            ask_then(
+                Ask::new(
+                    "Discard your changes?",
+                    "The file has changes that were not saved.",
+                    "Discard",
+                    true,
+                ),
+                leave,
+            );
+        } else {
+            leave();
+        }
+    }
+
     fn start_rename(self, e: &FileEntry) {
         self.name_text.set(e.name.clone());
         self.naming.set(Some(Naming::Rename(e.name.clone())));
@@ -844,6 +945,17 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
     let fx = Fx::new(ctx, terms, id, workspace, host);
     fx.connect();
     let picker: NodeRef<leptos::html::Input> = NodeRef::new();
+    let local_picker: NodeRef<leptos::html::Input> = NodeRef::new();
+    // A file the Scheduled jobs tool wants edited.
+    Effect::new(move |_| {
+        let Some((h, path)) = terms.edit_file.get() else {
+            return;
+        };
+        if h == host && terms.active.get() == Some(id) && fx.phase.get() == Phase::Ready {
+            terms.edit_file.set(None);
+            fx.edit(path);
+        }
+    });
     let host_name = ctx
         .with_workspace(workspace, |w| w.host(host).map(|h| h.name.clone()))
         .flatten()
@@ -975,8 +1087,42 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
         view! { <span class="sr-only">{tip}</span><span aria-hidden="true">{label}</span> }
     };
 
+    let locals = move || fx.local.get().into_iter().enumerate().collect::<Vec<_>>();
+    let editor = move || {
+        let path = fx.edit_path.get()?;
+        Some(view! {
+            <div class="file-editor" role="dialog" aria-label="Edit file">
+                <div class="file-editor-bar">
+                    <b class="mono file-editor-path">{path}</b>
+                    <span class="spacer"></span>
+                    {move || fx.edit_note.get().map(|(t, err)| view! {
+                        <span class=if err { "err small" } else { "muted small" } role="status">{t}</span>
+                    })}
+                    <button
+                        type="button"
+                        class="file-editor-save"
+                        disabled=move || !fx.edit_dirty()
+                        on:click=move |_| fx.save_edit()
+                    >
+                        "Save"
+                    </button>
+                    <button type="button" class="secondary" on:click=move |_| fx.close_edit()>
+                        "Close"
+                    </button>
+                </div>
+                <textarea
+                    class="file-editor-text mono"
+                    spellcheck="false"
+                    aria-label="File text"
+                    prop:value=move || fx.edit_text.get()
+                    on:input=move |ev| fx.edit_text.set(event_target_value(&ev))
+                ></textarea>
+            </div>
+        })
+    };
     view! {
         <div class="files-wrap">
+            {editor}
             <Show when=move || closed().is_some()>
                 <div class="term-bar" role="status">
                     <span class="muted small">{move || closed()}</span>
@@ -990,7 +1136,7 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
             <Show when=ready>
                 <div class="files-tools">
                     <button type="button" class="secondary" title="Choose files on this computer to copy to the server folder" on:click=tool_upload>
-                        "Upload\u{2026}"
+                        "Upload"
                     </button>
                     <button
                         type="button"
@@ -1014,6 +1160,19 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                         }
                     >
                         "New folder"
+                    </button>
+                    <button
+                        type="button"
+                        class="secondary file-edit-btn"
+                        title="Edit the selected server file here"
+                        disabled=move || fx.chosen().is_none_or(|e| e.kind != FileKind::File)
+                        on:click=move |_| {
+                            if let Some(e) = fx.chosen() {
+                                fx.edit(remote_join(&fx.cwd.get_untracked(), &e.name));
+                            }
+                        }
+                    >
+                        "Edit"
                     </button>
                     <button
                         type="button"
@@ -1051,6 +1210,30 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                         }
                     />
                     <span class="spacer"></span>
+                    <div class="segs files-layout" role="group" aria-label="Layout">
+                        <button
+                            type="button"
+                            class="seg"
+                            class:on=move || fx.side_by_side.get()
+                            on:click=move |_| {
+                                fx.side_by_side.set(true);
+                                crate::look::set_files_side_by_side(true);
+                            }
+                        >
+                            "Side by side"
+                        </button>
+                        <button
+                            type="button"
+                            class="seg"
+                            class:on=move || !fx.side_by_side.get()
+                            on:click=move |_| {
+                                fx.side_by_side.set(false);
+                                crate::look::set_files_side_by_side(false);
+                            }
+                        >
+                            "Server only"
+                        </button>
+                    </div>
                     <label class="check small">
                         <input
                             type="checkbox"
@@ -1209,6 +1392,106 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                     </select>
                 </div>
                 <div class="files-main" class:no-tree=move || !fx.show_tree.get()>
+                    <Show when=move || fx.side_by_side.get() && !terms.phone.get()>
+                        <section class="local-pane" aria-label="This computer">
+                            <div class="local-head">
+                                <b>"This computer"</b>
+                                <span class="muted small">"files you pick or drop"</span>
+                                <span class="spacer"></span>
+                                <button
+                                    type="button"
+                                    class="secondary small"
+                                    on:click=move |_| {
+                                        if let Some(i) = local_picker.get() {
+                                            i.click();
+                                        }
+                                    }
+                                >
+                                    "Choose files\u{2026}"
+                                </button>
+                                <input
+                                    type="file"
+                                    multiple
+                                    class="hidden"
+                                    node_ref=local_picker
+                                    on:change=move |ev| {
+                                        let input: web_sys::HtmlInputElement = event_target(&ev);
+                                        let files = picked(&input);
+                                        fx.local.update(|l| l.extend(files));
+                                    }
+                                />
+                            </div>
+                            <div
+                                class="local-body"
+                                on:dragover=move |ev: web_sys::DragEvent| ev.prevent_default()
+                                on:drop=move |ev: web_sys::DragEvent| {
+                                    ev.prevent_default();
+                                    ev.stop_propagation();
+                                    let (files, folders) = dropped(&ev);
+                                    if folders > 0 {
+                                        fx.error.set(Some(
+                                            "Folders are not read by a page: drop the files in it instead."
+                                                .into(),
+                                        ));
+                                    }
+                                    fx.local.update(|l| l.extend(files));
+                                }
+                            >
+                                <Show when=move || fx.local.with(Vec::is_empty)>
+                                    <p class="muted small">
+                                        "Drop files here, or choose them, then send them to the server folder. \
+                                         A page can\u{2019}t browse this computer\u{2019}s folders."
+                                    </p>
+                                </Show>
+                                <ul class="local-list">
+                                    <For
+                                        each=locals
+                                        key=|(i, f)| (*i, f.name(), f.size() as u64)
+                                        children=move |(i, f)| {
+                                            let size = opnterm_web_core::core::services::bytes_text(f.size() as u64);
+                                            view! {
+                                                <li class="local-row">
+                                                    <span class="ficon file" aria-hidden="true"></span>
+                                                    <span class="fname-text">{f.name()}</span>
+                                                    <span class="muted small">{size}</span>
+                                                    <button
+                                                        type="button"
+                                                        class="secondary small"
+                                                        on:click=move |_| {
+                                                            let mut one = None;
+                                                            fx.local.update(|l| {
+                                                                if i < l.len() {
+                                                                    one = Some(l.remove(i));
+                                                                }
+                                                            });
+                                                            if let Some(f) = one {
+                                                                fx.upload(vec![f]);
+                                                            }
+                                                        }
+                                                    >
+                                                        "Upload"
+                                                    </button>
+                                                </li>
+                                            }
+                                        }
+                                    />
+                                </ul>
+                                <Show when=move || fx.local.with(|l| l.len() > 1)>
+                                    <button
+                                        type="button"
+                                        class="small local-all"
+                                        on:click=move |_| {
+                                            let all = fx.local.get_untracked();
+                                            fx.local.set(Vec::new());
+                                            fx.upload(all);
+                                        }
+                                    >
+                                        "Upload all"
+                                    </button>
+                                </Show>
+                            </div>
+                        </section>
+                    </Show>
                     <Show when=move || fx.show_tree.get()>
                         <nav class="tree" aria-label="Folders">
                             <span class="tree-head">"Folders"</span>

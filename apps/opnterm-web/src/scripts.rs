@@ -21,6 +21,35 @@ use crate::app::{Ctx, Pane};
 use crate::modal::{Ask, ask_then};
 use opnterm_web_core::look;
 
+/// The library's three tabs: Scripts, Snippets and Run history. Scripts
+/// and Run history are pages; Snippets is the panel beside the terminals.
+#[component]
+pub(crate) fn LibraryTabs() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let on = move |p: Pane| ctx.pane.get() == p;
+    view! {
+        <div class="seg-bar library-tabs" role="tablist" aria-label="Library">
+            <button type="button" class="seg" id="lib-scripts" role="tab" class:on=move || on(Pane::Scripts)
+                on:click=move |_| crate::frame::show_page(ctx, Pane::Scripts)>
+                "Scripts"
+            </button>
+            <button type="button" class="seg" id="lib-snippets" role="tab"
+                on:click=move |_| {
+                    ctx.terms.snippets_open.set(true);
+                    if let Some(id) = ctx.terms.active.get_untracked() {
+                        ctx.terms.show(Some(id));
+                    }
+                }>
+                "Snippets"
+            </button>
+            <button type="button" class="seg" id="lib-runs" role="tab" class:on=move || on(Pane::Runs)
+                on:click=move |_| crate::frame::show_page(ctx, Pane::Runs)>
+                "Run history"
+            </button>
+        </div>
+    }
+}
+
 /// Shows the Scripts page.
 pub(crate) fn open(ctx: Ctx) {
     crate::frame::show_page(ctx, Pane::Scripts);
@@ -519,6 +548,7 @@ pub(crate) fn ScriptsPage() -> impl IntoView {
             on:drop=drop
         >
             <aside class="scripts-side">
+                <LibraryTabs />
                 <h1>"Scripts"</h1>
                 <div class="actions">
                     <label class="button file-button">

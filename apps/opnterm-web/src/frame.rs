@@ -16,7 +16,7 @@ use crate::text::{
 use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::core::ids::{FolderId, HostId, SnippetId, WorkspaceId};
-use opnterm_web_core::core::main_layout::{HostAction, RailItem, fit_actions};
+use opnterm_web_core::core::main_layout::{HostAction, RailItem, ToolKind, fit_actions};
 use opnterm_web_core::core::tabs::{PaneId, SplitDir, TabId};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::metrics;
@@ -214,34 +214,76 @@ pub(crate) fn open_terminal(ctx: Ctx, ws: WorkspaceId, host: HostId) {
 }
 
 fn open_files(ctx: Ctx, ws: WorkspaceId, host: HostId) {
-    ctx.workspace.set(Some(ws));
-    ctx.selected.set(Some(Sel::Host(host)));
-    crate::files::open_files(ctx, ctx.terms, ws, host, Place::Here);
-    close_drawer(ctx);
+    show_tool(ctx, ws, host, ToolKind::Files);
 }
 
-/// Opens one of a host's tool tabs (tmux, Services, Docker) and closes
-/// the drawer.
+/// Shows one of a host's tools (tmux, Services, Docker) on its tab and
+/// closes the drawer.
 fn open_tool(ctx: Ctx, ws: WorkspaceId, host: HostId, a: HostAction) {
+    if let Some(tool) = ToolKind::of_action(a) {
+        show_tool(ctx, ws, host, tool);
+    }
+}
+
+/// Shows `tool` on `host`'s tab (page 6): the tool of the tab shown, else
+/// of the host's first tab, switching in place; a tool the tab has not
+/// shown yet opens in it. A host without a tab gets one with that tool.
+/// Metrics is the host's page.
+pub(crate) fn show_tool(ctx: Ctx, ws: WorkspaceId, host: HostId, tool: ToolKind) {
+    let terms = ctx.terms;
     ctx.workspace.set(Some(ws));
     ctx.selected.set(Some(Sel::Host(host)));
-    let terms = ctx.terms;
-    match a {
-        HostAction::Tmux => {
-            crate::tmux::open(
-                ctx,
-                terms,
-                ws,
-                host,
-                crate::tmux::Mode::Monitor,
-                Place::Here,
-            );
-        }
-        HostAction::Services => crate::services::open(ctx, terms, ws, host, Place::Here),
-        HostAction::Docker => crate::docker::open(ctx, terms, ws, host, Place::Here),
-        _ => return,
-    }
     close_drawer(ctx);
+    if tool == ToolKind::Metrics {
+        show_page(ctx, Pane::Metrics(host));
+        return;
+    }
+    let tabs = terms.tabs.get_untracked();
+    let mine = |t: &&crate::terminal::Tab| t.host == host && t.workspace == ws;
+    let host_tab = terms
+        .active
+        .get_untracked()
+        .and_then(|a| tabs.iter().find(|t| t.id == a))
+        .filter(|t| mine(t))
+        .map(|t| terms.host_tab(t.id))
+        .or_else(|| {
+            tabs.iter()
+                .find(|t| t.parent.is_none() && mine(t))
+                .map(|t| t.id)
+        });
+    if let Some(p) = host_tab {
+        if let Some(t) = terms.group(p).into_iter().find(|t| t.tool() == tool) {
+            // A tool of the tab that lost its connection starts over; a
+            // terminal reconnects where it is.
+            if tool == ToolKind::Terminal || t.id == p || !matches!(t.state, TabState::Closed(_)) {
+                terms.show(Some(t.id));
+                return;
+            }
+            terms.close(t.id);
+        }
+        terms.joining.set(Some((host, p)));
+    }
+    open_tool_tab(ctx, ws, host, tool);
+}
+
+fn open_tool_tab(ctx: Ctx, ws: WorkspaceId, host: HostId, tool: ToolKind) {
+    let terms = ctx.terms;
+    match tool {
+        ToolKind::Terminal => open_host(ctx, terms, ws, host, Place::Here),
+        ToolKind::Files => crate::files::open_files(ctx, terms, ws, host, Place::Here),
+        ToolKind::Services => crate::services::open(ctx, terms, ws, host, Place::Here),
+        ToolKind::Docker => crate::docker::open(ctx, terms, ws, host, Place::Here),
+        ToolKind::Tmux => crate::tmux::open(
+            ctx,
+            terms,
+            ws,
+            host,
+            crate::tmux::Mode::Monitor,
+            Place::Here,
+        ),
+        // A page can't listen on ports; Metrics is a page.
+        ToolKind::Tunnels | ToolKind::Metrics => {}
+    }
 }
 
 /// A host's or folder's name, for confirmations.
@@ -411,6 +453,11 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
     let (ids, _) = terms
         .bench
         .with_untracked(|b| panes::pane_tabs(b, pane, one));
+    // One stop per host tab (its tools are the strip's).
+    let ids: Vec<TabId> = ids
+        .into_iter()
+        .filter(|t| terms.host_tab(t.0 as u32) == t.0 as u32)
+        .collect();
     let mut strip = vec![Strip::Dashboard];
     strip.extend(
         ctx.metrics_tabs
@@ -441,7 +488,7 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
     }
     strip.extend(ids.into_iter().map(|t| Strip::Session(t.0 as u32)));
     let now = match (terms.active.get_untracked(), ctx.pane.get_untracked()) {
-        (Some(id), _) => Strip::Session(id),
+        (Some(id), _) => Strip::Session(terms.host_tab(id)),
         (None, Pane::Metrics(h)) => Strip::Metrics(h),
         (None, Pane::Discovery) => Strip::Discovery,
         (None, Pane::Server) => Strip::Server,
@@ -470,7 +517,7 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
         Strip::Notices => show_page(ctx, Pane::Notices),
         Strip::Credentials => crate::credentials::open(ctx),
         Strip::Settings => show_page(ctx, Pane::Settings),
-        Strip::Session(id) => terms.show(Some(id)),
+        Strip::Session(id) => terms.show_host_tab(id),
     }
 }
 
@@ -1633,12 +1680,9 @@ pub(crate) fn card_button(ctx: Ctx, ws: WorkspaceId, id: HostId, a: HostAction) 
             on:click=move |ev: web_sys::MouseEvent| {
                 ev.stop_propagation();
                 match a {
-                    HostAction::Terminal => open_terminal(ctx, ws, id),
+                    HostAction::Terminal => show_tool(ctx, ws, id, ToolKind::Terminal),
                     HostAction::Files => open_files(ctx, ws, id),
-                    HostAction::Metrics => {
-                        ctx.workspace.set(Some(ws));
-                        show_page(ctx, Pane::Metrics(id));
-                    }
+                    HostAction::Metrics => show_tool(ctx, ws, id, ToolKind::Metrics),
                     HostAction::Tmux | HostAction::Docker | HostAction::Services => {
                         open_tool(ctx, ws, id, a)
                     }
@@ -1852,11 +1896,17 @@ pub(crate) fn TabRow() -> impl IntoView {
         let (ids, active) = terms.bench.with(|b| panes::pane_tabs(b, pane, one));
         let shown = terms.active.get().is_some();
         let all = terms.tabs.get();
+        // A host's tools are one tab: the host tab's (the strip switches).
+        let active = active.and_then(|t| {
+            all.iter()
+                .find(|x| TabId(u64::from(x.id)) == t)
+                .map(|x| x.parent.unwrap_or(x.id))
+        });
         ids.into_iter()
             .filter_map(|t| {
                 all.iter()
-                    .find(|x| TabId(u64::from(x.id)) == t)
-                    .map(|x| (x.clone(), shown && active == Some(t)))
+                    .find(|x| TabId(u64::from(x.id)) == t && x.parent.is_none())
+                    .map(|x| (x.clone(), shown && active == Some(x.id)))
             })
             .collect::<Vec<_>>()
     };
@@ -2052,7 +2102,13 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool) -> impl IntoView
         TabState::Open => "dot ok",
         TabState::Closed(_) => "dot off",
     };
-    let label = format!("Close {}", t.title);
+    // A host tab that is not a terminal is named by its host.
+    let title = if t.is_terminal() {
+        t.title.clone()
+    } else {
+        host_name(ctx, t.workspace, t.host)
+    };
+    let label = format!("Close {title}");
     let menu = context_menu(ctx, Target::Tab(id));
     view! {
         <div
@@ -2071,14 +2127,10 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool) -> impl IntoView
             <button
                 type="button"
                 class="tab-name"
-                on:click=move |_| terms.show(Some(id))
+                on:click=move |_| terms.show_host_tab(id)
             >
                 <span class=dot></span>
-                <span class="tab-title">{t.title.clone()}</span>
-                {t.files.then(|| view! { <span class="tab-badge">"FILES"</span> })}
-                {t.tmux_list.is_some().then(|| view! { <span class="tab-badge">"TMUX"</span> })}
-                {t.services.then(|| view! { <span class="tab-badge">"SERVICES"</span> })}
-                {t.docker.then(|| view! { <span class="tab-badge">"DOCKER"</span> })}
+                <span class="tab-title">{title}</span>
                 {t.server.is_some().then(|| view! {
                     <span
                         class="tag-server"
@@ -2098,6 +2150,84 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool) -> impl IntoView
                 "\u{d7}"
             </button>
         </div>
+    }
+}
+
+/// The header of a host's tab (page 6): the host's name and address, and
+/// its tool strip. A tool shows in place; the strip scrolls sideways on a
+/// narrow screen.
+#[component]
+pub(crate) fn HostStrip() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let terms = ctx.terms;
+    // The shown tab's host and tool, or the host whose Metrics are shown.
+    let shown = move || -> Option<(WorkspaceId, HostId, ToolKind, Option<TabState>)> {
+        match terms.active.get() {
+            Some(id) => terms.tabs.with(|ts| {
+                let t = ts.iter().find(|t| t.id == id)?;
+                let host_tab = t.parent.unwrap_or(t.id);
+                let state = ts
+                    .iter()
+                    .find(|x| x.id == host_tab)
+                    .map(|x| x.state.clone());
+                Some((t.workspace, t.host, t.tool(), state))
+            }),
+            None => match ctx.pane.get() {
+                Pane::Metrics(h) => Some((ctx.workspace.get()?, h, ToolKind::Metrics, None)),
+                _ => None,
+            },
+        }
+    };
+    move || {
+        let (ws, host, now, state) = shown()?;
+        let terminals = ctx.server.get().browser_terminals();
+        ctx.rev.track();
+        let (name, address, tools) = ctx
+            .with_workspace(ws, |w| {
+                w.host(host).map(|h| {
+                    (
+                        h.name.clone(),
+                        h.address.clone(),
+                        view::tool_strip(h.protocol, &h.settings.about.features, true, terminals),
+                    )
+                })
+            })
+            .flatten()?;
+        if tools.is_empty() {
+            return None;
+        }
+        let dot = match state {
+            Some(TabState::Connecting) => "dot busy",
+            Some(TabState::Closed(_)) => "dot off",
+            _ => "dot ok",
+        };
+        let label = format!("Tools of {name}");
+        Some(view! {
+            <div class="host-strip">
+                <div class="host-id">
+                    <span class=dot></span>
+                    <b>{name}</b>
+                    <span class="muted small host-address">{address}</span>
+                </div>
+                <nav class="tool-strip" aria-label=label>
+                    {tools
+                        .into_iter()
+                        .map(|t| view! {
+                            <button
+                                type="button"
+                                class="tool"
+                                class:on=t == now
+                                aria-current=(t == now).then_some("page")
+                                data-tool=t.label()
+                                on:click=move |_| show_tool(ctx, ws, host, t)
+                            >
+                                {t.label()}
+                            </button>
+                        })
+                        .collect_view()}
+                </nav>
+            </div>
+        })
     }
 }
 
@@ -2338,10 +2468,13 @@ pub(crate) fn Page() -> impl IntoView {
         Pane::Credentials => view! { <crate::credentials::CredentialsPage /> }.into_any(),
         Pane::Settings => view! { <crate::settings::SettingsPageView /> }.into_any(),
         Pane::Metrics(id) => view! {
-            <div class="page-body">
-                <section class="card details metrics-page">
-                    <HostMetrics id=id />
-                </section>
+            <div class="page-host">
+                <HostStrip />
+                <div class="page-body">
+                    <section class="card details metrics-page">
+                        <HostMetrics id=id />
+                    </section>
+                </div>
             </div>
         }
         .into_any(),

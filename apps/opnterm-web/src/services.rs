@@ -13,14 +13,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use leptos::prelude::*;
-use opnterm_web_core::connect::plan;
+use opnterm_web_core::connect::{Login, plan};
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::core::run_history::{Again, RunKind};
 use opnterm_web_core::core::services::{
     DEFAULT_LOG_LINES, LogQuery, NO_SYSTEMD_STATUS, NO_SYSTEMD_TEXT, Service, ServiceAction,
     ServiceDetail, ServiceFilter, ServiceState, action_command, action_error, detail_command,
-    detail_rows, list_command, logs_command, parse_detail, parse_logs, parse_services, search_logs,
-    shown_services, toggle_pin, unit_file_command,
+    detail_rows, journal_command, list_command, logs_command, parse_detail, parse_logs,
+    parse_services, search_logs, shown_services, toggle_pin, unit_file_command,
 };
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::session::{self, CommandConn, Net};
@@ -77,6 +77,7 @@ pub(crate) fn open(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId,
             docker: false,
             run: None,
             server: None,
+            parent: None,
         },
         place,
         |_| {},
@@ -98,14 +99,38 @@ enum Pane {
     UnitFile,
 }
 
+/// The tool's sub-tabs (page 6): the services, the host's scheduled jobs,
+/// and its whole journal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sub {
+    Services,
+    Jobs,
+    Journal,
+}
+
+impl Sub {
+    const ALL: [Sub; 3] = [Sub::Services, Sub::Jobs, Sub::Journal];
+
+    fn label(self) -> &'static str {
+        match self {
+            Sub::Services => "Services",
+            Sub::Jobs => "Scheduled jobs",
+            Sub::Journal => "Journal",
+        }
+    }
+}
+
 /// One Services tab's state; every field is a handle, so this is `Copy`.
 #[derive(Clone, Copy)]
-struct Sv {
+pub(crate) struct Sv {
     id: u32,
-    workspace: WorkspaceId,
-    host: HostId,
-    ctx: Ctx,
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) host: HostId,
+    pub(crate) ctx: Ctx,
     terms: Terms,
+    sub: RwSignal<Sub>,
+    /// The user the connection signed in as (for who runs a job).
+    pub(crate) user: RwSignal<Option<String>>,
     phase: RwSignal<Phase>,
     services: RwSignal<Vec<Service>>,
     pinned: RwSignal<Vec<String>>,
@@ -128,11 +153,11 @@ struct Sv {
 }
 
 impl Sv {
-    fn alive(self) -> bool {
+    pub(crate) fn alive(self) -> bool {
         self.phase.try_get_untracked().is_some()
     }
 
-    fn sudo(self) -> Option<String> {
+    pub(crate) fn sudo(self) -> Option<String> {
         self.ctx
             .with_workspace(self.workspace, |w| {
                 w.host(self.host).and_then(|h| {
@@ -152,6 +177,9 @@ impl Sv {
             Some(Err(e)) => return self.failed(e.to_string()),
             None => return self.failed("The vault is busy. Try again in a moment.".into()),
         };
+        if let Login::Password { username, .. } | Login::Key { username, .. } = &p.target.login {
+            self.user.set(Some(username.clone()));
+        }
         let Some(shared) = self
             .ctx
             .account
@@ -188,7 +216,10 @@ impl Sv {
     }
 
     /// Runs `command`; `None` when the tab has no connection (any more).
-    async fn run(self, command: String) -> Option<Result<(String, Option<u32>), String>> {
+    pub(crate) async fn run(
+        self,
+        command: String,
+    ) -> Option<Result<(String, Option<u32>), String>> {
         let c = conn(self.id)?;
         let r = c.run(&command).await;
         if !self.alive() {
@@ -304,7 +335,14 @@ impl Sv {
     /// Loads the log (`after`: only the lines after that cursor, added).
     async fn load_logs(self, unit: String, after: Option<String>) {
         let adding = after.is_some();
-        let Some(cmd) = logs_command(&unit, &self.query(after)) else {
+        // No unit: the Journal tab's whole journal.
+        let q = self.query(after);
+        let cmd = if unit.is_empty() {
+            journal_command(&q)
+        } else {
+            logs_command(&unit, &q)
+        };
+        let Some(cmd) = cmd else {
             self.note.set(Some((
                 "That time is not one journalctl reads: try 2026-12-08 10:00, -1h or today.".into(),
                 true,
@@ -494,6 +532,8 @@ pub(crate) fn ServicesView(id: u32, workspace: WorkspaceId, host: HostId) -> imp
         host,
         ctx,
         terms,
+        sub: RwSignal::new(Sub::Services),
+        user: RwSignal::new(None),
         phase: RwSignal::new(Phase::Connecting),
         services: RwSignal::new(Vec::new()),
         pinned: RwSignal::new(pinned),
@@ -740,6 +780,33 @@ pub(crate) fn ServicesView(id: u32, workspace: WorkspaceId, host: HostId) -> imp
         })
     };
 
+    // Not redrawn by a refresh that finds nothing new (the panels keep
+    // what was typed in them).
+    let phase = Memo::new(move |_| sv.phase.get());
+    let jobs = crate::jobs::Jx::new(sv);
+    let pick = move |s: Sub| {
+        let was = sv.sub.get_untracked();
+        if was == s {
+            return;
+        }
+        sv.sub.set(s);
+        match s {
+            Sub::Services => {
+                if was == Sub::Journal {
+                    sv.selected.set(None);
+                    sv.pane.set(Pane::Status);
+                    sv.reload();
+                }
+            }
+            // No unit: the host's whole journal.
+            Sub::Journal => {
+                sv.pane.set(Pane::Logs);
+                sv.select(String::new());
+            }
+            Sub::Jobs => jobs.load_soon(),
+        }
+    };
+
     view! {
         <div class="tmux-tab svc-tab">
             <header class="tmux-head">
@@ -748,41 +815,73 @@ pub(crate) fn ServicesView(id: u32, workspace: WorkspaceId, host: HostId) -> imp
                 <button
                     type="button"
                     class="secondary"
-                    disabled=move || sv.phase.get() != Phase::Ready
-                    on:click=move |_| sv.reload()
+                    disabled=move || phase.get() != Phase::Ready && sv.sub.get() != Sub::Jobs
+                    on:click=move |_| match sv.sub.get_untracked() {
+                        Sub::Jobs => jobs.load_soon(),
+                        _ => sv.reload(),
+                    }
                 >
                     "Refresh"
                 </button>
             </header>
-            {move || match sv.phase.get() {
+            {move || match phase.get() {
                 Phase::Connecting => view! { <p class="muted">"Connecting\u{2026}"</p> }.into_any(),
                 Phase::Closed(why) => view! { <p class="err">{why}</p> }.into_any(),
-                Phase::NoSystemd => view! { <p class="muted">{NO_SYSTEMD_TEXT}</p> }.into_any(),
-                Phase::Ready => view! {
-                    <div class="svc-body">
-                        <div class="svc-left">
-                            <div class="segs">
-                                {ServiceFilter::ALL
-                                    .into_iter()
-                                    .map(|f| view! {
-                                        <button
-                                            type="button"
-                                            class="seg"
-                                            class:on=move || sv.filter.get() == f
-                                            on:click=move |_| sv.filter.set(f)
-                                        >
-                                            {f.label()}
-                                        </button>
-                                    })
-                                    .collect_view()}
-                            </div>
-                            {text_input(sv.search, "Search services", false)}
-                            <ul class="svc-list">{list}</ul>
+                p @ (Phase::Ready | Phase::NoSystemd) => {
+                    let ready = p == Phase::Ready;
+                    view! {
+                        <div class="seg-bar svc-sub" role="tablist">
+                            {Sub::ALL
+                                .into_iter()
+                                .map(|s| view! {
+                                    <button
+                                        type="button"
+                                        class="seg"
+                                        role="tab"
+                                        class:on=move || sv.sub.get() == s
+                                        on:click=move |_| pick(s)
+                                    >
+                                        {s.label()}
+                                    </button>
+                                })
+                                .collect_view()}
                         </div>
-                        <div class="svc-right">{detail}</div>
-                    </div>
+                        {move || match (sv.sub.get(), ready) {
+                            (Sub::Jobs, _) => crate::jobs::jobs_view(jobs).into_any(),
+                            (_, false) => view! { <p class="muted">{NO_SYSTEMD_TEXT}</p> }.into_any(),
+                            (Sub::Journal, true) => view! {
+                                <div class="svc-journal">{logs}</div>
+                            }
+                            .into_any(),
+                            (Sub::Services, true) => view! {
+                                <div class="svc-body">
+                                    <div class="svc-left">
+                                        <div class="segs">
+                                            {ServiceFilter::ALL
+                                                .into_iter()
+                                                .map(|f| view! {
+                                                    <button
+                                                        type="button"
+                                                        class="seg"
+                                                        class:on=move || sv.filter.get() == f
+                                                        on:click=move |_| sv.filter.set(f)
+                                                    >
+                                                        {f.label()}
+                                                    </button>
+                                                })
+                                                .collect_view()}
+                                        </div>
+                                        {text_input(sv.search, "Search services", false)}
+                                        <ul class="svc-list">{list}</ul>
+                                    </div>
+                                    <div class="svc-right">{detail}</div>
+                                </div>
+                            }
+                            .into_any(),
+                        }}
+                    }
+                    .into_any()
                 }
-                .into_any(),
             }}
         </div>
     }

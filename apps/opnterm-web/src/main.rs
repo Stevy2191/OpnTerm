@@ -48,6 +48,8 @@ mod host_editor;
 #[cfg(target_arch = "wasm32")]
 mod importing;
 #[cfg(target_arch = "wasm32")]
+mod jobs;
+#[cfg(target_arch = "wasm32")]
 mod join;
 #[cfg(target_arch = "wasm32")]
 mod kept;
@@ -73,7 +75,6 @@ mod runs;
 mod scripts;
 #[cfg(target_arch = "wasm32")]
 mod server_page;
-#[cfg(target_arch = "wasm32")]
 mod services;
 #[cfg(target_arch = "wasm32")]
 mod settings;

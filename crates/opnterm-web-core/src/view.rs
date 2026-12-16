@@ -708,6 +708,21 @@ pub fn card_buttons(
         .collect()
 }
 
+/// The tools a host tab's strip shows on this page: the card's buttons
+/// ([`card_buttons`]) as tools, in the strip's order (no More; no Tunnels,
+/// which a page can't listen for).
+pub fn tool_strip(
+    protocol: Protocol,
+    features: &opnterm_core::about::Features,
+    monitored: bool,
+    terminals: bool,
+) -> Vec<opnterm_core::main_layout::ToolKind> {
+    card_buttons(protocol, features, monitored, terminals)
+        .into_iter()
+        .filter_map(opnterm_core::main_layout::ToolKind::of_action)
+        .collect()
+}
+
 /// A host card's button and the gap after it, and the drawer's padding
 /// and a card's (each side), in px (`static/style.css`).
 const CARD_BUTTON: f32 = 24.0;

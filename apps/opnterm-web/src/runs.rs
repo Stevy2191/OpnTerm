@@ -1398,6 +1398,7 @@ pub(crate) fn RunsPage() -> impl IntoView {
     view! {
         <div class="page-body scripts-page runs-page">
             <aside class="scripts-side">
+                <crate::scripts::LibraryTabs />
                 <h1>"Run history"</h1>
                 <div class="actions">
                     <button type="button" id="run-new-button" on:click=move |_| new_run.set(true)>

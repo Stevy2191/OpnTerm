@@ -960,6 +960,7 @@ pub fn App() -> impl IntoView {
                         // sessions and scrollback survive; shown only on their tab.
                         <div class="sessions" class:hidden=move || !terminal_shown()>
                             <crate::terminal::SharedStrip />
+                            <crate::frame::HostStrip />
                             <Bench />
                         </div>
                         <Show when=move || terms.snippets_open.get()>

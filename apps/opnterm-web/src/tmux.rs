@@ -89,6 +89,7 @@ pub(crate) fn open(
             docker: false,
             run: None,
             server: None,
+            parent: None,
         },
         place,
         |_| {},

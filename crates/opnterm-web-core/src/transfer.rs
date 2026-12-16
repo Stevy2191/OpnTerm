@@ -274,6 +274,39 @@ pub async fn upload(
     copied
 }
 
+/// The text of the server file `path`, for the Files editor: at most `max`
+/// bytes, and valid UTF-8 (else the error says why it can't be edited here).
+pub async fn read_text(remote: &Remote, path: &str, max: u64) -> Result<String, String> {
+    let mut src = remote.open_read(path).await.map_err(|e| e.0)?;
+    let mut bytes = Vec::new();
+    let mut buf = vec![0u8; CHUNK];
+    let read = async {
+        loop {
+            let n = src
+                .read(&mut buf)
+                .await
+                .map_err(|e| err("Could not read", path, e).0)?;
+            if n == 0 {
+                return Ok(());
+            }
+            bytes.extend_from_slice(&buf[..n]);
+            if bytes.len() as u64 > max {
+                return Err("That file is too big to edit here: download it instead.".to_string());
+            }
+        }
+    }
+    .await;
+    let _ = src.shutdown().await;
+    read?;
+    String::from_utf8(bytes)
+        .map_err(|_| "That file is not text: it can't be edited here.".to_string())
+}
+
+/// Writes `text` to the server file `path` (replacing it).
+pub async fn write_text(remote: &Remote, path: &str, text: &str) -> Result<(), String> {
+    remote.put(path, text.as_bytes()).await.map_err(|e| e.0)
+}
+
 /// Whether `e` is the error a cancelled transfer ends with.
 pub fn is_cancelled(e: &str) -> bool {
     e == CANCELLED

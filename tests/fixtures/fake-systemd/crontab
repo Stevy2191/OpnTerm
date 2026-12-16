@@ -1,0 +1,11 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A file-backed crontab for the services-box fixture: Alpine's BusyBox
+# crontab refuses to run for a normal user ("must be suid").
+F="$HOME/.fake-crontab"
+case "$1" in
+  -l) [ -f "$F" ] || { echo "no crontab for $(id -un)" >&2; exit 1; }; cat "$F" ;;
+  -r) rm -f "$F" ;;
+  -) cat >"$F" ;;
+  *) echo "usage: crontab [-l|-r|-]" >&2; exit 1 ;;
+esac

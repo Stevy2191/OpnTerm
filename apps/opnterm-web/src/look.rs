@@ -220,6 +220,21 @@ pub fn set_lock_minutes(m: u32) {
     keep(LOCK, Some(m.to_string()));
 }
 
+/// Files shows this computer's side too (side by side), as kept in this
+/// browser; the server's side alone when a phone, or when chosen.
+pub fn files_side_by_side() -> bool {
+    storage()
+        .and_then(|s| s.get_item("opnterm.files.layout").ok().flatten())
+        .is_none_or(|v| v != "server")
+}
+
+pub fn set_files_side_by_side(on: bool) {
+    keep(
+        "opnterm.files.layout",
+        Some(if on { "side" } else { "server" }.to_string()),
+    );
+}
+
 /// The skin in use.
 pub fn palette() -> Palette {
     CURRENT

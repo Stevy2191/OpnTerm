@@ -107,8 +107,7 @@ with Browser(1300, 860) as b:
     b.js("window.__label('Sudo password').querySelector('input').value = 'opnterm'")
     b.save()
     closed("the sudo password saved")
-    b.js("[...document.querySelectorAll('.tabstrip .tab-title')]"
-         ".find(t => t.innerText.trim() == 'Services: services-box').click()")
+    b.js("document.querySelector('.tool-strip .tool[data-tool=Services]').click()")
     b.wait("!!document.querySelector('%s')" % TAB, "the Services tab again")
     act("Restart")
     note("Restarted web.", "the restart")
@@ -134,8 +133,7 @@ with Browser(1300, 860) as b:
     b.wait("(window.__screen(0) || '').includes('$')", "the terminal's prompt", 30)
     b.type("printf '%s\\n' opnterm | sudo -S -p '' systemctl reload web.service; echo ok-$((6*7))")
     b.wait("window.__screen(0).includes('ok-42')", "the reload in the terminal", 30)
-    b.js("[...document.querySelectorAll('.tabstrip .tab-title')]"
-         ".find(t => t.innerText.trim() == 'Services: services-box').click()")
+    b.js("document.querySelector('.tool-strip .tool[data-tool=Services]').click()")
     b.wait("document.querySelector('%s .svc-pre')?.innerText.includes('reload done')" % TAB,
            "the followed line", 30)
     b.js("(() => { const i = [...document.querySelectorAll('%s .svc-logbar input[type=text]')][2];"

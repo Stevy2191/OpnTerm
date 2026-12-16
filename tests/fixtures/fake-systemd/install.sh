@@ -8,6 +8,7 @@ echo 'opnterm ALL=(ALL) ALL' >/etc/sudoers.d/opnterm
 chmod 440 /etc/sudoers.d/opnterm
 install -m 755 /opt/fake-systemd/systemctl /usr/bin/systemctl
 install -m 755 /opt/fake-systemd/journalctl /usr/bin/journalctl
+install -m 755 /opt/fake-systemd/crontab /usr/bin/crontab
 S=/var/lib/fake-systemd
 mkdir -p "$S"
 unit() {
