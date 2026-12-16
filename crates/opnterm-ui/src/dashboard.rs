@@ -731,13 +731,7 @@ pub(crate) fn status_color(b: Badge, theme: &Theme) -> Hsla {
 }
 
 pub(crate) fn level_color(pct: f32, theme: &Theme) -> Hsla {
-    if pct >= 95.0 {
-        theme.danger
-    } else if pct >= 90.0 {
-        theme.warning
-    } else {
-        theme.accent
-    }
+    theme.level_color(pct)
 }
 
 /// A bar with its text: above it (normal rows) or beside it (compact).

@@ -157,7 +157,7 @@ impl RenderOnce for TitleBar {
         } else {
             None
         };
-        // On the right: the skin's title (Nameplate, Blackletter), then the
+        // On the right: the skin's title (Blackletter), then the
         // version.
         let right = div()
             .flex()

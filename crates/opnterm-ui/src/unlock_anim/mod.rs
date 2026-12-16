@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The unlock animation (Settings > Appearance > Unlock animation): a
-//! full-window overlay drawn with GPUI quads, paths and soft shadows that
-//! plays over the change from the unlock dialog to the Dashboard.
+//! The unlock animation (Settings > Appearance > Unlock animation): Real
+//! Blood, a full-window overlay drawn with GPUI quads, paths and soft
+//! shadows that plays over the change from the unlock dialog to the
+//! Dashboard.
 //!
-//! - The list, names and timings are shared with the web client
-//!   ([`opnterm_skin::unlock`]); each animation is drawn by its own file here.
+//! - "Match skin" plays it only for a skin whose `unlock` is `real_blood`
+//!   (Cursed); every other skin unlocks straight to the Dashboard. "Off"
+//!   never plays it. The name and timings are shared with the web client
+//!   ([`opnterm_skin::unlock`]); it is drawn by `real_blood.rs`.
 //! - It starts only after the vault is unlocked, so it never delays
 //!   anything; the Dashboard is already built underneath.
 //! - Any click or key (Escape too) ends it at once; it never takes input
@@ -25,7 +28,6 @@ use gpui::{
     point, px, quad, size,
 };
 use opnterm_skin::{UnlockAnimation, UnlockStyle};
-use opnterm_state::AppData;
 
 use crate::settings::AppSettings;
 use crate::theme::Theme;
@@ -33,7 +35,7 @@ use crate::theme::Theme;
 // ----- what plays (pure) -----
 
 /// The animation to play after an unlock: none when the system asks for
-/// reduced motion or the setting is Off.
+/// reduced motion, the setting is Off, or the skin has none (Match skin).
 pub fn choose(
     setting: UnlockAnimation,
     skin: Option<UnlockStyle>,
@@ -150,7 +152,7 @@ impl EventEmitter<UnlockOverlayDone> for UnlockOverlay {}
 impl UnlockOverlay {
     /// The overlay for an unlock that just happened, or `None` when nothing
     /// should play (Off, or reduced motion).
-    pub fn start(_data: &Entity<AppData>, cx: &mut App) -> Option<Entity<UnlockOverlay>> {
+    pub fn start(cx: &mut App) -> Option<Entity<UnlockOverlay>> {
         let setting = AppSettings::get(cx).unlock_animation;
         let skin = Theme::get(cx).variants.unlock;
         let reduce = system_reduces_motion();

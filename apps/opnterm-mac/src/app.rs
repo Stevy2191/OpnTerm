@@ -169,7 +169,7 @@ fn open_data(cx: &mut App) -> Result<AppData, String> {
 
 /// The fonts the built-in skins use, built into the app so text looks the
 /// same on every Mac (JetBrains Mono for terminals, Inter for the
-/// interface, and the Steampunk and Cursed faces). Licenses: `assets/fonts/*-LICENSE.txt`.
+/// interface, and the Cursed faces). Licenses: `assets/fonts/*-LICENSE.txt`.
 const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"),
     include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf"),
@@ -179,14 +179,6 @@ const BUNDLED_FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/Inter-Medium.otf"),
     include_bytes!("../assets/fonts/Inter-SemiBold.otf"),
     include_bytes!("../assets/fonts/Inter-Bold.otf"),
-    // Steampunk.
-    include_bytes!("../assets/fonts/Cinzel-Regular.ttf"),
-    include_bytes!("../assets/fonts/Cinzel-Bold.ttf"),
-    include_bytes!("../assets/fonts/CrimsonPro-Regular.ttf"),
-    include_bytes!("../assets/fonts/CrimsonPro-SemiBold.ttf"),
-    include_bytes!("../assets/fonts/CrimsonPro-Italic.ttf"),
-    include_bytes!("../assets/fonts/CourierPrime-Regular.ttf"),
-    include_bytes!("../assets/fonts/CourierPrime-Bold.ttf"),
     // Cursed.
     include_bytes!("../assets/fonts/GrenzeGotisch-Regular.ttf"),
     include_bytes!("../assets/fonts/GrenzeGotisch-Bold.ttf"),
@@ -1140,7 +1132,7 @@ impl Shell {
     }
 
     fn play_unlock_animation(&mut self, cx: &mut Context<Self>) {
-        let Some(view) = opnterm_ui::UnlockOverlay::start(&self.data, cx) else {
+        let Some(view) = opnterm_ui::UnlockOverlay::start(cx) else {
             return;
         };
         cx.subscribe(

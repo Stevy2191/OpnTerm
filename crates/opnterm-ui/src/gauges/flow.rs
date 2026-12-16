@@ -70,10 +70,10 @@ fn reading(label: &str, rate: f64, theme: &Theme) -> Div {
 // ---- Forge (Default Dark) ----
 
 /// The forge's colour at `fraction` of the scale: iron (muted text) when
-/// cold, the copper accent in the middle, ember at the top.
+/// cold, the meter colour (copper) in the middle, ember at the top.
 pub fn heat(theme: &Theme, fraction: f32) -> Hsla {
     let iron = theme.text_muted;
-    let copper = theme.accent;
+    let copper = theme.meter();
     let ember = theme.color_or("ember", theme.danger);
     let f = fraction.clamp(0.0, 1.0);
     if f < 0.5 {
@@ -148,7 +148,7 @@ fn smooth(p: &mut PathBuilder, pts: &[Point<Pixels>]) {
 /// above the axis and out mirrored below, then "↓ 304 B/s  ↑ 2 B/s".
 pub fn waveform(t: &Throughput, theme: &Theme) -> Div {
     let split = t.history_split.clone();
-    let (accent, axis) = (theme.accent, theme.border);
+    let (accent, axis) = (theme.meter(), theme.border);
     let graph = canvas(
         |_, _, _| {},
         move |b: Bounds<Pixels>, _, window, _| {
@@ -308,7 +308,7 @@ pub fn current(t: &Throughput, theme: &Theme) -> Div {
     let fraction = gauge_fraction(total);
     let (light, mid, dark) = brass(theme);
     let ticks = theme.text_muted;
-    let needle = theme.accent;
+    let needle = theme.meter();
     let ember = theme.color_or("ember", theme.danger);
     let scale = canvas(
         |_, _, _| {},

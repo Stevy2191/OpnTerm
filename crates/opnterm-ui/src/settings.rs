@@ -406,7 +406,7 @@ const METRICS_PARALLEL: [u8; 5] = [1, 2, 4, 8, 16];
 fn unlock_animation_label(a: UnlockAnimation, skin: Option<opnterm_skin::UnlockStyle>) -> String {
     match a {
         UnlockAnimation::MatchSkin => {
-            let plays = a.resolve(skin).map_or("", |s| s.name());
+            let plays = a.resolve(skin).map_or("none for this skin", |s| s.name());
             format!("{} ({plays})", a.label())
         }
         _ => a.label().to_string(),
@@ -1544,8 +1544,10 @@ impl SettingsView {
             .child(Self::row(
                 "Unlock animation",
                 Some(
-                    "Plays when the vault unlocks; any click or key skips it. \
-                     Skipped when the system asks for reduced motion.",
+                    "Match skin plays the skin's own unlock animation when the vault \
+                     unlocks (Cursed has one; other skins go straight to the Dashboard). \
+                     Any click or key skips it, and it is skipped when the system asks \
+                     for reduced motion.",
                 ),
                 self.select(
                     "unlock-animation",

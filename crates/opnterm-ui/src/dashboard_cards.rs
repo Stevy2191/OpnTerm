@@ -2,7 +2,7 @@
 //! The Dashboard's Blocks and Attention first views and its locked state
 //! (page 2 of the layout redesign). The model comes from
 //! `opnterm_state::dashboard` ([`host_card`], [`attention_first`]); this file
-//! only draws it, with skin tokens (the rings use the accent colour, and the
+//! only draws it, with skin tokens (the rings use the meter colour, and the
 //! warning and danger colours as a figure gets high, like the list's bars).
 //!
 //! - Blocks: group headers, then a grid of host cards: name, address, a

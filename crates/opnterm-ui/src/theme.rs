@@ -219,6 +219,24 @@ impl Theme {
         self.colors.get(key).copied().unwrap_or(fallback)
     }
 
+    /// The colour of usage rings, bars and gauges: the skin's optional
+    /// `meter`, else its accent.
+    pub fn meter(&self) -> Hsla {
+        self.color_or("meter", self.accent)
+    }
+
+    /// A usage figure's colour: danger from 95 %, warning from 90 %, else
+    /// the meter colour.
+    pub fn level_color(&self, pct: f32) -> Hsla {
+        if pct >= 95.0 {
+            self.danger
+        } else if pct >= 90.0 {
+            self.warning
+        } else {
+            self.meter()
+        }
+    }
+
     /// The colour of a highlight slot, for the terminal layout.
     pub fn highlight_rgb(&self, slot: Slot) -> opnterm_term::Rgb {
         let i = Slot::ALL.iter().position(|s| *s == slot).unwrap_or(0);
@@ -240,5 +258,51 @@ impl Theme {
     pub fn install_with(skin: &Skin, o: &ThemeOverrides, cx: &mut App) {
         cx.set_global(Theme::from_skin_with(skin, o));
         cx.refresh_windows();
+    }
+}
+
+#[cfg(test)]
+mod meter_tests {
+    use super::*;
+    use opnterm_skin::{Builtin, builtin};
+
+    fn theme(b: Builtin) -> Theme {
+        Theme::from_skin(&builtin(b).skin)
+    }
+
+    #[test]
+    fn meter_is_the_skins_meter_else_the_accent() {
+        let cursed = theme(Builtin::Cursed);
+        assert_eq!(cursed.meter(), cursed.colors["meter"]);
+        assert_ne!(cursed.meter(), cursed.accent);
+        for b in [Builtin::DefaultDark, Builtin::Nord, Builtin::DefaultLight] {
+            let t = theme(b);
+            assert!(!t.colors.contains_key("meter"), "{b:?}");
+            assert_eq!(t.meter(), t.accent, "{b:?}");
+        }
+    }
+
+    #[test]
+    fn danger_and_warning_override_the_meter_over_a_threshold() {
+        for b in [Builtin::Cursed, Builtin::Nord] {
+            let t = theme(b);
+            assert_eq!(t.level_color(0.0), t.meter());
+            assert_eq!(t.level_color(89.9), t.meter());
+            assert_eq!(t.level_color(90.0), t.warning);
+            assert_eq!(t.level_color(94.9), t.warning);
+            assert_eq!(t.level_color(95.0), t.danger);
+            assert_eq!(t.level_color(100.0), t.danger);
+        }
+    }
+
+    #[test]
+    fn cursed_ring_tracks_show_on_the_card() {
+        // The rings' track is `border`; it must stand off `bg.panel`.
+        let t = theme(Builtin::Cursed);
+        let lum = |c: Hsla| {
+            let r: gpui::Rgba = c.into();
+            0.2126 * r.r + 0.7152 * r.g + 0.0722 * r.b
+        };
+        assert!((lum(t.border) - lum(t.bg_panel)).abs() > 0.03);
     }
 }
