@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Files</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#88c0d0}a:hover{color:#eceff4}
+.rb{width:36px;height:36px;border:0;border-radius:8px;background:transparent;color:#b1bac9;display:flex;align-items:center;justify-content:center;padding:0}
+.bar{height:6px;border-radius:3px;background:#3b4252;overflow:hidden;flex:1}.bar>i{display:block;height:100%;border-radius:3px}
+.t{border-collapse:collapse;width:100%}.t td,.t th{text-align:left;padding:8px 10px;border-bottom:1px solid #3b425288;font-weight:400}.t th{font-size:11px;letter-spacing:.06em;color:#b1bac9}
+.help{font-size:12px;color:#b1bac9;line-height:17px}
+.mono{font-family:'JetBrains Mono',Menlo,monospace}
+</style>
+</helmet>
+<div style="width:1280px;height:800px;display:flex;flex-direction:column;background:#2e3440;color:#eceff4;font-family:Inter,system-ui,sans-serif;font-size:13px;overflow:hidden">
+  <div style="height:40px;flex:none;background:#242933;display:flex;align-items:center;padding:0 12px;gap:14px;border-bottom:1px solid #3b4252">
+    <div style="display:flex;gap:8px;width:52px"><span style="width:12px;height:12px;border-radius:6px;background:#bf616a"></span><span style="width:12px;height:12px;border-radius:6px;background:#ebcb8b"></span><span style="width:12px;height:12px;border-radius:6px;background:#a3be8c"></span></div>
+    <button style="border:0;background:transparent;color:#eceff4;font:inherit;font-weight:600;display:flex;gap:6px;align-items:center">Personal Workspace <span style="color:#b1bac9">▾</span></button>
+    <div style="flex:1;display:flex;justify-content:center">
+      <label style="width:420px;height:28px;border-radius:8px;background:#292e39;border:1px solid #434c5e;display:flex;align-items:center;gap:8px;padding:0 10px;color:#b1bac9;box-sizing:border-box">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M21 21l-4-4"></path></svg>
+        <input aria-label="Connect or search hosts" placeholder="Connect to a host or user@host" style="flex:1;border:0;background:transparent;color:#eceff4;font:inherit;outline:none">
+        <span style="font-size:11px;border:1px solid #434c5e;border-radius:4px;padding:1px 5px">⌘K</span>
+      </label>
+    </div>
+    <div style="width:96px;display:flex;justify-content:flex-end;color:#b1bac9;font-size:12px">v0.5.0</div>
+  </div>
+  <div style="flex:1;display:flex;min-height:0">
+    <nav aria-label="Main" style="width:52px;flex:none;background:#292e39;display:flex;flex-direction:column;align-items:center;padding:10px 0;gap:6px;border-right:1px solid #3b4252">
+      <button class="rb" aria-label="Hosts" style="background:#88c0d022;color:#88c0d0"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"></rect><rect x="3" y="14" width="18" height="6" rx="2"></rect><path d="M7 7h.01M7 17h.01"></path></svg></button>
+      <button class="rb" aria-label="Dashboard"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg></button>
+      <button class="rb" aria-label="Discovery"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 3a9 9 0 019 9M12 21a9 9 0 01-9-9"></path></svg></button>
+      <button class="rb" aria-label="Credentials"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8" cy="15" r="4"></circle><path d="M11 12l9-9M17 6l3 3"></path></svg></button>
+      <div style="flex:1"></div>
+      <button class="rb" aria-label="Settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"></path></svg></button>
+    </nav>
+    <main style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div style="height:36px;flex:none;display:flex;align-items:flex-end;gap:2px;padding:0 8px;background:#292e39;border-bottom:1px solid #3b4252">
+        <button style="height:30px;border:0;border-radius:8px 8px 0 0;background:transparent;color:#b1bac9;font:inherit;padding:0 12px">Dashboard</button><button style="height:30px;border:0;border-radius:8px 8px 0 0;background:#2e3440;color:#eceff4;font:inherit;padding:0 12px;display:flex;gap:8px;align-items:center">web-01 <span style="color:#b1bac9">×</span></button>
+        <button style="height:30px;border:0;border-radius:8px 8px 0 0;background:transparent;color:#b1bac9;font:inherit;padding:0 12px;display:flex;gap:8px;align-items:center"><span style="width:7px;height:7px;border-radius:4px;background:#a3be8c"></span>zsh — This Mac <span style="color:#b1bac9">×</span></button>
+        
+        <button aria-label="New tab" style="height:30px;width:30px;border:0;background:transparent;color:#b1bac9;font-size:16px">+</button>
+        <div style="flex:1"></div>
+        <button style="height:28px;margin-bottom:4px;border:1px solid #434c5e;border-radius:7px;background:transparent;color:#b1bac9;font:inherit;font-size:12px;padding:0 10px;display:flex;gap:6px;align-items:center"><span class="mono">&lt;/&gt;</span> Snippets</button>
+      </div>
+      <div style="flex:1;display:flex;flex-direction:column;min-height:0"><div style="display:flex;align-items:center;gap:14px;padding:8px 20px 0;border-bottom:1px solid #3b4252"><div style="display:flex;align-items:center;gap:8px;padding-bottom:6px"><span style="display:inline-block;width:8px;height:8px;border-radius:4px;background:#a3be8c;margin-right:8px"></span><b style="font-weight:600">web-01</b><span class="help">10.0.4.21</span></div><div style="flex:1"></div><button style="height:30px;border:0;border-bottom:2px solid transparent;background:transparent;color:#b1bac9;font:inherit;padding:0 10px">Terminal</button><button style="height:30px;border:0;border-bottom:2px solid #88c0d0;background:transparent;color:#eceff4;font:inherit;padding:0 10px">Files</button><button style="height:30px;border:0;border-bottom:2px solid transparent;background:transparent;color:#b1bac9;font:inherit;padding:0 10px">Services</button><button style="height:30px;border:0;border-bottom:2px solid transparent;background:transparent;color:#b1bac9;font:inherit;padding:0 10px">Docker</button><button style="height:30px;border:0;border-bottom:2px solid transparent;background:transparent;color:#b1bac9;font:inherit;padding:0 10px">tmux</button><button style="height:30px;border:0;border-bottom:2px solid transparent;background:transparent;color:#b1bac9;font:inherit;padding:0 10px">Tunnels</button><button style="height:30px;border:0;border-bottom:2px solid transparent;background:transparent;color:#b1bac9;font:inherit;padding:0 10px">Metrics</button></div><div style="display:flex;align-items:center;gap:10px;padding:10px 20px"><button style="height:28px;padding:0 12px;border-radius:7px;font:inherit;font-size:12px;white-space:nowrap;border:1px solid #434c5e;background:transparent;color:#eceff4">↑ Upload</button><button style="height:28px;padding:0 12px;border-radius:7px;font:inherit;font-size:12px;white-space:nowrap;border:1px solid #434c5e;background:transparent;color:#eceff4">↓ Download</button><button style="height:28px;padding:0 12px;border-radius:7px;font:inherit;font-size:12px;white-space:nowrap;border:1px solid #434c5e;background:transparent;color:#eceff4">New folder</button><button style="height:28px;padding:0 12px;border-radius:7px;font:inherit;font-size:12px;white-space:nowrap;border:1px solid #434c5e;background:transparent;color:#eceff4">Edit</button><div style="flex:1"></div><div style="display:inline-flex;background:#292e39;border:1px solid #434c5e;border-radius:8px;padding:2px"><button style="height:26px;border:0;border-radius:6px;padding:0 10px;font:inherit;font-size:12px;background:#88c0d022;color:#88c0d0">Side by side</button><button style="height:26px;border:0;border-radius:6px;padding:0 10px;font:inherit;font-size:12px;background:transparent;color:#b1bac9">Server only</button></div></div><div style="flex:1;display:flex;min-height:0;border-top:1px solid #3b4252"><div style="flex:1;display:flex;flex-direction:column;min-width:0"><div style="display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid #3b4252"><b style="font-weight:600">This Mac</b><span class="mono help" style="flex:1">~/Projects/web</span><input aria-label="Filter" placeholder="Filter" style="width:120px;height:28px;border-radius:7px;border:1px solid #434c5e;background:#292e39;color:#eceff4;padding:0 10px;font:inherit;font-size:12px"></div><div style="flex:1;overflow:auto;padding:0 8px"><table class="t"><tr><th>NAME</th><th>SIZE</th><th>CHANGED</th></tr><tr style=""><td><span style="color:#88c0d0;margin-right:8px">▸</span>Documents</td><td class="help">—</td><td class="help">Today</td></tr><tr style=""><td><span style="color:#88c0d0;margin-right:8px">▸</span>Downloads</td><td class="help">—</td><td class="help">Today</td></tr><tr style=""><td><span style="color:#88c0d0;margin-right:8px">·</span>backup.sh</td><td class="help">2 KB</td><td class="help">Mon</td></tr><tr style="background:#88c0d022"><td><span style="color:#88c0d0;margin-right:8px">·</span>nginx.conf</td><td class="help">4 KB</td><td class="help">Dec 2</td></tr><tr style=""><td><span style="color:#88c0d0;margin-right:8px">·</span>notes.md</td><td class="help">1 KB</td><td class="help">Nov 30</td></tr></table></div></div><div style="width:1px;background:#3b4252"></div><div style="flex:1;display:flex;flex-direction:column;min-width:0"><div style="display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid #3b4252"><b style="font-weight:600">web-01</b><span class="mono help" style="flex:1">/etc/nginx</span><input aria-label="Filter" placeholder="Filter" style="width:120px;height:28px;border-radius:7px;border:1px solid #434c5e;background:#292e39;color:#eceff4;padding:0 10px;font:inherit;font-size:12px"></div><div style="flex:1;overflow:auto;padding:0 8px"><table class="t"><tr><th>NAME</th><th>SIZE</th><th>CHANGED</th></tr><tr style=""><td><span style="color:#88c0d0;margin-right:8px">▸</span>..</td><td class="help"></td><td class="help"></td></tr><tr style=""><td><span style="color:#88c0d0;margin-right:8px">▸</span>conf.d</td><td class="help">—</td><td class="help">Dec 1</td></tr><tr style=""><td><span style="color:#88c0d0;margin-right:8px">▸</span>sites-enabled</td><td class="help">—</td><td class="help">Dec 1</td></tr><tr style=""><td><span style="color:#88c0d0;margin-right:8px">·</span>nginx.conf</td><td class="help">3 KB</td><td class="help">Nov 12</td></tr><tr style=""><td><span style="color:#88c0d0;margin-right:8px">·</span>mime.types</td><td class="help">5 KB</td><td class="help">Oct 4</td></tr></table></div></div></div><div style="flex:none;border-top:1px solid #3b4252;padding:10px 20px;display:flex;align-items:center;gap:14px"><b style="font-weight:600">Transfers</b><span style="flex:1;display:flex;align-items:center;gap:10px"><span class="mono" style="font-size:12px">nginx.conf → /etc/nginx</span><span style="flex:1;max-width:260px;height:6px;border-radius:3px;background:#3b4252;overflow:hidden"><i style="display:block;width:64%;height:100%;background:#88c0d0"></i></span><span class="help">64 %</span></span><button style="height:28px;padding:0 12px;border-radius:7px;font:inherit;font-size:12px;white-space:nowrap;border:1px solid #434c5e;background:transparent;color:#eceff4">Clear finished</button></div></div>
+    </main>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
