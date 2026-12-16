@@ -89,6 +89,8 @@ private sealed interface SvcListing {
     data class Ready(val all: List<ServiceInfo>) : SvcListing
 }
 
+private enum class SvcTool(val title: String) { SERVICES("Services"), JOBS("Scheduled jobs") }
+
 private enum class Pane(val title: String) { STATUS("Status"), LOGS("Logs"), UNIT("Unit file") }
 
 private val FILTERS = listOf(
@@ -132,6 +134,8 @@ fun ServicesScreen(state: AppState, host: HostInfo) {
     var note by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     var asking by remember { mutableStateOf<ServiceActionChoice?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var tool by remember { mutableStateOf(SvcTool.SERVICES) }
+    var jobsRefresh by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     fun back() {
         if (selected != null) {
@@ -267,11 +271,16 @@ fun ServicesScreen(state: AppState, host: HostInfo) {
         topBar = {
             TopAppBar(
                 title = {
-                    Text(selected?.let { "${it.name} on ${host.name}" } ?: "Services on ${host.name}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        selected?.let { "${it.name} on ${host.name}" }
+                            ?: if (tool == SvcTool.JOBS) "Scheduled jobs on ${host.name}" else "Services on ${host.name}",
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 navigationIcon = { IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
-                    if (listing is SvcListing.Ready) {
+                    if (tool == SvcTool.JOBS && selected == null) {
+                        IconButton(onClick = { jobsRefresh++ }) { Icon(Icons.Filled.Refresh, "Refresh") }
+                    } else if (listing is SvcListing.Ready) {
                         IconButton(enabled = !busy, onClick = { scope.launch { reload(); loadPane() } }) { Icon(Icons.Filled.Refresh, "Refresh") }
                     }
                 },
@@ -279,7 +288,17 @@ fun ServicesScreen(state: AppState, host: HostInfo) {
         },
     ) { pad ->
         Column(Modifier.fillMaxSize().padding(pad)) {
-            when (val l = listing) {
+            // Services and Scheduled jobs sit side by side on the list; a service's own page has none.
+            if (selected == null) {
+                TabRow(selectedTabIndex = tool.ordinal) {
+                    SvcTool.entries.forEach { t ->
+                        Tab(selected = tool == t, onClick = { tool = t }, text = { Text(t.title) })
+                    }
+                }
+            }
+            if (tool == SvcTool.JOBS && selected == null) {
+                JobsPane(state, host, { conn.session }, status == SessionStatus.Connected, jobsRefresh)
+            } else when (val l = listing) {
                 SvcListing.Loading -> if (note == null) {
                     Row(Modifier.fillMaxWidth().padding(24.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.padding(4.dp))
@@ -372,7 +391,7 @@ fun ServicesScreen(state: AppState, host: HostInfo) {
 }
 
 @Composable
-private fun NoteText(note: Pair<String, Boolean>?) {
+internal fun NoteText(note: Pair<String, Boolean>?) {
     note?.let { (text, err) ->
         Text(
             text,

@@ -413,6 +413,31 @@ class EndToEndTest {
         rule.onNodeWithContentDescription("Back").performClick()
         rule.onNodeWithContentDescription("Back").performClick()
 
+        // Scheduled jobs (page 6): Tools > Services > the Scheduled jobs tab on
+        // the fixture host (it may have no crontab: never an error wall), then
+        // the New job sheet with its cron preview, cancelled without a write.
+        rule.onNodeWithText("Tools").performClick()
+        rule.onNodeWithText("Services").performClick()
+        waitForText("Pick a host")
+        rule.onNodeWithText("fixture").performClick()
+        waitForText("Scheduled jobs")
+        rule.onNodeWithText("Scheduled jobs").performClick()
+        waitForText("+ New job", 60_000)
+        waitForText("Reads crontabs, /etc/cron.d and systemd timers. Results come from the journal and syslog.")
+        shot("7a-scheduled-jobs")
+        rule.onNodeWithText("+ New job").performClick()
+        waitForText("New scheduled job")
+        enter("Name", "Nightly backup")
+        enter("Command", "/usr/local/bin/backup.sh")
+        rule.onNodeWithText("Weekly").performClick()
+        waitForText("cron: 0 4 * * 0")
+        rule.onNodeWithText("Alert me if it fails").performScrollTo()
+        waitForText("Add job")
+        shot("7b-new-job")
+        rule.onNodeWithText("Cancel").performScrollTo().performClick()
+        waitFor { rule.onAllNodes(hasText("New scheduled job")).fetchSemanticsNodes().isEmpty() }
+        rule.onNodeWithContentDescription("Back").performClick()
+
         // The vault locks, the session keeps running.
         app.core.lock()
         assertTrue(session.isConnected())
