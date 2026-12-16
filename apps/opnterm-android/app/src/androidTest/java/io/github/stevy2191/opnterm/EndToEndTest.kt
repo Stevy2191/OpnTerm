@@ -190,6 +190,11 @@ class EndToEndTest {
         enter("Username", "opnterm")
         enter("Password (optional)", "opnterm")
         rule.onNodeWithContentDescription("Back to the sections").performClick()
+        // Services on (page 6's Scheduled jobs live there; the Tools picker
+        // lists only hosts that offer it).
+        rule.onNodeWithText("Look & features").performClick()
+        rule.onNodeWithTag("feature-services").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("Back to the sections").performClick()
         rule.onNodeWithText("Save").performClick()
         waitForText("opnterm@10.0.2.2:2222")
         shot("1-hosts")

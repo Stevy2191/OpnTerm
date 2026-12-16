@@ -43,6 +43,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -407,7 +408,7 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                             )
                         }
                         if (k in features) TextButton(onClick = { features = features - k }) { Text("Automatic") }
-                        Switch(checked = on && possible, enabled = possible, onCheckedChange = { features = features + (k to it) })
+                        Switch(checked = on && possible, enabled = possible, onCheckedChange = { features = features + (k to it) }, modifier = Modifier.testTag("feature-$k"))
                     }
                 }
 
