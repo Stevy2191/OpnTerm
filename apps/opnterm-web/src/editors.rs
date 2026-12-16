@@ -27,6 +27,7 @@ use opnterm_web_core::core::model::{
     Credential, Folder, HostSettings, Protocol, Snippet, SortMode,
 };
 use opnterm_web_core::core::order::OrderKey;
+use opnterm_web_core::credentials_page::{GeneratedKey, KeyType, generate_key};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::editing::{
     Layer, credential_choices, credential_rows, folder_contents, folder_paths, next_order_key,
@@ -69,7 +70,9 @@ pub(crate) fn dialog_view(d: Dialog) -> AnyView {
         }
         Dialog::Folder { id, parent } => view! { <FolderEditor id=id parent=parent /> }.into_any(),
         Dialog::Settings => view! { <crate::settings::SettingsDialog /> }.into_any(),
-        Dialog::Credentials => view! { <Credentials /> }.into_any(),
+        Dialog::InstallKey(id) => {
+            view! { <crate::credentials::InstallKeyDialog id=id /> }.into_any()
+        }
         Dialog::Credential(id) => view! { <CredentialEditor id=id /> }.into_any(),
         Dialog::Snippet(id) => view! { <SnippetEditor id=id /> }.into_any(),
         Dialog::Destination(id) => {
@@ -648,96 +651,6 @@ fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView
     .into_any()
 }
 
-/// The saved credentials, as the apps' table: a row opens its editor.
-#[component]
-fn Credentials() -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
-    let me = Dialog::Credentials;
-    let rows = move || ctx.with_ws_tracked(credential_rows).unwrap_or_default();
-    let ws = move || {
-        ctx.with_ws_tracked(|w| w.name().to_string())
-            .unwrap_or_default()
-    };
-    let body = view! {
-        <p class="caption">"Each workspace has its own credentials. They never go to another workspace."</p>
-        <Show
-            when=move || !rows().is_empty()
-            fallback=|| view! {
-                <p class="muted empty">
-                    "No saved credentials. One credential can sign in to many hosts, or to every \
-                     host in a folder."
-                </p>
-            }
-        >
-            <div class="table-frame">
-                <table class="cred-table">
-                    <thead>
-                        <tr>
-                            <th>"Name"</th>
-                            <th>"Username"</th>
-                            <th>"Signs in with"</th>
-                            <th>"Used by"</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {move || {
-                            rows()
-                                .into_iter()
-                                .map(|r| {
-                                    let id = r.id;
-                                    let open = move || ctx.open(Dialog::Credential(Some(id)));
-                                    view! {
-                                        <tr
-                                            class="cred-row"
-                                            tabindex="0"
-                                            on:click=move |_| open()
-                                            on:keydown=move |ev: web_sys::KeyboardEvent| {
-                                                if ev.key() == "Enter" {
-                                                    ev.prevent_default();
-                                                    open();
-                                                }
-                                            }
-                                        >
-                                            <td class="strong">{r.name}</td>
-                                            <td class="mono">{r.username}</td>
-                                            <td class="muted">{r.signs_in}</td>
-                                            <td class="muted">{r.used_by}</td>
-                                        </tr>
-                                    }
-                                })
-                                .collect_view()
-                        }}
-                    </tbody>
-                </table>
-            </div>
-        </Show>
-        <p class="caption">"Change a credential once and every host and folder using it picks up the change."</p>
-    };
-    let actions = view! {
-        <span class="pill-ws">{ws}</span>
-        <span class="spacer"></span>
-        <button type="button" class="primary" on:click=move |_| ctx.open(Dialog::Credential(None))>
-            "New credential"
-        </button>
-    };
-    let close: Rc<dyn Fn()> = Rc::new(move || ctx.close(me));
-    modal(Parts {
-        title: Signal::derive(|| "Saved credentials".to_string()),
-        subtitle: None,
-        tabs: None,
-        actions: Some(actions.into_any()),
-        width: 760,
-        class: "credentials",
-        body: body.into_any(),
-        error: None,
-        left: None,
-        save: None,
-        on_save: close.clone(),
-        on_close: close,
-        fixed: false,
-    })
-}
-
 #[component]
 fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -765,6 +678,11 @@ fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
     let key: NodeRef<html::Textarea> = NodeRef::new();
     let pass: NodeRef<html::Input> = NodeRef::new();
     let key_note = RwSignal::new(None::<String>);
+    let notes = RwSignal::new(start.notes.clone());
+    // A key made here, not shown: its type and the pair, until saved.
+    let generated = RwSignal::new(None::<(KeyType, GeneratedKey)>);
+    let generating = RwSignal::new(false);
+    let key_type = RwSignal::new("ed25519".to_string());
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
     let keeps = |k: SignInKind| {
@@ -787,14 +705,25 @@ fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
         if saving.get_untracked() {
             return;
         }
+        if generating.get_untracked() {
+            return;
+        }
         error.set(None);
+        let sign_in = kind_of(&kind.get_untracked());
+        let made = generated
+            .get_untracked()
+            .filter(|_| sign_in == SignInKind::Key);
         let draft = CredentialDraft {
             name: name.get_untracked(),
             username: username.get_untracked(),
             domain: domain.get_untracked(),
-            sign_in: kind_of(&kind.get_untracked()),
+            sign_in,
             password: pw.get_untracked().map(|i| i.value()).unwrap_or_default(),
-            private_key: key.get_untracked().map(|t| t.value()).unwrap_or_default(),
+            private_key: match made {
+                Some((_, g)) => g.private_key,
+                None => key.get_untracked().map(|t| t.value()).unwrap_or_default(),
+            },
+            notes: notes.get_untracked(),
             key_passphrase: pass.get_untracked().map(|i| i.value()).unwrap_or_default(),
             ..save_start.clone()
         };
@@ -818,6 +747,7 @@ fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
                     if let Some(t) = key.try_get_untracked().flatten() {
                         t.set_value("");
                     }
+                    let _ = generated.try_set(None);
                     ctx.close(me);
                 }
                 Err(e) => {
@@ -841,6 +771,7 @@ fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
             match browser::read_text_file(&file).await {
                 Ok(text) => {
                     let _ = key_note.try_set(Some(private_key_label(&text)));
+                    let _ = generated.try_set(None);
                     // Gone meanwhile with its editor: dropped.
                     if let Some(t) = key.try_get_untracked().flatten() {
                         t.set_value(&text);
@@ -848,6 +779,62 @@ fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
                 }
                 Err(e) => {
                     let _ = error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    let paste_key = move |_| {
+        leptos::task::spawn_local(async move {
+            match browser::read_clipboard().await {
+                Ok(text) => {
+                    let _ = key_note.try_set(Some(private_key_label(&text)));
+                    let _ = generated.try_set(None);
+                    if let Some(t) = key.try_get_untracked().flatten() {
+                        t.set_value(&text);
+                    }
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e));
+                }
+            }
+        });
+    };
+    // RSA 4096 takes seconds and runs on this thread: the button says
+    // "Generating\u{2026}" and a tick passes first so that is painted.
+    let generate = move |_| {
+        if generating.get_untracked() {
+            return;
+        }
+        let kt = if key_type.get_untracked() == "rsa4096" {
+            KeyType::Rsa4096
+        } else {
+            KeyType::Ed25519
+        };
+        let pass_text = pass.get_untracked().map(|i| i.value()).unwrap_or_default();
+        let who = username.get_untracked();
+        let who = if who.trim().is_empty() {
+            name.get_untracked()
+        } else {
+            who
+        };
+        let who = who.trim().replace(char::is_whitespace, "_");
+        let comment = format!("{}@opnterm", if who.is_empty() { "key" } else { &who });
+        error.set(None);
+        generating.set(true);
+        leptos::task::spawn_local(async move {
+            browser::sleep_ms(60).await;
+            let made = generate_key(kt, &comment, Some(pass_text.as_str()));
+            let _ = generating.try_set(false);
+            match made {
+                Ok(g) => {
+                    if let Some(t) = key.try_get_untracked().flatten() {
+                        t.set_value("");
+                    }
+                    let _ = key_note.try_set(None);
+                    let _ = generated.try_set(Some((kt, g)));
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(format!("Could not generate a key: {e}.")));
                 }
             }
         });
@@ -881,8 +868,8 @@ fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
     let kinds = move || {
         let mut v = vec![
             ("password".to_string(), "Password".to_string()),
-            ("key".to_string(), "Private key".to_string()),
-            ("ask".to_string(), "Ask every time".to_string()),
+            ("key".to_string(), "Key".to_string()),
+            ("ask".to_string(), "Ask each time".to_string()),
         ];
         if is_agent {
             v.push(("agent".to_string(), "SSH agent".to_string()));
@@ -953,29 +940,98 @@ fn CredentialEditor(id: Option<CredentialId>) -> impl IntoView {
                     on:input=move |ev| {
                         let t = event_target_value(&ev);
                         key_note.set((!t.trim().is_empty()).then(|| private_key_label(&t)));
+                        generated.set(None);
                     }
                 ></textarea>
             </label>
-            <label class="file">
-                "Or load it from a file"
-                <input type="file" on:change=load_key />
-            </label>
+            <div class="key-tools">
+                <button type="button" class="secondary" id="paste-key" on:click=paste_key>
+                    "Paste from clipboard"
+                </button>
+                <label class="file">
+                    "Or load it from a file"
+                    <input type="file" on:change=load_key />
+                </label>
+            </div>
             <Show when=move || key_note.get().is_some()>
                 <p class="caption key-note">{move || key_note.get()}</p>
             </Show>
+            <div class="gen-key">
+                {segments(
+                    "Type",
+                    key_type,
+                    || {
+                        vec![
+                            ("ed25519".to_string(), "Ed25519".to_string()),
+                            ("rsa4096".to_string(), "RSA 4096".to_string()),
+                        ]
+                    },
+                    &[],
+                    None,
+                    None,
+                )}
+                <button
+                    type="button"
+                    class="secondary"
+                    id="generate-key"
+                    prop:disabled=move || generating.get()
+                    on:click=generate
+                >
+                    {move || if generating.get() { "Generating\u{2026}" } else { "Generate new key" }}
+                </button>
+            </div>
+            <Show when=move || generated.with(Option::is_some)>
+                <p class="caption key-note generated">
+                    {move || {
+                        generated
+                            .with(|g| {
+                                g.as_ref()
+                                    .map(|(kt, g)| {
+                                        let word = if *kt == KeyType::Rsa4096 { "RSA" } else { "ED25519" };
+                                        format!("\u{2713} {word} {} created", g.fingerprint)
+                                    })
+                            })
+                    }}
+                </p>
+                <p class="caption">
+                    "Generated on this device. Copy the public key or install it on hosts afterwards."
+                </p>
+            </Show>
             <label>
-                "Key passphrase"
+                "Passphrase"
                 <input
                     type="password"
                     autocomplete="off"
                     node_ref=pass
                     placeholder=if keeps_key { "Leave empty to keep the saved one" } else { "If it has one" }
+                    on:input=move |_| {
+                        if generated.with_untracked(Option::is_some) {
+                            generated.set(None);
+                            error.set(Some(
+                                "The passphrase changed, so the generated key was dropped. \
+                                 Generate it again."
+                                    .into(),
+                            ));
+                        }
+                    }
                 />
             </label>
+            <p class="caption">
+                "The private key is never shown, exported plain, or sent to the server unencrypted."
+            </p>
         </Show>
         <Show when=move || kind.get() == "agent">
             <p class="caption">"The SSH agent is on the computer running the app; the browser cannot use it."</p>
         </Show>
+        <label>
+            "Notes"
+            <textarea
+                rows="3"
+                autocomplete="off"
+                prop:value=move || notes.get()
+                on:input=move |ev| notes.set(event_target_value(&ev))
+            ></textarea>
+        </label>
         <p class="caption">"Saved passwords and keys are encrypted in this browser before they are sent."</p>
     };
     modal(Parts {

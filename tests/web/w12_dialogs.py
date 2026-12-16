@@ -125,26 +125,37 @@ with Browser(1400, 900) as b:
     b.js("window.__autoconfirm = true")
     print("4 the app's confirm dialog: Cancel keeps, Delete deletes")
 
-    # Saved credentials: the table, and the editor over it.
+    # Credentials: the page (list and detail), and the editor over it.
     b.credentials()
-    b.dialog("Saved credentials")
-    assert rect(b, ".modal.credentials")[0] == 760, rect(b, ".modal.credentials")
-    heads = b.js("[...document.querySelectorAll('.cred-table th')].map(x => x.textContent)")
-    assert heads == ["Name", "Username", "Signs in with", "Used by"], heads
-    rows = b.js("[...document.querySelectorAll('.cred-row td:first-child')].map(x => x.innerText)")
-    assert "Fixture" in rows, rows
+    assert b.js("document.querySelector('.rail-btn[aria-label=\"Credentials\"]')?.classList.contains('current')") is not False
+    filters = b.js("[...document.querySelectorAll('.cred-page .seg')].map(x => x.innerText.trim())")
+    assert filters == ["All", "Passwords", "Keys", "Agent"], filters
+    assert b.js("document.querySelector('.cred-search').placeholder") == "Search credentials"
+    assert b.js("document.querySelector('.cred-foot').innerText") == "Synced to all your devices, end-to-end encrypted."
+    names = b.js("[...document.querySelectorAll('.cred-item .cred-name')].map(x => x.innerText)")
+    assert "Fixture" in names, names
+    b.js("[...document.querySelectorAll('.cred-item')].find(r => r.querySelector('.cred-name').innerText == 'Fixture').click()")
+    b.wait("document.querySelector('#cred-title')?.innerText == 'Fixture'", "the detail")
+    labels = b.js("[...document.querySelectorAll('.cred-rows dt')].map(x => x.innerText)")
+    assert labels[:2] == ["Username", "Signs in with"], labels
+    # The Passwords chip keeps it; Keys leaves it out.
+    b.js("[...document.querySelectorAll('.cred-page .seg')].find(x => x.innerText.trim() == 'Keys').click()")
+    b.wait("![...document.querySelectorAll('.cred-item .cred-name')].some(x => x.innerText == 'Fixture')",
+           "the Keys filter")
+    b.js("[...document.querySelectorAll('.cred-page .seg')].find(x => x.innerText.trim() == 'All').click()")
+    b.wait("[...document.querySelectorAll('.cred-item .cred-name')].some(x => x.innerText == 'Fixture')",
+           "All again")
+    b.js("[...document.querySelectorAll('.cred-item')].find(r => r.querySelector('.cred-name').innerText == 'Fixture').click()")
     b.shot("w12-4-credentials.png")
-    b.js("[...document.querySelectorAll('.cred-row')].find(r => r.cells[0].innerText == 'Fixture').click()")
-    b.dialog("Edit credential", "the credential editor over the list")
-    assert b.js(MODALS) == 2
+    b.js("[...document.querySelectorAll('.cred-actions button')].find(x => x.innerText.trim() == 'Edit').click()")
+    b.dialog("Edit credential", "the credential editor over the page")
+    assert b.js(MODALS) == 1
     assert b.js("window.__top().querySelector('.modal-subtitle')?.innerText.startsWith('Used by:')")
     assert b.js("window.__segval('Signs in with')") == "Password"
     b.shot("w12-5-credential.png")
     escape(b)
-    b.dialog("Saved credentials", "back to the list")
-    b.click(".modal-foot button", "Done")
-    b.wait("!document.querySelector('.modal')", "Done")
-    print("5 the credentials' table; a row opens its editor over it")
+    b.wait("!document.querySelector('.modal')", "the editor closed")
+    print("5 the credentials page: filter, a row's detail; Edit opens its editor")
 
     # Settings: the gear menu's Settings… opens them.
     b.open_settings("General")

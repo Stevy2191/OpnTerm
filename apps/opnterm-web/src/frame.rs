@@ -390,6 +390,7 @@ enum Strip {
     Scripts,
     Runs,
     Notices,
+    Credentials,
     Session(u32),
 }
 
@@ -423,6 +424,9 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
     if ctx.pane.get_untracked() == Pane::Notices {
         strip.push(Strip::Notices);
     }
+    if ctx.pane.get_untracked() == Pane::Credentials {
+        strip.push(Strip::Credentials);
+    }
     strip.extend(ids.into_iter().map(|t| Strip::Session(t.0 as u32)));
     let now = match (terms.active.get_untracked(), ctx.pane.get_untracked()) {
         (Some(id), _) => Strip::Session(id),
@@ -432,6 +436,7 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
         (None, Pane::Scripts) => Strip::Scripts,
         (None, Pane::Runs) => Strip::Runs,
         (None, Pane::Notices) => Strip::Notices,
+        (None, Pane::Credentials) => Strip::Credentials,
         (None, _) => Strip::Dashboard,
     };
     let at = strip.iter().position(|s| *s == now).unwrap_or(0) as i32;
@@ -450,6 +455,7 @@ pub(crate) fn cycle_tab(ctx: Ctx, step: i32) {
         Strip::Scripts => crate::scripts::open(ctx),
         Strip::Runs => crate::runs::open(ctx, None),
         Strip::Notices => show_page(ctx, Pane::Notices),
+        Strip::Credentials => crate::credentials::open(ctx),
         Strip::Session(id) => terms.show(Some(id)),
     }
 }
@@ -1120,11 +1126,10 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 <button
                     type="button"
                     class="ghost"
-                    class:current=move || ctx.dialogs.with(|d| d.contains(&Dialog::Credentials))
-                    on:click=move |_| {
-                        ctx.open(Dialog::Credentials);
-                        leave_drawer(ctx);
+                    class:current=move || {
+                        terms.active.get().is_none() && ctx.pane.get() == Pane::Credentials
                     }
+                    on:click=move |_| crate::credentials::open(ctx)
                 >
                     "Credentials"
                 </button>
@@ -1713,7 +1718,7 @@ fn rail_pick(ctx: Ctx, item: RailItem, ev: &web_sys::MouseEvent) {
             }
             _ => show_page(ctx, Pane::Discovery),
         },
-        RailItem::Credentials => ctx.open(Dialog::Credentials),
+        RailItem::Credentials => crate::credentials::open(ctx),
         RailItem::Settings => {
             // Its menu (Settings, Lock, Sign out), beside the rail.
             use wasm_bindgen::JsCast;
@@ -1749,7 +1754,7 @@ pub(crate) fn Rail() -> impl IntoView {
         RailItem::Hosts => ctx.side_open.get(),
         RailItem::Dashboard => page(|p| matches!(p, Pane::Empty | Pane::Dashboard)),
         RailItem::Discovery => page(|p| p == Pane::Discovery),
-        RailItem::Credentials => ctx.dialogs.with(|d| d.contains(&Dialog::Credentials)),
+        RailItem::Credentials => page(|p| p == Pane::Credentials),
         RailItem::Settings => false,
     };
     let button = move |item: RailItem| {
@@ -1803,6 +1808,7 @@ fn page_title(ctx: Ctx) -> String {
         Pane::Scripts => "Scripts".into(),
         Pane::Runs => "Runs".into(),
         Pane::Notices => "Notifications".into(),
+        Pane::Credentials => "Credentials".into(),
         Pane::Metrics(h) => ctx
             .with_ws_tracked(|w| w.host(h).map(|h| h.name.clone()))
             .flatten()
@@ -2307,6 +2313,7 @@ pub(crate) fn Page() -> impl IntoView {
         Pane::Scripts => view! { <crate::scripts::ScriptsPage /> }.into_any(),
         Pane::Runs => view! { <crate::runs::RunsPage /> }.into_any(),
         Pane::Notices => view! { <crate::notices::NoticesPage /> }.into_any(),
+        Pane::Credentials => view! { <crate::credentials::CredentialsPage /> }.into_any(),
         Pane::Metrics(id) => view! {
             <div class="page-body">
                 <section class="card details metrics-page">

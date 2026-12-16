@@ -9,6 +9,7 @@ use super::{Kind, Props, adder};
 use crate::editors::{NewCredentialInline, NewFolderInline, choice, folder_options};
 use crate::modal::{Dialog, segments};
 use leptos::prelude::*;
+use opnterm_web_core::core::ids::CredentialId;
 use opnterm_web_core::editing::{credential_choices, parse_env};
 use opnterm_web_core::host_editor::{AGENT_FORWARDING_NEEDS_AGENT, RowId};
 use opnterm_web_core::look;
@@ -263,8 +264,17 @@ fn credential(p: Props) -> impl IntoView {
             <Show when=move || s.cred.get() == "saved">
                 <div class="with-button">
                     {choice("Saved credential", s.saved, saved_options)}
-                    <button type="button" class="secondary" on:click=move |_| ctx.open(Dialog::Credentials)>
-                        "Credentials\u{2026}"
+                    <button
+                        type="button"
+                        class="secondary"
+                        prop:disabled=move || s.saved.get().is_empty()
+                        on:click=move |_| {
+                            if let Some(id) = crate::editors::parse_id(&s.saved.get_untracked()) {
+                                ctx.open(Dialog::Credential(Some(CredentialId(id))));
+                            }
+                        }
+                    >
+                        "Edit credential\u{2026}"
                     </button>
                 </div>
                 <NewCredentialInline chosen=s.saved />

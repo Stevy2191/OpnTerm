@@ -27,7 +27,6 @@ enum Target {
     Snippet(Snippet),
     Pane(Pane),
     Settings(Section),
-    Credentials,
     NewHost,
     ImportSsh,
     Lock,
@@ -143,7 +142,7 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
         Kind::Page,
         "Credentials",
         "Saved credentials",
-        Target::Credentials,
+        Target::Pane(Pane::Credentials),
     ));
     v.push(page(
         Kind::Action,
@@ -190,7 +189,6 @@ fn run(ctx: Ctx, t: Target) {
         }
         Target::Pane(p) => crate::frame::show_page(ctx, p),
         Target::Settings(sec) => ctx.settings(sec),
-        Target::Credentials => ctx.open(Dialog::Credentials),
         Target::NewHost => ctx.open(Dialog::Host {
             id: None,
             folder: None,

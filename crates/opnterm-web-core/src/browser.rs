@@ -91,6 +91,15 @@ pub async fn copy(text: &str) -> Result<(), String> {
         .map_err(|_| "The browser did not allow copying.".to_string())
 }
 
+/// The text on the clipboard (the browser asks the person first).
+pub async fn read_clipboard() -> Result<String, String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let text = JsFuture::from(window.navigator().clipboard().read_text())
+        .await
+        .map_err(|_| "The browser did not allow reading the clipboard.".to_string())?;
+    Ok(text.as_string().unwrap_or_default())
+}
+
 /// Milliseconds since the page started (monotonic).
 pub fn now_ms() -> f64 {
     web_sys::window()

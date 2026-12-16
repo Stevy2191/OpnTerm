@@ -140,10 +140,15 @@ with Browser(390, 844, mobile=True, scale=2) as b:
     assert w < 390, w
     b.shot("w11-6-phone-drawer.png")
     b.js(CREDENTIALS_BUTTON + ".click()")
-    b.wait("!document.querySelector('.side-backdrop') && !!document.querySelector('.modal.credentials')",
+    b.wait("!document.querySelector('.side-backdrop') && !!document.querySelector('.cred-page')",
            "Credentials, the drawer closed")
     assert b.js("document.documentElement.scrollWidth") <= 390
-    assert rect(b, ".modal.credentials")[0] <= 390, rect(b, ".modal.credentials")
-    b.click(".modal-foot button", "Done")
+    assert rect(b, ".cred-page")[0] <= 390, rect(b, ".cred-page")
+    # A phone shows the list, then the detail with a back arrow.
+    assert b.js("getComputedStyle(document.querySelector('.cred-main')).display") == "none"
+    b.js("document.querySelector('.cred-item').click()")
+    b.wait("getComputedStyle(document.querySelector('.cred-side')).display == 'none'", "the detail")
+    b.js("document.querySelector('.cred-back').click()")
+    b.wait("getComputedStyle(document.querySelector('.cred-main')).display == 'none'", "the list again")
     print("7 a phone: the sidebar is a drawer that closes on its own")
     b.assert_clean("8")

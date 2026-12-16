@@ -1904,6 +1904,71 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
   .scripts-main { padding: 0 16px 16px; overflow: visible; }
 }
 
+/* The Credentials page (page 4): the list on the left, the picked credential
+   on the right; on a phone the list, then the detail with a back arrow. */
+.page-body.cred-page { display: flex; gap: 20px; align-items: stretch; padding: 0; }
+.cred-side {
+  width: 300px; flex-shrink: 0; display: flex; flex-direction: column; gap: 10px;
+  padding: 20px 12px 20px 20px; border-right: 1px solid var(--border); overflow: auto;
+}
+.cred-side-head { display: flex; align-items: center; gap: 8px; }
+.cred-side-head h1 { margin: 0; }
+.cred-page .segs { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); align-self: flex-start; }
+.cred-page .seg { background: none; border: 0; color: var(--muted); padding: 4px 10px; border-radius: 6px; white-space: nowrap; }
+.cred-page .seg.on { background: var(--selected); color: var(--text); font-weight: 600; }
+.cred-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.cred-item {
+  width: 100%; text-align: left; display: flex; align-items: center; gap: 8px;
+  background: transparent; border-color: transparent; color: var(--text); padding: 6px 8px;
+}
+.cred-item:hover { background: var(--hover); }
+.cred-item.current { background: var(--selected); }
+.cred-item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.cred-item-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cred-name { font-weight: 600; }
+.cred-go { display: none; color: var(--muted); font-size: calc(18px * var(--z)); }
+.cred-foot { margin: 4px 0 0; }
+.cred-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding: 20px 20px 20px 0; overflow: auto; }
+.cred-head { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.cred-back { display: none; }
+.cred-title { flex: 1; min-width: 120px; display: flex; flex-direction: column; }
+.cred-title h2 { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cred-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.cred-actions button.danger { background: transparent; color: var(--err); border-color: var(--border); }
+.cred-rows { display: grid; grid-template-columns: 120px 1fr; gap: 14px 12px; margin: 0; }
+.cred-rows dt { color: var(--muted); }
+.cred-rows dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.cred-rows dd .caption { margin: 4px 0 0; }
+.cred-key {
+  padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--input);
+  font-size: calc(12px * var(--z)); max-height: 6.5em; overflow: auto; word-break: break-all;
+}
+.cred-key-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.cred-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip-btn {
+  background: var(--card); color: var(--text); border: 1px solid var(--border);
+  border-radius: 999px; padding: 2px 10px;
+}
+.chip-btn:hover { background: var(--hover); }
+.chip-btn.static { cursor: default; }
+.cred-notes { white-space: pre-wrap; }
+.cred-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding-top: 20px; }
+.key-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.gen-key { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.gen-key .field { margin: 0; }
+.install-list { max-height: 50vh; overflow: auto; }
+.install-busy { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.install-key .err { color: var(--err); margin: 8px 0 0; }
+.cred-page.phone { flex-direction: column; gap: 0; overflow: auto; }
+.cred-page.phone .cred-side { width: auto; border-right: 0; padding: 16px; flex: 1; overflow: visible; }
+.cred-page.phone .cred-main { padding: 16px; overflow: visible; }
+.cred-page.phone .cred-go { display: block; }
+.cred-page.phone .cred-back { display: inline-flex; }
+.cred-page.phone .cred-rows { grid-template-columns: 1fr; gap: 4px 0; }
+.cred-page.phone .cred-rows dd { margin-bottom: 12px; }
+.cred-page.phone:not(.detail-open) .cred-main { display: none; }
+.cred-page.phone.detail-open .cred-side { display: none; }
+
 /* Notifications (#111): the bell, its list, and Settings > Notifications. */
 .bell { position: relative; }
 .bell-count {

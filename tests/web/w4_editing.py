@@ -25,13 +25,12 @@ with Browser(1300, 900) as a:
     def section(t, name):
         if name == "Credentials":
             t.credentials()
-            t.dialog("Saved credentials")
         elif name == "Workspace":
             t.menu(".ws-head", "Workspace settings\u2026")
             t.wait("document.querySelector('.settings-item.current')?.innerText == 'Workspace'", "Settings, Workspace")
 
     def rows(t):
-        return t.js("[...document.querySelectorAll('.cred-row')].map(r => r.innerText.replace(/[\\n\\t]+/g, ' | '))")
+        return t.js("[...document.querySelectorAll('.cred-item')].map(r => r.innerText.replace(/[\\n\\t]+/g, ' | '))")
 
     def submit(t):
         t.save()
@@ -107,21 +106,19 @@ with Browser(1300, 900) as a:
 
     # A key credential, loaded from a file.
     section(a, "Credentials")
-    a.click(".modal-head button", "New credential")
+    a.js("document.querySelector('#cred-new').click()")
     heading(a, "New credential", "the credential editor")
     a.js("window.__set('Name', 'Ops key')")
     a.js("window.__set('Username', 'opnterm')")
-    a.js("window.__seg('Signs in with', 'Private key')")
+    a.js("window.__seg('Signs in with', 'Key')")
     a.wait("!!document.querySelector('.credential-editor input[type=file]')", "the file input")
     a.set_files(".credential-editor input[type=file]", [KEY])
     a.wait("document.querySelector('.credential-editor .key-note')?.innerText.startsWith('Private key set')",
            "the key loaded")
     a.js("document.querySelectorAll('.credential-editor input[type=password]')[0].value = 'opnterm'")
     submit(a)
-    a.dialog("Saved credentials", "back to the list")
-    a.wait("[...document.querySelectorAll('.cred-row')].some(r => r.innerText.includes('Ops key'))", "the credential")
-    a.click(".modal-foot button", "Done")
-    closed(a, "the list closed")
+    closed(a, "the editor closed")
+    a.wait("[...document.querySelectorAll('.cred-item')].some(r => r.innerText.includes('Ops key'))", "the credential")
     print("5 key credential made from a file")
 
     # The host uses it now; it signs in with the key.
@@ -139,11 +136,9 @@ with Browser(1300, 900) as a:
     a.cancel()
     closed(a, "the editor closed")
     section(a, "Credentials")
-    a.wait("[...document.querySelectorAll('.cred-row')].some(r => r.innerText.includes('Ops key'))", "the list")
+    a.wait("[...document.querySelectorAll('.cred-item')].some(r => r.innerText.includes('Ops key'))", "the list")
     used = [r for r in rows(a) if "Ops key" in r]
     assert any("made-in-web" in r or "1 host" in r for r in used), used
-    a.click(".modal-foot button", "Done")
-    closed(a, "the list closed")
     connect(a, "made-in-web")
     time.sleep(0.5)
     assert not a.js("!!document.querySelector('.dialog')"), "asked about the host key again"

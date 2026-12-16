@@ -33,8 +33,8 @@ pub(crate) enum Dialog {
     },
     /// Settings (the section in `Ctx::settings_at`).
     Settings,
-    /// The saved credentials.
-    Credentials,
+    /// Install this credential's public key on a host (the Credentials page).
+    InstallKey(CredentialId),
     /// The credential editor: a credential, or a new one.
     Credential(Option<CredentialId>),
     /// The snippet editor: a snippet, or a new one.

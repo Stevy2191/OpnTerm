@@ -93,18 +93,18 @@ with Browser(1300, 900) as b:
     b.cancel()
     closed(b, "the editor closed")
     b.credentials()
-    b.dialog("Saved credentials")
-    b.js("[...document.querySelectorAll('.cred-row')].find(r => r.innerText.includes('Soon gone')).click()")
+    b.js("[...document.querySelectorAll('.cred-item')].find(r => r.innerText.includes('Soon gone')).click()")
+    b.wait("document.querySelector('#cred-title')?.innerText == 'Soon gone'", "the credential's detail")
+    b.js("[...document.querySelectorAll('.cred-actions button')].find(x => x.innerText.trim() == 'Edit').click()")
     b.dialog("Edit credential")
     b.js("window.__asked = []")
     b.click(".modal button", "Delete…")
     asked = b.wait("window.__asked[0]", "the question")
     assert "used by 1 host" in asked, asked
-    b.wait("window.__top()?.querySelector('.modal-title')?.innerText == 'Saved credentials' "
-           "&& ![...document.querySelectorAll('.cred-row')].some(r => r.innerText.includes('Soon gone'))",
-           "the credential deleted")
-    b.save()
-    closed(b, "the list closed")
+    b.wait("!document.querySelector('.modal') "
+           "&& ![...document.querySelectorAll('.cred-item')].some(r => r.innerText.includes('Soon gone'))",
+           "the credential deleted, the page on the next row")
+    assert b.js("!!document.querySelector('#cred-title')"), "no credential picked after the delete"
     connect(b, "cred-gone")
     b.wait("document.querySelector('.banner.err')?.innerText.includes('was deleted')", "the error")
     text = b.js("document.querySelector('.banner.err').innerText")

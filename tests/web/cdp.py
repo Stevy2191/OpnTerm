@@ -304,8 +304,9 @@ class Page:
                 ".find(b => b.innerText.trim() == 'Cancel').click()")
 
     def credentials(self):
-        """Opens Saved credentials: the rail's button (a phone has it in the drawer)."""
+        """Opens the Credentials page: the rail's button (a phone has it in the drawer)."""
         self.js(CREDENTIALS_BUTTON + ".click()")
+        self.wait("!!document.querySelector('.cred-page')", "the Credentials page")
 
     def settings(self, item):
         """Picks `item` in the Settings button's menu."""

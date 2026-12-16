@@ -123,6 +123,8 @@ pub(crate) enum Pane {
     Runs,
     /// The account's notifications from the server (#111).
     Notices,
+    /// The shown workspace's credentials: the list and the picked one (page 4).
+    Credentials,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
