@@ -39,6 +39,8 @@ pub struct JobInfo {
     pub source_name: String,
     pub run_as: String,
     pub paused: bool,
+    /// "Alert me if it fails" (crontab jobs; others follow the host).
+    pub alert: bool,
     pub failed: bool,
     /// Pause, Resume, Delete and Edit in the sheet: crontab jobs only.
     pub editable: bool,
@@ -74,6 +76,7 @@ impl JobInfo {
             source_name,
             run_as: j.run_as.clone(),
             paused: j.paused,
+            alert: j.alert,
             failed: j.failed(),
             editable: j.editable(),
             last_text: j.last_text(now),
@@ -115,6 +118,7 @@ impl JobInfo {
             },
             run_as: self.run_as.clone(),
             paused: self.paused,
+            alert: self.alert,
             last: self.last_at.map(|at| LastRun {
                 at,
                 ok: self.last_ok,
@@ -206,6 +210,8 @@ pub struct JobInput {
     pub custom: String,
     /// Run as root (through the host's sudo password); new jobs only.
     pub as_root: bool,
+    /// "Alert me if it fails", kept in the crontab line.
+    pub alert: bool,
 }
 
 impl JobInput {
@@ -230,6 +236,7 @@ impl JobInput {
             } else {
                 RunAs::User
             },
+            alert: self.alert,
         }
     }
 }

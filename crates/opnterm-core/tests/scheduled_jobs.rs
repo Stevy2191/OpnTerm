@@ -132,6 +132,7 @@ fn draft(name: &str, command: &str) -> JobDraft {
             ..ScheduleDraft::default()
         },
         run_as: RunAs::User,
+        alert: true,
     }
 }
 
@@ -995,4 +996,70 @@ fn dump_read_command() {
         )
         .unwrap();
     }
+}
+
+#[test]
+fn a_job_can_turn_its_own_alerts_off_in_its_marker() {
+    // Off: a `!` on the id; the rest of the line is as before.
+    let h = Host::new(MESSY.as_bytes());
+    let d = JobDraft {
+        alert: false,
+        ..draft("Quiet", "q.sh")
+    };
+    let (st, out) = h.run(&add_command(&d, "0a0b0c0d", Access::User).unwrap());
+    assert_eq!(st, 0, "{out}");
+    let after = h.crontab();
+    assert!(after.starts_with(MESSY.as_bytes()));
+    assert!(
+        String::from_utf8(after.clone())
+            .unwrap()
+            .ends_with("0 4 * * 0 q.sh # opnterm:0a0b0c0d! Quiet\n")
+    );
+    let jobs = user_jobs(&after);
+    let q = jobs.iter().find(|j| j.name == "Quiet").unwrap();
+    assert!(!q.alert);
+    assert_eq!(q.id, "opnterm:0a0b0c0d");
+    // On is the default for new lines, foreign lines and cron.d.
+    assert!(jobs.iter().filter(|j| j.name != "Quiet").all(|j| j.alert));
+    assert!(draft("x", "y").alert);
+    // Pause and resume keep it, byte for byte.
+    let (st, _) = h.run(&pause_command(q, Access::User).unwrap());
+    assert_eq!(st, 0);
+    let jobs = user_jobs(&h.crontab());
+    let p = jobs.iter().find(|j| j.name == "Quiet").unwrap();
+    assert!(p.paused && !p.alert);
+    let (st, _) = h.run(&resume_command(p, Access::User).unwrap());
+    assert_eq!(st, 0);
+    assert_eq!(h.crontab(), after);
+    // Edit writes the new switch back (one line changes).
+    let jobs = user_jobs(&h.crontab());
+    let q = jobs.iter().find(|j| j.name == "Quiet").unwrap();
+    let on = JobDraft {
+        alert: true,
+        ..draft("Quiet", "q.sh")
+    };
+    let (st, _) = h.run(&edit_command(q, &on, Access::User).unwrap());
+    assert_eq!(st, 0);
+    assert!(
+        String::from_utf8(h.crontab())
+            .unwrap()
+            .ends_with("# opnterm:0a0b0c0d Quiet\n")
+    );
+}
+
+#[test]
+fn failures_of_a_job_with_alerts_off_are_not_reported() {
+    let out = "@@opnterm-failed a.timer\nResult=exit-code\nExecMainStatus=1\n\
+        @@opnterm-cron (u) /bin/q.sh # opnterm:0a0b0c0d! Quiet exited with status 2\n\
+        @@opnterm-cron (u) /bin/l.sh # opnterm:1a1b1c1d Loud exited with status 3\n";
+    let f = parse_failed(out);
+    assert_eq!(
+        f.iter().map(|x| x.exit).collect::<Vec<_>>(),
+        vec![Some(1), Some(3)]
+    );
+    // A cron log line is read the same through the full list.
+    let l = parse_list(
+        "@@opnterm-now\n1797437796 +0000\n@@opnterm-crontab u\n0 1 * * * /bin/q.sh # opnterm:0a0b0c0d! Quiet\n@@opnterm-rc 0\n@@opnterm-log syslog\nDec 16 01:00:01 h CRON[9]: (u) CMD (/bin/q.sh # opnterm:0a0b0c0d! Quiet)\n",
+    );
+    assert_eq!(l.jobs[0].last_text(l.now), "Today 1:00");
 }

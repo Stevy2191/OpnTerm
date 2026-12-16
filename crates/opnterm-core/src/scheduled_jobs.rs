@@ -18,6 +18,9 @@
 //!   Resume restores it exactly. Only crontab jobs are added, edited and
 //!   deleted; `/etc/cron.d` files and timers get Run now, Pause and Resume
 //!   (their Edit opens the file in Files).
+//! - **Alerts per job.** The id in a line's marker ends in `!` when the job's
+//!   "Alert me if it fails" is off (`# opnterm:<id>! <name>`); a line without
+//!   it alerts (the host's Scheduled job alerts is the master switch).
 //! - **Root goes through the host's sudo password**, like Services
 //!   ([`Access`]): given to `sudo -S` on its input by the shell's own
 //!   `printf`, never in a process's arguments and never stored.
@@ -648,6 +651,9 @@ pub struct JobDraft {
     pub command: String,
     pub schedule: ScheduleDraft,
     pub run_as: RunAs,
+    /// "Alert me if it fails" (the host's Scheduled job alerts must be on
+    /// too). Written to the marker as a trailing `!` on the id when off.
+    pub alert: bool,
 }
 
 /// A short id for a new line's marker.
@@ -696,7 +702,8 @@ pub fn job_line(draft: &JobDraft, id: &str) -> Result<String, JobError> {
         return Err(JobError::BadSchedule("That job id is not valid.".into()));
     }
     let cron = draft.schedule.cron()?;
-    let mut line = format!("{cron} {} {MARKER}{id}", escape_percent(&command));
+    let bang = if draft.alert { "" } else { "!" };
+    let mut line = format!("{cron} {} {MARKER}{id}{bang}", escape_percent(&command));
     if !name.is_empty() {
         line.push(' ');
         line.push_str(&escape_percent(&name));
@@ -761,6 +768,9 @@ pub struct Job {
     /// Who runs it (a cron.d line names one; a crontab is its owner's).
     pub run_as: String,
     pub paused: bool,
+    /// Its failures alert (crontab lines: no `!` on the marker's id; every
+    /// other source follows the host setting alone).
+    pub alert: bool,
     pub last: Option<LastRun>,
     /// The next run, in host wall-clock seconds.
     pub next: Option<i64>,
@@ -1073,6 +1083,7 @@ struct Line {
     id: Option<String>,
     name: Option<String>,
     paused: bool,
+    alert: bool,
 }
 
 fn parse_line(raw: &str, system: bool) -> Option<Line> {
@@ -1100,10 +1111,16 @@ fn parse_line(raw: &str, system: bool) -> Option<Line> {
     } else {
         (None, rest)
     };
+    let mut alert = true;
     let (command, id, name) = match rest.rfind(&format!(" {MARKER}")) {
         Some(at) => {
             let tail = &rest[at + 1 + MARKER.len()..];
             let (id, name) = tail.split_once(' ').unwrap_or((tail, ""));
+            let (id, muted) = match id.strip_suffix('!') {
+                Some(i) => (i, true),
+                None => (id, false),
+            };
+            alert = !muted;
             if valid_id(id) {
                 (
                     rest[..at].trim_end().to_string(),
@@ -1126,6 +1143,7 @@ fn parse_line(raw: &str, system: bool) -> Option<Line> {
         id,
         name,
         paused,
+        alert,
     })
 }
 
@@ -1169,6 +1187,7 @@ fn crontab_jobs(text: &str, source: &Source, system: bool, out: &mut Vec<Job>) {
             }),
             source: source.clone(),
             paused: l.paused,
+            alert: l.alert,
             last: None,
             next: None,
             raw: Some(raw.to_string()),
@@ -1511,6 +1530,7 @@ fn timer_job(sec: &Section, service: Option<&Section>, table: &[&str], out: &mut
         source: Source::Timer { unit },
         run_as: "root".into(),
         paused,
+        alert: true,
         last,
         next,
         raw: None,
@@ -1980,6 +2000,14 @@ pub fn parse_failed(out: &str) -> Vec<FailedJob> {
             }
         } else if let Some(msg) = line.strip_prefix("@@opnterm-cron ") {
             // The command is in the line when the daemon logs it.
+            // A line of a job whose marker says no alert (`# opnterm:<id>!`).
+            if msg.split(MARKER).skip(1).any(|t| {
+                t.split_whitespace()
+                    .next()
+                    .is_some_and(|id| id.ends_with('!') && valid_id(&id[..id.len() - 1]))
+            }) {
+                continue;
+            }
             let exit = ["exit status ", "exited with status "]
                 .iter()
                 .find_map(|k| {
