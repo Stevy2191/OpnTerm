@@ -187,6 +187,7 @@ fn fill(d: &mut AppData, ws: WorkspaceId) {
     let mut h = host(ws, WORDS[1], WORDS[2]);
     h.folder = Some(folder.id);
     h.settings.credential = CredentialChoice::Own(Box::new(Credential {
+        notes: String::new(),
         id: CredentialId::new(),
         workspace: ws,
         name: "router-login".into(),
@@ -198,6 +199,7 @@ fn fill(d: &mut AppData, ws: WorkspaceId) {
     }));
     d.save_host(&h).unwrap();
     d.save_credential(&Credential {
+        notes: String::new(),
         id: CredentialId::new(),
         workspace: ws,
         name: "deploy key".into(),
@@ -787,6 +789,7 @@ fn web_and_app_edit_the_same_vault() {
         .unwrap();
         let mut added = host(ws, "added-in-browser", "10.0.0.9");
         added.settings.credential = CredentialChoice::Own(Box::new(Credential {
+            notes: String::new(),
             id: CredentialId::new(),
             workspace: ws,
             name: String::new(),

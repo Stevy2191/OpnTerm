@@ -356,6 +356,7 @@ pub fn ssh_config_plan(
                     Some(c) => c.id,
                     None => {
                         let c = Credential {
+                            notes: String::new(),
                             id: CredentialId::new(),
                             workspace: ws,
                             name: credential_name(&r.user, &r.sign_in),

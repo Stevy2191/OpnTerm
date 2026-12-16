@@ -87,6 +87,7 @@ fn target(protocol: Protocol, address: &str, port: u16, command: &str) -> Target
         }
     }
     let credential = Credential {
+        notes: String::new(),
         id: CredentialId::new(),
         workspace: WorkspaceId::new(),
         name: "c".into(),

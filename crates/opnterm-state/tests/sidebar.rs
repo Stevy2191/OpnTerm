@@ -288,6 +288,7 @@ fn hosts_set_to_server_sessions_carry_the_badge() {
 fn host_rows_show_user_at_address() {
     let w = ws("Home", WorkspaceKind::Local);
     let cred = Credential {
+        notes: String::new(),
         id: opnterm_core::ids::CredentialId::new(),
         workspace: w.id,
         name: "netadmin".into(),
@@ -303,6 +304,7 @@ fn host_rows_show_user_at_address() {
     let mut lab = host(w.id, None, "lab", "192.168.1.70", 2);
     lab.port = Some(2222);
     lab.settings.credential = CredentialChoice::Own(Box::new(Credential {
+        notes: String::new(),
         id: opnterm_core::ids::CredentialId::new(),
         workspace: w.id,
         name: String::new(),

@@ -169,6 +169,7 @@ async fn main() {
 
     let ws = WorkspaceId(Uuid::new_v4());
     let password = Credential {
+        notes: String::new(),
         id: CredentialId(Uuid::new_v4()),
         workspace: ws,
         name: "Fixture".into(),
@@ -179,6 +180,7 @@ async fn main() {
         },
     };
     let key = Credential {
+        notes: String::new(),
         id: CredentialId(Uuid::new_v4()),
         workspace: ws,
         name: "Fixture key".into(),

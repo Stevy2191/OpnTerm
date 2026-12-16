@@ -1098,6 +1098,7 @@ mod tests {
 
     fn cred(kind: CredentialKind) -> Credential {
         Credential {
+            notes: String::new(),
             id: opnterm_core::ids::CredentialId::new(),
             workspace: opnterm_core::ids::WorkspaceId::new(),
             name: "imported".into(),

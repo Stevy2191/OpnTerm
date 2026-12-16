@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use crate::ids::{CredentialId, FolderId, WorkspaceId};
+use crate::ids::{CredentialId, FolderId, HostId, WorkspaceId};
 use crate::inherit::{Source, folder_chain};
 use crate::model::{Credential, CredentialChoice, CredentialKind, Host, Workspace};
 use crate::repo::WorkspaceSnapshot;
@@ -212,6 +212,7 @@ pub struct CredentialDraft {
     pub key_passphrase: String,
     pub socket: String,
     pub key_hint: String,
+    pub notes: String,
 }
 
 impl Default for CredentialDraft {
@@ -226,6 +227,7 @@ impl Default for CredentialDraft {
             key_passphrase: String::new(),
             socket: String::new(),
             key_hint: String::new(),
+            notes: String::new(),
         }
     }
 }
@@ -249,6 +251,7 @@ impl CredentialDraft {
             sign_in: SignInKind::of(&c.kind),
             socket,
             key_hint,
+            notes: c.notes.clone(),
             ..Self::default()
         }
     }
@@ -344,6 +347,7 @@ impl CredentialDraft {
             SignInKind::AskEveryTime => CredentialKind::AskEveryTime,
         };
         Ok(Credential {
+            notes: self.notes.trim().to_string(),
             id: base.map_or_else(CredentialId::new, |b| b.id),
             workspace,
             name: form.name,
@@ -426,4 +430,327 @@ pub fn private_key_label(pem: &str) -> String {
         Some(k) => format!("Private key set ({k})"),
         None => "Private key set".into(),
     }
+}
+
+// ---- The Credentials page (page 4) ----
+
+/// What the page needs to know about a stored private key. It is worked out
+/// by the SSH layer (`opnterm_ssh::keys::key_info`), which `opnterm-core`
+/// cannot depend on, and passed in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyInfo {
+    /// `ssh-ed25519 AAAA… comment`.
+    pub public_key: String,
+    /// "ED25519", "RSA 4096"...
+    pub algorithm: String,
+    /// "SHA256:k9Qe…2mWx" (shortened).
+    pub fingerprint: String,
+}
+
+/// The list's filter chips: All, Passwords, Keys, Agent. Ask-each-time
+/// credentials appear only under All.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CredentialFilter {
+    All,
+    Passwords,
+    Keys,
+    Agent,
+}
+
+impl CredentialFilter {
+    pub const ALL: [CredentialFilter; 4] = [
+        CredentialFilter::All,
+        CredentialFilter::Passwords,
+        CredentialFilter::Keys,
+        CredentialFilter::Agent,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CredentialFilter::All => "All",
+            CredentialFilter::Passwords => "Passwords",
+            CredentialFilter::Keys => "Keys",
+            CredentialFilter::Agent => "Agent",
+        }
+    }
+
+    fn matches(self, k: &CredentialKind) -> bool {
+        match self {
+            CredentialFilter::All => true,
+            CredentialFilter::Passwords => matches!(k, CredentialKind::VaultPassword { .. }),
+            CredentialFilter::Keys => matches!(k, CredentialKind::VaultKey { .. }),
+            CredentialFilter::Agent => matches!(k, CredentialKind::Agent { .. }),
+        }
+    }
+}
+
+/// One row of the credentials list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CredentialRow {
+    pub id: CredentialId,
+    pub name: String,
+    /// "Key \u{b7} ED25519 \u{b7} 11 hosts \u{b7} default for Servers".
+    pub subtitle: String,
+}
+
+/// Where a credential is the default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefaultFor {
+    Workspace,
+    Folder(FolderId),
+}
+
+/// Hosts that sign in with `id` (the credential that wins for them), by
+/// name.
+fn hosts_using(
+    snap: &WorkspaceSnapshot,
+    ws: &Workspace,
+    id: CredentialId,
+) -> Vec<(HostId, String)> {
+    let mut out: Vec<(HostId, String)> = snap
+        .hosts
+        .iter()
+        .filter(|h| {
+            matches!(
+                winning_credential(h, snap, ws),
+                Some((_, CredentialChoice::Saved(x))) if *x == id
+            )
+        })
+        .map(|h| (h.id, h.name.clone()))
+        .collect();
+    out.sort_by_key(|(_, n)| n.to_lowercase());
+    out
+}
+
+fn defaults_of(
+    snap: &WorkspaceSnapshot,
+    ws: &Workspace,
+    id: CredentialId,
+) -> Vec<(DefaultFor, String)> {
+    let is_it = |c: &CredentialChoice| matches!(c, CredentialChoice::Saved(x) if *x == id);
+    let mut out = Vec::new();
+    if is_it(&ws.defaults.credential) {
+        out.push((DefaultFor::Workspace, ws.name.clone()));
+    }
+    let mut folders: Vec<_> = snap
+        .folders
+        .iter()
+        .filter(|f| is_it(&f.defaults.credential))
+        .map(|f| (DefaultFor::Folder(f.id), f.name.clone()))
+        .collect();
+    folders.sort_by_key(|(_, n)| n.to_lowercase());
+    out.extend(folders);
+    out
+}
+
+fn kind_word(k: &CredentialKind) -> &'static str {
+    match k {
+        CredentialKind::VaultPassword { .. } => "Password",
+        CredentialKind::VaultKey { .. } => "Key",
+        CredentialKind::Agent { .. } => "SSH agent",
+        CredentialKind::AskEveryTime => "Asks when you connect",
+    }
+}
+
+/// The credentials of a workspace for the list: filtered, searched (name or
+/// username, case-insensitive) and sorted by name. `key_info` reads a stored
+/// private key (see [`KeyInfo`]).
+pub fn credential_rows(
+    snap: &WorkspaceSnapshot,
+    ws: &Workspace,
+    filter: CredentialFilter,
+    query: &str,
+    key_info: &dyn Fn(&str) -> Option<KeyInfo>,
+) -> Vec<CredentialRow> {
+    let q = query.trim().to_lowercase();
+    let mut rows: Vec<CredentialRow> = snap
+        .credentials
+        .iter()
+        .filter(|c| filter.matches(&c.kind))
+        .filter(|c| {
+            q.is_empty()
+                || c.name.to_lowercase().contains(&q)
+                || c.username.to_lowercase().contains(&q)
+        })
+        .map(|c| {
+            let mut parts = vec![kind_word(&c.kind).to_string()];
+            if let CredentialKind::VaultKey { private_key, .. } = &c.kind
+                && let Some(info) = key_info(private_key.expose())
+            {
+                parts.push(info.algorithm);
+            }
+            let hosts = hosts_using(snap, ws, c.id).len();
+            let defaults = defaults_of(snap, ws, c.id);
+            if hosts == 0 && defaults.is_empty() {
+                parts.push("Not used".into());
+            } else {
+                parts.push(hosts_text(hosts));
+                if !defaults.is_empty() {
+                    let names: Vec<&str> = defaults.iter().map(|(_, n)| n.as_str()).collect();
+                    parts.push(format!("default for {}", names.join(", ")));
+                }
+            }
+            CredentialRow {
+                id: c.id,
+                name: c.name.clone(),
+                subtitle: parts.join(" \u{b7} "),
+            }
+        })
+        .collect();
+    rows.sort_by_key(|r| r.name.to_lowercase());
+    rows
+}
+
+/// How many "Used by" hosts the detail lists before "+N more".
+pub const USED_BY_SHOWN: usize = 8;
+
+/// The right-hand pane for one credential.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CredentialDetail {
+    pub username: String,
+    /// "ED25519 SHA256:k9Qe…2mWx \u{b7} passphrase saved", "Password saved",
+    /// "SSH agent \u{b7} Bitwarden", "Asks when you connect".
+    pub signs_in_with: String,
+    pub public_key: Option<String>,
+    /// The workspace or folders that use it as their default, with names.
+    pub default_for: Vec<(DefaultFor, String)>,
+    /// The first [`USED_BY_SHOWN`] hosts that sign in with it.
+    pub used_by: Vec<(HostId, String)>,
+    /// How many more there are ("+N more").
+    pub used_by_more: usize,
+    pub notes: String,
+}
+
+pub fn credential_detail(
+    snap: &WorkspaceSnapshot,
+    ws: &Workspace,
+    id: CredentialId,
+    key_info: &dyn Fn(&str) -> Option<KeyInfo>,
+) -> Option<CredentialDetail> {
+    let c = snap.credentials.iter().find(|c| c.id == id)?;
+    let mut public_key = None;
+    let signs_in_with = match &c.kind {
+        CredentialKind::VaultPassword { .. } => {
+            if c.kind.secret_missing() {
+                "Password not saved".into()
+            } else {
+                "Password saved".into()
+            }
+        }
+        CredentialKind::VaultKey {
+            private_key,
+            passphrase,
+        } => {
+            let mut s = match key_info(private_key.expose()) {
+                Some(info) => {
+                    public_key = Some(info.public_key);
+                    format!("{} {}", info.algorithm, info.fingerprint)
+                }
+                None => "Key in vault".into(),
+            };
+            if passphrase.is_some() {
+                s.push_str(" \u{b7} passphrase saved");
+            }
+            s
+        }
+        CredentialKind::Agent { .. } => signs_in_with(c),
+        CredentialKind::AskEveryTime => "Asks when you connect".into(),
+    };
+    let mut used_by = hosts_using(snap, ws, id);
+    let used_by_more = used_by.len().saturating_sub(USED_BY_SHOWN);
+    used_by.truncate(USED_BY_SHOWN);
+    Some(CredentialDetail {
+        username: c.username.clone(),
+        signs_in_with,
+        public_key,
+        default_for: defaults_of(snap, ws, id),
+        used_by,
+        used_by_more,
+        notes: c.notes.clone(),
+    })
+}
+
+/// The name for a copy of `name`: "X copy", then "X copy 2" and so on, the
+/// first not already in `existing` (case-insensitive).
+pub fn duplicate_name(existing: &[String], name: &str) -> String {
+    let taken = |n: &str| existing.iter().any(|e| e.eq_ignore_ascii_case(n));
+    let first = format!("{name} copy");
+    if !taken(&first) {
+        return first;
+    }
+    (2..)
+        .map(|i| format!("{name} copy {i}"))
+        .find(|n| !taken(n))
+        .expect("unbounded range")
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// A POSIX `sh` command that adds `public_key` to the host's
+/// `~/.ssh/authorized_keys` unless that exact line is already there, making
+/// `~/.ssh` (700) and the file (600) as needed, and prints `added` or
+/// `present`. Only the public key goes into it. It runs under `sh -c`, so
+/// the user's login shell does not matter.
+pub fn install_command(public_key: &str) -> String {
+    let key = sh_quote(public_key.lines().next().unwrap_or("").trim());
+    let script = format!(
+        "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && \
+         chmod 600 ~/.ssh/authorized_keys && \
+         if grep -qxF -- {key} ~/.ssh/authorized_keys; then echo present; else \
+         if [ -s ~/.ssh/authorized_keys ] && [ -n \"$(tail -c1 ~/.ssh/authorized_keys)\" ]; \
+         then echo >> ~/.ssh/authorized_keys; fi; \
+         printf '%s\\n' {key} >> ~/.ssh/authorized_keys && echo added; fi"
+    );
+    format!("sh -c {}", sh_quote(&script))
+}
+
+/// What [`install_command`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InstallOutcome {
+    Added,
+    AlreadyThere,
+}
+
+fn one_line(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > 240 {
+        let mut cut: String = line.chars().take(240).collect();
+        cut.push('\u{2026}');
+        cut
+    } else {
+        line
+    }
+}
+
+/// Reads the result of running [`install_command`] (from the command's exit
+/// status, stdout and stderr). A failure is the host's own message on one
+/// line.
+pub fn install_result(
+    status: Option<u32>,
+    stdout: &[u8],
+    stderr: &[u8],
+) -> Result<InstallOutcome, String> {
+    if status == Some(0) {
+        let out = String::from_utf8_lossy(stdout);
+        return match out.lines().map(str::trim).rfind(|l| !l.is_empty()) {
+            Some("added") => Ok(InstallOutcome::Added),
+            Some("present") => Ok(InstallOutcome::AlreadyThere),
+            _ => Err("The host gave an answer OpnTerm did not expect.".into()),
+        };
+    }
+    let msg = one_line(stderr);
+    if !msg.is_empty() {
+        return Err(msg);
+    }
+    let msg = one_line(stdout);
+    if !msg.is_empty() {
+        return Err(msg);
+    }
+    Err(match status {
+        Some(n) => format!("The host answered with exit status {n}."),
+        None => "The host closed the connection without an answer.".into(),
+    })
 }

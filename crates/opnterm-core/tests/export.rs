@@ -23,6 +23,7 @@ fn n(i: u128) -> Uuid {
 
 fn cred(ws: WorkspaceId, id: u128, secret: &str) -> Credential {
     Credential {
+        notes: String::new(),
         id: CredentialId(n(id)),
         workspace: ws,
         name: format!("cred{id}"),

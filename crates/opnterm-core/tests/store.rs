@@ -32,6 +32,7 @@ fn setup(store: &Store, name: &str) -> (Workspace, UnlockedVault, VaultHeader) {
 fn host(ws: WorkspaceId, name: &str) -> Host {
     let settings = HostSettings {
         credential: CredentialChoice::Own(Box::new(Credential {
+            notes: String::new(),
             id: CredentialId::new(),
             workspace: ws,
             name: "c".into(),
@@ -369,6 +370,7 @@ fn save_with_foreign_workspace_rejected() {
     }
     assert_eq!(repo.save_host(&h), mismatch());
     let c = Credential {
+        notes: String::new(),
         id: CredentialId::new(),
         workspace: other,
         name: "c".into(),

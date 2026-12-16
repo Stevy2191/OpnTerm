@@ -33,6 +33,9 @@ opnterm-core = { path = "../opnterm-core", default-features = false }
 bytes.workspace = true
 futures = { version = "0.3", default-features = false, features = ["std"] }
 tokio = { workspace = true, features = ["sync", "io-util"] }
+# Randomness for key generation (the browser's, in wasm: opnterm-web-core
+# turns on its `wasm_js` backend).
+getrandom = "0.4"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "test-util"] }

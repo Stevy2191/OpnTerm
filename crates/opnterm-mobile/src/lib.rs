@@ -56,7 +56,10 @@ pub use key_row::{
     KeyAction, KeyDef, KeyPage, KeyRowsPage, key_catalog, key_page_keys, key_page_next,
     key_page_title, key_pages, key_rows_json,
 };
-pub use keys::{NewSshKey, check_ssh_key, generate_ssh_key};
+pub use keys::{
+    GeneratedKey, InstallOutcome, KeyKind, NewSshKey, check_ssh_key, generate_key,
+    generate_ssh_key, install_command, install_result, ssh_fingerprint,
+};
 pub use main_layout::{
     HostAction, WorkspaceMenuEntry, WorkspaceMenuKind, fit_actions, host_actions, host_more_menu,
     workspace_menu,

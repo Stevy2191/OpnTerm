@@ -705,6 +705,7 @@ impl Core {
                 _ => CredentialId::new(),
             };
             host.settings.credential = CredentialChoice::Own(Box::new(Credential {
+                notes: String::new(),
                 id,
                 workspace: ws,
                 name: format!("{} login", host.name),
@@ -1342,6 +1343,7 @@ mod tests {
                 password: Some("pw".into()),
                 private_key: None,
                 passphrase: None,
+                notes: Some("  rotate in June ".into()),
             })
             .unwrap();
         let mut i = input("sw");
@@ -1373,10 +1375,35 @@ mod tests {
             password: None,
             private_key: None,
             passphrase: None,
+            notes: None,
         })
         .unwrap();
         let c = &core.credentials()[0];
         assert!(c.name == "Ops" && c.has_secret && c.kind == "password");
+        // Notes are kept when not sent, and show on the page.
+        assert_eq!(c.notes, "rotate in June");
+        let d = core.credential_detail(cid.clone()).unwrap();
+        assert_eq!(d.notes, "rotate in June");
+        assert_eq!(d.signs_in_with, "Password saved");
+        assert_eq!(d.used_by.len(), 1);
+        let rows = core
+            .credential_rows(
+                ws.clone(),
+                crate::credentials::CredentialListFilter::Passwords,
+                "OPS".into(),
+            )
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].subtitle, "Password \u{b7} 1 host");
+        assert!(
+            core.credential_rows(
+                ws.clone(),
+                crate::credentials::CredentialListFilter::Keys,
+                String::new()
+            )
+            .unwrap()
+            .is_empty()
+        );
         core.delete_credential(cid).unwrap();
         assert!(core.credentials().is_empty());
         // Quick connect: kept in memory, or saved.

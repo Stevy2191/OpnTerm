@@ -715,6 +715,7 @@ impl HostEditor {
             CredentialMode::JustThisHost => match &self.form.settings.credential {
                 c @ CredentialChoice::Own(_) => c.clone(),
                 _ => CredentialChoice::Own(Box::new(Credential {
+                    notes: String::new(),
                     id: CredentialId::new(),
                     workspace: self.workspace,
                     name: OWN_CREDENTIAL_NAME.into(),

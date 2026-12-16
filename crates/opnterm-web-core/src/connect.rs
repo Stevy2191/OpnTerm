@@ -587,6 +587,7 @@ mod tests {
 
     fn own(w: &WorkspaceView, kind: CredentialKind) -> CredentialChoice {
         CredentialChoice::Own(Box::new(Credential {
+            notes: String::new(),
             id: CredentialId::new(),
             workspace: w.id(),
             name: "c".into(),

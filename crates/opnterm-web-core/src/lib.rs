@@ -47,6 +47,7 @@ pub mod browser;
 pub mod cache;
 pub mod cmd_history;
 pub mod connect;
+pub mod credentials_page;
 #[cfg(target_arch = "wasm32")]
 pub mod dest;
 pub mod device_unlock;

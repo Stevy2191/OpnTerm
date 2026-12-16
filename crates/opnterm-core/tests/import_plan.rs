@@ -154,6 +154,7 @@ fn the_app_made_export_for_the_browser_test() {
         let mut db = host(ws, "app-db", "10.20.0.6", Some(folder.id));
         db.order_key = OrderKey::between(Some(&web.order_key), None);
         db.settings.credential = CredentialChoice::Own(Box::new(Credential {
+            notes: String::new(),
             id: Default::default(),
             workspace: ws,
             name: "Just this host".into(),
@@ -220,6 +221,7 @@ fn the_app_made_backup_for_the_browser_test() {
     if std::env::var_os("OPNTERM_WRITE_FIXTURE").is_some() {
         let lab = WorkspaceId::new();
         let login = Credential {
+            notes: String::new(),
             id: CredentialId::new(),
             workspace: lab,
             name: "Fixture login".into(),
@@ -297,6 +299,7 @@ fn the_dead_ends_backup_for_the_browser_test() {
     use opnterm_core::repo::KnownHostEntry;
     if std::env::var_os("OPNTERM_WRITE_FIXTURE").is_some() {
         let password = |ws: WorkspaceId, name: &str| Credential {
+            notes: String::new(),
             id: CredentialId::new(),
             workspace: ws,
             name: name.into(),

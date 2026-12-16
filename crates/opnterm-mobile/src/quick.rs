@@ -105,6 +105,7 @@ impl Core {
                 }
             };
             host.settings.credential = CredentialChoice::Own(Box::new(Credential {
+                notes: String::new(),
                 id: CredentialId::new(),
                 workspace: ws,
                 name: format!("{} login", host.name),

@@ -180,6 +180,7 @@ fn username_hint_reaches_ask_every_time() {
 fn credential_draft_empty_stored_secret_is_not_kept() {
     let w = ws();
     let stripped = |kind| Credential {
+        notes: String::new(),
         id: opnterm_core::ids::CredentialId::new(),
         workspace: w.id,
         name: "imported".into(),

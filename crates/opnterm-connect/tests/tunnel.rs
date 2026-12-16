@@ -176,6 +176,7 @@ fn target(
 
 fn password(pw: &str) -> ResolvedCredential {
     ResolvedCredential::Saved(Credential {
+        notes: String::new(),
         id: CredentialId::new(),
         workspace: WorkspaceId::new(),
         name: "c".into(),

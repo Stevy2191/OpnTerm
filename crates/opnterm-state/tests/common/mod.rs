@@ -49,6 +49,7 @@ pub fn host(ws: &Workspace, folder: Option<FolderId>, name: &str, k: u32) -> Hos
 
 pub fn cred(ws: &Workspace, name: &str, user: &str, kind: CredentialKind) -> Credential {
     Credential {
+        notes: String::new(),
         id: CredentialId::new(),
         workspace: ws.id,
         name: name.into(),

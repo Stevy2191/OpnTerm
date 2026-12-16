@@ -5669,6 +5669,7 @@ version = "0.5.0"
 dependencies = [
  "bytes",
  "futures",
+ "getrandom 0.4.3",
  "opnterm-core",
  "russh",
  "russh-sftp",

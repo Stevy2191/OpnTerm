@@ -430,6 +430,7 @@ mod tests {
             settings: HostSettings::default(),
         };
         let admin = Credential {
+            notes: String::new(),
             id: CredentialId(Uuid::from_u128(50)),
             workspace: id,
             name: "Admin".into(),

@@ -1045,6 +1045,7 @@ mod tests {
         d.change(&v, Change::Host(Box::new(host(11, "outer"))), 1)
             .unwrap();
         let cred = Credential {
+            notes: String::new(),
             id: CredentialId(Uuid::from_u128(20)),
             workspace: WS,
             name: "Admin".into(),
@@ -1134,6 +1135,7 @@ mod tests {
         let mut d = seeded(&v, &mut s);
         let mut h = host(1, "secret-name");
         h.settings.credential = CredentialChoice::Own(Box::new(Credential {
+            notes: String::new(),
             id: CredentialId(Uuid::from_u128(2)),
             workspace: WS,
             name: String::new(),

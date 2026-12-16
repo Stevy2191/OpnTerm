@@ -99,6 +99,7 @@ fn settings(proxy_command: Option<&str>) -> EffectiveSettings {
         }
     }
     let credential = Credential {
+        notes: String::new(),
         id: CredentialId::new(),
         workspace: WorkspaceId::new(),
         name: "c".into(),

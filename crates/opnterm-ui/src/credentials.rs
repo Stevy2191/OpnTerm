@@ -398,6 +398,13 @@ impl CredentialDialog {
             key_passphrase: t(&self.key_passphrase),
             socket: t(&self.socket),
             key_hint: t(&self.key_hint),
+            // No notes field here yet (the Credentials page adds one): an
+            // edit keeps what is saved.
+            notes: self
+                .base
+                .as_ref()
+                .map(|b| b.notes.clone())
+                .unwrap_or_default(),
         }
     }
 

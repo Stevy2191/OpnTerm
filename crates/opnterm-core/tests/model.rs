@@ -29,6 +29,7 @@ fn secret_debug_redacts() {
 fn host_settings_roundtrip_json() {
     let mut s = HostSettings::app_defaults();
     s.credential = CredentialChoice::Own(Box::new(Credential {
+        notes: String::new(),
         id: CredentialId::new(),
         workspace: WorkspaceId::new(),
         name: "k".into(),

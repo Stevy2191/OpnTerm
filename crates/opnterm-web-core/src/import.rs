@@ -277,6 +277,7 @@ mod tests {
     fn export_then_import_into_a_new_workspace() {
         let mut h = host(WorkspaceId::new(), "web", "10.0.0.5");
         h.settings.credential = CredentialChoice::Own(Box::new(Credential {
+            notes: String::new(),
             id: Default::default(),
             workspace: h.workspace,
             name: "Just this host".into(),

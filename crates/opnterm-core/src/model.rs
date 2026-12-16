@@ -55,6 +55,10 @@ pub struct Credential {
     pub username: String,
     pub domain: Option<String>,
     pub kind: CredentialKind,
+    /// Free text about the credential (page 4). Absent from records saved by
+    /// 0.5, and left out again when empty, so those stay byte-identical.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -607,6 +611,7 @@ impl HostSettings {
             // No stored credential: prompt at connect time. The workspace is a
             // nil placeholder because app defaults belong to no workspace.
             credential: CredentialChoice::Own(Box::new(Credential {
+                notes: String::new(),
                 id: CredentialId(uuid::Uuid::nil()),
                 workspace: WorkspaceId(uuid::Uuid::nil()),
                 name: "Ask every time".into(),

@@ -148,6 +148,7 @@ async fn web_with(s: &Server) {
         ws: WorkspaceId(Uuid::from_u128(0xabc)),
     };
     let cred = Credential {
+        notes: String::new(),
         id: CredentialId(Uuid::from_u128(5)),
         workspace: desk.ws,
         name: "Deploy".into(),

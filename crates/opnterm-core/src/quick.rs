@@ -116,6 +116,7 @@ pub fn parse(text: &str) -> Option<QuickTarget> {
 pub fn quick_host(t: &QuickTarget, ws: WorkspaceId) -> Host {
     let credential = match &t.user {
         Some(user) => CredentialChoice::Own(Box::new(Credential {
+            notes: String::new(),
             id: CredentialId::new(),
             workspace: ws,
             name: user.clone(),

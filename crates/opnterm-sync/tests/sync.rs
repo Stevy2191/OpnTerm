@@ -315,6 +315,7 @@ fn fill(d: &Device, ws: WorkspaceId) {
     let mut h = host(ws, "core-router-primary", "router.internal.example.net");
     h.folder = Some(folder.id);
     h.settings.credential = CredentialChoice::Own(Box::new(Credential {
+        notes: String::new(),
         id: CredentialId::new(),
         workspace: ws,
         name: "router-login".into(),
@@ -326,6 +327,7 @@ fn fill(d: &Device, ws: WorkspaceId) {
     }));
     r.save_host(&h).unwrap();
     r.save_credential(&Credential {
+        notes: String::new(),
         id: CredentialId::new(),
         workspace: ws,
         name: "deploy-key-credential".into(),

@@ -3,6 +3,7 @@
 //! can share (add, edit, delete, which hosts use them), and a host signing
 //! in with one.
 
+use opnterm_core::credentials::{CredentialFilter, DefaultFor, credential_detail, credential_rows};
 use opnterm_core::ids::{CredentialId, WorkspaceId};
 use opnterm_core::model::{Credential, CredentialChoice, CredentialKind};
 use opnterm_core::secret::Secret;
@@ -25,6 +26,8 @@ pub struct CredentialInfo {
     pub public_key: Option<String>,
     /// The hosts that sign in with it, by name.
     pub used_by: Vec<String>,
+    /// Free text about it (empty when none).
+    pub notes: String,
 }
 
 /// A new credential, or changes to one (`id` set).
@@ -40,6 +43,65 @@ pub struct CredentialInput {
     /// A key instead of the password: `None` keeps it, `Some("")` removes it.
     pub private_key: Option<String>,
     pub passphrase: Option<String>,
+    /// `None` keeps the saved notes; `Some("")` clears them.
+    #[uniffi(default = None)]
+    pub notes: Option<String>,
+}
+
+/// The list's filter chips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CredentialListFilter {
+    All,
+    Passwords,
+    Keys,
+    Agent,
+}
+
+/// One row of the Credentials list.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CredentialRowInfo {
+    pub id: String,
+    pub name: String,
+    /// "Key \u{b7} ED25519 \u{b7} 11 hosts \u{b7} default for Servers".
+    pub subtitle: String,
+}
+
+/// A folder or workspace that uses a credential as its default.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CredentialDefault {
+    /// "workspace" or "folder".
+    pub kind: String,
+    /// The folder's id (empty for the workspace).
+    pub id: String,
+    pub name: String,
+}
+
+/// A host that signs in with a credential.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CredentialHost {
+    pub id: String,
+    pub name: String,
+}
+
+/// The detail screen of one credential.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CredentialDetailInfo {
+    pub username: String,
+    /// "ED25519 SHA256:k9Qe\u{2026}2mWx \u{b7} passphrase saved", "Password saved", ...
+    pub signs_in_with: String,
+    pub public_key: Option<String>,
+    pub default_for: Vec<CredentialDefault>,
+    /// The first 8 hosts.
+    pub used_by: Vec<CredentialHost>,
+    /// "+N more".
+    pub used_by_more: u32,
+    pub notes: String,
+}
+
+/// "X copy", "X copy 2"... the first name not in `existing`.
+#[uniffi::export]
+pub fn duplicate_credential_name(existing: Vec<String>, name: String) -> String {
+    opnterm_core::credentials::duplicate_name(&existing, &name)
 }
 
 fn kind_of(k: &CredentialKind) -> (&'static str, bool, Option<String>) {
@@ -97,11 +159,92 @@ impl Core {
                     has_secret,
                     public_key,
                     used_by,
+                    notes: c.notes.clone(),
                 });
             }
         }
         out.sort_by_key(|c| c.name.to_lowercase());
         out
+    }
+
+    /// The Credentials list of a workspace: filtered, searched (name or
+    /// username) and sorted, with row subtitles.
+    pub fn credential_rows(
+        &self,
+        workspace_id: String,
+        filter: CredentialListFilter,
+        query: String,
+    ) -> Result<Vec<CredentialRowInfo>, MobileError> {
+        let ws = WorkspaceId(parse_id(&workspace_id)?);
+        let data = self.data();
+        if !data.is_unlocked(ws) {
+            return Err(MobileError::Locked);
+        }
+        let (Some(w), Some(snap)) = (data.workspace(ws), data.snapshot(ws)) else {
+            return Err(MobileError::NotFound);
+        };
+        let filter = match filter {
+            CredentialListFilter::All => CredentialFilter::All,
+            CredentialListFilter::Passwords => CredentialFilter::Passwords,
+            CredentialListFilter::Keys => CredentialFilter::Keys,
+            CredentialListFilter::Agent => CredentialFilter::Agent,
+        };
+        Ok(
+            credential_rows(snap, w, filter, &query, &opnterm_ssh::keys::key_info)
+                .into_iter()
+                .map(|r| CredentialRowInfo {
+                    id: r.id.0.to_string(),
+                    name: r.name,
+                    subtitle: r.subtitle,
+                })
+                .collect(),
+        )
+    }
+
+    /// The detail screen of a credential.
+    pub fn credential_detail(&self, id: String) -> Result<CredentialDetailInfo, MobileError> {
+        let cid = CredentialId(parse_id(&id)?);
+        let data = self.data();
+        for w in data.workspaces().iter().filter(|w| data.is_unlocked(w.id)) {
+            let Some(snap) = data.snapshot(w.id) else {
+                continue;
+            };
+            let Some(d) = credential_detail(snap, w, cid, &opnterm_ssh::keys::key_info) else {
+                continue;
+            };
+            return Ok(CredentialDetailInfo {
+                username: d.username,
+                signs_in_with: d.signs_in_with,
+                public_key: d.public_key,
+                default_for: d
+                    .default_for
+                    .into_iter()
+                    .map(|(f, name)| match f {
+                        DefaultFor::Workspace => CredentialDefault {
+                            kind: "workspace".into(),
+                            id: String::new(),
+                            name,
+                        },
+                        DefaultFor::Folder(f) => CredentialDefault {
+                            kind: "folder".into(),
+                            id: f.0.to_string(),
+                            name,
+                        },
+                    })
+                    .collect(),
+                used_by: d
+                    .used_by
+                    .into_iter()
+                    .map(|(h, name)| CredentialHost {
+                        id: h.0.to_string(),
+                        name,
+                    })
+                    .collect(),
+                used_by_more: d.used_by_more as u32,
+                notes: d.notes,
+            });
+        }
+        Err(MobileError::NotFound)
     }
 
     /// Saves a credential; returns its id.
@@ -180,7 +323,12 @@ impl Core {
             }
             (None, None, _) => CredentialKind::AskEveryTime,
         };
+        let notes = match &input.notes {
+            Some(n) => n.trim().to_string(),
+            None => old.as_ref().map(|c| c.notes.clone()).unwrap_or_default(),
+        };
         let c = Credential {
+            notes,
             id: old.as_ref().map_or_else(CredentialId::new, |c| c.id),
             workspace: ws,
             name,

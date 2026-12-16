@@ -2409,6 +2409,7 @@ mod tests {
                 defaults: HostSettings::default(),
             };
             let cred = Credential {
+                notes: String::new(),
                 id: CredentialId::new(),
                 workspace: ws.id,
                 name: "admin".into(),

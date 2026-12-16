@@ -42,6 +42,7 @@ fn host(w: &Workspace, folder: Option<FolderId>) -> Host {
 
 fn cred(w: &Workspace, name: &str, kind: CredentialKind) -> Credential {
     Credential {
+        notes: String::new(),
         id: CredentialId::new(),
         workspace: w.id,
         name: name.into(),

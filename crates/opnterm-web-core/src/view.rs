@@ -1016,6 +1016,7 @@ mod tests {
     fn details_and_copies_come_from_the_resolved_credential() {
         let mut f = Fixture::new();
         let cred = Credential {
+            notes: String::new(),
             id: CredentialId(Uuid::from_u128(5)),
             workspace: f.ws,
             name: "Admin".into(),
@@ -1052,6 +1053,7 @@ mod tests {
         // A host of its own key.
         let mut keyed = f.host(11, None, "keyed", "k.lan");
         keyed.settings.credential = CredentialChoice::Own(Box::new(Credential {
+            notes: String::new(),
             id: CredentialId(Uuid::from_u128(6)),
             workspace: f.ws,
             name: String::new(),

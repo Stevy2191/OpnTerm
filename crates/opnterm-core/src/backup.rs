@@ -288,6 +288,7 @@ mod tests {
         let ws = WorkspaceId::new();
         let snap = WorkspaceSnapshot {
             credentials: vec![Credential {
+                notes: String::new(),
                 id: CredentialId::new(),
                 workspace: ws,
                 name: "root".into(),

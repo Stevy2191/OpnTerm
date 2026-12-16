@@ -63,6 +63,7 @@ impl W {
         folder: Option<FolderId>,
     ) -> HostId {
         let cred = Credential {
+            notes: String::new(),
             id: CredentialId::new(),
             workspace: self.ws.id,
             name: user.into(),
