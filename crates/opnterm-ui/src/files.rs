@@ -1000,6 +1000,14 @@ impl FilesView {
         }
     }
 
+    /// The toolbar's Edit: the one selected server file opens in a local app.
+    fn edit_selected(&mut self, cx: &mut Context<Self>) {
+        let chosen = self.server.chosen_entries();
+        if let [entry] = chosen.as_slice() {
+            self.edit_on_mac(entry.clone(), cx);
+        }
+    }
+
     fn toggle_show_mac(&mut self, cx: &mut Context<Self>) {
         self.show_mac = !self.show_mac;
         // Notes about where downloads go no longer apply.
@@ -1051,7 +1059,7 @@ impl FilesView {
                     Ok(Ok(None)) | Err(_) => {}
                     Ok(Err(e)) => {
                         v.server.note = Some(format!(
-                            "No file picker is available ({e}). Turn on \u{201c}Show {THIS_COMPUTER}\u{201d} to upload."
+                            "No file picker is available ({e}). Choose \u{201c}Side by side\u{201d} to upload."
                         ));
                     }
                 }
@@ -1195,7 +1203,7 @@ impl FilesView {
                             v.open_local(p, cx);
                             if !v.show_mac {
                                 v.server.note = Some(format!(
-                                    "Downloads go to {} (turn on \u{201c}Show {THIS_COMPUTER}\u{201d} to choose).",
+                                    "Downloads go to {} (choose \u{201c}Side by side\u{201d} to pick the folder).",
                                     local_display(&v.local.path, v.home.as_deref())
                                 ));
                             }
@@ -2592,6 +2600,10 @@ impl Render for FilesView {
             Side::Local => self.local.chosen.len() < 2 && local_sel,
             Side::Remote => self.server.chosen.len() < 2 && server_sel,
         };
+        let one_server_file = {
+            let chosen = self.server.chosen_entries();
+            chosen.len() == 1 && !chosen[0].is_folder()
+        };
         let tool = |id: &'static str, label: &'static str, enabled: bool, kind: ButtonKind| {
             let b = button(id, label, kind, &theme).h(px(28.0)).px(px(12.0));
             (b, enabled)
@@ -2611,11 +2623,7 @@ impl Render for FilesView {
             {
                 let (b, e) = tool(
                     "files-upload",
-                    if self.show_mac {
-                        "Upload \u{2192}"
-                    } else {
-                        "Upload\u{2026}"
-                    },
+                    "\u{2191} Upload",
                     ready && (local_sel || !self.show_mac),
                     ButtonKind::Secondary,
                 );
@@ -2632,11 +2640,7 @@ impl Render for FilesView {
             {
                 let (b, e) = tool(
                     "files-download",
-                    if self.show_mac {
-                        "\u{2190} Download"
-                    } else {
-                        "Download"
-                    },
+                    "\u{2193} Download",
                     ready && server_sel,
                     ButtonKind::Secondary,
                 );
@@ -2658,6 +2662,21 @@ impl Render for FilesView {
                     ButtonKind::Secondary,
                 );
                 (b, e, FilesView::new_folder)
+            },
+            {
+                let (b, e) = tool(
+                    "files-edit",
+                    "Edit",
+                    ready && self.active == Side::Remote && one_server_file,
+                    ButtonKind::Secondary,
+                );
+                (
+                    b.tooltip(tooltip(format!(
+                        "Open the selected server file in an app on {THIS_COMPUTER}; saving uploads it again"
+                    ))),
+                    e,
+                    FilesView::edit_selected,
+                )
             },
             {
                 let (b, e) = tool(
@@ -2708,14 +2727,35 @@ impl Render for FilesView {
         bar = bar
             .child(div().flex_1())
             .child(
-                checkbox(
-                    "files-show-mac",
-                    self.show_mac,
-                    true,
-                    format!("Show {THIS_COMPUTER}"),
-                    &theme,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_show_mac(cx))),
+                segments(&theme)
+                    .child(
+                        segment(
+                            "files-side-by-side",
+                            "Side by side",
+                            self.show_mac,
+                            true,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if !this.show_mac {
+                                this.toggle_show_mac(cx);
+                            }
+                        })),
+                    )
+                    .child(
+                        segment(
+                            "files-server-only",
+                            "Server only",
+                            !self.show_mac,
+                            true,
+                            &theme,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.show_mac {
+                                this.toggle_show_mac(cx);
+                            }
+                        })),
+                    ),
             )
             .child(
                 checkbox(

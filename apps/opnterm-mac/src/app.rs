@@ -3242,15 +3242,40 @@ impl Shell {
     /// Shows the Scripts tab (one per window, #18), on the active host
     /// tab's workspace (else the first).
     fn open_scripts(&mut self, cx: &mut Context<Self>) {
+        self.open_library(opnterm_ui::library_view::LibraryPart::Scripts, cx);
+    }
+
+    /// Shows the library tab (one per window: Scripts, Snippets and Run
+    /// history) on `part`.
+    fn open_library(
+        &mut self,
+        part: opnterm_ui::library_view::LibraryPart,
+        cx: &mut Context<Self>,
+    ) {
         let ws = self.snippet_workspace(cx);
         let mut opened = None;
         self.update(cx, |w| opened = Some(w.open_scripts()));
-        let Some((tab, _)) = opened else { return };
+        let Some((tab, fresh)) = opened else { return };
         if !self.content.scripts.contains_key(&tab) {
             let (data, modals) = (self.data.clone(), self.modals.clone());
             let view =
-                cx.new(|cx| opnterm_ui::scripts_view::ScriptsView::new(data, modals, ws, cx));
+                cx.new(|cx| opnterm_ui::library_view::LibraryView::new(data, modals, ws, cx));
+            let sub = cx.subscribe(
+                &view,
+                |this: &mut Shell, _, ev: &opnterm_ui::library_view::LibraryEvent, cx| {
+                    let opnterm_ui::library_view::LibraryEvent::Runs(ev) = ev;
+                    this.runs_event(ev, cx)
+                },
+            );
+            self.subscriptions.insert(tab, sub);
             Rc::make_mut(&mut self.content).scripts.insert(tab, view);
+        }
+        // Opening the tab fresh shows `part`; opening it again only moves
+        // to another part when one was asked for.
+        if (fresh || part != opnterm_ui::library_view::LibraryPart::Scripts)
+            && let Some(view) = self.content.scripts.get(&tab).cloned()
+        {
+            view.update(cx, |v, cx| v.show(part, cx));
         }
         cx.notify();
     }
@@ -3276,22 +3301,7 @@ impl Shell {
     /// Shows the Runs tab (one per window, #19): the scripts run from
     /// this computer and their output.
     fn open_runs(&mut self, cx: &mut Context<Self>) {
-        let mut opened = None;
-        self.update(cx, |w| opened = Some(w.open_runs()));
-        let Some((tab, _)) = opened else { return };
-        if !self.content.runs.contains_key(&tab) {
-            let (data, modals) = (self.data.clone(), self.modals.clone());
-            let view = cx.new(|cx| opnterm_ui::runs_view::RunsView::new(data, modals, cx));
-            let sub = cx.subscribe(
-                &view,
-                |this: &mut Shell, _, ev: &opnterm_ui::runs_view::RunsEvent, cx| {
-                    this.runs_event(ev, cx)
-                },
-            );
-            self.subscriptions.insert(tab, sub);
-            Rc::make_mut(&mut self.content).runs.insert(tab, view);
-        }
-        cx.notify();
+        self.open_library(opnterm_ui::library_view::LibraryPart::History, cx);
     }
 
     /// Shows the Server tab (one per window, #86): what runs and is kept

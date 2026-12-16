@@ -43,7 +43,7 @@ pub struct PaneContent {
     /// The Server tab's view (one per window), by tab (#86).
     pub server: HashMap<TabId, Entity<crate::workspace_settings::WorkspacesPane>>,
     /// The Scripts tab's view (one per window), by tab (#18).
-    pub scripts: HashMap<TabId, Entity<crate::scripts_view::ScriptsView>>,
+    pub scripts: HashMap<TabId, Entity<crate::library_view::LibraryView>>,
     /// The Runs tab's view (one per window), by tab (#19).
     pub runs: HashMap<TabId, Entity<crate::runs_view::RunsView>>,
     /// The Credentials tab's page (one per window), by tab.

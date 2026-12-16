@@ -551,6 +551,8 @@ pub enum PortPreset {
     /// The ports OpnTerm connects to (SSH, Telnet, web, RDP).
     #[default]
     OpnTerm,
+    /// SSH (port 22) only: the quickest scan.
+    SshOnly,
     /// The 100 most common ports.
     Common,
     /// The user's own list.
@@ -558,11 +560,17 @@ pub enum PortPreset {
 }
 
 impl PortPreset {
-    pub const ALL: [PortPreset; 3] = [PortPreset::OpnTerm, PortPreset::Common, PortPreset::Custom];
+    pub const ALL: [PortPreset; 4] = [
+        PortPreset::OpnTerm,
+        PortPreset::SshOnly,
+        PortPreset::Common,
+        PortPreset::Custom,
+    ];
 
     pub fn key(self) -> &'static str {
         match self {
             PortPreset::OpnTerm => "opnterm",
+            PortPreset::SshOnly => "ssh",
             PortPreset::Common => "common100",
             PortPreset::Custom => "custom",
         }
@@ -577,8 +585,9 @@ impl PortPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            PortPreset::OpnTerm => "Connect ports",
-            PortPreset::Common => "Common",
+            PortPreset::OpnTerm => "Common ports",
+            PortPreset::SshOnly => "SSH only",
+            PortPreset::Common => "Top 100",
             PortPreset::Custom => "Custom",
         }
     }

@@ -118,6 +118,9 @@ fn col_width(c: Column) -> Option<f32> {
 }
 const NAME_MIN: f32 = 140.0;
 const COL_GAP: f32 = 10.0;
+/// The tick box column and the trailing "Saved" / "Add host" column.
+const TICK_W: f32 = 18.0;
+const ACTION_W: f32 = 74.0;
 
 /// An action on a device.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -145,6 +148,8 @@ enum Menu {
     Connect,
     /// The details pane's type choice.
     Kind,
+    /// "Add N hosts": where the ticked devices go.
+    AddTo,
 }
 
 /// The live ping readout of the selected device.
@@ -233,6 +238,10 @@ pub struct DiscoveryView {
     setup_error: Option<String>,
     /// Where Add as host puts new hosts first.
     dest: Option<(WorkspaceId, Option<FolderId>)>,
+    /// The devices ticked for "Add N hosts".
+    ticked: HashSet<Ipv4Addr>,
+    /// Addresses a saved host has already (refreshed when drawing).
+    saved_addrs: HashSet<String>,
     // The scan.
     running: Option<ScanHandle>,
     scan_id: u64,
@@ -320,7 +329,13 @@ fn fit_columns(chosen: &[Column], width: f32) -> Vec<Column> {
         } else {
             0.0
         };
-        fixed + name + COL_GAP * cols.len().saturating_sub(1) as f32 + 24.0
+        fixed
+            + name
+            + COL_GAP * cols.len().saturating_sub(1) as f32
+            + 24.0
+            + TICK_W
+            + ACTION_W
+            + 2.0 * COL_GAP
     };
     let mut cols = chosen.to_vec();
     while width > 0.0 && need(&cols) > width {
@@ -455,6 +470,8 @@ impl DiscoveryView {
             save_name: None,
             setup_error: None,
             dest: None,
+            ticked: HashSet::new(),
+            saved_addrs: HashSet::new(),
             running: None,
             scan_id: 0,
             started: None,
@@ -608,6 +625,7 @@ impl DiscoveryView {
     fn ports(&self, cx: &App) -> Result<Vec<u16>, String> {
         match self.prefs.ports {
             PortPreset::OpnTerm => Ok(DEFAULT_PORTS.to_vec()),
+            PortPreset::SshOnly => Ok(vec![22]),
             PortPreset::Common => Ok(COMMON_PORTS.to_vec()),
             PortPreset::Custom => parse_ports(self.custom_ports.read(cx).text()),
         }
@@ -1501,6 +1519,196 @@ impl DiscoveryView {
         self.modals.update(cx, |m, cx| m.show(dialog, cx));
     }
 
+    /// The addresses of the saved hosts of every unlocked workspace.
+    fn refresh_saved(&mut self, cx: &App) {
+        let data = self.data.read(cx);
+        self.saved_addrs = data
+            .workspaces()
+            .iter()
+            .filter_map(|w| data.snapshot(w.id))
+            .flat_map(|snap| snap.hosts.iter().map(|h| h.address.clone()))
+            .collect();
+        // A device saved meanwhile is not ticked any more.
+        let saved = &self.saved_addrs;
+        self.ticked.retain(|a| !saved.contains(&a.to_string()));
+    }
+
+    /// Every place new hosts can go: each unlocked workspace and its folders.
+    fn places(&self, cx: &App) -> Vec<((WorkspaceId, Option<FolderId>), String)> {
+        let data = self.data.read(cx);
+        let mut out = Vec::new();
+        for w in data.workspaces() {
+            let Some(snap) = data.snapshot(w.id) else {
+                continue;
+            };
+            out.push(((w.id, None), w.name.clone()));
+            for (f, path) in folder_choices(snap) {
+                out.push(((w.id, Some(f)), format!("{} \u{203a} {path}", w.name)));
+            }
+        }
+        out
+    }
+
+    /// Ticks or unticks a device (a saved one has no tick).
+    fn toggle_tick(&mut self, addr: Ipv4Addr, cx: &mut Context<Self>) {
+        if self.saved_addrs.contains(&addr.to_string()) {
+            return;
+        }
+        if !self.ticked.remove(&addr) {
+            self.ticked.insert(addr);
+        }
+        cx.notify();
+    }
+
+    /// The header's tick: every listed device that is not saved yet, or
+    /// none when they are all ticked already.
+    fn toggle_all(&mut self, cx: &mut Context<Self>) {
+        let open: Vec<Ipv4Addr> = self
+            .rows
+            .iter()
+            .filter_map(|ix| self.devices.get(*ix))
+            .map(|d| d.ip())
+            .filter(|a| !self.saved_addrs.contains(&a.to_string()))
+            .collect();
+        if open.iter().all(|a| self.ticked.contains(a)) {
+            for a in &open {
+                self.ticked.remove(a);
+            }
+        } else {
+            self.ticked.extend(open);
+        }
+        cx.notify();
+    }
+
+    /// "Add N hosts": the ticked devices become hosts in the chosen place,
+    /// each once; saved ones are left out. They sync like any host.
+    fn add_ticked(&mut self, cx: &mut Context<Self>) {
+        let places = self.places(cx);
+        let Some((ws, folder)) = self
+            .dest
+            .filter(|d| places.iter().any(|(p, _)| p == d))
+            .or_else(|| places.first().map(|(p, _)| *p))
+        else {
+            self.note = Some(("Unlock a workspace to add hosts to it.".into(), true));
+            cx.notify();
+            return;
+        };
+        let found: Vec<opnterm_state::FoundDevice> = self
+            .devices
+            .iter()
+            .filter(|d| self.ticked.contains(&d.ip()))
+            .map(DiscoveredDevice::to_found)
+            .collect();
+        let r = self.data.update(cx, |d, cx| {
+            let r = opnterm_state::add_found_hosts(d, ws, folder, &found);
+            cx.notify();
+            r
+        });
+        match r {
+            Ok(added) => {
+                let place = places
+                    .iter()
+                    .find(|(p, _)| *p == (ws, folder))
+                    .map(|(_, l)| l.clone())
+                    .unwrap_or_default();
+                self.dest = Some((ws, folder));
+                self.ticked.clear();
+                let mut text = opnterm_state::added_text(added.added.len(), &place);
+                if added.skipped > 0 {
+                    text.push_str(&format!(" {} already saved.", added.skipped));
+                }
+                self.note = Some((text, false));
+            }
+            Err(e) => self.note = Some((format!("Could not add the hosts: {e}"), true)),
+        }
+        cx.notify();
+    }
+
+    /// The bar under the table once devices are ticked: how many, where
+    /// they go, and "Add N hosts".
+    fn render_add_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        if self.ticked.is_empty() {
+            return None;
+        }
+        let n = self.ticked.len();
+        let places = self.places(cx);
+        let dest = self
+            .dest
+            .filter(|d| places.iter().any(|(p, _)| p == d))
+            .or_else(|| places.first().map(|(p, _)| *p));
+        let label = places
+            .iter()
+            .find(|(p, _)| Some(*p) == dest)
+            .map(|(_, l)| l.clone())
+            .unwrap_or_else(|| "No workspace".into());
+        let this = cx.entity().downgrade();
+        let items: Vec<DropdownItem> = places
+            .into_iter()
+            .map(|(place, text)| {
+                let t = this.clone();
+                DropdownItem::new(text, Some(place) == dest, move |_, _, cx| {
+                    let _ = t.update(cx, |v, cx| {
+                        v.dest = Some(place);
+                        v.menu = None;
+                        cx.notify();
+                    });
+                })
+            })
+            .collect();
+        let (t, d) = (this.clone(), this.clone());
+        let picker = div().w(px(260.0)).child(dropdown(
+            "disc-add-to",
+            label,
+            self.menu == Some(Menu::AddTo),
+            true,
+            items,
+            move |_, _, cx| {
+                let _ = t.update(cx, |v, cx| {
+                    v.menu = (v.menu != Some(Menu::AddTo)).then_some(Menu::AddTo);
+                    cx.notify();
+                });
+            },
+            move |_, cx| {
+                let _ = d.update(cx, |v, cx| {
+                    if v.menu == Some(Menu::AddTo) {
+                        v.menu = None;
+                        cx.notify();
+                    }
+                });
+            },
+            theme,
+        ));
+        Some(
+            div()
+                .flex()
+                .flex_row()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(10.0))
+                .px(px(12.0))
+                .py(px(8.0))
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.bg_panel)
+                .child(div().child(format!("{n} selected into")))
+                .child(picker)
+                .child(div().flex_1())
+                .child(
+                    button(
+                        "disc-add-hosts",
+                        if n == 1 {
+                            "Add 1 host".to_string()
+                        } else {
+                            format!("Add {n} hosts")
+                        },
+                        ButtonKind::Primary,
+                        theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.add_ticked(cx))),
+                ),
+        )
+    }
+
     fn wake(&mut self, d: &DiscoveredDevice, cx: &mut Context<Self>) {
         let Some(mac) = d.mac.as_deref().and_then(|m| m.parse::<MacAddr>().ok()) else {
             return;
@@ -2048,11 +2256,15 @@ impl DiscoveryView {
         for (i, p) in PortPreset::ALL.into_iter().enumerate() {
             let (label, tip) = match p {
                 PortPreset::OpnTerm => (
-                    format!("{} ({})", p.label(), DEFAULT_PORTS.len()),
+                    p.label().to_string(),
                     format!(
                         "The ports OpnTerm can connect to: {}",
                         port_list_text(DEFAULT_PORTS)
                     ),
+                ),
+                PortPreset::SshOnly => (
+                    p.label().to_string(),
+                    "Only SSH (port 22): the quickest scan".to_string(),
                 ),
                 PortPreset::Common => (
                     format!("{} ({})", p.label(), COMMON_PORTS.len()),
@@ -2505,6 +2717,29 @@ impl DiscoveryView {
             .text_color(theme.text_muted)
             .border_b_1()
             .border_color(theme.border);
+        let all_ticked = {
+            let open = self
+                .rows
+                .iter()
+                .filter_map(|ix| self.devices.get(*ix))
+                .map(|d| d.ip())
+                .filter(|a| !self.saved_addrs.contains(&a.to_string()))
+                .collect::<Vec<_>>();
+            !open.is_empty() && open.iter().all(|a| self.ticked.contains(a))
+        };
+        row = row.child(
+            cell(Some(TICK_W)).child(
+                checkbox(
+                    "disc-tick-all",
+                    all_ticked,
+                    !self.rows.is_empty(),
+                    "",
+                    theme,
+                )
+                .tooltip(tooltip("Tick every device that is not saved yet"))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_all(cx))),
+            ),
+        );
         for (i, c) in cols.iter().copied().enumerate() {
             let arrow = if self.prefs.sort == c {
                 if self.prefs.descending {
@@ -2528,7 +2763,7 @@ impl DiscoveryView {
                     })),
             );
         }
-        row
+        row.child(cell(Some(ACTION_W)))
     }
 
     fn render_row(
@@ -2559,6 +2794,22 @@ impl DiscoveryView {
             .border_color(theme.border.opacity(0.5))
             .when(selected, |r| r.bg(theme.accent_soft))
             .hover(|s| s.bg(theme.bg_panel));
+        let is_saved = self.saved_addrs.contains(&addr.to_string());
+        row = row.child(
+            cell(Some(TICK_W)).child(
+                checkbox(
+                    ("disc-tick", ix),
+                    self.ticked.contains(&addr),
+                    !is_saved,
+                    "",
+                    theme,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_tick(addr, cx);
+                })),
+            ),
+        );
         for c in cols.iter().copied() {
             let w = col_width(c);
             let el = match c {
@@ -2643,6 +2894,26 @@ impl DiscoveryView {
             };
             row = row.child(el);
         }
+        row = row.child(cell(Some(ACTION_W)).child(if is_saved {
+            div()
+                .text_color(theme.success)
+                .child("\u{2713} Saved")
+                .into_any_element()
+        } else {
+            let dev = d.clone();
+            div()
+                .id(("disc-add-host", ix))
+                .text_color(theme.accent)
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme.text))
+                .child("Add host")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    let protocol = suggested_protocol(&dev.open_ports);
+                    this.add_host(&dev, protocol, None, cx);
+                }))
+                .into_any_element()
+        }));
         row.on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
             this.row_menu = None;
             this.select(Some(addr), cx);
@@ -3454,6 +3725,7 @@ impl Render for DiscoveryView {
         {
             self.notes_edit = None;
         }
+        self.refresh_saved(cx);
         let cols = fit_columns(&self.prefs.visible(), self.list_width.get());
         // Measures the table as laid out; a new width draws again.
         let measure = {
@@ -3494,10 +3766,7 @@ impl Render for DiscoveryView {
                     .font_family(theme.display_font.clone())
                     .child("Discovery"),
             )
-            .child(caption(
-                "Find the devices on a network. What is found stays on this computer.",
-                &theme,
-            ))
+            .child(caption("Find devices on your networks", &theme))
             .child(div().flex_1())
             .children(self.note.clone().map(|(text, error)| {
                 div()
@@ -3521,7 +3790,7 @@ impl Render for DiscoveryView {
                 .child(if self.running.is_some() {
                     "Looking for devices\u{2026}"
                 } else {
-                    "Choose what to scan above, then Start scan."
+                    "Choose what to scan above, then Start scan. What is found stays on this computer."
                 })
                 .into_any_element()
         } else if self.rows.is_empty() {
@@ -3570,7 +3839,8 @@ impl Render for DiscoveryView {
             .relative()
             .child(measure)
             .child(self.render_header(&cols, &theme, cx))
-            .child(list);
+            .child(list)
+            .children(self.render_add_bar(&theme, cx));
         let details = self
             .selected
             .and_then(|a| self.device(a).cloned())

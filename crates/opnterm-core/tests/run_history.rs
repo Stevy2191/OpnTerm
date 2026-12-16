@@ -3,7 +3,7 @@
 
 use opnterm_core::run_history::{
     CUT_MARK, LocalHistory, MAX_RUNS, MAX_TARGET_LOG, Outcome, RunEntry, RunKind, RunTarget,
-    TargetState, duration_text,
+    TargetState, duration_text, last_runs,
 };
 
 fn run(n: usize, at: i64) -> RunEntry {
@@ -181,4 +181,56 @@ fn one_host_actions_and_what_they_keep_for_run_again() {
     v.as_object_mut().unwrap().remove("again");
     let old: RunEntry = serde_json::from_value(v).unwrap();
     assert_eq!(old.again, None);
+}
+
+#[test]
+fn last_run_is_the_newest_per_host_of_that_script() {
+    use opnterm_core::ids::{HostId, ScriptId};
+    let script = ScriptId::new();
+    let (a, b) = (HostId::new(), HostId::new());
+    let mk =
+        |at: i64, script: Option<ScriptId>, rows: &[(HostId, &str, TargetState, Option<i64>)]| {
+            let targets = rows
+                .iter()
+                .map(|(h, n, st, code)| {
+                    let mut t = RunTarget::new(Some(*h), n);
+                    t.state = *st;
+                    t.exit_code = *code;
+                    t.started_ms = Some(at);
+                    t
+                })
+                .collect();
+            let mut r = RunEntry::new(RunKind::Script, "Update packages", targets, at);
+            r.script = script;
+            r
+        };
+    let old = mk(
+        10,
+        Some(script),
+        &[
+            (a, "web-01", TargetState::Failed, Some(1)),
+            (b, "Sandbox", TargetState::Done, Some(0)),
+        ],
+    );
+    let new = mk(
+        20,
+        Some(script),
+        &[
+            (a, "web-01", TargetState::Done, Some(0)),
+            (b, "Sandbox", TargetState::Failed, Some(100)),
+        ],
+    );
+    let other = mk(
+        30,
+        Some(ScriptId::new()),
+        &[(a, "web-01", TargetState::Failed, None)],
+    );
+    let got = last_runs([&old, &new, &other], script);
+    let line = |l: &opnterm_core::run_history::LastRun| format!("{} \u{b7} {}", l.name, l.text);
+    assert_eq!(
+        got.iter().map(line).collect::<Vec<_>>(),
+        ["Sandbox \u{b7} exit 100", "web-01 \u{b7} ok"]
+    );
+    assert!(got[1].ok && !got[0].ok);
+    assert!(last_runs([&other], script).is_empty());
 }

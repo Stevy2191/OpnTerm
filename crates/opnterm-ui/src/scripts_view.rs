@@ -27,7 +27,13 @@ use crate::modal::ModalLayer;
 use crate::profiles::Profiles;
 use crate::text_field::{Colors, TextField, TextFieldEvent};
 use crate::theme::Theme;
-use crate::widgets::{ButtonKind, button, caption, disabled, error_text, field, segment, segments};
+use crate::widgets::{
+    ButtonKind, DropdownItem, button, caption, disabled, dropdown, error_text, field, segment,
+    segments,
+};
+use opnterm_core::ids::{FolderId, HostId};
+use opnterm_core::run_history::last_runs;
+use std::collections::HashSet;
 
 /// The script being edited: saved already, or new.
 struct Draft {
@@ -46,6 +52,10 @@ pub struct ScriptsView {
     body: Entity<TextField>,
     search: Entity<TextField>,
     note: Option<(String, bool)>,
+    /// The hosts ticked under "Run on".
+    run_hosts: HashSet<HostId>,
+    /// The "Or pick a folder" list is open.
+    folder_menu: bool,
     _subs: Vec<gpui::Subscription>,
 }
 
@@ -104,6 +114,8 @@ impl ScriptsView {
             body,
             search,
             note: None,
+            run_hosts: HashSet::new(),
+            folder_menu: false,
             _subs: subs,
         }
     }
@@ -213,6 +225,7 @@ impl ScriptsView {
             v.workspace = Some(ws);
             v.draft = None;
             v.note = None;
+            v.run_hosts.clear();
             cx.notify();
         });
     }
@@ -311,6 +324,232 @@ impl ScriptsView {
         let view =
             cx.new(|cx| crate::run_dialog::RunDialog::new(data, ws, Some(id), Vec::new(), cx));
         self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// "Run on N hosts": the run dialog with the ticked hosts checked (it
+    /// still asks for parameters, sudo and how many at once).
+    fn run_on_ticked(&mut self, cx: &mut Context<Self>) {
+        let Some(saved) = self.draft.as_ref().and_then(|d| d.saved.clone()) else {
+            return;
+        };
+        let hosts: Vec<HostId> = self
+            .runnable_hosts(&saved, cx)
+            .into_iter()
+            .map(|h| h.0)
+            .collect();
+        let hosts: Vec<HostId> = hosts
+            .into_iter()
+            .filter(|h| self.run_hosts.contains(h))
+            .collect();
+        let (ws, id, data) = (saved.workspace, saved.id, self.data.clone());
+        let view = cx.new(|cx| crate::run_dialog::RunDialog::new(data, ws, Some(id), hosts, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// The hosts `script` can run on, by name: (id, name, folder).
+    fn runnable_hosts(
+        &self,
+        script: &Script,
+        cx: &gpui::App,
+    ) -> Vec<(HostId, String, Option<FolderId>)> {
+        let Some(snap) = self.data.read(cx).snapshot(script.workspace) else {
+            return Vec::new();
+        };
+        let mut out: Vec<(HostId, String, Option<FolderId>)> = snap
+            .hosts
+            .iter()
+            .filter(|h| crate::run_dialog::runs_on(script.kind, h))
+            .map(|h| (h.id, h.name.clone(), h.folder))
+            .collect();
+        out.sort_by_key(|(_, n, _)| n.to_lowercase());
+        out
+    }
+
+    /// Ticks every host of folder `folder` (and the folders in it) that
+    /// the script runs on.
+    fn pick_folder(&mut self, script: &Script, folder: FolderId, cx: &mut Context<Self>) {
+        let Some(snap) = self.data.read(cx).snapshot(script.workspace) else {
+            return;
+        };
+        let mut inside: HashSet<FolderId> = HashSet::from([folder]);
+        loop {
+            let before = inside.len();
+            for f in &snap.folders {
+                if f.parent.is_some_and(|p| inside.contains(&p)) {
+                    inside.insert(f.id);
+                }
+            }
+            if inside.len() == before {
+                break;
+            }
+        }
+        let ids: Vec<HostId> = self
+            .runnable_hosts(script, cx)
+            .into_iter()
+            .filter(|(_, _, f)| f.is_some_and(|f| inside.contains(&f)))
+            .map(|(h, _, _)| h)
+            .collect();
+        self.run_hosts = ids.into_iter().collect();
+        self.folder_menu = false;
+        cx.notify();
+    }
+
+    /// The "Run on" block under the editor: the hosts to tick, "Or pick a
+    /// folder:", "Run on N hosts", and each host's "Last run".
+    fn run_panel(&self, saved: &Script, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        const SHOWN: usize = 24;
+        let hosts = self.runnable_hosts(saved, cx);
+        let mut chips = div().flex().flex_row().flex_wrap().gap(px(4.0));
+        for (i, (id, name, _)) in hosts.iter().take(SHOWN).enumerate() {
+            let on = self.run_hosts.contains(id);
+            let id = *id;
+            chips = chips.child(
+                div()
+                    .id(("script-run-host", i))
+                    .px(px(8.0))
+                    .py(px(2.0))
+                    .rounded(px(10.0))
+                    .border_1()
+                    .border_color(if on { theme.accent } else { theme.border })
+                    .when(on, |d| d.bg(theme.accent_soft))
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .child(name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.run_hosts.remove(&id) {
+                            this.run_hosts.insert(id);
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
+        if hosts.len() > SHOWN {
+            chips = chips.child(caption(
+                format!("and {} more: use Run on\u{2026}", hosts.len() - SHOWN),
+                theme,
+            ));
+        }
+        if hosts.is_empty() {
+            chips = chips.child(caption("No saved host runs this kind of script.", theme));
+        }
+
+        // Folders, with how many of the script's hosts each holds.
+        let folders: Vec<(FolderId, String)> = self
+            .data
+            .read(cx)
+            .snapshot(saved.workspace)
+            .map(opnterm_state::folder_choices)
+            .unwrap_or_default();
+        let this = cx.entity().downgrade();
+        let script_c = saved.clone();
+        let items: Vec<DropdownItem> = folders
+            .into_iter()
+            .map(|(f, path)| {
+                let (t, s) = (this.clone(), script_c.clone());
+                DropdownItem::new(path, false, move |_, _, cx| {
+                    let _ = t.update(cx, |v, cx| v.pick_folder(&s, f, cx));
+                })
+            })
+            .collect();
+        let (t, d) = (this.clone(), this.clone());
+        let picker = div().w(px(220.0)).child(dropdown(
+            "script-run-folder",
+            "Folder",
+            self.folder_menu,
+            !items.is_empty(),
+            items,
+            move |_, _, cx| {
+                let _ = t.update(cx, |v, cx| {
+                    v.folder_menu = !v.folder_menu;
+                    cx.notify();
+                });
+            },
+            move |_, cx| {
+                let _ = d.update(cx, |v, cx| {
+                    if v.folder_menu {
+                        v.folder_menu = false;
+                        cx.notify();
+                    }
+                });
+            },
+            theme,
+        ));
+        let n = hosts
+            .iter()
+            .filter(|(h, _, _)| self.run_hosts.contains(h))
+            .count();
+        let go = button(
+            "script-run-ticked",
+            match n {
+                1 => "Run on 1 host".to_string(),
+                n => format!("Run on {n} hosts"),
+            },
+            ButtonKind::Primary,
+            theme,
+        )
+        .h(px(28.0));
+        let go = if n > 0 {
+            go.on_click(cx.listener(|this, _, _, cx| this.run_on_ticked(cx)))
+        } else {
+            disabled(go)
+        };
+
+        // The newest run on each host.
+        let mut runs: Vec<opnterm_core::run_history::RunEntry> = cx
+            .try_global::<crate::runs::ScriptRuns>()
+            .map(|r| r.runs().to_vec())
+            .unwrap_or_default();
+        runs.extend(crate::run_books::all_runs(&self.data, cx));
+        let last = last_runs(&runs, saved.id);
+        let mut lasts = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_x(px(14.0))
+            .gap_y(px(2.0));
+        for l in last.iter().take(12) {
+            lasts = lasts.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .text_size(px(12.0))
+                    .child(l.name.clone())
+                    .child(div().text_color(theme.text_muted).child("\u{b7}"))
+                    .child(
+                        div()
+                            .text_color(if l.ok {
+                                theme.success
+                            } else if l.live {
+                                theme.text_muted
+                            } else {
+                                theme.danger
+                            })
+                            .child(l.text.clone()),
+                    ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .gap(px(6.0))
+            .child(field("Run on", chips, theme))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(caption("Or pick a folder:", theme))
+                    .child(picker)
+                    .child(div().flex_1())
+                    .child(go),
+            )
+            .when(!last.is_empty(), |d| {
+                d.child(field("Last run", lasts, theme))
+            })
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
@@ -533,20 +772,31 @@ impl ScriptsView {
             );
         }
         let params = parameters(&edited);
-        let params_text = if params.is_empty() {
-            "None.".to_string()
+        let asks = params
+            .iter()
+            .map(|p| {
+                if p.description.is_empty() {
+                    p.name.clone()
+                } else {
+                    format!("{} = {}", p.name, p.description)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let shows = match d.script.profile.as_ref() {
+            Some(id) => format!(
+                "Shows for {} devices",
+                lib.all()
+                    .into_iter()
+                    .find(|p| &p.id == id)
+                    .map_or(id.clone(), |p| p.name.clone())
+            ),
+            None => "Shows for any device".to_string(),
+        };
+        let prompts_line = if asks.is_empty() {
+            shows
         } else {
-            params
-                .iter()
-                .map(|p| {
-                    if p.description.is_empty() {
-                        format!("{{{}}}", p.name)
-                    } else {
-                        format!("{{{}}} ({})", p.name, p.description)
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
+            format!("Asks for {asks} \u{b7} {shows}")
         };
         let run = button("script-run", "Run on\u{2026}", ButtonKind::Primary, theme).h(px(28.0));
         let save = button("script-save", "Save", ButtonKind::Primary, theme).h(px(28.0));
@@ -647,7 +897,7 @@ impl ScriptsView {
             )
             .child(field("Kind", kinds, theme))
             .child(field("Show for", chips, theme))
-            .child(field("Parameters", caption(params_text, theme), theme))
+            .child(caption(prompts_line, theme))
             .child(caption(
                 format!(
                     "{} \u{b7} {}{}",
@@ -673,6 +923,11 @@ impl ScriptsView {
                     .bg(theme.bg_input)
                     .overflow_y_scroll()
                     .child(self.body.clone()),
+            )
+            .children(
+                d.saved
+                    .as_ref()
+                    .map(|saved| self.run_panel(saved, theme, cx)),
             )
             .into_any_element()
     }
@@ -772,7 +1027,7 @@ impl Render for ScriptsView {
                         .on_click(cx.listener(|this, _, _, cx| this.choose_files(cx))),
                     )
                     .child(
-                        button("scripts-new", "New", ButtonKind::Secondary, &theme)
+                        button("scripts-new", "+ New", ButtonKind::Secondary, &theme)
                             .h(px(28.0))
                             .on_click(cx.listener(|this, _, _, cx| this.new_script(cx))),
                     ),

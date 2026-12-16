@@ -214,6 +214,65 @@ impl RunTarget {
     }
 }
 
+/// How a script last went on one host, for the library's "Last run".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastRun {
+    pub host: Option<HostId>,
+    pub name: String,
+    /// "ok", "exit 100", "failed", "cancelled", "running", "queued".
+    pub text: String,
+    /// It finished well.
+    pub ok: bool,
+    /// It has not finished.
+    pub live: bool,
+    pub at_ms: i64,
+}
+
+/// The newest run of `script` on each host that has had one, newest
+/// first. Hosts are told apart by id, else by name.
+pub fn last_runs<'a>(
+    runs: impl IntoIterator<Item = &'a RunEntry>,
+    script: ScriptId,
+) -> Vec<LastRun> {
+    let mut best: Vec<(String, LastRun)> = Vec::new();
+    for run in runs.into_iter().filter(|r| r.script == Some(script)) {
+        for t in &run.targets {
+            let at_ms = t.started_ms.unwrap_or(run.started_ms);
+            let key = t
+                .host
+                .map_or_else(|| format!("n:{}", t.name), |h| format!("h:{}", h.0));
+            let (text, ok) = match t.state {
+                TargetState::Done => ("ok".to_string(), true),
+                TargetState::Failed => (
+                    t.exit_code
+                        .map_or_else(|| "failed".to_string(), |c| format!("exit {c}")),
+                    false,
+                ),
+                TargetState::Cancelled => ("cancelled".to_string(), false),
+                TargetState::Running => ("running".to_string(), false),
+                TargetState::Queued => ("queued".to_string(), false),
+                TargetState::Other => ("unknown".to_string(), false),
+            };
+            let entry = LastRun {
+                host: t.host,
+                name: t.name.clone(),
+                text,
+                ok,
+                live: matches!(t.state, TargetState::Running | TargetState::Queued),
+                at_ms,
+            };
+            match best.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, old)) if old.at_ms >= at_ms => {}
+                Some((_, old)) => *old = entry,
+                None => best.push((key, entry)),
+            }
+        }
+    }
+    let mut out: Vec<LastRun> = best.into_iter().map(|(_, l)| l).collect();
+    out.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| a.name.cmp(&b.name)));
+    out
+}
+
 /// "850 ms", "3.2 s", "4 min 5 s", "1 h 2 min".
 pub fn duration_text(ms: i64) -> String {
     let ms = ms.max(0);

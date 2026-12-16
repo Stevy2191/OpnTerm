@@ -788,7 +788,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   It pings each address and tries the SSH, Telnet, web and RDP ports, looks up names,
   suggests SSH or Telnet, and marks devices you already have. Right-click a folder,
   or Shell > Scan Network for Hosts. "Ports to check" picks the TCP ports tried
-  (Connect ports, Common or your own list; hover one to see its ports). Each scan
+  (Common ports, SSH only, Top 100 or your own list; hover one to see its ports). Tick devices and "Add N hosts" puts them in a folder, each once. Each scan
   starts with an empty table unless "Keep earlier results" is on, and Clear empties
   it without forgetting remembered networks or your names, types and notes.
   MAC addresses and manufacturers come from this computer's neighbour table on its own
