@@ -32,7 +32,7 @@ radius = 6.0
 "accent.text" = "#fff1e8"
 "accent.soft" = "#c41e2a33"
 "success" = "#8fd1c9"
-"warning" = "#d8c08a"
+"warning" = "#f0a030"
 "danger" = "#ff5a4f"
 "danger.bg" = "#3a0a0f"
 # Optional colours the decorated variants use.

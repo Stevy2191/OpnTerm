@@ -151,10 +151,17 @@ private fun DashboardBody(
             items(attention, key = { "attention:${it.hostId}:${it.reason}" }) { a -> AttentionRow(state, a) }
         }
         item(key = "hosts-title") {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.weight(1f)) { SectionTitle("Hosts") }
-                Menu("Filter", DashFilter.entries.map { it.label }, filter.label) { filter = DashFilter.entries[it] }
-                Menu("Sort", DashOrder.entries.map { it.label }, order.label) { order = DashOrder.entries[it] }
+            // The title on its own line: beside the chips a narrow phone
+            // squeezed it to one letter a line.
+            Column {
+                SectionTitle("Hosts")
+                Row(
+                    Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Menu("Filter", DashFilter.entries.map { it.label }, filter.label) { filter = DashFilter.entries[it] }
+                    Menu("Sort", DashOrder.entries.map { it.label }, order.label) { order = DashOrder.entries[it] }
+                }
             }
         }
         if (shown.isEmpty()) {
