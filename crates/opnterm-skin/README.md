@@ -51,7 +51,7 @@ A skin is a directory with `skin.toml` and an optional `strings.toml`.
   unlocks straight to the Dashboard). Real Blood is the only animation; a removed
   value (`molten_pour`, `torn_open`, `pressure_release`, `live_wire`) reads as not set.
   Older apps ignore the key, so it needs no newer `min_app_version`. The id, name and
-  timing (at most 3.5 s) are in `src/unlock.rs`, shared with the web client; the app
+  timing (at most 3.5 s) are in `src/unlock.rs`, shared with the web client (which draws nothing for now); the app
   draws it in `crates/opnterm-ui/src/unlock_anim/`.
 - `status_bar` styles: each shows the active tab's connection, device profile,
   forwards and tunnels, size and encoding, plus the tab's traffic ("flow rates") in

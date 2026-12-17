@@ -504,9 +504,9 @@ finds their way in the other:
   Ctrl+Alt+S shows the snippets. The browser keeps Ctrl+W and Ctrl+Shift+W, so a
   tab's x or its menu closes it.
 - **Signing in and unlocking** use the app's unlock dialog, on the skin's
-  background; on Cursed they are followed by its Real Blood animation (Settings >
-  General: **Match skin** or **Off**; an admin sets the default on the Sign-in tab of
-  the server's settings). **Reloading the page** keeps you
+  background. The web page plays no sign-in animation for now (the desktop app plays
+  Real Blood on Cursed); the **Match skin** / **Off** choice (Settings > General, and
+  the admin's default on the Sign-in tab of the server's settings) is kept for it. **Reloading the page** keeps you
   signed in but locked: the master password (or the passkey) opens it again, with no
   email or two-factor code, until the browser closes or you sign out (see
   [the security model](SECURITY-MODEL.md)). Tick **Remember me** when signing in to

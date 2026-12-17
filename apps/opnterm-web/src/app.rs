@@ -227,9 +227,6 @@ pub(crate) struct Ctx {
     /// Offer two-factor once the vault shows (after set-up).
     pub(crate) offer_two_factor: StoredValue<bool>,
     pub(crate) two_factor_open: RwSignal<bool>,
-    /// The sign-in animation playing now, and which `start` it belongs to.
-    pub(crate) anim: RwSignal<Option<opnterm_web_core::anim::Animation>>,
-    pub(crate) anim_ticket: StoredValue<u32>,
     /// The person's own settings and the server's defaults (once fetched).
     pub(crate) prefs: RwSignal<Option<opnterm_web_core::proto::AccountPreferences>>,
     /// The hosts whose Metrics have a tab, in the order they were opened.
@@ -336,8 +333,6 @@ impl Ctx {
             new_account: StoredValue::new(false),
             offer_two_factor: StoredValue::new(false),
             two_factor_open: RwSignal::new(false),
-            anim: RwSignal::new(None),
-            anim_ticket: StoredValue::new(0),
             prefs: RwSignal::new(None),
             settings_at: RwSignal::new(opnterm_web_core::settings_page::SettingsPage::General),
             settings_row: RwSignal::new(None),
@@ -883,7 +878,6 @@ pub fn App() -> impl IntoView {
     provide_context(crate::dashboard::Monitor::new());
     watch_activity(ctx);
     watch_page_close(ctx);
-    crate::welcome::watch_keys(ctx);
     watch_shortcuts(ctx);
     leptos::task::spawn_local(crate::passkey::load(ctx));
     ctx.join.set(crate::join::token_from_address());
@@ -1007,7 +1001,6 @@ pub fn App() -> impl IntoView {
             <Questions />
             <crate::join::TwoFactorDialog />
             <crate::recover::AdminRecoveryNoticeDialog />
-            <crate::welcome::SignInAnimation />
         </div>
     }
 }

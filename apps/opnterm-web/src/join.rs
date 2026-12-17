@@ -773,7 +773,7 @@ pub(crate) fn watch_server(ctx: Ctx) {
     });
 }
 
-/// After set-up, once the sign-in animation is over: the dialog that
+/// After set-up: the dialog that
 /// offers two-factor (unless the account has it already, as when the
 /// server required it).
 pub(crate) fn offer_two_factor(ctx: Ctx) {
@@ -781,7 +781,7 @@ pub(crate) fn offer_two_factor(ctx: Ctx) {
         return;
     }
     ctx.offer_two_factor.set_value(false);
-    let wait = ctx.anim.get_untracked().map_or(0, |a| a.ms) + 300;
+    let wait: u32 = 300;
     set_timeout(
         move || {
             let on = ctx

@@ -1,66 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The sign-in animation, and the person's own settings ("Account").
+//! Sign-in, and the person's own settings ("Account").
 //!
-//! After signing in or unlocking, a short animation plays over the vault,
-//! which is already there underneath: it never holds up signing in, a click
-//! or a key ends it at once, and it does not play when the browser asks for
-//! reduced motion. Which one plays is the person's choice, else the admin's
-//! default (`opnterm_web_core::anim`).
+//! The web plays no sign-in or unlock animation for now (see
+//! `opnterm_web_core::anim`); the choice is still kept on the account so the
+//! desktop app honours it.
 
 use crate::app::{Ctx, Screen, client};
 use leptos::prelude::*;
-use opnterm_web_core::anim::{self, Animation, CHOICES, MATCH_SKIN};
+use opnterm_web_core::anim::{self, CHOICES, MATCH_SKIN};
 use opnterm_web_core::browser;
 use opnterm_web_core::join::password_problem;
 use opnterm_web_core::proto::AccountPreferences;
 use opnterm_web_core::sync::{
     SharedSession, account_preferences, set_account_preferences, set_username,
 };
-use std::time::Duration;
-use wasm_bindgen::JsCast;
-use wasm_bindgen::prelude::Closure;
 use zeroize::Zeroizing;
 
-fn reduced_motion() -> bool {
-    web_sys::window()
-        .and_then(|w| {
-            w.match_media("(prefers-reduced-motion: reduce)")
-                .ok()
-                .flatten()
-        })
-        .is_some_and(|m| m.matches())
-}
-
-/// Plays `a` (ending any animation already playing).
-fn start(ctx: Ctx, a: Animation) {
-    ctx.anim_ticket.update_value(|n| *n = n.wrapping_add(1));
-    let mine = ctx.anim_ticket.get_value();
-    ctx.anim.set(Some(a));
-    set_timeout(
-        move || {
-            if ctx.anim_ticket.get_value() == mine {
-                ctx.anim.set(None);
-            }
-        },
-        Duration::from_millis(a.ms.into()),
-    );
-}
-
-/// Plays what the person's settings say (as last fetched).
-fn play_chosen(ctx: Ctx) {
-    let p = ctx.prefs.get_untracked().unwrap_or_default();
-    if let Some(a) = anim::resolve(
-        p.signin_animation.as_deref(),
-        p.server_signin_animation.as_deref(),
-        crate::look::palette().unlock(),
-        reduced_motion(),
-    ) {
-        start(ctx, a);
-    }
-}
-
-/// Signed in: fetch the person's settings (one small request), then play.
-/// If they can't be fetched, the server's usual default plays.
+/// Signed in: fetch the person's settings (one small request).
 pub(crate) fn after_sign_in(ctx: Ctx, shared: SharedSession) {
     crate::app::recheck_server(ctx);
     pin_sessions_key(shared.clone());
@@ -69,15 +25,13 @@ pub(crate) fn after_sign_in(ctx: Ctx, shared: SharedSession) {
             ctx.prefs.set(Some(p));
         }
         if ctx.screen.get_untracked() == Screen::Vault {
-            play_chosen(ctx);
             crate::join::offer_two_factor(ctx);
         }
         crate::recover::check_admin_notice(ctx, shared).await;
     });
 }
 
-/// Resumed after a reload, still locked (#77): the account's settings
-/// first, so unlocking plays the chosen animation as a sign-in does.
+/// Resumed after a reload, still locked (#77): the account's settings first.
 pub(crate) async fn after_resume(ctx: Ctx, shared: SharedSession) {
     crate::app::recheck_server(ctx);
     pin_sessions_key(shared.clone());
@@ -86,10 +40,9 @@ pub(crate) async fn after_resume(ctx: Ctx, shared: SharedSession) {
     }
 }
 
-/// Unlocked: the settings are known from signing in.
+/// Unlocked.
 pub(crate) fn after_unlock(ctx: Ctx) {
     crate::app::recheck_server(ctx);
-    play_chosen(ctx);
     if let Some(shared) = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared())) {
         pin_sessions_key(shared.clone());
         leptos::task::spawn_local(crate::recover::check_admin_notice(ctx, shared));
@@ -109,43 +62,7 @@ fn pin_sessions_key(shared: SharedSession) {
 /// Forgets the settings (signed out).
 pub(crate) fn forget(ctx: Ctx) {
     ctx.prefs.set(None);
-    ctx.anim.set(None);
     ctx.admin_notice.set(None);
-}
-
-/// A key ends the animation (and still does what it does).
-pub(crate) fn watch_keys(ctx: Ctx) {
-    let Some(window) = web_sys::window() else {
-        return;
-    };
-    let skip = Closure::<dyn Fn()>::new(move || {
-        if ctx.anim.get_untracked().is_some() {
-            ctx.anim.set(None);
-        }
-    });
-    let _ = window.add_event_listener_with_callback("keydown", skip.as_ref().unchecked_ref());
-    skip.forget();
-}
-
-/// The animation over the page while it plays.
-#[component]
-pub(crate) fn SignInAnimation() -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
-    move || {
-        ctx.anim.get().map(|a| {
-            view! {
-                <div
-                    class=format!("signin-anim anim-{}", a.id)
-                    data-anim=a.id
-                    aria-hidden="true"
-                    on:click=move |_| ctx.anim.set(None)
-                >
-                    <div class="layer one"></div>
-                    <div class="layer two"></div>
-                </div>
-            }
-        })
-    }
 }
 
 /// The signed-in person's own settings (Settings, Workspaces):
@@ -507,7 +424,7 @@ pub(crate) fn AccountSection() -> impl IntoView {
 }
 
 /// The person's own sign-in animation (Settings, Appearance): kept on the
-/// server, so it plays on every browser they use.
+/// server, for the desktop app (the web plays none for now).
 #[component]
 pub(crate) fn SigninAnimationSetting() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -548,24 +465,13 @@ pub(crate) fn SigninAnimationSetting() -> impl IntoView {
             }
         });
     };
-    let preview = move |_| {
-        let p = ctx.prefs.get_untracked().unwrap_or_default();
-        let id = p
-            .signin_animation
-            .or(p.server_signin_animation)
-            .unwrap_or_default();
-        // Shown even with reduced motion, since it was asked for.
-        if let Some(a) = anim::resolve(Some(&id), None, crate::look::palette().unlock(), false) {
-            start(ctx, a);
-        }
-    };
     use crate::settings::row;
     view! {
         {row(
             "Sign-in animation",
             Some(
-                "Plays after you sign in or unlock, on every browser you use. A click or a key \
-                 skips it; it never plays when your system asks for reduced motion."
+                "The web page plays none for now. The desktop app plays Real Blood on the \
+                 Cursed skin (Match skin)."
                     .to_string(),
             ),
             view! {
@@ -599,7 +505,6 @@ pub(crate) fn SigninAnimationSetting() -> impl IntoView {
                                 .collect_view()
                         }}
                     </select>
-                    <button type="button" class="secondary" on:click=preview>"Play it"</button>
                 </div>
             },
         )}

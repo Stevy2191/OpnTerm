@@ -1132,30 +1132,6 @@ td.metric { white-space: nowrap; }
 img.qr { display: block; width: 200px; height: 200px; margin: 0 0 12px; image-rendering: pixelated; border-radius: 6px; }
 ul.codes { list-style: none; margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; columns: 2; user-select: all; }
 
-/* The sign-in animation over the page (welcome.rs): Real Blood, which Cursed
-   plays (`unlock = "real_blood"`). A click ends it; reduced motion never
-   shows it. */
-.signin-anim { position: fixed; inset: 0; z-index: 100; overflow: hidden; cursor: pointer; }
-.signin-anim .layer { position: absolute; top: 0; bottom: 0; left: 0; right: 0; animation-fill-mode: forwards; }
-.anim-real_blood .layer.one {
-  background: linear-gradient(180deg, var(--blood), var(--blood-dark) 70%, var(--bg));
-  animation: blood-drain 2.4s cubic-bezier(.55, 0, .35, 1) forwards;
-}
-.anim-real_blood .layer.two {
-  top: 0; bottom: auto; height: 22%;
-  background: linear-gradient(180deg, var(--blood), transparent);
-  animation: blood-drip 2.4s ease-in forwards;
-}
-@keyframes blood-drain {
-  0%, 25% { clip-path: inset(0 0 0 0); }
-  100% { clip-path: inset(100% 0 0 0); }
-}
-@keyframes blood-drip {
-  0% { opacity: 1; transform: translateY(0); }
-  100% { opacity: 0; transform: translateY(420%); }
-}
-@media (prefers-reduced-motion: reduce) { .signin-anim { display: none; } }
-
 /* The server's sections of Settings (admins only). */
 .admin { display: flex; flex-direction: column; gap: 12px; }
 .admin > p { margin: 0; }

@@ -6,8 +6,8 @@ buttons, section headers, title, status dots, window and terminal frames)
 as `data-*` attributes with their CSS; its fonts (served, and loaded only
 for the skins that use them) and interface size; and its wording (Cursed
 says "Summon host"), which Plain wording in Settings turns off; and
-Cursed's contrast colours (card, border, muted text, bone usage rings) and
-the Real Blood unlock that Match skin plays only there."""
+Cursed's contrast colours (card, border, muted text, bone usage rings); the
+web plays no unlock animation on Cursed for now."""
 import json
 import os
 import sys
@@ -192,11 +192,14 @@ with Browser(1300, 860) as b:
     b.js("document.querySelector('input[type=password]').value = %s;"
          " document.querySelector('form button[type=submit]').click()" % json.dumps(PASSWORD))
     b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts after unlocking", 60)
-    # Match skin plays Real Blood on Cursed.
-    got = b.wait("document.querySelector('.signin-anim')?.dataset.anim || ''", "Real Blood after unlocking")
-    assert got == "real_blood", got
-    b.wait("!document.querySelector('.signin-anim')", "the animation to end")
-    print("6 locked: the panel on Cursed's background, its words and wax-seal Unlock; Real Blood played")
+    # The web plays no animation on Cursed for now.
+    seen = b.js("""new Promise(r => { const end = Date.now() + 3000;
+        const t = setInterval(() => {
+            if (document.querySelector('.signin-anim')) { clearInterval(t); r(true); }
+            else if (Date.now() > end) { clearInterval(t); r(false); }
+        }, 50); })""", await_promise=True)
+    assert not seen, "an animation played on Cursed after unlocking"
+    print("6 locked: the panel on Cursed's background, its words and wax-seal Unlock; no animation plays")
 
     # Copper: the connector finger and the silkscreened title; its rings
     # are the accent (no `meter`), and it has no unlock animation.

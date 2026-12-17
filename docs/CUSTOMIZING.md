@@ -85,7 +85,7 @@ redistribute, with their license.
 Settings > Appearance > Unlock animation picks what plays when the vault unlocks, over
 the change from the unlock dialog to the Dashboard (or whatever "On start, open"
 shows): Match skin (the default: Real blood on Cursed, nothing on any other skin) or
-Off. The animation lasts at most 3.5 s, starts after the vault is already unlocked, and stops at once on any
+Off. (The web page plays no sign-in animation for now; the choice is kept for the desktop app.) The animation lasts at most 3.5 s, starts after the vault is already unlocked, and stops at once on any
 click or key.
 
 It is skipped when the system asks for less motion: on macOS, System Settings >
