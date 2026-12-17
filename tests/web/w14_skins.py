@@ -5,7 +5,9 @@ the actions in its footer); the skin's variants on the page (tab shape,
 buttons, section headers, title, status dots, window and terminal frames)
 as `data-*` attributes with their CSS; its fonts (served, and loaded only
 for the skins that use them) and interface size; and its wording (Cursed
-says "Summon host"), which Plain wording in Settings turns off."""
+says "Summon host"), which Plain wording in Settings turns off; and
+Cursed's contrast colours (card, border, muted text, bone usage rings) and
+the Real Blood unlock that Match skin plays only there."""
 import json
 import os
 import sys
@@ -44,6 +46,26 @@ def font_ready(b, family):
            % json.dumps(family), "the font " + family)
 
 
+def luminance(hex_colour):
+    c = [int(hex_colour.lstrip("#")[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    c = [v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4 for v in c]
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+
+def contrast(a, b):
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def probe_stroke(b, classes):
+    """The stroke the page gives an element with `classes` (a Dashboard
+    ring's `ring-arc` or `ring-track`), asked of a probe in the window."""
+    return b.js("""(() => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        const e = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        e.setAttribute('class', %s); s.appendChild(e); document.querySelector('.window').appendChild(s);
+        const v = getComputedStyle(e).stroke; s.remove(); return v; })()""" % json.dumps(classes))
+
+
 def panel_look(b, what):
     # The panel grows as its fonts and footer settle: measure once the
     # footer's bottom has reached the panel's.
@@ -79,44 +101,56 @@ with Browser(1300, 860) as b:
     assert a["tab"] == "rect" and a["button"] == "flat" and a["section"] == "label", a
     # A plain skin asks for none of the decorated skins' fonts.
     loaded = b.js("[...document.fonts].filter(f => f.status == 'loaded').map(f => f.family.replace(/\"/g, ''))")
-    assert not {"Cinzel", "Crimson Pro", "Grenze Gotisch"} & set(loaded), loaded
+    assert not {"Cormorant Garamond", "Grenze Gotisch"} & set(loaded), loaded
+    assert a["unlock"] == "none", a
     print("2 the default skin: plain variants, no decorated fonts loaded", sorted(set(loaded)))
 
-    # Steampunk.
-    b.skin("steampunk")
+    # Cursed: its decorated variants, fonts, size and contrast colours.
+    b.skin("cursed")
     a = attrs(b)
-    assert a == {"tab": "tag", "status": "instruments", "button": "pill", "section": "plaque",
-                 "frame": "brass", "title": "nameplate", "dot": "bulb", "term-frame": "porthole",
-                 "card": "index_card"}, a
-    # The workspace names (Cinzel) are in the host drawer, which a wide
-    # window keeps closed: a hidden element loads no font.
+    assert a == {"tab": "arched", "status": "heartbeat", "button": "seal", "section": "blackletter",
+                 "frame": "drips", "title": "blackletter", "dot": "candle", "term-frame": "mirror",
+                 "card": "slab", "unlock": "real_blood"}, a
+    # The workspace names (Grenze Gotisch) are in the host drawer, which a
+    # wide window keeps closed: a hidden element loads no font.
     b.open_drawer()
-    font_ready(b, "Crimson Pro")
-    font_ready(b, "Cinzel")
-    assert style(b, "body", "font-family").replace('"', '').startswith("Crimson Pro")
-    assert style(b, ".ws-name", "font-family").replace('"', '').startswith("Cinzel")
-    assert "linear-gradient" in style(b, ".ws-name", "background-image")
-    assert style(b, ".tabstrip .tab", "border-top-left-radius") == "9px"
-    assert brand_style(b, "content", "::before") == '"⚙"'
-    assert style(b, ".window", "border-top-width") == "3px"
-    # The skin's own size (14 pt) is the default.
+    font_ready(b, "Cormorant Garamond")
+    font_ready(b, "Grenze Gotisch")
+    assert style(b, "body", "font-family").replace('"', '').startswith("Cormorant Garamond")
+    assert style(b, ".ws-head", "font-family").replace('"', '').startswith("Grenze Gotisch")
+    assert style(b, ".tabstrip .tab", "border-top-left-radius") == "16px"
+    assert brand_style(b, "content", "::before") == '"\u2620"'
+    # The skin's own size (15 pt) is the default.
     z = float(b.js("%s.style.getPropertyValue('--z')" % ROOT))
-    assert abs(z - 14 / 13) < 0.001, z
+    assert abs(z - 15 / 13) < 0.001, z
     b.open_settings("Appearance")
     first = b.js("document.querySelector('#ui-size option').innerText")
-    assert first == "Default (14 pt)", first
+    assert first == "Default (15 pt)", first
     b.close_settings()
-    b.shot("w14-2-steampunk.png")
-    print("3 Steampunk: tag tabs, brass plaques and nameplate, Crimson Pro and Cinzel, 14 pt")
+    # Contrast: the card is lifted off the background, the muted text reads
+    # on both, and the usage rings are bone (the track is the border).
+    var = lambda n: b.js("%s.style.getPropertyValue(%s).trim()" % (ROOT, json.dumps(n)))
+    assert (var("--bg"), var("--card"), var("--border"), var("--meter")) == \
+        ("#0b0607", "#1d0e11", "#5a2026", "#d9c7b0"), (var("--bg"), var("--card"))
+    assert contrast(var("--muted"), var("--bg")) >= 4.5 and contrast(var("--muted"), var("--card")) >= 4.5
+    assert contrast(var("--text"), var("--card")) >= 4.5
+    assert contrast(var("--border"), var("--card")) >= 1.3, "the ring tracks do not show on the card"
+    assert probe_stroke(b, "ring-arc") == "rgb(217, 199, 176)", probe_stroke(b, "ring-arc")
+    assert probe_stroke(b, "ring-track") == "rgb(90, 32, 38)", probe_stroke(b, "ring-track")
+    assert probe_stroke(b, "ring-arc err") != probe_stroke(b, "ring-arc"), "danger does not override"
+    assert probe_stroke(b, "ring-arc warn") != probe_stroke(b, "ring-arc"), "warning does not override"
+    b.shot("w14-2-cursed.png")
+    print("3 Cursed: arched tabs, drips, candles, Cormorant Garamond and Grenze Gotisch, 15 pt, bone rings on #1d0e11")
 
-    # A terminal in its porthole, in Courier Prime.
+    # A terminal in its mirror frame, in JetBrains Mono.
     b.js("window.__row('modern').querySelector('.term-btn').click()")
     b.wait("document.querySelector('.dialog')?.innerText.includes('First connection')", "the host key")
     b.click(".dialog button", "Trust and connect")
     b.wait("window.__screen(0).includes('$')", "the prompt", 30)
-    font_ready(b, "Courier Prime")
+    font_ready(b, "JetBrains Mono")
     assert style(b, ".tabview:not(.hidden) .term-wrap", "margin-top") == "10px"
-    assert "linear-gradient" in style(b, ".tabview:not(.hidden) .term-wrap", "background-image")
+    assert style(b, ".tabview:not(.hidden) .term-wrap", "border-top-width") == "1px"
+    assert style(b, ".tabview:not(.hidden) .term-wrap", "box-shadow") != "none"
     # The rows inside the frame (xterm.js sizes them from the terminal's
     # box); its screen reaches into the padding on the right for the
     # scrollbar, as on every skin.
@@ -125,26 +159,17 @@ with Browser(1300, 860) as b:
         " const x = document.querySelector('.tabview:not(.hidden) .xterm-screen').getBoundingClientRect();" \
         " return x.bottom <= t.bottom && x.right <= w.right; })()"
     b.wait(inside, "the terminal inside its frame")
-    assert "linear-gradient" in style(b, ".tab.current .dot", "background-image")
-    b.shot("w14-3-porthole.png")
-    print("4 the terminal in a brass porthole; the tab's dot a bulb; Courier Prime loaded")
+    assert style(b, ".tab.current .dot", "height") == "11px", "the tab's dot is not a candle"
+    b.shot("w14-3-mirror.png")
+    print("4 the terminal in a mirror frame, the tab's dot a candle, JetBrains Mono loaded")
 
-    # Cursed: its wording, and Plain wording.
-    b.skin("cursed")
-    a = attrs(b)
-    assert (a["tab"], a["button"], a["section"], a["dot"], a["term-frame"]) == \
-        ("arched", "seal", "blackletter", "candle", "mirror"), a
-    b.open_drawer()
-    font_ready(b, "Grenze Gotisch")
-    assert style(b, ".tabstrip .tab", "border-top-left-radius") == "16px"
-    assert style(b, ".ws-head", "font-family").replace('"', '').startswith("Grenze Gotisch")
-    assert style(b, ".tab.current .dot", "height") == "11px"
+    # Cursed's wording, and Plain wording.
     b.open_drawer()
     new_host = "document.querySelector('.side-foot .new-host').innerText.trim()"
     search = "document.querySelector('#host-search').placeholder"
     b.wait(new_host + " == '+ Summon host'", "Cursed's New host")
     assert b.js(search).startswith("Seek a host…"), b.js(search)
-    b.shot("w14-4-cursed.png")
+    b.shot("w14-4-wording.png")
     b.open_settings("General")
     b.js("document.querySelector('#plain-wording').click()")
     b.wait(new_host + " == '+ New host'", "plain wording")
@@ -152,7 +177,7 @@ with Browser(1300, 860) as b:
     b.js("document.querySelector('#plain-wording').click()")
     b.wait(new_host + " == '+ Summon host'", "the skin's wording again")
     b.close_settings()
-    print("5 Cursed: arched tabs, blackletter, candles; Summon host, Seek a host; Plain wording")
+    print("5 Cursed: Summon host, Seek a host; Plain wording")
 
     # The lock screen, in the skin.
     b.settings("Lock")
@@ -167,12 +192,18 @@ with Browser(1300, 860) as b:
     b.js("document.querySelector('input[type=password]').value = %s;"
          " document.querySelector('form button[type=submit]').click()" % json.dumps(PASSWORD))
     b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts after unlocking", 60)
+    # Match skin plays Real Blood on Cursed.
+    got = b.wait("document.querySelector('.signin-anim')?.dataset.anim || ''", "Real Blood after unlocking")
+    assert got == "real_blood", got
     b.wait("!document.querySelector('.signin-anim')", "the animation to end")
-    print("6 locked: the panel on Cursed's background, its words and wax-seal Unlock")
+    print("6 locked: the panel on Cursed's background, its words and wax-seal Unlock; Real Blood played")
 
-    # Copper: the connector finger and the silkscreened title.
+    # Copper: the connector finger and the silkscreened title; its rings
+    # are the accent (no `meter`), and it has no unlock animation.
     b.skin("copper")
-    assert attrs(b)["tab"] == "connector"
+    a = attrs(b)
+    assert a["tab"] == "connector" and a["unlock"] == "none", a
+    assert b.js("%s.style.getPropertyValue('--meter')" % ROOT) == b.js("%s.style.getPropertyValue('--accent')" % ROOT)
     assert "linear-gradient" in style(b, ".tab.current", "background-image")
     after = brand_style(b, "content", "::after")
     assert "COPPER" in after, after

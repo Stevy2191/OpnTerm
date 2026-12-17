@@ -36,7 +36,7 @@ pub struct SkinData {
     pub radius: f32,
     /// The variant slots: `data-*` name on the page and value ("tab",
     /// "tag"), as `skin.toml` writes them.
-    pub variants: [(&'static str, &'static str); 9],
+    pub variants: [(&'static str, &'static str); 10],
     /// The skin's wording: the keys it changes and its words.
     pub strings: &'static [(&'static str, &'static str)],
 }
@@ -157,7 +157,7 @@ fn leak(s: &str) -> &'static str {
 /// change rarely), so what it keeps stays small.
 fn user_skin_data(id: &str, s: &opnterm_core::look::SkinSummary) -> &'static SkinData {
     let get = |v: &[[u8; 4]], i: usize| v.get(i).copied().unwrap_or([0x80, 0x80, 0x80, 255]);
-    let mut variants = [("", ""); 9];
+    let mut variants = [("", ""); 10];
     for (slot, (k, v)) in variants.iter_mut().zip(&s.variants) {
         *slot = (leak(k), leak(v));
     }
@@ -276,11 +276,21 @@ pub struct Palette {
     /// The terminals' font.
     pub mono_font: &'static str,
     /// The variant slots, for `data-*` attributes on the page's root.
-    pub variants: [(&'static str, &'static str); 9],
+    pub variants: [(&'static str, &'static str); 10],
     strings: &'static [(&'static str, &'static str)],
 }
 
 impl Palette {
+    /// The sign-in animation the skin names (`unlock`): `real_blood`, or
+    /// `None` for a skin that unlocks straight in.
+    pub fn unlock(&self) -> Option<&'static str> {
+        self.variants
+            .iter()
+            .find(|(k, _)| *k == "unlock")
+            .map(|(_, v)| *v)
+            .filter(|v| *v != "none" && !v.is_empty())
+    }
+
     /// The words for `key` ("new_host"): the skin's, unless `plain`, else
     /// the apps' English wording (as the apps' `Strings::get`).
     pub fn word(&self, key: &'static str, plain: bool) -> &'static str {

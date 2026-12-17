@@ -187,7 +187,7 @@ fn snake(v: impl std::fmt::Debug) -> String {
 }
 
 /// The layout as the web page's `data-*` attributes: name and value.
-pub fn page_variants(v: &Variants) -> [(&'static str, String); 9] {
+pub fn page_variants(v: &Variants) -> [(&'static str, String); 10] {
     [
         ("tab", snake(v.tab)),
         ("status", snake(v.status_bar)),
@@ -198,6 +198,8 @@ pub fn page_variants(v: &Variants) -> [(&'static str, String); 9] {
         ("dot", snake(v.status_dot)),
         ("term-frame", snake(v.terminal_frame)),
         ("card", snake(v.card)),
+        // The sign-in animation "Match skin" plays: `real_blood`, else none.
+        ("unlock", v.unlock.map_or("none", |u| u.key()).to_string()),
     ]
 }
 

@@ -52,7 +52,7 @@ keys reach the terminal.
   tmux, vim and htop.
 - Output coloured by device type (Cisco IOS, Junos, Linux), auto-detected per session.
 - Snippets: send the commands you use often to one tab or many, with `{placeholders}`.
-- Six skins, from Default Dark to Steampunk and Cursed, and you can make your own.
+- Five skins, from Default Dark to Copper Circuit and Cursed, and you can make your own.
 
 **SSH and more**
 - Password, key, keyboard-interactive and agent sign-in (Bitwarden SSH agent too),
@@ -98,8 +98,7 @@ The full list is in **[docs/FEATURES.md](docs/FEATURES.md)**, and what's next is
     <td width="50%"><a href="docs/screenshots/light.png"><img src="docs/screenshots/light.png" alt="The Default Light skin"></a><br><sub>Default Light skin</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/screenshots/steampunk.png"><img src="docs/screenshots/steampunk.png" alt="The Steampunk skin with Cisco output highlighted"></a><br><sub>Steampunk skin, Cisco IOS highlighting</sub></td>
-    <td width="50%"><a href="docs/screenshots/cursed.png"><img src="docs/screenshots/cursed.png" alt="The Cursed skin with the heartbeat status bar"></a><br><sub>Cursed skin</sub></td>
+    <td colspan="2"><a href="docs/screenshots/cursed.png"><img src="docs/screenshots/cursed.png" alt="The Cursed skin with the heartbeat status bar"></a><br><sub>Cursed skin</sub></td>
   </tr>
   <tr>
     <td width="50%"><a href="docs/screenshots/tmux.png"><img src="docs/screenshots/tmux.png" alt="The tmux session browser with a live pane preview"></a><br><sub>tmux session browser</sub></td>

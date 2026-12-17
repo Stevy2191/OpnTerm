@@ -10,7 +10,7 @@ use axum::Json;
 use axum::extract::State as S;
 use opnterm_proto::{
     AccountPreferences, B64, ChangePasswordRequest, Empty, ErrorCode, KdfParamsWire,
-    UsernameRequest, VaultResponse, normalize_username, valid_animation_id,
+    UsernameRequest, VaultResponse, known_signin_animation, normalize_username,
 };
 use rusqlite::OptionalExtension;
 use rusqlite::{TransactionBehavior, params};
@@ -160,10 +160,12 @@ pub async fn change_password(
     Ok(Json(Empty {}))
 }
 
-/// The admin's default sign-in animation.
+/// The admin's default sign-in animation. A stored animation that was
+/// removed (Molten pour and the like) reads as Match skin.
 pub(crate) fn default_animation(c: &rusqlite::Connection) -> Result<String, AppError> {
     Ok(
         crate::db::get_text_setting(c, crate::api::admin::ANIMATION_SETTING)?
+            .map(|a| opnterm_proto::read_signin_animation(&a).to_string())
             .unwrap_or_else(|| opnterm_proto::DEFAULT_SIGNIN_ANIMATION.to_string()),
     )
 }
@@ -175,7 +177,8 @@ fn read_preferences(c: &rusqlite::Connection, uid: &str) -> Result<AccountPrefer
         |r| r.get(0),
     )?;
     Ok(AccountPreferences {
-        signin_animation: own,
+        // A person's stored choice that was removed reads as Match skin.
+        signin_animation: own.map(|a| opnterm_proto::read_signin_animation(&a).to_string()),
         server_signin_animation: Some(default_animation(c)?),
     })
 }
@@ -199,7 +202,7 @@ pub async fn set_preferences(
     if req
         .signin_animation
         .as_deref()
-        .is_some_and(|a| !valid_animation_id(a))
+        .is_some_and(|a| !known_signin_animation(a))
     {
         return Err(AppError::bad_request("unknown sign-in animation"));
     }

@@ -9,7 +9,7 @@
 
 use crate::app::{Ctx, Screen, client};
 use leptos::prelude::*;
-use opnterm_web_core::anim::{self, ANIMATIONS, Animation, OFF};
+use opnterm_web_core::anim::{self, Animation, CHOICES, MATCH_SKIN};
 use opnterm_web_core::browser;
 use opnterm_web_core::join::password_problem;
 use opnterm_web_core::proto::AccountPreferences;
@@ -52,6 +52,7 @@ fn play_chosen(ctx: Ctx) {
     if let Some(a) = anim::resolve(
         p.signin_animation.as_deref(),
         p.server_signin_animation.as_deref(),
+        crate::look::palette().unlock(),
         reduced_motion(),
     ) {
         start(ctx, a);
@@ -522,7 +523,7 @@ pub(crate) fn SigninAnimationSetting() -> impl IntoView {
         ctx.prefs
             .get()
             .and_then(|p| p.server_signin_animation)
-            .unwrap_or_else(|| anim::MOLTEN_POUR.id.into())
+            .unwrap_or_else(|| MATCH_SKIN.into())
     };
     let choose = move |ev: leptos::ev::Event| {
         let v = event_target_value(&ev);
@@ -554,7 +555,7 @@ pub(crate) fn SigninAnimationSetting() -> impl IntoView {
             .or(p.server_signin_animation)
             .unwrap_or_default();
         // Shown even with reduced motion, since it was asked for.
-        if let Some(a) = anim::resolve(Some(&id), None, false) {
+        if let Some(a) = anim::resolve(Some(&id), None, crate::look::palette().unlock(), false) {
             start(ctx, a);
         }
     };
@@ -578,16 +579,24 @@ pub(crate) fn SigninAnimationSetting() -> impl IntoView {
                         <option value="" selected=move || own().is_empty()>
                             {move || format!("Server default ({})", anim::name_of(&server_default()))}
                         </option>
-                        {ANIMATIONS
+                        {CHOICES
                             .iter()
-                            .map(|a| {
-                                let id = a.id;
+                            .map(|&(id, name)| {
+                                // A saved value this page no longer offers
+                                // (a removed animation) is Match skin.
                                 view! {
-                                    <option value=id selected=move || own() == id>{a.name}</option>
+                                    <option
+                                        value=id
+                                        selected=move || {
+                                            let o = own();
+                                            !o.is_empty() && anim::normalize(&o) == id
+                                        }
+                                    >
+                                        {name}
+                                    </option>
                                 }
                             })
                             .collect_view()}
-                        <option value=OFF selected=move || own() == OFF>"Off"</option>
                     </select>
                     <button type="button" class="secondary" on:click=preview>"Play it"</button>
                 </div>

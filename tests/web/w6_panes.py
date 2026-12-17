@@ -37,7 +37,7 @@ with Browser(1500, 950) as b:
     b.sign_in()
     b.open_settings("Appearance")
     skins = b.js("[...document.querySelectorAll('.skin-choice')].map(o => o.innerText.trim())")
-    assert {"Match system", "Default Dark", "Default Light", "Steampunk"} <= set(skins), skins
+    assert {"Match system", "Default Dark", "Default Light", "Cursed"} <= set(skins), skins
     b.close_settings()
     skin = b.skin
 
@@ -186,7 +186,7 @@ with Browser(1500, 950) as b:
                ".map(e => getComputedStyle(e).backgroundColor)"
                ".find(c => c != 'rgba(0, 0, 0, 0)' && c != 'rgb(0, 0, 0)') || null; })()")
     before = b.js(term_bg)
-    skin("steampunk")
+    skin("cursed")
     time.sleep(0.5)
     after = b.js(term_bg)
     assert before != after, (before, after)
@@ -200,9 +200,9 @@ with Browser(1500, 950) as b:
     b.assert_clean("10")
 
     b.open()
-    assert b.js("document.documentElement.style.getPropertyValue('--bg')") == "#1a110a"
+    assert b.js("document.documentElement.style.getPropertyValue('--bg')") == "#0b0607"
     b.sign_in()
     b.open_settings("Appearance")
-    assert b.js("document.querySelector('.skin-choice.current')?.dataset.skin") == "steampunk"
+    assert b.js("document.querySelector('.skin-choice.current')?.dataset.skin") == "cursed"
     b.close_settings()
     print("11 the skin is kept after a reload")

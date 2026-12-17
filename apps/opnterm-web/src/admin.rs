@@ -13,7 +13,7 @@
 use crate::app::{Ctx, client};
 use crate::modal::{Ask, ask_then};
 use leptos::prelude::*;
-use opnterm_web_core::anim::{self, ANIMATIONS, OFF};
+use opnterm_web_core::anim::{self, CHOICES};
 use opnterm_web_core::browser;
 use opnterm_web_core::proto::history::{DAYS_DEFAULT, DAYS_MAX, DAYS_MIN};
 use opnterm_web_core::proto::level2::{Tunnel, TunnelList, TunnelState};
@@ -869,16 +869,21 @@ fn SignInRules() -> impl IntoView {
                         on:change=pick
                     >
                         {move || {
-                            let cur = current();
-                            let known = cur == OFF || anim::find(&cur).is_some();
-                            let mut opts: Vec<(String, String)> = ANIMATIONS
+                            // A stored value this page no longer offers (a
+                            // removed animation) is Match skin.
+                            let cur = anim::normalize(&current()).to_string();
+                            let opts: Vec<(String, String)> = CHOICES
                                 .iter()
-                                .map(|a| (a.id.to_string(), a.name.to_string()))
+                                .map(|(id, name)| (id.to_string(), name.to_string()))
                                 .collect();
-                            opts.push((OFF.into(), "Off".into()));
-                            if !known {
-                                opts.push((cur.clone(), cur.clone()));
-                            }
+                            let opts = if opts.iter().any(|(id, _)| *id == cur) {
+                                opts
+                            } else {
+                                // Real blood, saved by an older page.
+                                let mut o = opts;
+                                o.push((cur.clone(), anim::name_of(&cur).to_string()));
+                                o
+                            };
                             opts.into_iter()
                                 .map(|(id, name)| {
                                     let sel = id == cur;

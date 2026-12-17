@@ -199,10 +199,10 @@ fn sign_in_animation_default_and_own_choice() {
     let (s, _admin, reg) = with_admin(dir.path());
     let a = access(&reg);
 
-    // Defaults: Molten pour, and no update check.
+    // Defaults: Match skin, and no update check.
     let (st, v) = s.get_auth(SETTINGS, &a);
     assert_eq!(st, 200, "{v}");
-    assert_eq!(v["signin_animation"], json!("molten_pour"));
+    assert_eq!(v["signin_animation"], json!("match_skin"));
     assert_eq!(v["update_check"], json!(false));
 
     // Someone else signs up (registration open) and has no choice yet.
@@ -219,38 +219,53 @@ fn sign_in_animation_default_and_own_choice() {
     let (st, v) = s.get_auth(PREFS, &u);
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["signin_animation"], json!(null));
-    assert_eq!(v["server_signin_animation"], json!("molten_pour"));
+    assert_eq!(v["server_signin_animation"], json!("match_skin"));
 
     // Their own choice; the server's default in the answer is ignored.
     let (st, v) = s.put_auth(
         PREFS,
         &u,
-        &json!({"signin_animation": "torn_open", "server_signin_animation": "off"}),
+        &json!({"signin_animation": "real_blood", "server_signin_animation": "off"}),
     );
     assert_eq!(st, 200, "{v}");
-    assert_eq!(v["signin_animation"], json!("torn_open"));
-    assert_eq!(v["server_signin_animation"], json!("molten_pour"));
-    // An id a newer page may offer is kept; a malformed one is refused.
-    let (st, _) = s.put_auth(PREFS, &u, &json!({"signin_animation": "live_wire"}));
+    assert_eq!(v["signin_animation"], json!("real_blood"));
+    assert_eq!(v["server_signin_animation"], json!("match_skin"));
+    // Only Match skin, Off and Real blood are accepted: a removed animation
+    // and a malformed id are refused, and the saved choice stays.
+    for bad in [
+        "live_wire",
+        "molten_pour",
+        "torn_open",
+        "pressure_release",
+        "Bad id!",
+    ] {
+        let (st, _) = s.put_auth(PREFS, &u, &json!({"signin_animation": bad}));
+        assert_eq!(st, 400, "{bad}");
+    }
+    let (st, _) = s.put_auth(PREFS, &u, &json!({"signin_animation": "match_skin"}));
     assert_eq!(st, 200);
-    let (st, _) = s.put_auth(PREFS, &u, &json!({"signin_animation": "Bad id!"}));
-    assert_eq!(st, 400);
     let (_, v) = s.get_auth(PREFS, &u);
-    assert_eq!(v["signin_animation"], json!("live_wire"));
+    assert_eq!(v["signin_animation"], json!("match_skin"));
 
     // The admin changes the default: it shows for everyone, and saving the
     // settings without the field (an older app) leaves it.
     let (st, v) = s.put_auth(
         SETTINGS,
         &a,
-        &json!({"registration_open": false, "require_2fa": false, "signin_animation": "torn_open"}),
+        &json!({"registration_open": false, "require_2fa": false, "signin_animation": "off"}),
     );
     assert_eq!(st, 200, "{v}");
-    assert_eq!(v["signin_animation"], json!("torn_open"));
+    assert_eq!(v["signin_animation"], json!("off"));
     let (st, _) = s.put_auth(
         SETTINGS,
         &a,
         &json!({"registration_open": false, "require_2fa": false, "signin_animation": "x y"}),
+    );
+    assert_eq!(st, 400);
+    let (st, _) = s.put_auth(
+        SETTINGS,
+        &a,
+        &json!({"registration_open": false, "require_2fa": false, "signin_animation": "live_wire"}),
     );
     assert_eq!(st, 400);
     s.put_auth(
@@ -259,7 +274,29 @@ fn sign_in_animation_default_and_own_choice() {
         &json!({"registration_open": false, "require_2fa": false}),
     );
     let (_, v) = s.get_auth(PREFS, &u);
-    assert_eq!(v["server_signin_animation"], json!("torn_open"));
+    assert_eq!(v["server_signin_animation"], json!("off"));
+
+    // A value stored by an older server (a removed animation) reads as Match
+    // skin, for the default and for a person's own choice; it never fails.
+    {
+        let c = rusqlite::Connection::open(db_path(dir.path())).unwrap();
+        c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+        c.execute(
+            "INSERT INTO settings (key, value) VALUES ('signin_animation', 'molten_pour')
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [],
+        )
+        .unwrap();
+        c.execute("UPDATE users SET signin_animation = 'torn_open'", [])
+            .unwrap();
+    }
+    let (st, v) = s.get_auth(PREFS, &u);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["signin_animation"], json!("match_skin"));
+    assert_eq!(v["server_signin_animation"], json!("match_skin"));
+    let (st, v) = s.get_auth(SETTINGS, &a);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["signin_animation"], json!("match_skin"));
 
     // Back to the server's default.
     let (st, v) = s.put_auth(PREFS, &u, &json!({"signin_animation": null}));

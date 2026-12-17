@@ -87,7 +87,7 @@ pub async fn put_settings(
     if req
         .signin_animation
         .as_deref()
-        .is_some_and(|a| !opnterm_proto::valid_animation_id(a))
+        .is_some_and(|a| !opnterm_proto::known_signin_animation(a))
     {
         return Err(AppError::bad_request("unknown sign-in animation"));
     }

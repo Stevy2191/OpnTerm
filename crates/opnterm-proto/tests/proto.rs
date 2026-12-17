@@ -448,7 +448,7 @@ fn unknown_error_code_parses() {
 fn animation_ids_and_preferences() {
     for ok in [
         DEFAULT_SIGNIN_ANIMATION,
-        "torn_open",
+        "real_blood",
         "off",
         "a",
         "live_wire2",
@@ -459,9 +459,27 @@ fn animation_ids_and_preferences() {
         assert!(!valid_animation_id(bad), "{bad}");
     }
     rt(AccountPreferences {
-        signin_animation: Some("torn_open".into()),
+        signin_animation: Some("real_blood".into()),
         server_signin_animation: Some(DEFAULT_SIGNIN_ANIMATION.into()),
     });
+    // The server accepts and sends only these; a removed animation is not
+    // known, and reads as the default (never an error).
+    assert_eq!(DEFAULT_SIGNIN_ANIMATION, "match_skin");
+    for ok in ["match_skin", "off", "real_blood"] {
+        assert!(known_signin_animation(ok), "{ok}");
+        assert_eq!(read_signin_animation(ok), ok);
+    }
+    for gone in [
+        "molten_pour",
+        "torn_open",
+        "pressure_release",
+        "live_wire",
+        "",
+        "x",
+    ] {
+        assert!(!known_signin_animation(gone), "{gone}");
+        assert_eq!(read_signin_animation(gone), "match_skin", "{gone}");
+    }
     // A PUT body: the server's default left out.
     let p: AccountPreferences = serde_json::from_value(json!({"signin_animation": null})).unwrap();
     assert_eq!(p, AccountPreferences::default());

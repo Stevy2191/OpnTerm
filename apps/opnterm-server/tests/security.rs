@@ -687,7 +687,7 @@ fn admin_endpoints_require_admin() {
             &json!({"registration_open": false, "require_2fa": false,
                     "server_sessions": {"per_session": false, "stored": false},
                     "server_sessions_new_accounts": false,
-                    "signin_animation": "molten_pour", "update_check": false,
+                    "signin_animation": "match_skin", "update_check": false,
                     "discovery": {"enabled": true, "shared_inventory": false,
                                   "scheduled_scans": false},
                     "remember_days": 30, "monitoring": true, "device_unlock": true,
@@ -700,7 +700,7 @@ fn admin_endpoints_require_admin() {
     let (st, v) = s.put_auth("/v1/admin/settings", &a, &settings);
     let mut want = settings.clone();
     want["server_sessions"] = json!({"per_session": false, "stored": false});
-    want["signin_animation"] = json!("molten_pour");
+    want["signin_animation"] = json!("match_skin");
     want["update_check"] = json!(false);
     want["server_sessions_new_accounts"] = json!(false);
     want["discovery"] =

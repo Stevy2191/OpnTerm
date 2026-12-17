@@ -1015,8 +1015,8 @@ pub struct AdminSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_sessions: Option<server_sessions::Policy>,
     /// The animation the web page plays after signing in, unless a person
-    /// chose their own ([`AccountPreferences`]); an id such as
-    /// [`DEFAULT_SIGNIN_ANIMATION`] ([`valid_animation_id`]). `None` from a
+    /// chose their own ([`AccountPreferences`]); one of
+    /// [`SIGNIN_ANIMATIONS`] ([`known_signin_animation`]). `None` from a
     /// server that predates it, and `None` in a `PUT` leaves it unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signin_animation: Option<String>,
@@ -1076,12 +1076,34 @@ pub const REMEMBER_DAYS_DEFAULT: u32 = 30;
 /// The longest period an admin can set for "Remember me".
 pub const REMEMBER_DAYS_MAX: u32 = 365;
 
-/// The sign-in animation when nobody chose one.
-pub const DEFAULT_SIGNIN_ANIMATION: &str = "molten_pour";
+/// The sign-in animation when nobody chose one: the skin's own (Real Blood
+/// on Cursed; every other skin goes straight in).
+pub const DEFAULT_SIGNIN_ANIMATION: &str = "match_skin";
 
-/// A sign-in animation id: 1 to 32 of `a-z`, `0-9` and `_`, starting with a
-/// letter. The server stores ids it does not know (a newer web page may
-/// offer more); the page plays the default for one it does not know.
+/// The sign-in animation values a server accepts and sends: the skin's own,
+/// none, and Real Blood on any skin.
+pub const SIGNIN_ANIMATIONS: [&str; 3] = [DEFAULT_SIGNIN_ANIMATION, "off", "real_blood"];
+
+/// Whether `id` is a sign-in animation a server accepts (a removed one such
+/// as `molten_pour` is not).
+pub fn known_signin_animation(id: &str) -> bool {
+    SIGNIN_ANIMATIONS.contains(&id)
+}
+
+/// A stored or received sign-in animation as it is read: a known value as it
+/// is, anything else (a removed animation, a newer server's) as
+/// [`DEFAULT_SIGNIN_ANIMATION`]. Never fails.
+pub fn read_signin_animation(id: &str) -> &str {
+    if known_signin_animation(id) {
+        id
+    } else {
+        DEFAULT_SIGNIN_ANIMATION
+    }
+}
+
+/// A sign-in animation id's shape: 1 to 32 of `a-z`, `0-9` and `_`, starting
+/// with a letter. A server accepts only [`SIGNIN_ANIMATIONS`]
+/// ([`known_signin_animation`]); the page reads any other as the default.
 pub fn valid_animation_id(id: &str) -> bool {
     (1..=32).contains(&id.len())
         && id.starts_with(|c: char| c.is_ascii_lowercase())

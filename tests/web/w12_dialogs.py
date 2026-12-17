@@ -200,7 +200,7 @@ with Browser(1400, 900) as b:
     # Appearance: skin buttons and the sizes.
     b.open_settings("Appearance")
     skins = b.js("[...document.querySelectorAll('.skin-choice')].map(x => x.innerText)")
-    assert "Default Dark" in skins and "Steampunk" in skins, skins
+    assert "Default Dark" in skins and "Cursed" in skins, skins
     b.js("document.querySelector('.skin-choice[data-skin=\"default-dark\"]').click()")
     b.wait("getComputedStyle(document.body).backgroundColor == 'rgb(28, 32, 38)'", "Default Dark")
     size = "parseFloat(getComputedStyle(document.body).fontSize)"

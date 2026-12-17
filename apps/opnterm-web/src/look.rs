@@ -50,9 +50,8 @@ pub const LOCK_MINUTES: [u32; 8] = [1, 5, 10, 15, 30, 60, 120, 240];
 pub const LOCK_DEFAULT: u32 = 15;
 /// The terminal fonts to pick from: (stored value, label). None in
 /// Settings is the skin's own font; `system` is the browser's monospace.
-pub const TERM_FONTS: [(&str, &str); 3] = [
+pub const TERM_FONTS: [(&str, &str); 2] = [
     ("JetBrains Mono", "JetBrains Mono"),
-    ("Courier Prime", "Courier Prime"),
     ("system", "This computer\u{2019}s monospace"),
 ];
 /// Lines each terminal keeps.

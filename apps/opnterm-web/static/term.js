@@ -486,7 +486,7 @@ globalThis.opntermTerm = {
     });
     observer.observe(el);
     fit.fit();
-    // The skin's mono font (the apps' JetBrains Mono, or Courier Prime),
+    // The skin's mono font (the apps' JetBrains Mono),
     // once the browser has it: xterm.js measures its cells when the font
     // changes, so it starts with the fallback.
     let font = null;

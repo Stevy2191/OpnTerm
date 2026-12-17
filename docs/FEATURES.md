@@ -178,11 +178,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   seconds whether it reaches the host (or its first jump host) itself and then
   connects directly; only otherwise does the server run the session. A browser can't
   check that, so on the web page such a host connects from the tab.
-- Six built-in skins: Default Dark and Default Light (or follow macOS) in the logo's
+- Five built-in skins: Default Dark and Default Light (or follow macOS) in the logo's
   iron, copper and patina, Classic (the original cyan look), Copper Circuit (gold
-  traces, solder-pad lights and connector tabs on copper brown, an ammeter for traffic),
-  Steampunk (brass frame, gauges for traffic in and out, index-card snippets) and
-  Cursed (blood drips, blackletter, a heartbeat status bar), plus font settings.
+  traces, solder-pad lights and connector tabs on copper brown, an ammeter for traffic)
+  and Cursed (blood drips, blackletter, a heartbeat status bar), plus font settings.
   Skins can be shared as `.opnskin` files (see [Customizing](CUSTOMIZING.md#make-a-skin))
 
 **Colour themes and the look** (desktop, web page and phone)

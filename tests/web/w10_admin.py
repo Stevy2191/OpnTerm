@@ -113,9 +113,9 @@ with Browser(1200, 900) as b:
     toggle(b, "#registration-open")
     assert checked(b, "#registration-open")
     b.js("""(() => { const s = document.querySelector('#default-animation');
-        s.value = 'torn_open'; s.dispatchEvent(new Event('change', {bubbles: true})); })()""")
+        s.value = 'off'; s.dispatchEvent(new Event('change', {bubbles: true})); })()""")
     settled(b)
-    print("5 registration opened, default animation Torn open")
+    print("5 registration opened, default animation Off")
 
     tab(b, "Features")
     assert checked(b, "#browser-terminals"), "browser terminals off"
@@ -157,7 +157,7 @@ with Browser(1200, 900) as b:
     b.wait(READY, "the page again")
     b.sign_in()
     tab(b, "Sign-in")
-    b.wait("document.querySelector('#default-animation')?.value == 'torn_open'", "the default kept")
+    b.wait("document.querySelector('#default-animation')?.value == 'off'", "the default kept")
     assert checked(b, "#registration-open")
     b.close_settings()
     b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts again")

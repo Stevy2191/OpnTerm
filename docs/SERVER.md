@@ -478,10 +478,7 @@ finds their way in the other:
 <table>
   <tr>
     <td width="70%"><a href="screenshots/web.png"><img src="screenshots/web.png" alt="The web page: the sidebar with the hosts, two terminals side by side and the snippets panel"></a><br><sub>The web page, Default Dark</sub></td>
-    <td width="30%" rowspan="2"><a href="screenshots/web-phone.png"><img src="screenshots/web-phone.png" alt="The web page on a phone: one terminal and the extra keys"></a><br><sub>On a phone</sub></td>
-  </tr>
-  <tr>
-    <td><a href="screenshots/web-steampunk.png"><img src="screenshots/web-steampunk.png" alt="The web page in the Steampunk skin, with its brass frames and fonts"></a><br><sub>Steampunk skin</sub></td>
+    <td width="30%"><a href="screenshots/web-phone.png"><img src="screenshots/web-phone.png" alt="The web page on a phone: one terminal and the extra keys"></a><br><sub>On a phone</sub></td>
   </tr>
 </table>
 
@@ -507,7 +504,9 @@ finds their way in the other:
   Ctrl+Alt+S shows the snippets. The browser keeps Ctrl+W and Ctrl+Shift+W, so a
   tab's x or its menu closes it.
 - **Signing in and unlocking** use the app's unlock dialog, on the skin's
-  background, followed by the sign-in animation. **Reloading the page** keeps you
+  background; on Cursed they are followed by its Real Blood animation (Settings >
+  General: **Match skin** or **Off**; an admin sets the default on the Sign-in tab of
+  the server's settings). **Reloading the page** keeps you
   signed in but locked: the master password (or the passkey) opens it again, with no
   email or two-factor code, until the browser closes or you sign out (see
   [the security model](SECURITY-MODEL.md)). Tick **Remember me** when signing in to
@@ -577,8 +576,8 @@ finds their way in the other:
   profiles (Cisco IOS, Junos, Linux), picked by the **Device type** setting of a host,
   folder or workspace, or detected from the first lines of output. The apps' built-in
   skins are in **Settings > Appearance** ("Match system" follows the browser), with
-  their fonts, tab shapes, buttons, frames and wording as in the app (Steampunk's
-  brass, Cursed's "Summon host"; **Plain wording** in Settings > General turns the
+  their fonts, tab shapes, buttons, frames and wording as in the app (Copper
+  Circuit's connector tabs, Cursed's "Summon host"; **Plain wording** in Settings > General turns the
   wording off). The choice stays in that browser and does not sync. Profiles and
   skins you made yourself in the apps are not in the browser yet.
 - **Phones and tablets:** on a narrow screen (up to 700 px wide) the sidebar is a
