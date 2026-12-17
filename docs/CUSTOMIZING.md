@@ -49,7 +49,7 @@ highlighting. Export a built-in skin to get a working example. The format is in
   optional ones the decorations use: `brass`, `brass.light`, `brass.dark`, `leather`,
   `ember`, `ember.dark`, `glow`, `patina`, `parchment`, `parchment.text`, `blood`,
   `blood.dark`, `gold`, `gold.dark`, `trace` (`gold` also colours folder names and
-  icons in the sidebar)
+  icons in the sidebar), and `meter` (colours the usage rings and bars; else `accent`)
 - `[tokens]` sets fonts and sizes, and `display_font` for headings
 - `[variants]` picks the decorations: `tab` (rect, arched, connector), `status_bar`
   (plain, heartbeat, forge, waveform, lights, current: how the bar shows

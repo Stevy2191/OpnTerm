@@ -317,7 +317,7 @@ impl Settings {
     /// Takes the account's synced look.
     pub fn set_look(&mut self, l: &Look) {
         self.skin = SkinChoice::from_key(&l.theme);
-        self.system_light = pair_choice(&l.light, SkinChoice::DefaultLight);
+        self.system_light = light_pair_choice(&l.light, SkinChoice::DefaultLight);
         self.system_dark = pair_choice(&l.dark, SkinChoice::DefaultDark);
         self.accent = l.accent.as_deref().and_then(clean_accent);
         self.terminal_theme = l.terminal.as_deref().map(SkinChoice::from_key);
@@ -421,6 +421,11 @@ fn pair_choice(key: &str, default: SkinChoice) -> SkinChoice {
     }
 }
 
+/// The light half of a pair: a removed skin (Steampunk) there is Default Light.
+fn light_pair_choice(key: &str, default: SkinChoice) -> SkinChoice {
+    pair_choice(opnterm_core::look::migrate_light_skin_key(key), default)
+}
+
 fn font_name(v: Option<&Value>) -> Option<String> {
     v.and_then(Value::as_str)
         .map(str::trim)
@@ -462,7 +467,9 @@ impl SettingsFile {
                 .map_or(d.skin, SkinChoice::from_key),
             system_light: get("system_light")
                 .and_then(Value::as_str)
-                .map_or(d.system_light.clone(), |k| pair_choice(k, d.system_light)),
+                .map_or(d.system_light.clone(), |k| {
+                    light_pair_choice(k, d.system_light)
+                }),
             system_dark: get("system_dark")
                 .and_then(Value::as_str)
                 .map_or(d.system_dark.clone(), |k| pair_choice(k, d.system_dark)),

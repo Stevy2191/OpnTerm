@@ -33,8 +33,13 @@ def unlock(b):
 
 
 def nothing_plays(b, what):
-    b.js("new Promise(r => setTimeout(r, 400))", await_promise=True)
-    assert b.js(ANIM) == "", what
+    # Longer than the longest animation (2.4 s), polled so a brief one shows.
+    seen = b.js("""new Promise(r => { const end = Date.now() + 3000;
+        const t = setInterval(() => {
+            if (document.querySelector('.signin-anim')) { clearInterval(t); r(true); }
+            else if (Date.now() > end) { clearInterval(t); r(false); }
+        }, 50); })""", await_promise=True)
+    assert not seen and b.js(ANIM) == "", what
 
 
 with Browser(1100, 700) as b:

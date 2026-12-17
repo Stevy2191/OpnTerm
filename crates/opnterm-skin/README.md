@@ -30,7 +30,9 @@ A skin is a directory with `skin.toml` and an optional `strings.toml`.
   newer OpnTerm, or one that was removed: Steampunk's `tag`, `instruments`, `pill`,
   `plaque`, `brass`, `nameplate`, `bulb`, `porthole`, `index_card`) is not an error:
   that part is drawn plain (the slot's default) and the skin still loads. The same
-  goes for `unlock`.
+  goes for `unlock`. Apps older than this change still reject an unknown value, so a
+  skin shared with older apps should raise `min_app_version` to the first release
+  that has the styles it uses.
 - The circuit set (Copper Circuit, new after 0.3.0, so a shared skin that uses them sets
   `min_app_version` to the first release that has them; any skin may use each one alone):
   - `frame = "circuit"`: faint gold traces with solder points (vias) behind the

@@ -347,8 +347,8 @@ const RING_LEN: f64 = 94.25;
 
 /// One ring: the whole percent in it ("\u{2014}" and an empty ring while
 /// there is no figure) and its label under it; `note` is its tooltip. The
-/// arc is the accent colour, and the warning and danger colours as the
-/// figure gets high, like the list's bars.
+/// arc is the skin's meter colour (else its accent), and the warning and
+/// danger colours as the figure gets high, like the list's bars.
 fn ring(label: &'static str, pct: Option<u8>, note: String) -> impl IntoView {
     let tone = metrics::ring_tone(pct);
     let arc = pct.filter(|p| *p > 0).map(|p| {

@@ -287,7 +287,7 @@ impl SnippetsPanel {
         }
         let vars = placeholders(&s.body);
         let send = s.clone();
-        // Decorated skins send with their own button (brass pill, wax seal).
+        // Decorated skins send with their own button (gold connector, wax seal).
         let send_kind = if theme.variants.button == opnterm_skin::ButtonStyle::Flat {
             ButtonKind::Secondary
         } else {

@@ -307,8 +307,13 @@ pub struct Look {
 fn stored(key: &str) -> Option<String> {
     let s = storage()?;
     let value = s.get_item(key).ok().flatten()?;
-    // A removed skin (Steampunk) reads as its replacement, and is saved so.
-    let now = opnterm_web_core::look::migrate_key(&value);
+    // A removed skin (Steampunk) reads as its replacement, and is saved so:
+    // Default Light in the light slot of the pair, else Default Dark.
+    let now = if key == SYSTEM_LIGHT {
+        opnterm_web_core::look::migrate_light_key(&value)
+    } else {
+        opnterm_web_core::look::migrate_key(&value)
+    };
     if now != value {
         let _ = s.set_item(key, now);
     }
@@ -532,7 +537,7 @@ impl Look {
             // For the silkscreened title ("OPNTERM · COPPER CIRCUIT").
             let name = p.name.to_uppercase().replace(['"', '\\'], "");
             let _ = style.set_property("--skin-name", &format!("\"{name}\""));
-            // The skin's variants, for the CSS: data-tab="tag".
+            // The skin's variants, for the CSS: data-tab="arched".
             for (slot, value) in p.variants {
                 let _ = root.set_attribute(&format!("data-{slot}"), value);
             }

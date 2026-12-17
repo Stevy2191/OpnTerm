@@ -191,12 +191,18 @@ fn user_skin_data(id: &str, s: &opnterm_core::look::SkinSummary) -> &'static Ski
     Box::leak(Box::new(data))
 }
 
-/// The skin or theme `key` names: a built-in or an imported one.
 /// A saved skin key, with a removed skin (Steampunk) as its replacement.
 pub fn migrate_key(key: &str) -> &str {
     opnterm_core::look::migrate_skin_key(key)
 }
 
+/// [`migrate_key`] for the light half of a "Match system" pair: a removed
+/// skin there is Default Light.
+pub fn migrate_light_key(key: &str) -> &str {
+    opnterm_core::look::migrate_light_skin_key(key)
+}
+
+/// The skin or theme `key` names: a built-in or an imported one.
 pub fn find(key: &str) -> Option<&'static SkinData> {
     // A removed skin (Steampunk) is its replacement (Default Dark).
     let key = migrate_key(key);
@@ -421,19 +427,11 @@ pub fn palette_with(skin: &SkinData, terminal: Option<&SkinData>, accent: Option
         ("--mono", stack(skin.mono_font, MONO_STACK)),
         ("--display", stack(skin.display_font, UI_STACK)),
         ("--radius", format!("{}px", skin.radius)),
-        ("--brass-light", css(or("brass.light", c("accent")))),
-        ("--brass", css(or("brass", c("accent")))),
-        ("--brass-dark", css(or("brass.dark", c("border")))),
         ("--gold", css(gold)),
         ("--gold-dark", css(or("gold.dark", gold))),
         ("--trace", css(or("trace", gold))),
         ("--blood", css(or("blood", c("accent")))),
         ("--blood-dark", css(or("blood.dark", c("danger.bg")))),
-        ("--parchment", css(or("parchment", c("text")))),
-        (
-            "--parchment-text",
-            css(or("parchment.text", c("accent.text"))),
-        ),
         ("--ember", css(or("ember", c("warning")))),
         ("--glow", css(or("glow", c("warning")))),
         // Usage rings and bars: the skin's `meter`, else the accent.
@@ -678,8 +676,12 @@ mod tests {
         assert_eq!(dark.highlight[0], 0x79b8ff);
         for s in data::SKINS {
             let p = palette(s);
-            assert_eq!(p.css.len(), 36, "{}", p.name);
+            assert_eq!(p.css.len(), 31, "{}", p.name);
         }
+        // Steampunk in the light slot of a pair is Default Light, else Default Dark.
+        assert_eq!(migrate_light_key("steampunk"), "default-light");
+        assert_eq!(migrate_key("steampunk"), "default-dark");
+        assert_eq!(migrate_light_key("copper"), "copper");
         // A saved Steampunk is Default Dark, whatever the system's mode.
         assert_eq!(resolve("steampunk", false).key, "default-dark");
         assert_eq!(resolve("steampunk", true).key, "default-dark");
@@ -810,6 +812,19 @@ mod tests {
         assert_eq!(find("user:my-cursed").unwrap() as *const SkinData, first);
         set_user_skins(&[]);
         assert!(find("user:my-cursed").is_none());
+    }
+
+    #[test]
+    fn an_imported_skin_without_meter_follows_the_accent_override() {
+        let toml = include_str!("../../opnterm-skin/skins/default-dark/skin.toml");
+        let synced = opnterm_skin::synced_skin("plain", toml.to_string(), None).unwrap();
+        set_user_skins(&[synced]);
+        let skin = resolve("user:plain", true);
+        assert!(!skin.colors.iter().any(|(k, _)| *k == "meter"));
+        let accent = parse_hex("#12a4c8").unwrap();
+        let p = palette_with(skin, None, Some(accent));
+        assert!(p.css.contains(&("--meter", "#12a4c8".to_string())));
+        set_user_skins(&[]);
     }
 
     #[test]

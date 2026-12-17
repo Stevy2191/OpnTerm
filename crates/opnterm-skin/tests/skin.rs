@@ -646,6 +646,17 @@ fn a_custom_skin_naming_removed_variants_loads_plain() {
 }
 
 #[test]
+fn non_string_variant_values_load_plain() {
+    let text = format!(
+        "{}[variants]\ntab = 3\nunlock = 7\ncard = 1.5\n",
+        doc("0.1.0", GOOD)
+    );
+    let v = parse_skin(&text, None).unwrap().skin.variants;
+    assert_eq!(v, Variants::default());
+    assert_eq!(v.unlock, None);
+}
+
+#[test]
 fn known_variants_still_load_beside_unknown_ones() {
     let text = format!(
         "{}[variants]\ntab = \"connector\"\nbutton = \"pill\"\nframe = \"circuit\"\nunlock = \"real_blood\"\n",

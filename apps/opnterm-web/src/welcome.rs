@@ -579,24 +579,25 @@ pub(crate) fn SigninAnimationSetting() -> impl IntoView {
                         <option value="" selected=move || own().is_empty()>
                             {move || format!("Server default ({})", anim::name_of(&server_default()))}
                         </option>
-                        {CHOICES
-                            .iter()
-                            .map(|&(id, name)| {
-                                // A saved value this page no longer offers
-                                // (a removed animation) is Match skin.
-                                view! {
-                                    <option
-                                        value=id
-                                        selected=move || {
-                                            let o = own();
-                                            !o.is_empty() && anim::normalize(&o) == id
-                                        }
-                                    >
-                                        {name}
-                                    </option>
-                                }
-                            })
-                            .collect_view()}
+                        {move || {
+                            // A saved value this page no longer offers (a
+                            // removed animation) is Match skin; one it offers
+                            // only for a skin (Real blood) is listed as saved.
+                            let cur = anim::normalize(&own()).to_string();
+                            let mut opts: Vec<(String, String)> = CHOICES
+                                .iter()
+                                .map(|&(id, name)| (id.to_string(), name.to_string()))
+                                .collect();
+                            if !cur.is_empty() && !opts.iter().any(|(id, _)| *id == cur) {
+                                opts.push((cur.clone(), anim::name_of(&cur).to_string()));
+                            }
+                            opts.into_iter()
+                                .map(|(id, name)| {
+                                    let sel = !cur.is_empty() && id == cur;
+                                    view! { <option value=id selected=sel>{name}</option> }
+                                })
+                                .collect_view()
+                        }}
                     </select>
                     <button type="button" class="secondary" on:click=preview>"Play it"</button>
                 </div>

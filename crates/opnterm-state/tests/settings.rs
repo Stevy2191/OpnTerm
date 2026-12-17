@@ -314,6 +314,27 @@ fn a_saved_steampunk_skin_loads_default_dark_and_saves_it() {
     });
     assert_eq!(s.skin, SkinChoice::DefaultDark);
     assert_eq!(s.look().theme, "default-dark");
+    // In the light slot of a pair it is Default Light, in the dark one Default Dark.
+    for (key, want) in [
+        ("system_light", SkinChoice::DefaultLight),
+        ("system_dark", SkinChoice::DefaultDark),
+    ] {
+        let f = SettingsFile::parse(&format!(r#"{{"version":1,"{key}":"steampunk"}}"#));
+        let got = if key == "system_light" {
+            f.settings.system_light
+        } else {
+            f.settings.system_dark
+        };
+        assert_eq!(got, want, "{key}");
+    }
+    let mut s = Settings::default();
+    s.set_look(&opnterm_core::look::Look {
+        light: "steampunk".into(),
+        dark: "steampunk".into(),
+        ..opnterm_core::look::Look::default()
+    });
+    assert_eq!(s.system_light, SkinChoice::DefaultLight);
+    assert_eq!(s.system_dark, SkinChoice::DefaultDark);
     // Steampunk is no longer offered.
     assert!(SkinChoice::ALL.iter().all(|c| c.key() != "steampunk"));
 }

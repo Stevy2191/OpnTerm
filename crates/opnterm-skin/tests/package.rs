@@ -74,6 +74,21 @@ fn roundtrip_builtin_export_import() {
 }
 
 #[test]
+fn a_package_naming_removed_variants_loads() {
+    let toml = cursed_toml();
+    let (head, rest) = toml.split_once("[variants]").unwrap();
+    let tail = &rest[rest.find("[highlight]").unwrap()..];
+    let toml = format!(
+        "{head}[variants]\ntab = \"tag\"\nbutton = \"pill\"\ncard = \"index_card\"\nunlock = \"pressure_release\"\n\n{tail}"
+    );
+    let bytes = zip_of(&[("skin.toml", toml.as_bytes())]);
+    let pkg = read_package(&bytes).unwrap();
+    let v = pkg.skin.skin.variants;
+    assert_eq!(v, Variants::default());
+    assert_eq!(v.unlock, None);
+}
+
+#[test]
 fn zip_slip_rejected() {
     let skin = cursed_toml();
     for bad in [

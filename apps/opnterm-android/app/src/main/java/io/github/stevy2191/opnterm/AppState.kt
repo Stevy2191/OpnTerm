@@ -184,13 +184,14 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     private fun storedLook(): LookPrefs {
         val d = defaultLook()
-        return LookPrefs(
+        // A removed skin (Steampunk) is its replacement, as the core says.
+        return migratedLook(LookPrefs(
             theme = uiPrefs.getString(KEY_LOOK_THEME, null) ?: d.theme,
             light = uiPrefs.getString(KEY_LOOK_LIGHT, null) ?: d.light,
             dark = uiPrefs.getString(KEY_LOOK_DARK, null) ?: d.dark,
             accent = uiPrefs.getString(KEY_LOOK_ACCENT, null),
             terminal = uiPrefs.getString(KEY_LOOK_TERMINAL, null),
-        )
+        ))
     }
 
     private fun keepLook(l: LookPrefs) {

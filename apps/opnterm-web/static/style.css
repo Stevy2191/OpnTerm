@@ -1065,7 +1065,6 @@ td.metric { white-space: nowrap; }
 }
 .meter .fill { display: block; height: 100%; }
 .meter .fill.ok { background: var(--ok); }
-.dash-table .meter .fill.ok, .metrics-part .meter .fill.ok { background: var(--meter, var(--accent)); }
 .meter .fill.warn { background: var(--warn); }
 .meter .fill.err { background: var(--err); }
 .metric .num { font-size: calc(13px * var(--z)); }
@@ -1100,7 +1099,7 @@ td.metric { white-space: nowrap; }
 .metric-card > .muted { overflow-wrap: anywhere; }
 .metric-card .bar { display: block; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
 .metric-card .bar .fill { display: block; height: 100%; }
-.metric-card .bar .fill.ok { background: var(--meter, var(--accent)); }
+.metric-card .bar .fill.ok { background: var(--ok); }
 .metric-card .bar .fill.warn { background: var(--warn); }
 .metric-card .bar .fill.err { background: var(--err); }
 .metrics-page .graphs { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }

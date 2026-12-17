@@ -40,15 +40,18 @@ impl From<Look> for LookPrefs {
 
 impl From<LookPrefs> for Look {
     fn from(l: LookPrefs) -> Self {
+        use opnterm_core::look::{migrate_light_skin_key, migrate_skin_key};
+        // A removed skin (Steampunk) is its replacement, so a saved look
+        // never carries it: Default Light in the light slot, else Default Dark.
         Look {
-            theme: l.theme,
-            light: l.light,
-            dark: l.dark,
+            theme: migrate_skin_key(&l.theme).to_string(),
+            light: migrate_light_skin_key(&l.light).to_string(),
+            dark: migrate_skin_key(&l.dark).to_string(),
             accent: l
                 .accent
                 .as_deref()
                 .and_then(opnterm_core::look::clean_accent),
-            terminal: l.terminal,
+            terminal: l.terminal.map(|k| migrate_skin_key(&k).to_string()),
         }
     }
 }
@@ -297,6 +300,13 @@ pub fn theme_credits() -> Vec<String> {
 }
 
 /// The look before any setting: Match system with the default pair.
+/// `prefs` as the synced look would hold it: a removed skin (Steampunk)
+/// is its replacement.
+#[uniffi::export]
+pub fn migrated_look(prefs: LookPrefs) -> LookPrefs {
+    Look::from(prefs).into()
+}
+
 #[uniffi::export]
 pub fn default_look() -> LookPrefs {
     Look {
@@ -380,6 +390,25 @@ mod tests {
             theme: theme.into(),
             ..default_look()
         }
+    }
+
+    #[test]
+    fn a_saved_look_never_carries_steampunk() {
+        let p = LookPrefs {
+            theme: "steampunk".into(),
+            light: "steampunk".into(),
+            dark: "steampunk".into(),
+            accent: None,
+            terminal: Some("steampunk".into()),
+        };
+        let l: Look = p.clone().into();
+        assert_eq!(l.theme, "default-dark");
+        assert_eq!(l.light, "default-light");
+        assert_eq!(l.dark, "default-dark");
+        assert_eq!(l.terminal.as_deref(), Some("default-dark"));
+        let m = migrated_look(p);
+        assert_eq!(m.theme, "default-dark");
+        assert_eq!(m.light, "default-light");
     }
 
     #[test]

@@ -169,8 +169,8 @@ pub fn accent_swatches() -> Vec<(&'static str, Rgba)> {
         .collect()
 }
 
-/// A variant's value as `skin.toml` writes it: `IndexCard` is
-/// "index_card".
+/// A variant's value as `skin.toml` writes it: `RealBlood` is
+/// "real_blood".
 fn snake(v: impl std::fmt::Debug) -> String {
     let mut out = String::new();
     for (i, ch) in format!("{v:?}").chars().enumerate() {
@@ -218,15 +218,13 @@ pub fn changed_strings(strings: &Strings) -> Vec<(String, String)> {
 pub fn summary(skin: &Skin) -> opnterm_core::look::SkinSummary {
     let rgba = |c: Rgba| [c.r, c.g, c.b, c.a];
     let t = &skin.tokens;
-    let mut colors: Vec<(String, [u8; 4])> = t
+    let colors: Vec<(String, [u8; 4])> = t
         .colors
         .iter()
         .map(|(k, v)| (k.clone(), rgba(*v)))
         .collect();
-    // `meter` always resolved (else the accent), for the web page.
-    if !t.colors.contains_key("meter") {
-        colors.push(("meter".to_string(), rgba(t.meter())));
-    }
+    // `meter` only when the skin sets it: the web page falls back to the
+    // accent it shows, overrides included.
     opnterm_core::look::SkinSummary {
         name: skin.manifest.name.clone(),
         colors,

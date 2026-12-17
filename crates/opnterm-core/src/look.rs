@@ -43,13 +43,18 @@ fn migrated_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Err
     Ok(migrate_skin_key(&key).to_string())
 }
 
+/// [`migrate_skin_key`] for the light half of a "Match system" pair: a
+/// removed skin there is the default light, not the default dark.
+pub fn migrate_light_skin_key(key: &str) -> &str {
+    match migrate_skin_key(key) {
+        k if k != key => "default-light",
+        k => k,
+    }
+}
+
 fn migrated_light_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     let key = String::deserialize(d)?;
-    Ok(match migrate_skin_key(&key) {
-        // A removed dark skin in the light slot reads as the default light.
-        k if k != key => "default-light".to_string(),
-        k => k.to_string(),
-    })
+    Ok(migrate_light_skin_key(&key).to_string())
 }
 
 fn migrated_opt_key<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
