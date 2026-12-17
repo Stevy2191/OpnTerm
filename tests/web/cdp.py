@@ -329,7 +329,11 @@ class Page:
         if self.js("!!document.querySelector('.settings-nav.hidden')"):
             self.js("document.querySelector('.settings-back').click()")
             self.wait("!document.querySelector('.settings-nav.hidden')", "Settings' list")
-        # Search is cleared by picking a page; a result list has no pages.
+        # Search is cleared by picking a page; a result list has no pages. An
+        # admin's server pages show once the server says so: wait for the item.
+        self.wait("[...document.querySelectorAll('.settings-item')]"
+                  ".some(b => b.innerText.trim() == %s)" % json.dumps(section),
+                  "Settings' item " + section, 30)
         self.js("[...document.querySelectorAll('.settings-item')]"
                 ".find(b => b.innerText.trim() == %s).click()" % json.dumps(section))
         self.wait("document.querySelector('.settings-heading')?.innerText.trim() == %s"
