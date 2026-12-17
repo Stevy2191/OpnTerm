@@ -288,7 +288,10 @@ jobs:
           STAGE="$(mktemp -d)"
           ditto "$APP" "$STAGE/OpnTerm.app"
           ln -s /Applications "$STAGE/Applications"
-          hdiutil create -volname OpnTerm -srcfolder "$STAGE" -ov -format UDZO \
+          # An explicit size: hdiutil's own guess for -srcfolder is sometimes
+          # too small ("create failed - No space left on device").
+          SIZE_MB=$(( $(du -sm "$STAGE" | cut -f1) * 13 / 10 + 32 ))
+          hdiutil create -volname OpnTerm -srcfolder "$STAGE" -size "${SIZE_MB}m" -ov -format UDZO \
             "$(dirname "$APP")/OpnTerm_${VERSION}_aarch64.dmg"
 
       - name: Locate the dmg
