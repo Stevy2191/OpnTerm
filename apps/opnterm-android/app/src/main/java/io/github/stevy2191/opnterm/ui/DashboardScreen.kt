@@ -302,7 +302,7 @@ private fun StatusText(c: PhoneCard) {
 /** A small ring with the figure inside; empty with "—" while there is none. */
 @Composable
 private fun Ring(label: String, percent: Int?) {
-    val fill = if (percent != null && percent >= RING_HIGH) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+    val fill = if (percent != null && percent >= RING_HIGH) MaterialTheme.colorScheme.error else meterColor()
     val track = MaterialTheme.colorScheme.outlineVariant
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(52.dp), contentAlignment = Alignment.Center) {

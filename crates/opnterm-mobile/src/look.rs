@@ -69,6 +69,8 @@ pub struct UiColors {
     pub accent: u32,
     pub accent_text: u32,
     pub accent_soft: u32,
+    /// Usage rings and bars: the skin's `meter`, else its accent.
+    pub meter: u32,
     pub success: u32,
     pub warning: u32,
     pub danger: u32,
@@ -145,6 +147,7 @@ fn ui_colors(skin: &Skin) -> UiColors {
         accent: c("accent"),
         accent_text: c("accent.text"),
         accent_soft: c("accent.soft"),
+        meter: argb(skin.tokens.meter()),
         success: c("success"),
         warning: c("warning"),
         danger: c("danger"),
@@ -376,6 +379,19 @@ mod tests {
         LookPrefs {
             theme: theme.into(),
             ..default_look()
+        }
+    }
+
+    #[test]
+    fn meter_is_the_skin_meter_else_the_accent() {
+        let skins = Skins::new(&[]);
+        for key in ["nord", "cursed", "copper"] {
+            let skin = skins.chosen(&prefs(key), true);
+            let c = ui_colors(&skin);
+            assert_eq!(c.meter, argb(skin.tokens.meter()), "{key}");
+            if !skin.tokens.colors.contains_key("meter") {
+                assert_eq!(c.meter, c.accent, "{key}");
+            }
         }
     }
 

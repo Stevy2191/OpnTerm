@@ -6,6 +6,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import uniffi.opnterm_mobile.UiColors
@@ -54,5 +56,14 @@ fun colorScheme(c: UiColors): ColorScheme {
 
 @Composable
 fun OpnTermTheme(colors: UiColors, content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = colorScheme(colors), content = content)
+    CompositionLocalProvider(LocalMeter provides argb(colors.meter)) {
+        MaterialTheme(colorScheme = colorScheme(colors), content = content)
+    }
 }
+
+/** The colour of usage rings and bars: the skin's `meter`, else its accent. The error colour still overrides it over a threshold. */
+val LocalMeter = staticCompositionLocalOf { Color.Unspecified }
+
+/** [LocalMeter], falling back to the primary colour outside the theme. */
+@Composable
+fun meterColor(): Color = LocalMeter.current.takeIf { it != Color.Unspecified } ?: MaterialTheme.colorScheme.primary

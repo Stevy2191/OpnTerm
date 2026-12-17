@@ -172,7 +172,7 @@ fun MetricsScreen(state: AppState, host: HostInfo) {
                             LinearProgressIndicator(
                                 progress = { d.used / 100f },
                                 modifier = Modifier.fillMaxWidth(),
-                                color = if (d.used >= 90f) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                                color = if (d.used >= 90f) MaterialTheme.colorScheme.error else meterColor(),
                             )
                             MetricCaption(d.text)
                         }
