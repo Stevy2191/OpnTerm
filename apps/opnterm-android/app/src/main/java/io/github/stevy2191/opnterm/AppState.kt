@@ -32,6 +32,7 @@ import uniffi.opnterm_mobile.WorkspaceInfo
 import uniffi.opnterm_mobile.PastedImage
 import uniffi.opnterm_mobile.LookPrefs
 import uniffi.opnterm_mobile.defaultLook
+import uniffi.opnterm_mobile.migratedLook
 import uniffi.opnterm_mobile.ApprovalAction
 import uniffi.opnterm_mobile.ApprovalItem
 import uniffi.opnterm_mobile.ApprovalVerdict
