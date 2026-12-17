@@ -65,7 +65,8 @@ fn mac_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-/// Linux and others: Ctrl+Shift shortcuts, leaving Ctrl to the terminal.
+/// Linux and others: Ctrl+Shift shortcuts, leaving Ctrl to the terminal
+/// (except Ctrl+V, which pastes, as on the web page).
 fn other_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new("ctrl-shift-t", NewLocalTab, None),
@@ -90,6 +91,7 @@ fn other_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-q", Quit, None),
         KeyBinding::new("ctrl-shift-c", Copy, TERMINAL),
         KeyBinding::new("ctrl-shift-v", Paste, TERMINAL),
+        KeyBinding::new("ctrl-v", Paste, TERMINAL),
         KeyBinding::new("ctrl-shift-f", Find, TERMINAL),
         KeyBinding::new("ctrl-=", ZoomIn, TERMINAL),
         KeyBinding::new("ctrl-+", ZoomIn, TERMINAL),

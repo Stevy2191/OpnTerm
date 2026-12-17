@@ -180,14 +180,15 @@ const MAC = /Mac|iPhone|iPad/.test(navigator.userAgentData?.platform || navigato
 // clipboard API only to secure pages (https://, or localhost).
 //
 // - Copy: Ctrl+Shift+C or Ctrl+Insert (Cmd+C on a Mac), and the menu.
-// - Paste: Ctrl+Shift+V or Shift+Insert (Cmd+V on a Mac) are left to the
+// - Paste: Ctrl+V, Ctrl+Shift+V or Shift+Insert (Cmd+V on a Mac) are left to the
 //   browser, whose paste event xterm.js takes in: no permission is asked.
 //   Only when no paste event follows (a browser that has no such key) is
 //   the clipboard read instead, once. The menu's Paste reads it too.
-// - Ctrl+C and Ctrl+V go to the host, as in any terminal.
+// - Ctrl+C goes to the host, as in any terminal. So does Ctrl+V on a Mac;
+//   elsewhere Ctrl+V pastes, so a program no longer gets a literal ^V.
 // - A failure says why, rather than doing nothing.
 const COPY_KEYS = MAC ? 'Cmd+C' : 'Ctrl+Shift+C';
-const PASTE_KEYS = MAC ? 'Cmd+V' : 'Ctrl+Shift+V';
+const PASTE_KEYS = MAC ? 'Cmd+V' : 'Ctrl+V';
 const NEEDS_HTTPS = 'Copy and paste need the page on https:// (browsers only give the clipboard to secure pages).';
 
 // One short message over the terminal, gone after a few seconds.
@@ -284,6 +285,79 @@ function images(el, clip) {
   });
 }
 
+// A program's copy (OSC 52: Claude Code, tmux, vim). Write-only: a query
+// ("?") is ignored and the clipboard is never read back to the program.
+const OSC52_MAX = 1024 * 1024; // decoded bytes
+
+function execCopy(text) {
+  const t = document.createElement('textarea');
+  t.value = text;
+  t.style.cssText = 'position:fixed;opacity:0;left:-1000px';
+  document.body.appendChild(t);
+  t.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (_) { /* refused */ }
+  t.remove();
+  return ok;
+}
+
+// The browser refused the write (no user gesture, or not https): keep the
+// text and let a click on the note write it.
+function offerCopy(el, term, text) {
+  notice(el, 'A program copied text. ');
+  const n = el.__notice;
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'term-notice-copy';
+  b.textContent = 'Copy';
+  b.addEventListener('click', () => {
+    const done = () => { notice(el, 'Copied.'); term.focus(); };
+    const fail = () => (execCopy(text) ? done() : notice(el, clipboardWhy(null, 'copy')));
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(done, fail);
+    } else {
+      fail();
+    }
+  });
+  n.appendChild(b);
+  n.classList.add('term-notice-action');
+  clearTimeout(n.__timer);
+  n.__timer = setTimeout(() => n.remove(), 15000);
+}
+
+function osc52(term, el) {
+  term.parser.registerOscHandler(52, (data) => {
+    const i = data.indexOf(';');
+    const b64 = i < 0 ? '' : data.slice(i + 1).trim();
+    if (b64 === '' || b64 === '?') {
+      return true; // a query or a clear: never answered, never acted on
+    }
+    if (b64.length > OSC52_MAX * 4 / 3 + 8) {
+      notice(el, 'A program tried to copy more than 1 MiB; ignored.');
+      return true;
+    }
+    let text;
+    try {
+      const bin = atob(b64);
+      text = new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)));
+    } catch (_) {
+      return true; // not base64
+    }
+    if (text.length === 0 || text.length > OSC52_MAX) {
+      return true;
+    }
+    if (!navigator.clipboard?.writeText) {
+      offerCopy(el, term, text);
+      return true;
+    }
+    navigator.clipboard.writeText(text).then(
+      () => notice(el, 'Copied.'),
+      () => offerCopy(el, term, text),
+    );
+    return true;
+  });
+}
+
 function clipboard(term, el) {
   let warned = false;
   const copy = () => {
@@ -364,7 +438,8 @@ function keys(term, clip) {
     }
     const mod = MAC ? e.metaKey && !e.ctrlKey && !e.shiftKey : e.ctrlKey && e.shiftKey && !e.metaKey;
     const isCopy = (mod && e.code === 'KeyC') || (e.ctrlKey && !e.shiftKey && !e.metaKey && e.code === 'Insert');
-    const isPaste = (mod && e.code === 'KeyV') || (e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'Insert');
+    const plainCtrlV = !MAC && e.ctrlKey && !e.shiftKey && !e.metaKey && e.code === 'KeyV';
+    const isPaste = (mod && e.code === 'KeyV') || plainCtrlV || (e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'Insert');
     if (isCopy) {
       // Cmd+C with nothing selected: nothing to do, as in Terminal.
       if (e.type === 'keydown') {
@@ -436,6 +511,10 @@ function contextMenu(term, el, clip) {
     line.setAttribute('role', 'separator');
     menu.appendChild(line);
     item('Select all', null, () => term.selectAll(), true);
+    const hint = document.createElement('div');
+    hint.className = 'menu-hint';
+    hint.textContent = 'Hold Shift (Option on a Mac) to select text while a program uses the mouse.';
+    menu.appendChild(hint);
     document.body.append(backdrop, menu);
     const w = menu.offsetWidth;
     const h = menu.offsetHeight;
@@ -466,11 +545,14 @@ globalThis.opntermTerm = {
       theme: xtermTheme(theme),
       // Decorations (highlighting) are proposed API.
       allowProposedApi: true,
+      // Option-drag selects on a Mac while a program uses the mouse.
+      macOptionClickForcesSelection: true,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
     const clip = clipboard(term, el);
+    osc52(term, el);
     images(el, clip);
     keys(term, clip);
     const closeMenu = contextMenu(term, el, clip);

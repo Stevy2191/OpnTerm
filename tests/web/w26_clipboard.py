@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Copy and paste between the terminal and the computer (#92), on a secure
 origin (run.sh points this test at localhost): Ctrl+Shift+C and the
-right-click menu's Copy put the selection on the clipboard; Ctrl+Shift+V,
+right-click menu's Copy put the selection on the clipboard; Ctrl+V, Ctrl+Shift+V,
 Shift+Insert and the menu's Paste send the clipboard to the host, once
-each; Ctrl+C still goes to the host."""
+each; a program's copy (OSC 52) reaches the clipboard and a query is
+ignored; Ctrl+C still goes to the host."""
 import json
 import os
 import sys
@@ -70,7 +71,7 @@ with Browser(1300, 800) as b:
     b.js("window.__context(%s.querySelector('.xterm-screen'))" % ACTIVE)
     b.wait("!!document.querySelector('.term-menu')", "the terminal's menu")
     items = b.js("[...document.querySelectorAll('.term-menu .menu-item')].map(i => i.innerText.replace(/\\s+/g, ' '))")
-    assert items == ["Copy Ctrl+Shift+C", "Paste Ctrl+Shift+V", "Select all"], items
+    assert items == ["Copy Ctrl+Shift+C", "Paste Ctrl+V", "Select all"], items
     set_clip("nothing yet")
     b.js("window.__item('Copy')")
     wait_clip("clip-42", "the menu's Copy")
@@ -87,6 +88,36 @@ with Browser(1300, 800) as b:
     wait_screen("pasted-42", "the pasted command ran")
     assert b.screen().count("echo pasted-") == 1, b.screen()
     print("3 Ctrl+Shift+V pasted once")
+
+    # Ctrl+V pastes too (not a literal ^V to the program).
+    b.type("clear")
+    time.sleep(0.5)
+    set_clip("echo cv-$((4*4))")
+    # As a keyboard sends it, with the browser's paste command (a bare
+    # rawKeyDown for Ctrl+V is swallowed by the automated browser).
+    b.js(ACTIVE + ".querySelector('textarea').focus()")
+    for t in ("keyDown", "keyUp"):
+        b.call("Input.dispatchKeyEvent", type=t, key="v", code="KeyV", modifiers=CTRL,
+               windowsVirtualKeyCode=86, nativeVirtualKeyCode=86,
+               commands=["paste"] if t == "keyDown" else [])
+    wait_screen("echo cv-$((4*4))", "the pasted text")
+    time.sleep(0.6)
+    b.type("")
+    wait_screen("cv-16", "the pasted command ran")
+    assert b.screen().count("echo cv-") == 1, b.screen()
+    print("3b Ctrl+V pasted once")
+
+    # A program's copy (OSC 52) reaches the clipboard; a query is ignored.
+    b.type("clear")
+    time.sleep(0.5)
+    set_clip("untouched")
+    b.type("printf '\\033]52;c;?\\a'; echo q-$((2+2))")
+    wait_screen("q-4", "the query sent")
+    assert clip() == "untouched", clip()
+    b.type("printf '\\033]52;c;%s\\a' \"$(printf 'hello-osc \\303\\251' | base64)\"; echo o-$((3+3))")
+    wait_screen("o-6", "the copy sent")
+    wait_clip("hello-osc \u00e9", "the program's copy")
+    print("3c OSC 52 copied; a query was ignored:", repr(clip()))
 
     # Shift+Insert: the browser's paste event, once (no clipboard read too).
     b.type("clear")

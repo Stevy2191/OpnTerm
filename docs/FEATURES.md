@@ -147,7 +147,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   hosts is sent anywhere for it.
 - Mouse support for programs that ask for it (tmux, vim, htop, mc): clicks, drags and
   the wheel go to the program. Hold Shift to select text with OpnTerm instead. Programs
-  may copy to the clipboard (OSC 52) but can never read it.
+  may copy to the clipboard (OSC 52) but can never read it. On the web page, if the
+  browser refuses such a copy (no user gesture, or not https), a **Copy** note keeps the
+  text for you to click; Option-drag also selects on a Mac. Paste is **Ctrl+V**,
+  Ctrl+Shift+V or Shift+Insert on Linux and Windows (Cmd+V on a Mac), so Ctrl+V no longer
+  sends a literal ^V to the program there (on a Mac it still does); Linux desktop too.
 - Optional plain-text session logs in `~/OpnTerm Logs/`
 - **Fill sudo password** (per host or folder, SSH): when sudo asks for a password, the
   terminal offers the host's **Sudo password** if it has one (set in the host editor,

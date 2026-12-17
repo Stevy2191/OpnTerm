@@ -345,6 +345,16 @@ button:disabled { opacity: 0.6; cursor: default; }
   font-size: calc(12px * var(--z)); pointer-events: none;
 }
 
+.term-notice.term-notice-action { pointer-events: auto; }
+.term-notice-copy {
+  margin-left: 6px; padding: 1px 8px; border-radius: 4px; cursor: pointer;
+  border: 1px solid var(--border); background: transparent; color: inherit; font: inherit; font-weight: 600;
+}
+.menu-hint {
+  max-width: 220px; padding: 6px 10px; font-size: calc(11px * var(--z)); opacity: 0.7;
+  border-top: 1px solid var(--border);
+}
+
 /* The page or the sessions, with the snippets panel beside them. */
 .work { flex: 1; min-height: 0; display: flex; }
 .work > .page-body, .work > .sessions { flex: 1; min-width: 0; }
