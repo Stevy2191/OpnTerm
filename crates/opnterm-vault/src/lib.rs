@@ -9,6 +9,7 @@ mod autolock;
 pub mod biometric;
 mod header;
 mod kdf;
+pub mod login_unlock;
 mod passphrase;
 mod recovery;
 mod server;

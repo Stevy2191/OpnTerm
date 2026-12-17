@@ -30,6 +30,7 @@ pub mod host_editor;
 pub mod icons;
 pub mod level2_dialogs;
 pub mod library_view;
+pub mod login_unlock;
 pub mod look_sync;
 pub mod metrics_page;
 pub mod modal;
@@ -118,7 +119,8 @@ pub use transfer::{ExportDialog, ImportDialog};
 pub use tunnels_dialog::{TunnelsDialog, TunnelsEvent};
 pub use unlock_anim::{UnlockOverlay, UnlockOverlayDone};
 pub use vault_dialogs::{
-    ChangePasswordDialog, ConnectInstead, RestoreInstead, SetupDialog, UnlockDialog,
+    ChangePasswordDialog, ConnectInstead, LOGIN_UNLOCK_HELP, LoginUnlockDialog, RestoreInstead,
+    SetupDialog, UnlockDialog,
 };
 
 gpui::actions!(

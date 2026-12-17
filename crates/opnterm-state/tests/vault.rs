@@ -435,3 +435,26 @@ fn several_workspaces_are_chosen_on_the_dashboard() {
     let choices = workspace_choices(&data);
     assert!(!choices[0].unlocked && choices[1].unlocked);
 }
+
+#[test]
+fn a_password_change_forgets_the_login_keychain_item() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = AppData::open(&dir.path().join(DB_FILE)).unwrap();
+    let (ws, _) = data
+        .create_workspace("Local", WorkspaceKind::Local, PW, SMALL_KDF)
+        .unwrap();
+    assert_eq!(data.login_unlock_workspaces(), vec![ws]);
+    opnterm_vault::login_unlock::store(ws.0, PW).unwrap();
+    assert!(opnterm_vault::login_unlock::has(ws.0));
+
+    let header = data.header(ws).unwrap().clone();
+    let vault = header.unlock(PW).unwrap();
+    let new_header = vault
+        .change_password(&header, "another long password")
+        .unwrap();
+    data.set_vault_header(ws, new_header).unwrap();
+    assert!(
+        !opnterm_vault::login_unlock::has(ws.0),
+        "the old password must not stay in the keychain"
+    );
+}

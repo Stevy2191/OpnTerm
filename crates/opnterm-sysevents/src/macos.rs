@@ -80,6 +80,26 @@ pub fn watch(events: async_channel::Sender<SystemEvent>) -> Option<Watcher> {
             SystemEvent::ScreenLocked,
             &events,
         ),
+        // The way back in: the screen unlocks, the user switches back, or
+        // the computer wakes.
+        observe(
+            &distributed,
+            ns_string!("com.apple.screenIsUnlocked"),
+            SystemEvent::ScreenUnlocked,
+            &events,
+        ),
+        observe(
+            &workspace,
+            ns_string!("NSWorkspaceSessionDidBecomeActiveNotification"),
+            SystemEvent::ScreenUnlocked,
+            &events,
+        ),
+        observe(
+            &workspace,
+            ns_string!("NSWorkspaceDidWakeNotification"),
+            SystemEvent::Woke,
+            &events,
+        ),
     ];
     Some(Watcher { observers })
 }

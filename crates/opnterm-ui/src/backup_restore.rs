@@ -808,7 +808,12 @@ impl RestoreDialog {
                 if plan.replace_settings
                     && let Some(file) = backup_settings(&backup)
                 {
-                    AppSettings::update(cx, |s| *s = file.settings);
+                    AppSettings::update(cx, |s| {
+                        // Per device: it needs a keychain item made here.
+                        let login_unlock = s.login_unlock;
+                        *s = file.settings;
+                        s.login_unlock = login_unlock;
+                    });
                     out.settings_replaced = true;
                 }
                 apply_appearance(cx);

@@ -1131,10 +1131,14 @@ impl AppData {
                 self.store.set_vault_header(ws, &header)?;
                 self.headers.insert(ws, header.clone());
                 opnterm_vault::biometric::forget(ws.0);
+                // The password kept for the computer-login unlock is stale
+                // too; the dialog that changed it stores the new one.
+                opnterm_vault::login_unlock::forget(ws.0);
                 for w in siblings {
                     self.store.set_vault_header(w, &header)?;
                     self.headers.insert(w, header.clone());
                     opnterm_vault::biometric::forget(w.0);
+                    opnterm_vault::login_unlock::forget(w.0);
                 }
             }
         }

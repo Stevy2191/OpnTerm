@@ -22,6 +22,7 @@ use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_core::settings_nav::SettingsPage;
+use opnterm_state::login_unlock::{self, ComputerEvent, LoginAction};
 use opnterm_state::networks::{UpNetwork, networks_line};
 use opnterm_state::server_route::RouteError;
 use opnterm_state::{
@@ -33,6 +34,7 @@ use opnterm_state::{
     lock_allowed, lock_decision, mismatch_replacement, plan_send, send_summary, settings_path,
     should_check, startup, startup_error_text, status_line, to_wire, update_confirm_text,
 };
+use opnterm_sysevents::SystemEvent;
 use opnterm_term::{LogWriter, SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
 #[cfg(target_os = "macos")]
@@ -674,6 +676,8 @@ struct Shell {
     auto_lock: AutoLock,
     /// Since when a lock waits for server work to finish (see `lock`).
     lock_pending: Option<Instant>,
+    /// Whether the screen is locked, for "Unlock with my computer login".
+    login_tracker: opnterm_state::login_unlock::LoginTracker,
     _lock_timer: Task<()>,
     /// Starts sync rounds when they are due (about every second).
     _sync_timer: Task<()>,
@@ -882,9 +886,13 @@ impl Shell {
                 cx.background_executor().timer(LOCK_POLL).await;
                 let slept = sleep.observe(Instant::now(), SystemTime::now());
                 let alive = this.update(cx, |shell: &mut Shell, cx| {
-                    let woke = slept && AppSettings::get(cx).lock_on_sleep;
+                    let settings = AppSettings::get(cx);
+                    let woke = slept && (settings.lock_on_sleep || settings.login_unlock);
                     if woke {
                         shell.lock(true, cx);
+                        // Back from sleep: "Unlock with my computer login"
+                        // opens it again (unless the lock screen is up).
+                        shell.computer_event(ComputerEvent::Woke, cx);
                     } else if shell.lock_pending.is_some()
                         || shell.auto_lock.should_lock(Instant::now())
                     {
@@ -939,12 +947,17 @@ impl Shell {
         let (event_tx, event_rx) = async_channel::bounded(8);
         let system_events = opnterm_sysevents::watch(event_tx);
         let system_event_loop = cx.spawn(async move |this, cx| {
-            while event_rx.recv().await.is_ok() {
+            while let Ok(event) = event_rx.recv().await {
                 let alive = this.update(cx, |shell: &mut Shell, cx| {
-                    if AppSettings::get(cx).lock_on_sleep {
-                        // Sleep or screen lock: never waits.
-                        shell.lock(true, cx);
-                    }
+                    shell.computer_event(
+                        match event {
+                            SystemEvent::WillSleep => ComputerEvent::WillSleep,
+                            SystemEvent::ScreenLocked => ComputerEvent::ScreenLocked,
+                            SystemEvent::ScreenUnlocked => ComputerEvent::ScreenUnlocked,
+                            SystemEvent::Woke => ComputerEvent::Woke,
+                        },
+                        cx,
+                    );
                 });
                 if alive.is_err() {
                     break;
@@ -992,6 +1005,7 @@ impl Shell {
             prefs: settings.terminal_prefs(),
             auto_lock: AutoLock::new(settings.auto_lock()),
             lock_pending: None,
+            login_tracker: Default::default(),
             _lock_timer: lock_timer,
             _sync_timer: sync_timer,
             _system_events: system_events,
@@ -1072,16 +1086,72 @@ impl Shell {
                 self.setup = Some(view.downgrade());
                 self.modals.update(cx, |m, cx| m.show(view, cx));
             }
-            Startup::Unlock(ws) => self.show_unlock(ws, cx),
+            Startup::Unlock(ws) => self.unlock_at_start(ws, cx),
             // Several workspaces: the Dashboard lists them, and the user
             // picks the one to unlock there (or in the sidebar).
-            Startup::Choose => self.update(cx, |w| {
-                w.open_dashboard();
-            }),
+            Startup::Choose => {
+                self.update(cx, |w| {
+                    w.open_dashboard();
+                });
+                // "Unlock with my computer login" opens what it can; the
+                // rest wait for the user.
+                if AppSettings::get(cx).login_unlock {
+                    self.login_unlock(cx);
+                }
+            }
         }
     }
 
+    /// The system reported `event`: lock or unlock as
+    /// `opnterm_state::login_unlock` decides.
+    fn computer_event(&mut self, event: ComputerEvent, cx: &mut Context<Self>) {
+        let s = AppSettings::get(cx);
+        let login = s.login_unlock && opnterm_vault::login_unlock::supported();
+        match self.login_tracker.on_event(event, login, s.lock_on_sleep) {
+            // Sleep or screen lock: never waits.
+            LoginAction::Lock => self.lock(true, cx),
+            LoginAction::Unlock => self.login_unlock(cx),
+            LoginAction::Nothing => {}
+        }
+    }
+
+    /// Opens every local workspace that keeps a computer-login item, with
+    /// no dialog. A failure leaves it locked: the password still works.
+    fn login_unlock(&mut self, cx: &mut Context<Self>) {
+        let data = self.data.clone();
+        for ws in data.read(cx).login_unlock_workspaces() {
+            if !data.read(cx).is_unlocked(ws) && opnterm_vault::login_unlock::has(ws.0) {
+                opnterm_ui::login_unlock::try_unlock(&data, ws, cx, |_, _| {});
+            }
+        }
+    }
+
+    /// The single local workspace at start: unlock it from the keychain if
+    /// the setting is on; if that fails, ask for the password and say why.
+    fn unlock_at_start(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        let on = AppSettings::get(cx).login_unlock
+            && opnterm_vault::login_unlock::supported()
+            && self.data.read(cx).login_unlock_workspaces().contains(&ws);
+        let has = on && opnterm_vault::login_unlock::has(ws.0);
+        if !login_unlock::unlock_at_start(on, has) {
+            return self.show_unlock_with(ws, login_unlock::start_note(on, true), cx);
+        }
+        let data = self.data.clone();
+        let this = cx.weak_entity();
+        opnterm_ui::login_unlock::try_unlock(&data, ws, cx, move |cx, ok| {
+            if !ok {
+                let note = login_unlock::start_note(true, true);
+                let _ = this.update(cx, |shell, cx| shell.show_unlock_with(ws, note, cx));
+            }
+        });
+    }
+
     fn show_unlock(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
+        self.show_unlock_with(ws, None, cx)
+    }
+
+    /// [`Self::show_unlock`], with `note` above the password field.
+    fn show_unlock_with(&mut self, ws: WorkspaceId, note: Option<&str>, cx: &mut Context<Self>) {
         if self.data.read(cx).is_unlocked(ws) {
             return;
         }
@@ -1096,7 +1166,14 @@ impl Shell {
         }
         let data = self.data.clone();
         let modals = self.modals.clone();
-        let view = cx.new(|cx| UnlockDialog::new(data, ws, cx).with_modals(modals));
+        let note = note.map(str::to_string);
+        let view = cx.new(|cx| {
+            let d = UnlockDialog::new(data, ws, cx).with_modals(modals);
+            match &note {
+                Some(n) => d.with_note(n),
+                None => d,
+            }
+        });
         self.unlocking = Some((ws, view.downgrade()));
         // Unlocked (not cancelled): the unlock animation plays over the
         // Dashboard, which is already there; the vault work is done.

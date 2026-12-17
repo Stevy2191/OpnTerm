@@ -23,6 +23,7 @@ pub mod host_draft;
 pub mod inventory;
 pub mod library;
 pub mod line_edit;
+pub mod login_unlock;
 pub mod metrics_page;
 pub mod networks;
 pub mod output_save;

@@ -2,8 +2,9 @@
 //! Tells the app when the computer is about to sleep or its screen locks,
 //! so it can lock the vault (Settings > Security, on by default).
 //!
-//! - macOS: `NSWorkspace` sleep and session notifications, and the
-//!   `com.apple.screenIsLocked` distributed notification. Registering for
+//! - macOS: `NSWorkspace` sleep, wake and session notifications, and the
+//!   `com.apple.screenIsLocked` / `com.apple.screenIsUnlocked` distributed
+//!   notifications. Registering for
 //!   them is the only `unsafe` code in OpnTerm, kept in `macos.rs`.
 //! - Linux: logind over D-Bus (`PrepareForSleep`, and the session's `Lock`
 //!   signal and `LockedHint` property).
@@ -25,6 +26,11 @@ pub enum SystemEvent {
     WillSleep,
     /// The screen locked, or the user switched to another account.
     ScreenLocked,
+    /// The screen unlocked, or the user switched back to this account.
+    /// Only macOS reports it; "Unlock with my computer login" needs it.
+    ScreenUnlocked,
+    /// The computer woke from sleep. Only macOS reports it.
+    Woke,
 }
 
 #[cfg(target_os = "macos")]

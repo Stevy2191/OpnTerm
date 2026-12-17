@@ -574,3 +574,33 @@ fn key_rows_are_a_device_setting_that_round_trips() {
     // Never part of the account's synced look.
     assert!(!format!("{:?}", f.settings.look()).contains("main"));
 }
+
+#[test]
+fn unlock_with_the_computer_login_is_off_by_default_and_persists() {
+    let d = Settings::default();
+    assert!(!d.login_unlock, "opt in only");
+    // A settings file from before the field existed loads, as off.
+    assert!(
+        !SettingsFile::parse(r#"{"lock_on_sleep": true}"#)
+            .settings
+            .login_unlock
+    );
+    assert!(
+        SettingsFile::parse(r#"{"login_unlock": true}"#)
+            .settings
+            .login_unlock
+    );
+    // A wrong type falls back to the default.
+    assert!(
+        !SettingsFile::parse(r#"{"login_unlock": "yes"}"#)
+            .settings
+            .login_unlock
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = settings_path(dir.path());
+    let mut f = SettingsFile::default();
+    f.settings.login_unlock = true;
+    f.save(&path).unwrap();
+    assert!(SettingsFile::load(&path).settings.login_unlock);
+}

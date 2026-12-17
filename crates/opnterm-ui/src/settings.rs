@@ -2103,6 +2103,41 @@ impl SettingsView {
             .collect()
     }
 
+    /// Settings > Security > "Unlock with my computer login" (Mac only;
+    /// not shown elsewhere). Turning it on asks for the master password
+    /// once; turning it off deletes the keychain items.
+    fn login_unlock_row(
+        &self,
+        s: &Settings,
+        cx: &mut Context<Self>,
+        theme: &Theme,
+    ) -> Option<gpui::AnyElement> {
+        if !opnterm_vault::login_unlock::supported() {
+            return None;
+        }
+        let on = s.login_unlock;
+        Some(
+            Self::row_device(
+                "Unlock with my computer login",
+                Some(crate::LOGIN_UNLOCK_HELP),
+                switch("login-unlock", on, true, theme).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if on {
+                            crate::login_unlock::forget_all(&this.data, cx);
+                            this.set(cx, |s| s.login_unlock = false);
+                        } else {
+                            let data = this.data.clone();
+                            let view = cx.new(|cx| crate::LoginUnlockDialog::new(data, cx));
+                            this.modals.update(cx, |m, cx| m.show(view, cx));
+                        }
+                    },
+                )),
+                theme,
+            )
+            .into_any_element(),
+        )
+    }
+
     fn security(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
         let mut opts: Vec<(String, u32)> =
             AUTO_LOCK.iter().map(|m| (minutes_label(*m), *m)).collect();
@@ -2163,6 +2198,7 @@ impl SettingsView {
                 )),
                 theme,
             ))
+            .children(self.login_unlock_row(s, cx, theme))
             .child(Self::row_device(
                 "Master password",
                 Some("Your recovery key keeps working after a change."),

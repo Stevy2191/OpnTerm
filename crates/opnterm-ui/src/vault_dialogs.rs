@@ -573,6 +573,13 @@ impl UnlockDialog {
         }
     }
 
+    /// Shows `note` above the password field (why the silent unlock did
+    /// not happen).
+    pub fn with_note(mut self, note: &str) -> Self {
+        self.flow.error = Some(note.to_string());
+        self
+    }
+
     /// Offers "Forgot master password?" for a server workspace, opened in
     /// `modals`.
     pub fn with_modals(mut self, modals: Entity<crate::modal::ModalLayer>) -> Self {
@@ -855,6 +862,8 @@ impl UnlockDialog {
                 .new_password_result(Err("the vault is no longer unlocked".into()));
             return;
         };
+        let had_login = opnterm_vault::login_unlock::has(self.workspace.0);
+        let keep = pw.clone();
         let rx = offload(cx, move || {
             let h = vault.change_password(&header, pw.expose());
             (vault, h)
@@ -875,6 +884,9 @@ impl UnlockDialog {
                             cx.notify();
                             r
                         });
+                        if saved.is_ok() && had_login {
+                            let _ = opnterm_vault::login_unlock::store(ws.0, keep.expose());
+                        }
                         saved.map_err(|e| e.to_string())
                     }
                     Err(_) => Err("interrupted".to_string()),
@@ -1139,6 +1151,9 @@ impl ChangePasswordDialog {
             cx.notify();
             return;
         }
+        let ws = self.workspace;
+        let had_login = opnterm_vault::login_unlock::has(ws.0);
+        let keep = new.clone();
         let rx = offload(cx, move || {
             let vault = header.unlock(current.expose())?;
             vault.change_password(&header, new.expose())
@@ -1155,9 +1170,16 @@ impl ChangePasswordDialog {
                         let ws = this.workspace;
                         // The password kept behind Touch ID is out of date.
                         opnterm_vault::biometric::forget(ws.0);
-                        this.data
+                        let saved = this
+                            .data
                             .update(cx, |d, _| d.set_vault_header(ws, h))
-                            .map_err(|e| ChangePasswordError::Save(e.to_string()))
+                            .map_err(|e| ChangePasswordError::Save(e.to_string()));
+                        // The header change forgot the computer-login item;
+                        // keep it working with the new password.
+                        if saved.is_ok() && had_login {
+                            let _ = opnterm_vault::login_unlock::store(ws.0, keep.expose());
+                        }
+                        saved
                     }
                     Err(e) => Err(ChangePasswordError::Vault(e)),
                 };
@@ -1237,3 +1259,166 @@ impl Render for ChangePasswordDialog {
         backdrop().child(modal_panel(420.0, &theme).child(body).child(footer))
     }
 }
+
+// ----- Unlock with my computer login -----
+
+/// Settings > Security > "Unlock with my computer login": asks for the
+/// master password once, checks it, and keeps it in the login keychain for
+/// every local workspace it opens. Then the setting turns on.
+pub struct LoginUnlockDialog {
+    data: Entity<AppData>,
+    password: Entity<TextField>,
+    busy: bool,
+    error: Option<String>,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<Dismissed> for LoginUnlockDialog {}
+
+impl Focusable for LoginUnlockDialog {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.password.focus_handle(cx)
+    }
+}
+
+/// What turning it on did, for [`LoginUnlockDialog`].
+enum Enrolled {
+    WrongPassword,
+    Refused(String),
+    Done,
+}
+
+impl LoginUnlockDialog {
+    pub fn new(data: Entity<AppData>, cx: &mut Context<Self>) -> Self {
+        let password = masked("Master password", cx);
+        let subs = on_submit(&[&password], cx, Self::submit, |this, cx| {
+            if !this.busy {
+                cx.emit(Dismissed)
+            }
+        });
+        LoginUnlockDialog {
+            data,
+            password,
+            busy: false,
+            error: None,
+            _subs: subs,
+        }
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let pw = Secret::from(self.password.read(cx).text().to_string());
+        let targets: Vec<_> = {
+            let d = self.data.read(cx);
+            d.login_unlock_workspaces()
+                .into_iter()
+                .filter_map(|w| Some((w, d.header(w)?.clone())))
+                .collect()
+        };
+        if targets.is_empty() {
+            self.error = Some("There is no local workspace on this computer.".into());
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let rx = offload(cx, move || {
+            let mut matched = false;
+            let mut refused = None;
+            for (ws, header) in targets {
+                // A workspace with another password is left alone.
+                if header.unlock(pw.expose()).is_err() {
+                    continue;
+                }
+                matched = true;
+                if let Err(e) = opnterm_vault::login_unlock::store(ws.0, pw.expose()) {
+                    refused = Some(e.to_string());
+                }
+            }
+            match (matched, refused) {
+                (false, _) => Enrolled::WrongPassword,
+                (true, Some(e)) => Enrolled::Refused(e),
+                (true, None) => Enrolled::Done,
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let r = rx
+                .recv()
+                .await
+                .unwrap_or(Enrolled::Refused("interrupted".into()));
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.password.update(cx, |f, cx| f.set_text("", cx));
+                match r {
+                    Enrolled::Done => {
+                        crate::AppSettings::update(cx, |s| s.login_unlock = true);
+                        cx.emit(Dismissed);
+                    }
+                    Enrolled::WrongPassword => {
+                        this.error = Some("Wrong password. Try again.".into())
+                    }
+                    Enrolled::Refused(e) => {
+                        this.error = Some(format!("The login keychain did not accept it: {e}"))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Render for LoginUnlockDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let s = &theme.strings;
+        let body = div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .p(px(22.0))
+            .child(title("Unlock with my computer login"))
+            .child(caption(LOGIN_UNLOCK_HELP, &theme))
+            .child(field("Master password", self.password.clone(), &theme))
+            .children(self.error.clone().map(|e| error_text(e, &theme)));
+        let ok = button(
+            "login-unlock-ok",
+            if self.busy {
+                "Checking\u{2026}"
+            } else {
+                "Turn on"
+            },
+            ButtonKind::Primary,
+            &theme,
+        );
+        let footer = modal_footer(&theme)
+            .child(div().flex_1())
+            .child(
+                button(
+                    "login-unlock-cancel",
+                    s.get("cancel", false).to_string(),
+                    ButtonKind::Secondary,
+                    &theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if !this.busy {
+                        cx.emit(Dismissed)
+                    }
+                })),
+            )
+            .child(if self.busy {
+                disabled(ok)
+            } else {
+                ok.on_click(cx.listener(|this, _, _, cx| this.submit(cx)))
+            });
+        backdrop().child(modal_panel(440.0, &theme).child(body).child(footer))
+    }
+}
+
+/// The help text under the setting and in its dialog.
+pub const LOGIN_UNLOCK_HELP: &str = "Unlocks this workspace when you log in to or unlock this \
+     computer, and locks it when the computer locks. Anyone using your unlocked computer can \
+     open it without the master password.";
