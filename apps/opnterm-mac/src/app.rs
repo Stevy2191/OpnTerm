@@ -154,6 +154,8 @@ fn open_data(cx: &mut App) -> Result<AppData, String> {
     ensure_private_dir(&dir)
         .map_err(|e| format!("OpnTerm could not create {}: {e}", dir.display()))?;
     let settings = settings_path(&dir);
+    // The removed network watch's file (best effort).
+    let _ = std::fs::remove_file(dir.join("network-watch.json"));
     crate::prompter::init_approvals(&dir);
     cx.set_global(AppSettings::new(
         SettingsFile::load(&settings),
@@ -752,11 +754,6 @@ impl Shell {
             }
             w
         });
-        // Watched networks (#30): before the Dashboard, which lists their
-        // alerts.
-        let watch =
-            cx.new(|cx| opnterm_ui::network_watch::NetworkWatch::new(&data, data_dir(), cx));
-        cx.set_global(opnterm_ui::network_watch::WatchHandle(watch.clone()));
         let dashboard = cx.new(|cx| DashboardView::new(data.clone(), workbench.clone(), cx));
         let observe = cx.observe(&workbench, |this: &mut Shell, wb, cx| {
             // Below two live terminals in the group, sharing turns off (and
@@ -812,12 +809,6 @@ impl Shell {
             cx.stop_propagation();
         });
         let subs = vec![
-            cx.subscribe(
-                &watch,
-                |_: &mut Shell, _, ev: &opnterm_ui::network_watch::WatchAlerts, _| {
-                    crate::notifications::show(ev)
-                },
-            ),
             cx.subscribe(&snippets, |this: &mut Shell, _, ev: &SnippetsEvent, cx| {
                 this.snippets_event(ev, cx)
             }),
