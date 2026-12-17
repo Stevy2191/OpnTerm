@@ -1081,9 +1081,13 @@ impl Shell {
             // Several workspaces: the Dashboard lists them, and the user
             // picks the one to unlock there (or in the sidebar).
             Startup::Choose => {
-                self.update(cx, |w| {
-                    w.open_dashboard();
-                });
+                // Only "On start, open: Dashboard" brings it up (#130);
+                // otherwise the sidebar unlocks the workspaces.
+                if opnterm_state::start_opens_dashboard(AppSettings::get(cx).start_screen) {
+                    self.update(cx, |w| {
+                        w.open_dashboard();
+                    });
+                }
                 // "Unlock with my computer login" opens what it can; the
                 // rest wait for the user.
                 if AppSettings::get(cx).login_unlock {

@@ -30,6 +30,13 @@ pub fn startup(workspaces: &[Workspace]) -> Startup {
     }
 }
 
+/// Whether start-up opens the Dashboard tab. Only "On start, open:
+/// Dashboard" does; with several workspaces and another choice, the locked
+/// ones are unlocked from the sidebar instead (#130).
+pub fn start_opens_dashboard(start: crate::StartScreen) -> bool {
+    start == crate::StartScreen::Dashboard
+}
+
 /// One workspace as the Dashboard offers it while every workspace is
 /// locked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -386,4 +393,17 @@ impl ChangePasswordFlow {
 pub enum ChangePasswordError {
     Vault(VaultError),
     Save(String),
+}
+
+#[cfg(test)]
+mod start_tab_tests {
+    use super::*;
+    use crate::StartScreen;
+
+    #[test]
+    fn only_the_dashboard_choice_opens_the_dashboard() {
+        assert!(start_opens_dashboard(StartScreen::Dashboard));
+        assert!(!start_opens_dashboard(StartScreen::LocalShell));
+        assert!(!start_opens_dashboard(StartScreen::Nothing));
+    }
 }
