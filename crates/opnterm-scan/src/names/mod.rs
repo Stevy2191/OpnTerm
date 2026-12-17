@@ -85,6 +85,9 @@ pub struct UpnpInfo {
     /// The `<macAddress>` some devices publish (#54), when it reads as a
     /// single device's MAC.
     pub mac: Option<crate::MacAddr>,
+    /// The `<serialNumber>` when it is itself a MAC (12 hex digits, with
+    /// or without separators): some devices use it so.
+    pub serial_mac: Option<crate::MacAddr>,
 }
 
 impl UpnpInfo {

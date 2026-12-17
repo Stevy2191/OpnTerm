@@ -189,6 +189,7 @@ enum Field {
     ModelNumber,
     DeviceType,
     MacAddress,
+    SerialNumber,
 }
 
 impl Field {
@@ -200,6 +201,7 @@ impl Field {
             b"modelNumber" => Field::ModelNumber,
             b"deviceType" => Field::DeviceType,
             b"macAddress" => Field::MacAddress,
+            b"serialNumber" => Field::SerialNumber,
             _ => return None,
         })
     }
@@ -208,6 +210,7 @@ impl Field {
         self,
         info: &'a mut UpnpInfo,
         mac: &'a mut Option<String>,
+        serial: &'a mut Option<String>,
     ) -> &'a mut Option<String> {
         match self {
             Field::FriendlyName => &mut info.friendly_name,
@@ -217,6 +220,7 @@ impl Field {
             Field::DeviceType => &mut info.device_type,
             // Read as text, then parsed (see `parse_description`).
             Field::MacAddress => mac,
+            Field::SerialNumber => serial,
         }
     }
 }
@@ -233,6 +237,7 @@ pub fn parse_description(xml: &[u8]) -> Option<UpnpInfo> {
     let mut reader = quick_xml::Reader::from_str(text.trim_start_matches('\u{feff}'));
     let mut info = UpnpInfo::default();
     let mut mac: Option<String> = None;
+    let mut serial: Option<String> = None;
     let mut path: Vec<Vec<u8>> = Vec::new();
     // The field being read, its text so far, and whether it is usable.
     let mut cur: Option<(Field, String, bool)> = None;
@@ -247,7 +252,7 @@ pub fn parse_description(xml: &[u8]) -> Option<UpnpInfo> {
                     && path[0] == b"root"
                     && path[1] == b"device"
                     && let Some(f) = Field::of(&name)
-                    && f.slot(&mut info, &mut mac).is_none()
+                    && f.slot(&mut info, &mut mac, &mut serial).is_none()
                 {
                     cur = Some((f, String::new(), true));
                 }
@@ -268,7 +273,7 @@ pub fn parse_description(xml: &[u8]) -> Option<UpnpInfo> {
                     } else {
                         clean_text(&s, max)
                     };
-                    *f.slot(&mut info, &mut mac) = v;
+                    *f.slot(&mut info, &mut mac, &mut serial) = v;
                 }
                 path.pop();
             }
@@ -309,12 +314,13 @@ pub fn parse_description(xml: &[u8]) -> Option<UpnpInfo> {
         }
     }
     info.mac = mac.as_deref().and_then(parse_mac);
+    info.serial_mac = serial.as_deref().and_then(parse_mac);
     (!info.is_empty()).then_some(info)
 }
 
 /// A MAC as devices write it: `a4:83:e7:01:02:03`, `A4-83-E7-01-02-03` or
 /// `A483E7010203`; only a single device's address.
-fn parse_mac(s: &str) -> Option<crate::MacAddr> {
+pub(crate) fn parse_mac(s: &str) -> Option<crate::MacAddr> {
     let s = s.trim();
     let mac = match s.parse::<crate::MacAddr>() {
         Ok(m) => m,
@@ -437,6 +443,10 @@ async fn search(
                     tried.entry(from).or_default().1 = true;
                     if let Some(m) = info.mac {
                         let _ = tx.send((from, Finding::Mac(m, crate::MacSource::Upnp))).await;
+                    } else if let Some(m) = info.serial_mac {
+                        let _ = tx
+                            .send((from, Finding::Mac(m, crate::MacSource::UpnpSerial)))
+                            .await;
                     }
                     let _ = tx.send((from, Finding::Upnp(info))).await;
                 }

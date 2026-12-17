@@ -81,6 +81,8 @@ pub struct Reply {
     /// of `_device-info`, a Darwin major turned into a macOS version:
     /// `24` is `15`).
     pub os_versions: Vec<(u8, String)>,
+    /// MAC addresses it announces in TXT records (#54), unicast only.
+    pub macs: Vec<(crate::MacAddr, crate::MacSource)>,
 }
 
 /// The macOS version of a Darwin major version (`osxvers=24` is macOS
@@ -270,6 +272,9 @@ pub fn parse_reply(b: &[u8], from: Ipv4Addr) -> Option<Reply> {
                     {
                         push(&mut r.models, label(v));
                     }
+                    if let Some((m, src)) = txt_mac(&t, s) {
+                        push(&mut r.macs, (m, src));
+                    }
                     if t == "_airplay._tcp"
                         && let Some(v) = s.strip_prefix(b"osvers=").and_then(os_version)
                     {
@@ -289,6 +294,27 @@ pub fn parse_reply(b: &[u8], from: Ipv4Addr) -> Option<Reply> {
     }
     let empty = r == Reply::default();
     (!empty).then_some(r)
+}
+
+/// The MAC in one TXT string of a service type, with how far to trust it:
+/// `macaddress=`/`mac=` of any service, AirPlay's `deviceid=` and
+/// `_device-info`'s `id=`; a HomeKit (`_hap`) `id=` is the lowest trust.
+/// Only a single device's address.
+fn txt_mac(service: &str, s: &[u8]) -> Option<(crate::MacAddr, crate::MacSource)> {
+    use crate::MacSource::{HomeKit, Mdns};
+    let (key, v) = {
+        let i = s.iter().position(|b| *b == b'=')?;
+        (s[..i].to_ascii_lowercase(), &s[i + 1..])
+    };
+    let source = match (key.as_slice(), service) {
+        (b"macaddress" | b"mac", _) => Mdns,
+        (b"deviceid", "_airplay._tcp") => Mdns,
+        (b"id", "_device-info._tcp") => Mdns,
+        (b"id", "_hap._tcp") => HomeKit,
+        _ => return None,
+    };
+    let v = std::str::from_utf8(v).ok()?;
+    super::ssdp::parse_mac(v).map(|m| (m, source))
 }
 
 /// How good an instance name of a service type is as a device name,
@@ -349,6 +375,8 @@ struct Heard {
     model: Option<String>,
     /// The OS version it announces, the best kind heard: (kind, version).
     os_version: Option<(u8, String)>,
+    /// The best MAC announced (see [`crate::MacSource`]).
+    mac: Option<(crate::MacAddr, crate::MacSource)>,
 }
 
 impl Heard {
@@ -400,6 +428,12 @@ impl Heard {
             self.os_version = Some(v.clone());
             changed = true;
         }
+        for (m, src) in &r.macs {
+            if self.mac.is_none_or(|(_, s)| *src < s) {
+                self.mac = Some((*m, *src));
+                changed = true;
+            }
+        }
         changed
     }
 
@@ -417,6 +451,7 @@ impl Heard {
         .into_iter()
         .chain(self.model.clone().map(Finding::Model))
         .chain(self.os_version.clone().map(|(_, v)| Finding::OsVersion(v)))
+        .chain(self.mac.map(|(m, s)| Finding::Mac(m, s)))
         .collect()
     }
 }

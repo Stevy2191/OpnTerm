@@ -804,9 +804,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   MAC addresses and manufacturers come from this computer's neighbour table on its own
   subnets. Across a router (#54) they come from the device's own SNMP, a router's ARP
   table read over SNMP (routers found by the scan, and this computer's gateway), NetBIOS
-  (Windows PCs, Samba) or a UPnP `<macAddress>`, in that order of trust; the details pane
-  says which. The SNMP lookups need "Ask SNMP devices", and nothing more is sent without
-  it.
+  (Windows PCs, Samba), a UPnP `<macAddress>`, a UPnP `<serialNumber>` that is a MAC, or one
+  a device announces over Bonjour (a HomeKit `id=` last: it is often not the real address),
+  in that order of trust; the details pane says which. The SNMP lookups need "Ask SNMP
+  devices", and nothing more is sent without it.
 - **Watch a network** (#30): after a scan, **Watch…** on the network bar checks that
   network for changes while OpnTerm is open and this computer is on it (known by its
   subnet and its router's MAC address, so a café with the same addresses is not

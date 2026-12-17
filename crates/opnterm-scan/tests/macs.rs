@@ -266,3 +266,142 @@ async fn older_tables_and_a_device_that_does_not_route() {
     );
     assert!(start.elapsed() < Duration::from_secs(3));
 }
+
+#[test]
+fn upnp_serial_number_as_mac() {
+    let desc = |tags: &str| {
+        format!(
+            r#"<?xml version="1.0"?><root><device><friendlyName>Cam</friendlyName>{tags}</device></root>"#
+        )
+    };
+    let serial = |v: &str| format!("<serialNumber>{v}</serialNumber>");
+    for written in ["24:A4:3C:01:02:03", "24-a4-3c-01-02-03", "24A43C010203"] {
+        let info = ssdp::parse_description(desc(&serial(written)).as_bytes()).unwrap();
+        assert_eq!(info.serial_mac, Some(mac("24:a4:3c:01:02:03")), "{written}");
+        assert_eq!(info.mac, None);
+    }
+    for bad in [
+        "SN12345",
+        "",
+        "24A43C0102",
+        "ff:ff:ff:ff:ff:ff",
+        "01:00:5e:00:00:01",
+    ] {
+        let info = ssdp::parse_description(desc(&serial(bad)).as_bytes()).unwrap();
+        assert_eq!(info.serial_mac, None, "{bad}");
+    }
+    // Both given: each is read on its own.
+    let both = desc(&format!(
+        "<macAddress>24:a4:3c:00:00:01</macAddress>{}",
+        serial("24a43c000002")
+    ));
+    let info = ssdp::parse_description(both.as_bytes()).unwrap();
+    assert_eq!(info.mac, Some(mac("24:a4:3c:00:00:01")));
+    assert_eq!(info.serial_mac, Some(mac("24:a4:3c:00:00:02")));
+}
+
+#[test]
+fn mdns_txt_macs() {
+    use hickory_proto::op::{Message, MessageType, OpCode};
+    use hickory_proto::rr::rdata::{A, SRV, TXT};
+    use hickory_proto::rr::{Name, RData, Record};
+    let name =
+        |s: &str| Name::from_labels(s.trim_end_matches('.').split('.').map(str::as_bytes)).unwrap();
+    let addr = ip("10.2.2.9");
+    let reply = |service: &str, txt: &[&[u8]]| {
+        let inst = format!("Thing.{service}.local.");
+        let mut m = Message::new(0, MessageType::Response, OpCode::Query);
+        m.additionals.push(Record::from_rdata(
+            name(&inst),
+            10,
+            RData::SRV(SRV::new(0, 0, 80, name("thing.local."))),
+        ));
+        m.additionals.push(Record::from_rdata(
+            name(&inst),
+            10,
+            RData::TXT(TXT::try_new(txt.iter().copied()).unwrap()),
+        ));
+        m.additionals.push(Record::from_rdata(
+            name("thing.local."),
+            10,
+            RData::A(A(addr)),
+        ));
+        names::mdns::parse_reply(&m.to_vec().unwrap(), addr)
+            .unwrap()
+            .macs
+    };
+    let want = mac("24:a4:3c:01:02:03");
+    assert_eq!(
+        reply("_device-info._tcp", &[b"model=X", b"id=24:A4:3C:01:02:03"]),
+        vec![(want, MacSource::Mdns)]
+    );
+    assert_eq!(
+        reply("_hap._tcp", &[b"c#=1", b"id=24:A4:3C:01:02:03"]),
+        vec![(want, MacSource::HomeKit)]
+    );
+    assert_eq!(
+        reply("_http._tcp", &[b"macaddress=24-a4-3c-01-02-03"]),
+        vec![(want, MacSource::Mdns)]
+    );
+    assert_eq!(
+        reply("_airplay._tcp", &[b"deviceid=24:A4:3C:01:02:03"]),
+        vec![(want, MacSource::Mdns)]
+    );
+    // Invalid, multicast, zero, or an `id=` of some other service: ignored.
+    for (svc, t) in [
+        ("_hap._tcp", &b"id=not-a-mac"[..]),
+        ("_hap._tcp", b"id=01:00:5e:01:02:03"),
+        ("_device-info._tcp", b"id=00:00:00:00:00:00"),
+        ("_device-info._tcp", b"id=ff:ff:ff:ff:ff:ff"),
+        ("_googlecast._tcp", b"id=24:A4:3C:01:02:03"),
+    ] {
+        assert!(reply(svc, &[t, b"model=Y"]).is_empty(), "{svc} {t:?}");
+    }
+}
+
+#[test]
+fn the_new_sources_rank_below_upnp_mac_address() {
+    let mut d = Device::new(ip("10.1.1.2"));
+    for (m, s) in [
+        ("24:a4:3c:00:00:09", MacSource::HomeKit),
+        ("24:a4:3c:00:00:08", MacSource::Mdns),
+        ("24:a4:3c:00:00:07", MacSource::UpnpSerial),
+        ("24:a4:3c:00:00:06", MacSource::Upnp),
+    ] {
+        assert!(names::apply(&mut d, Finding::Mac(mac(m), s)), "{m}");
+    }
+    assert_eq!(d.mac_source, Some(MacSource::Upnp));
+    // Worse sources after a better one change nothing.
+    for s in [MacSource::UpnpSerial, MacSource::Mdns, MacSource::HomeKit] {
+        assert!(!names::apply(
+            &mut d,
+            Finding::Mac(mac("24:a4:3c:00:00:0a"), s)
+        ));
+    }
+    // NetBIOS beats every one of them.
+    let mut d = Device::new(ip("10.1.1.3"));
+    assert!(names::apply(
+        &mut d,
+        Finding::Mac(mac("24:a4:3c:00:00:07"), MacSource::UpnpSerial)
+    ));
+    assert!(names::apply(
+        &mut d,
+        Finding::Mac(mac("00:15:5d:00:00:05"), MacSource::NetBios)
+    ));
+    assert!(!names::apply(
+        &mut d,
+        Finding::Mac(mac("24:a4:3c:00:00:08"), MacSource::Mdns)
+    ));
+    assert_eq!(d.mac, Some(mac("00:15:5d:00:00:05")));
+    // The neighbour table's MAC is kept over all of them.
+    let mut local = Device::new(ip("192.168.1.5"));
+    local.mac = Some(mac("a4:83:e7:01:02:03"));
+    assert!(!names::apply(
+        &mut local,
+        Finding::Mac(mac("24:a4:3c:00:00:08"), MacSource::Mdns)
+    ));
+    assert_eq!(
+        MacSource::HomeKit.label(),
+        "from the device (HomeKit ID, may not be the real address)"
+    );
+}

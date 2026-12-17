@@ -90,6 +90,14 @@ pub enum MacSource {
     NetBios,
     /// The device's UPnP description.
     Upnp,
+    /// The device's UPnP `<serialNumber>`, when it is a MAC.
+    UpnpSerial,
+    /// A TXT record in its mDNS (Bonjour) announcements: `macaddress=`,
+    /// `mac=`, AirPlay's `deviceid=` or `_device-info`'s `id=`.
+    Mdns,
+    /// A HomeKit accessory's `id=`: in MAC format, but often a random ID
+    /// and not the real address, so the least trusted.
+    HomeKit,
 }
 
 impl MacSource {
@@ -101,6 +109,9 @@ impl MacSource {
             MacSource::RouterArp => "from the router's ARP table",
             MacSource::NetBios => "from the device (NetBIOS)",
             MacSource::Upnp => "from the device (UPnP)",
+            MacSource::UpnpSerial => "from the device (UPnP serial number)",
+            MacSource::Mdns => "from the device (Bonjour)",
+            MacSource::HomeKit => "from the device (HomeKit ID, may not be the real address)",
         }
     }
 }
