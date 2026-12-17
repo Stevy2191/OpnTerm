@@ -92,7 +92,7 @@ async fn resume(ctx: Ctx) {
     ctx.busy.set(false);
 }
 
-fn cache_key(user: uuid::Uuid) -> String {
+pub(crate) fn cache_key(user: uuid::Uuid) -> String {
     format!("items:{user}")
 }
 

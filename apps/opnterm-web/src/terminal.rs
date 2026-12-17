@@ -1211,7 +1211,12 @@ impl Ask for PageAsk {
                 return;
             };
             let res = a.save_known_host(ws, &entry, browser::unix_ms()).await;
+            // Keep the stored items current (as every other change does): a
+            // reload starts from them, and would ask about the key again
+            // until its first sync had pulled the known host back.
+            let stored = (crate::app::cache_key(a.user().id), a.cache().to_json());
             ctx.put_back(a);
+            browser::save(&stored.0, &stored.1).await;
             if let Err(e) = res {
                 let text =
                     format!("The host key is trusted for this session but was not saved: {e}");
