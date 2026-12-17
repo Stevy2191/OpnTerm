@@ -70,6 +70,10 @@ with Browser(1300, 860) as b:
     b.wait(ROWS + ".includes('Nightly backup')", "the new job in the table", 30)
     assert b.js("!document.querySelector('%s .job-panel')" % TAB)
     b.shot("w42-jobs.png")
+    # The line OpnTerm wrote carries the failure-logging tail; the table
+    # shows the user's command without it.
+    text = b.js("document.querySelector('%s').innerText" % TAB)
+    assert "echo backup-run" in text and "opnterm-job" not in text and "s=$?" not in text, text
     print("4 add a daily job")
 
     row = "[...document.querySelectorAll('%s .job-row')].find(r => r.dataset.job == 'Nightly backup')" % TAB

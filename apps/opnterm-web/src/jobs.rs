@@ -852,6 +852,7 @@ fn panel(jx: Jx, editing: Option<Job>) -> impl IntoView {
                 />
                 "Alert me if it fails"
             </label>
+            <p class="muted small">"A failed run is recorded in the host's system log (opnterm-job)."</p>
             {move || f.error.get().map(|e| view! { <p class="err small job-error" role="alert">{e}</p> })}
             <div class="job-panel-actions">
                 <button type="button" class="secondary" on:click=move |_| jx.panel.set(None)>

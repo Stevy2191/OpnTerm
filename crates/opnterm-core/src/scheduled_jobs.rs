@@ -18,6 +18,20 @@
 //!   Resume restores it exactly. Only crontab jobs are added, edited and
 //!   deleted; `/etc/cron.d` files and timers get Run now, Pause and Resume
 //!   (their Edit opens the file in Files).
+//! - **Cron failures are recorded by the line itself.** Cron rarely logs a
+//!   job's exit status, so a line OpnTerm writes (add, and every save of an
+//!   edit) wraps the command: `( <command> ); s=$?; [ $s -eq 0 ] || { command
+//!   -v logger >/dev/null 2>&1 && logger -t opnterm-job "<id> exit $s"; };
+//!   exit $s` ([`tail`]). It runs in cron's `/bin/sh`, leaves the command's
+//!   output and exit status alone, logs only a failure, and does nothing
+//!   without `logger`. Reading shows the command without it (only a line with
+//!   OpnTerm's marker and exactly this tail is unwrapped) and reads the
+//!   `opnterm-job` lines of the journal, syslog or `/var/log/messages` as the
+//!   last run's failure and exit code, and for the alerts. A hand-written
+//!   line gets the tail when it is saved through OpnTerm, never on read;
+//!   Pause and Resume keep the line byte for byte. A command with a `#`
+//!   comment or a bare `%` cannot be wrapped (the comment would swallow the
+//!   `)`, the `%` would cut it), so it is written as typed.
 //! - **Alerts per job.** The id in a line's marker ends in `!` when the job's
 //!   "Alert me if it fails" is off (`# opnterm:<id>! <name>`); a line without
 //!   it alerts (the host's Scheduled job alerts is the master switch).
@@ -698,6 +712,51 @@ fn unescape_percent(s: &str) -> String {
     s.replace("\\%", "%")
 }
 
+/// The log tag a failed job is recorded under.
+pub const LOG_TAG: &str = "opnterm-job";
+
+/// What follows the command inside OpnTerm's wrapper, for a marker id
+/// `id` (with its `!` when the job's alert is off): the closing of the
+/// subshell, then the failure record. The line is `( <command><tail>`.
+pub fn tail(id: &str) -> String {
+    format!(
+        " ); s=$?; [ $s -eq 0 ] || {{ command -v logger >/dev/null 2>&1 && logger -t {LOG_TAG} \"{id} exit $s\"; }}; exit $s"
+    )
+}
+
+/// A `#` that starts a word: a comment for `sh`, which would swallow the
+/// wrapper's `)`. (Over-careful: one in quotes counts too.)
+fn has_comment(command: &str) -> bool {
+    let mut prev: Option<char> = None;
+    for c in command.chars() {
+        if c == '#' && prev.is_none_or(|p| p.is_whitespace() || ";&|(){}".contains(p)) {
+            return true;
+        }
+        prev = Some(c);
+    }
+    false
+}
+
+/// `command` (cron text) wrapped with the failure record for `id`.
+fn wrapped(command: &str, id: &str) -> String {
+    // A bare `%` (a line OpnTerm did not write) would cut the wrapper.
+    let bare_percent = command
+        .char_indices()
+        .any(|(i, c)| c == '%' && !command[..i].ends_with('\\'));
+    if has_comment(command) || bare_percent {
+        command.to_string()
+    } else {
+        format!("( {command}{}", tail(id))
+    }
+}
+
+/// The command inside the wrapper, when `text` is exactly `( <command>` +
+/// [`tail`]`(id)`.
+fn unwrapped<'a>(text: &'a str, id: &str) -> Option<&'a str> {
+    let inner = text.strip_prefix("( ")?.strip_suffix(tail(id).as_str())?;
+    (!inner.is_empty()).then_some(inner)
+}
+
 /// The crontab line for a draft (without a paused prefix).
 pub fn job_line(draft: &JobDraft, id: &str) -> Result<String, JobError> {
     job_line_keeping(draft, id, None)
@@ -727,6 +786,7 @@ fn job_line_keeping(draft: &JobDraft, id: &str, keep: Option<&str>) -> Result<St
     let cron = draft.schedule.cron()?;
     let bang = if draft.alert { "" } else { "!" };
     let command = keep.map_or_else(|| escape_percent(&command), str::to_string);
+    let command = wrapped(&command, &format!("{id}{bang}"));
     let mut line = format!("{cron} {command} {MARKER}{id}{bang}");
     if !name.is_empty() {
         line.push(' ');
@@ -980,16 +1040,25 @@ pub fn read_command(access: Access) -> String {
          if ! ls \"$d\" >/dev/null 2>&1; then echo @@opnterm-denied; continue; fi; \
          for f in \"$d\"/*; do [ -f \"$f\" ] && [ ! -r \"$f\" ] && echo @@opnterm-denied; done; \
          done; fi";
-    let logs = "if command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ] \
+    // The cron log (the journal, else syslog, else `/var/log/cron`), then
+    // the `opnterm-job` failure lines OpnTerm's wrapper logs (the journal by
+    // tag; else syslog and `/var/log/messages`, where `logger` writes).
+    let tags = "grep -hE 'opnterm-job(\\[[0-9]+\\])?: ' /var/log/syslog /var/log/messages 2>/dev/null | tail -n 500";
+    let logs = format!(
+        "if command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ] \
          && journalctl -n 1 --no-pager >/dev/null 2>&1 \
          && [ -n \"$(journalctl -n 1 --no-pager -q 2>/dev/null)\" ]; then \
          echo '@@opnterm-log journal'; \
          journalctl -u cron -u crond -u cronie -u atd --since '-7 days' --no-pager -o short-iso -q 2>/dev/null | tail -n 3000; \
+         journalctl -t {LOG_TAG} --since '-7 days' --no-pager -o short-iso -q 2>/dev/null | tail -n 500; \
          elif [ -r /var/log/syslog ]; then echo '@@opnterm-log syslog'; \
-         grep -E 'CRON|crond|CROND' /var/log/syslog 2>/dev/null | tail -n 3000; \
+         grep -E 'CRON|crond|CROND' /var/log/syslog 2>/dev/null | tail -n 3000; {tags}; \
          elif [ -r /var/log/cron ]; then echo '@@opnterm-log syslog'; \
-         grep -E 'CRON|crond|CROND' /var/log/cron 2>/dev/null | tail -n 3000; \
-         else echo '@@opnterm-log none'; fi";
+         grep -E 'CRON|crond|CROND' /var/log/cron 2>/dev/null | tail -n 3000; {tags}; \
+         elif [ -r /var/log/messages ]; then echo '@@opnterm-log syslog'; {tags}; \
+         else echo '@@opnterm-log none'; fi"
+    );
+    let logs = logs.as_str();
     let timers = "if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then \
          echo '@@opnterm-timers'; \
          L=$(systemctl list-timers --all --no-pager --no-legend 2>/dev/null); echo \"$L\"; \
@@ -1183,8 +1252,10 @@ fn parse_line(raw: &str, system: bool) -> Option<Line> {
             };
             alert = !muted;
             if valid_id(id) {
+                let text = rest[..at].trim_end();
+                let tail_id = format!("{id}{}", if muted { "!" } else { "" });
                 (
-                    rest[..at].trim_end().to_string(),
+                    unwrapped(text, &tail_id).unwrap_or(text).to_string(),
                     Some(id.to_string()),
                     Some(unescape_percent(name.trim())).filter(|n| !n.is_empty()),
                 )
@@ -1327,6 +1398,16 @@ struct LogEntry {
     user: String,
     command: Option<String>,
     exit: Option<i32>,
+    /// A failure OpnTerm's own wrapper recorded: the marker id (with its
+    /// `!` when the job's alert is off).
+    job: Option<String>,
+}
+
+/// The message of an `opnterm-job` line: "<id> exit <n>" (n not 0).
+fn tail_message(msg: &str) -> Option<(&str, i32)> {
+    let (id, rest) = msg.trim().split_once(" exit ")?;
+    let code: i32 = rest.trim().parse().ok().filter(|c| *c != 0)?;
+    valid_id(id.strip_suffix('!').unwrap_or(id)).then_some((id, code))
 }
 
 fn parse_log_line(line: &str, year: i64, now: i64) -> Option<LogEntry> {
@@ -1341,6 +1422,19 @@ fn parse_log_line(line: &str, year: i64, now: i64) -> Option<LogEntry> {
     let rest = rest.trim_start();
     let (_host, rest) = rest.split_once(' ')?;
     let (tag, msg) = rest.split_once(": ").or_else(|| rest.split_once(':'))?;
+    // BusyBox puts "user.notice" before the tag.
+    let word = tag.split_whitespace().next_back().unwrap_or(tag);
+    if word == LOG_TAG || word.starts_with(&format!("{LOG_TAG}[")) {
+        let (id, code) = tail_message(msg)?;
+        return Some(LogEntry {
+            at,
+            pid: None,
+            user: String::new(),
+            command: None,
+            exit: Some(code),
+            job: Some(id.to_string()),
+        });
+    }
     let lower = tag.to_ascii_lowercase();
     if !(lower.contains("cron") || lower.contains("crond")) {
         return None;
@@ -1359,6 +1453,7 @@ fn parse_log_line(line: &str, year: i64, now: i64) -> Option<LogEntry> {
             user: user.to_string(),
             command: Some(rest.trim().to_string()),
             exit: None,
+            job: None,
         });
     }
     if let Some(rest) = msg.strip_prefix('(') {
@@ -1370,6 +1465,7 @@ fn parse_log_line(line: &str, year: i64, now: i64) -> Option<LogEntry> {
                 user: user.to_string(),
                 command: Some(cmd.to_string()),
                 exit: None,
+                job: None,
             });
         }
         if rest.starts_with("CMDEND") || rest.starts_with("CMDOUT") {
@@ -1393,6 +1489,7 @@ fn parse_log_line(line: &str, year: i64, now: i64) -> Option<LogEntry> {
                     user: String::new(),
                     command: None,
                     exit: Some(code),
+                    job: None,
                 });
             }
         }
@@ -1409,29 +1506,70 @@ fn logged_command(command: &str) -> String {
 
 fn last_run_of(entries: &[LogEntry], j: &Job) -> Option<LastRun> {
     let want = logged_command(&j.command);
-    let idx = entries.iter().rposition(|e| {
-        e.command.as_ref().is_some_and(|c| {
-            let c = c.trim();
-            // The marker stays in what cron logs.
-            c == want
-                || c.starts_with(&format!("{want} {MARKER}"))
-                || c.starts_with(&format!("{want} #"))
-        }) && (e.user == j.run_as || e.user.is_empty())
-    })?;
-    let e = &entries[idx];
-    // A later line of the same process that says how it ended.
-    let exit = e.pid.and_then(|p| {
-        entries[idx + 1..]
-            .iter()
-            .find(|x| x.pid == Some(p) && x.command.is_none())
-            .and_then(|x| x.exit)
+    // What cron logs of a line OpnTerm wrapped: the wrapper too, unless a
+    // `%` cuts the command first.
+    let id = j.id.strip_prefix("opnterm:");
+    let wanted_wrapped = id.filter(|_| !j.command.contains('%')).map(|id| {
+        let id = format!("{id}{}", if j.alert { "" } else { "!" });
+        wrapped(&j.command, &id)
     });
-    Some(LastRun {
-        at: e.at,
-        ok: exit.map(|c| c == 0),
-        exit,
-        took: None,
-    })
+    let same = |c: &str| {
+        let c = c.trim();
+        // The marker stays in what cron logs.
+        [Some(&want), wanted_wrapped.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|w| {
+                c == w
+                    || c.starts_with(&format!("{w} {MARKER}"))
+                    || c.starts_with(&format!("{w} #"))
+            })
+    };
+    let run = entries
+        .iter()
+        .rposition(|e| {
+            e.command.as_ref().is_some_and(|c| same(c)) && (e.user == j.run_as || e.user.is_empty())
+        })
+        .map(|idx| {
+            let e = &entries[idx];
+            // A later line of the same process that says how it ended.
+            let exit = e.pid.and_then(|p| {
+                entries[idx + 1..]
+                    .iter()
+                    .find(|x| x.pid == Some(p) && x.command.is_none() && x.job.is_none())
+                    .and_then(|x| x.exit)
+            });
+            LastRun {
+                at: e.at,
+                ok: exit.map(|c| c == 0),
+                exit,
+                took: None,
+            }
+        });
+    // A failure the line's own wrapper recorded, from the run itself or
+    // after it (an earlier one belongs to an earlier run).
+    let failed = id.and_then(|id| {
+        entries.iter().rev().find(|e| {
+            e.job
+                .as_deref()
+                .is_some_and(|x| x.trim_end_matches('!') == id)
+                && run.as_ref().is_none_or(|r| e.at >= r.at)
+        })
+    });
+    match (run, failed) {
+        (Some(r), Some(f)) if r.ok != Some(false) => Some(LastRun {
+            ok: Some(false),
+            exit: f.exit,
+            ..r
+        }),
+        (None, Some(f)) => Some(LastRun {
+            at: f.at,
+            ok: Some(false),
+            exit: f.exit,
+            took: None,
+        }),
+        (run, _) => run,
+    }
 }
 
 fn kv<'a>(lines: &[&'a str], key: &str) -> Option<&'a str> {
@@ -2045,6 +2183,10 @@ pub struct FailedJob {
 /// are one alert, not one each.
 pub const UNNAMED_CRON_JOB: &str = "cron job";
 
+/// (Cron lines OpnTerm's wrapper logged, `<id> exit <n>`, are printed as
+/// `@@opnterm-tail` lines, with the signed-in user's own marker lines as
+/// `@@opnterm-mark` to name them, only when there are any.)
+///
 /// The failed-jobs check run beside the status check (only where the
 /// host's Scheduled job alerts is on): systemd timers whose service last
 /// failed (two `systemctl show` calls for all of them), and cron lines of
@@ -2062,9 +2204,16 @@ pub fn failed_jobs_probe() -> String {
          if [ -n \"$S\" ]; then echo '@@opnterm-results'; \
          systemctl show --no-pager -p Id -p Result -p ExecMainStatus $S 2>/dev/null; fi; \
          fi; set +f; fi; \
+         TP='^[A-Za-z0-9_-]+!? exit [0-9]+$'; \
          if command -v journalctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then \
          journalctl -u cron -u crond -u cronie --since '-1 hour' --no-pager -o cat -q 2>/dev/null | grep -iE 'exit status|exited with|died with signal' | tail -n 20 | sed 's/^/@@opnterm-cron /'; \
-         elif [ -r /var/log/syslog ]; then grep -E 'CRON|crond' /var/log/syslog 2>/dev/null | grep -iE 'exit status|exited with|died with signal' | tail -n 20 | sed 's/^/@@opnterm-cron /'; fi; \
+         TL=$(journalctl -t opnterm-job --since '-1 hour' --no-pager -o cat -q 2>/dev/null | grep -E \"$TP\" | tail -n 20); \
+         else \
+         if [ -r /var/log/syslog ]; then grep -E 'CRON|crond' /var/log/syslog 2>/dev/null | grep -iE 'exit status|exited with|died with signal' | tail -n 20 | sed 's/^/@@opnterm-cron /'; fi; \
+         TL=$(grep -hE 'opnterm-job(\\[[0-9]+\\])?: ' /var/log/syslog /var/log/messages 2>/dev/null | sed 's/.*opnterm-job[^:]*: //' | grep -E \"$TP\" | tail -n 20); \
+         fi; \
+         if [ -n \"$TL\" ]; then echo \"$TL\" | sed 's/^/@@opnterm-tail /'; \
+         crontab -l 2>/dev/null | grep -F ' # opnterm:' | sed 's/^/@@opnterm-mark /'; fi; \
          exit 0")
 }
 
@@ -2092,6 +2241,10 @@ pub fn parse_failed(out: &str) -> Vec<FailedJob> {
         Results,
     }
     let mut part = Part::None;
+    // Failures OpnTerm's wrapper logged (marker id, exit), and the
+    // user's marker lines to name them by.
+    let mut tails: Vec<(String, i32)> = Vec::new();
+    let mut marks: Vec<(String, String)> = Vec::new();
     let mut lines = out.lines().map(|l| l.trim_end_matches('\r')).peekable();
     while let Some(line) = lines.next() {
         match line.trim() {
@@ -2130,7 +2283,20 @@ pub fn parse_failed(out: &str) -> Vec<FailedJob> {
             }
             continue;
         }
-        if let Some(unit) = line.strip_prefix("@@opnterm-failed ") {
+        if let Some(msg) = line.strip_prefix("@@opnterm-tail ") {
+            if let Some((id, code)) = tail_message(msg) {
+                tails.push((id.to_string(), code));
+            }
+        } else if let Some(text) = line.strip_prefix("@@opnterm-mark ") {
+            if let Some(at) = text.rfind(&format!(" {MARKER}")) {
+                let rest = &text[at + 1 + MARKER.len()..];
+                let (id, name) = rest.split_once(' ').unwrap_or((rest, ""));
+                marks.push((
+                    id.trim_end_matches('!').to_string(),
+                    unescape_percent(name.trim()),
+                ));
+            }
+        } else if let Some(unit) = line.strip_prefix("@@opnterm-failed ") {
             let mut exit = None;
             while let Some(next) = lines.peek() {
                 if next.starts_with("@@") {
@@ -2193,6 +2359,30 @@ pub fn parse_failed(out: &str) -> Vec<FailedJob> {
             if !list.iter().any(|f| f.name == name) {
                 list.push(FailedJob { name, exit });
             }
+        }
+    }
+    // The wrapper's records: a job whose alert is off ends in `!`. The
+    // daemon's own unnamed line for the same failure is the same failure.
+    for (id, code) in tails.iter().rev() {
+        if id.ends_with('!') {
+            continue;
+        }
+        let name = marks
+            .iter()
+            .find(|(m, _)| m == id)
+            .map(|(_, n)| n.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| format!("{UNNAMED_CRON_JOB} {id}"));
+        let name: String = name.chars().take(80).collect();
+        list.retain(|f| !(f.name == UNNAMED_CRON_JOB && f.exit == Some(*code)));
+        if !list.iter().any(|f| f.name == name) {
+            list.insert(
+                0,
+                FailedJob {
+                    name,
+                    exit: Some(*code),
+                },
+            );
         }
     }
     // The timers whose service did not succeed, before the cron lines.

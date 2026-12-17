@@ -26,6 +26,12 @@ fn list(name: &str) -> JobList {
     parse_list(&fixture(name))
 }
 
+/// A command as OpnTerm writes it into a crontab line (the failure record
+/// around it), for the marker id `id` (with its `!` when alerts are off).
+fn w(command: &str, id: &str) -> String {
+    format!("( {command}{}", tail(id))
+}
+
 fn job<'a>(l: &'a JobList, name: &str) -> &'a Job {
     l.jobs.iter().find(|j| j.name == name).unwrap_or_else(|| {
         panic!(
@@ -171,7 +177,10 @@ fn add_appends_one_line_and_keeps_every_byte_before_it() {
     assert!(after.starts_with(MESSY.as_bytes()), "old bytes changed");
     assert_eq!(
         String::from_utf8(after[MESSY.len()..].to_vec()).unwrap(),
-        "0 4 * * 0 /opt/report.sh --all # opnterm:ab12cd34 Weekly report\n"
+        format!(
+            "0 4 * * 0 {} # opnterm:ab12cd34 Weekly report\n",
+            w("/opt/report.sh --all", "ab12cd34")
+        )
     );
 }
 
@@ -182,7 +191,10 @@ fn add_to_a_crontab_without_a_final_newline_starts_a_new_line() {
     assert_eq!(h.run(&cmd).0, 0);
     assert_eq!(
         String::from_utf8(h.crontab()).unwrap(),
-        "0 1 * * * a.sh\n0 4 * * 0 b.sh # opnterm:00000001 B\n"
+        format!(
+            "0 1 * * * a.sh\n0 4 * * 0 {} # opnterm:00000001 B\n",
+            w("b.sh", "00000001")
+        )
     );
 }
 
@@ -195,7 +207,7 @@ fn add_creates_the_crontab_when_the_user_has_none() {
     assert_eq!(status, 0, "{out}");
     assert_eq!(
         String::from_utf8(h.crontab()).unwrap(),
-        "0 4 * * 0 a.sh # opnterm:00000002 A\n"
+        format!("0 4 * * 0 {} # opnterm:00000002 A\n", w("a.sh", "00000002"))
     );
 }
 
@@ -248,7 +260,8 @@ fn edit_changes_exactly_one_line() {
         &h.crontab(),
         5,
         Some(&|l| {
-            l.starts_with("0 4 * * 0 /usr/local/bin/backup.sh --fast # opnterm:")
+            l.starts_with("0 4 * * 0 ( /usr/local/bin/backup.sh --fast ); s=$?;")
+                && l.contains(" # opnterm:")
                 && l.ends_with(" Nightly backup")
         }),
     )
@@ -266,7 +279,10 @@ fn edit_keeps_the_marker_id_and_a_paused_line_paused() {
     assert_eq!(h.run(&cmd).0, 0);
     assert_eq!(
         String::from_utf8(h.crontab()).unwrap(),
-        "#opnterm-paused 0 4 * * 0 new.sh # opnterm:aa11bb22 New name\n0 1 * * * keep.sh\n"
+        format!(
+            "#opnterm-paused 0 4 * * 0 {} # opnterm:aa11bb22 New name\n0 1 * * * keep.sh\n",
+            w("new.sh", "aa11bb22")
+        )
     );
 }
 
@@ -453,7 +469,10 @@ fn percent_is_escaped_and_nothing_reaches_the_shell() {
     assert_eq!(stored.lines().count(), 1);
     let expect_cmd = NASTY.replace('%', "\\%");
     assert!(
-        stored.starts_with(&format!("0 4 * * 0 {expect_cmd} # opnterm:deadbeef ")),
+        stored.starts_with(&format!(
+            "0 4 * * 0 {} # opnterm:deadbeef ",
+            w(&expect_cmd, "deadbeef")
+        )),
         "{stored}"
     );
     assert!(stored.contains("5\\%"), "name's % is escaped too");
@@ -1007,6 +1026,7 @@ fn tool_ids_are_short_and_safe() {
 fn dump_read_command() {
     if let Ok(path) = std::env::var("OPNTERM_DUMP_JOBS_CMD") {
         std::fs::write(&path, read_command(Access::User)).unwrap();
+        std::fs::write(format!("{path}-probe"), failed_jobs_probe()).unwrap();
         std::fs::write(
             format!("{path}-sudo"),
             read_command(Access::Sudo { password: None }),
@@ -1030,7 +1050,10 @@ fn a_job_can_turn_its_own_alerts_off_in_its_marker() {
     assert!(
         String::from_utf8(after.clone())
             .unwrap()
-            .ends_with("0 4 * * 0 q.sh # opnterm:0a0b0c0d! Quiet\n")
+            .ends_with(&format!(
+                "0 4 * * 0 {} # opnterm:0a0b0c0d! Quiet\n",
+                w("q.sh", "0a0b0c0d!")
+            ))
     );
     let jobs = user_jobs(&after);
     let q = jobs.iter().find(|j| j.name == "Quiet").unwrap();
@@ -1205,7 +1228,13 @@ fn add_never_wipes_a_crontab_it_could_not_read() {
 fn approvers_see_the_cron_line_never_the_shell_command() {
     let d = draft("Nightly", "echo hi");
     let t = draft_approval_text(&d, "0a0b0c0d");
-    assert_eq!(t, "0 4 * * 0 echo hi # opnterm:0a0b0c0d Nightly");
+    assert_eq!(
+        t,
+        format!(
+            "0 4 * * 0 {} # opnterm:0a0b0c0d Nightly",
+            w("echo hi", "0a0b0c0d")
+        )
+    );
     let jobs = user_jobs(MESSY.as_bytes());
     assert_eq!(
         job_approval_text(&jobs[0]),
@@ -1274,7 +1303,7 @@ fn editing_the_schedule_keeps_a_foreign_commands_bytes() {
     assert!(
         String::from_utf8(h.crontab())
             .unwrap()
-            .starts_with("5 * * * * echo 60\\% done # opnterm:")
+            .starts_with("5 * * * * ( echo 60\\% done ); s=$?;")
     );
 }
 
@@ -1354,4 +1383,383 @@ fn timers_are_probed_with_two_systemctl_calls_whatever_their_number() {
             },
         ]
     );
+}
+
+// ===== cron failures recorded in the system log =====
+
+/// A stand-in `logger` that appends "<tag>: <message>" to `logger.out`.
+fn with_logger(h: &Host) {
+    let p = h.path("logger");
+    std::fs::write(
+        &p,
+        "#!/bin/sh\n[ \"$1\" = -t ] || exit 9\necho \"$2: $3\" >> \"$FAKE_DIR/logger.out\"\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn stored_line(h: &Host) -> String {
+    String::from_utf8(h.crontab())
+        .unwrap()
+        .lines()
+        .last()
+        .unwrap()
+        .to_string()
+}
+
+/// The command part of a stored line (what cron hands `sh`, `%` as cron
+/// reads it: only the text before the first unescaped one).
+fn cron_command(line: &str) -> String {
+    let rest = line.splitn(6, ' ').nth(5).unwrap();
+    let at = rest.rfind(" # opnterm:").unwrap();
+    rest[..at].replace("\\%", "%")
+}
+
+#[test]
+fn the_tail_is_added_once_on_add_and_on_every_edit() {
+    let h = Host::new(b"");
+    let d = draft("Job", "echo hi");
+    assert_eq!(
+        h.run(&add_command(&d, "0a0b0c0d", Access::User).unwrap()).0,
+        0
+    );
+    let line = stored_line(&h);
+    assert_eq!(line.matches("opnterm-job").count(), 1, "{line}");
+    assert!(line.contains(&tail("0a0b0c0d")));
+    for round in 0..3 {
+        let jobs = user_jobs(&h.crontab());
+        let edited = JobDraft {
+            command: jobs[0].command.clone(),
+            ..draft("Job", "x")
+        };
+        assert_eq!(edited.command, "echo hi", "round {round}");
+        assert_eq!(
+            h.run(&edit_command(&jobs[0], &edited, Access::User).unwrap())
+                .0,
+            0
+        );
+        assert_eq!(stored_line(&h), line, "saving unchanged keeps one tail");
+    }
+    // A changed command is wrapped once too.
+    let jobs = user_jobs(&h.crontab());
+    let changed = draft("Job", "echo bye");
+    assert_eq!(
+        h.run(&edit_command(&jobs[0], &changed, Access::User).unwrap())
+            .0,
+        0
+    );
+    let line = stored_line(&h);
+    assert_eq!(line.matches("opnterm-job").count(), 1, "{line}");
+    assert!(line.contains(&w("echo bye", "0a0b0c0d")));
+}
+
+#[test]
+fn the_tail_is_stripped_for_display_and_edit() {
+    let line = format!(
+        "0 4 * * 0 {} # opnterm:aa11bb22 Nightly",
+        w("backup.sh --all", "aa11bb22")
+    );
+    let jobs = user_jobs(format!("{line}\n").as_bytes());
+    assert_eq!(jobs[0].command, "backup.sh --all");
+    assert_eq!(jobs[0].name, "Nightly");
+    assert_eq!(
+        jobs[0].raw.as_deref(),
+        Some(line.as_str()),
+        "raw stays as written"
+    );
+    // Alerts off: the tail carries the `!`.
+    let line = format!("0 4 * * 0 {} # opnterm:aa11bb22! Q", w("q.sh", "aa11bb22!"));
+    let jobs = user_jobs(format!("{line}\n").as_bytes());
+    assert_eq!(jobs[0].command, "q.sh");
+    assert!(!jobs[0].alert);
+}
+
+#[test]
+fn only_the_exact_form_is_stripped() {
+    // No marker: never touched, even with the exact tail.
+    let bare = format!("0 4 * * 0 {}", w("x.sh", "aa11bb22"));
+    assert_eq!(
+        user_jobs(format!("{bare}\n").as_bytes())[0].command,
+        w("x.sh", "aa11bb22")
+    );
+    // A marker whose id differs from the tail's.
+    let other = format!("0 4 * * 0 {} # opnterm:cc33dd44 X", w("x.sh", "aa11bb22"));
+    assert_eq!(
+        user_jobs(format!("{other}\n").as_bytes())[0].command,
+        w("x.sh", "aa11bb22")
+    );
+    // A marker without the alert `!` the tail has.
+    let off = format!("0 4 * * 0 {} # opnterm:aa11bb22! X", w("x.sh", "aa11bb22"));
+    assert_eq!(
+        user_jobs(format!("{off}\n").as_bytes())[0].command,
+        w("x.sh", "aa11bb22")
+    );
+    // A tail altered by hand.
+    let edited = format!("0 4 * * 0 {} # opnterm:aa11bb22 X", w("x.sh", "aa11bb22"))
+        .replace("exit $s\"", "exit 1\"");
+    assert!(
+        user_jobs(format!("{edited}\n").as_bytes())[0]
+            .command
+            .starts_with("( x.sh )")
+    );
+    // Only a prefix of the form.
+    let half = "0 4 * * 0 ( x.sh ) # opnterm:aa11bb22 X\n";
+    assert_eq!(user_jobs(half.as_bytes())[0].command, "( x.sh )");
+}
+
+#[test]
+fn a_hand_written_line_is_untouched_until_it_is_saved() {
+    let text = "0 1 * * * /opt/a.sh # opnterm:aa11bb22 Hand\n0 2 * * * b.sh\n";
+    let h = Host::new(text.as_bytes());
+    // Reading rewrites nothing (the list is parsed, the crontab is as it was).
+    let jobs = user_jobs(&h.crontab());
+    assert_eq!(jobs[0].command, "/opt/a.sh");
+    assert_eq!(h.crontab(), text.as_bytes());
+    // Pause and Resume: byte for byte.
+    let paused = pause_command(&jobs[0], Access::User).unwrap();
+    assert_eq!(h.run(&paused).0, 0);
+    assert_eq!(
+        String::from_utf8(h.crontab()).unwrap(),
+        format!("{PAUSED}0 1 * * * /opt/a.sh # opnterm:aa11bb22 Hand\n0 2 * * * b.sh\n")
+    );
+    let jobs = user_jobs(&h.crontab());
+    assert_eq!(h.run(&resume_command(&jobs[0], Access::User).unwrap()).0, 0);
+    assert_eq!(h.crontab(), text.as_bytes());
+    // Saved through OpnTerm: it gets the tail.
+    let jobs = user_jobs(&h.crontab());
+    let d = JobDraft {
+        command: jobs[0].command.clone(),
+        ..draft("Hand", "x")
+    };
+    assert_eq!(
+        h.run(&edit_command(&jobs[0], &d, Access::User).unwrap()).0,
+        0
+    );
+    let now = String::from_utf8(h.crontab()).unwrap();
+    assert!(now.contains(&w("/opt/a.sh", "aa11bb22")), "{now}");
+    assert!(now.ends_with("0 2 * * * b.sh\n"));
+}
+
+#[test]
+fn pause_and_resume_keep_a_wrapped_line_byte_for_byte() {
+    let h = Host::new(b"");
+    assert_eq!(
+        h.run(&add_command(&draft("J", "echo 100%"), "0a0b0c0d", Access::User).unwrap())
+            .0,
+        0
+    );
+    let before = h.crontab();
+    let jobs = user_jobs(&before);
+    assert_eq!(h.run(&pause_command(&jobs[0], Access::User).unwrap()).0, 0);
+    let jobs = user_jobs(&h.crontab());
+    assert!(jobs[0].paused);
+    assert_eq!(jobs[0].command, "echo 100%");
+    assert_eq!(h.run(&resume_command(&jobs[0], Access::User).unwrap()).0, 0);
+    assert_eq!(h.crontab(), before);
+}
+
+#[test]
+fn a_foreign_percent_or_comment_is_written_as_typed() {
+    // A bare % would cut the wrapper, a # comment would swallow its `)`.
+    let text = "0 1 * * * echo 50% done # opnterm:aa11bb22 P\n0 2 * * * b.sh # keep me # opnterm:bb22cc33 C\n";
+    let h = Host::new(text.as_bytes());
+    let jobs = user_jobs(&h.crontab());
+    for j in &jobs {
+        let d = JobDraft {
+            command: j.command.clone(),
+            ..draft("n", "x")
+        };
+        assert_eq!(h.run(&edit_command(j, &d, Access::User).unwrap()).0, 0);
+    }
+    assert!(
+        !String::from_utf8(h.crontab())
+            .unwrap()
+            .contains("opnterm-job")
+    );
+}
+
+#[test]
+fn a_wrapped_command_behaves_as_the_plain_one_and_logs_only_failures() {
+    // `%`, quotes, `;` and `&&`: run through sh as cron would run them.
+    let h = Host::new(b"");
+    with_logger(&h);
+    let cmds = [
+        ("echo 'a b' && echo \"it's 50%\"; echo err >&2", 0),
+        ("echo out; exit 3", 3),
+        ("false && echo no; true", 0),
+        ("echo x | grep -q y", 1),
+        ("printf '%s\\n' \"a;b\"", 0),
+    ];
+    for (i, (cmd, code)) in cmds.iter().enumerate() {
+        let id = format!("0000000{i}");
+        let ctab = Host::new(b"");
+        assert_eq!(
+            ctab.run(&add_command(&draft("n", cmd), &id, Access::User).unwrap())
+                .0,
+            0
+        );
+        let line = stored_line(&ctab);
+        let wrapped = cron_command(&line);
+        let run = |c: &str| {
+            let p = format!(
+                "{}:{}",
+                h.dir.path().display(),
+                std::env::var("PATH").unwrap()
+            );
+            let o = Command::new("sh")
+                .arg("-c")
+                .arg(c)
+                .env("PATH", p)
+                .env("FAKE_DIR", h.dir.path())
+                .output()
+                .unwrap();
+            (o.status.code().unwrap(), o.stdout, o.stderr)
+        };
+        let plain = run(cmd);
+        let _ = std::fs::remove_file(h.path("logger.out"));
+        let tailed = run(&wrapped);
+        assert_eq!(plain, tailed, "{cmd}: output and status are the same");
+        assert_eq!(tailed.0, *code);
+        let logged = std::fs::read_to_string(h.path("logger.out")).unwrap_or_default();
+        if *code == 0 {
+            assert_eq!(logged, "", "{cmd}: nothing logged on success");
+        } else {
+            assert_eq!(logged, format!("opnterm-job: {id} exit {code}\n"), "{cmd}");
+        }
+    }
+}
+
+#[test]
+fn a_host_without_logger_does_not_break_the_job() {
+    let line = w("echo hi; exit 4", "0a0b0c0d");
+    let o = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(&line)
+        .env("PATH", "/nonexistent")
+        .output()
+        .unwrap_or_else(|_| panic!("sh"));
+    // No PATH at all: sh builtins only (echo), no logger, status kept.
+    assert_eq!(o.status.code(), Some(4));
+}
+
+fn log_with(tag_lines: &str) -> String {
+    format!(
+        "@@opnterm-now\n1797437796 +0000\n@@opnterm-crontab root\n{}\n@@opnterm-rc 0\n@@opnterm-log syslog\n{tag_lines}",
+        format_args!(
+            "0 1 * * * {} # opnterm:aa11bb22 Backup\n0 2 * * * {} # opnterm:cc33dd44! Quiet\n0 3 * * * c.sh # opnterm:ee55ff66 Plain",
+            w("b.sh", "aa11bb22"),
+            w("q.sh", "cc33dd44!")
+        )
+    )
+}
+
+#[test]
+fn failure_log_lines_make_the_last_run_failed_with_the_exit_code() {
+    let ran = format!(
+        "Dec 16 01:00:01 web CRON[10]: (root) CMD ({})",
+        w("b.sh", "aa11bb22")
+    );
+    let l = parse_list(&log_with(&format!(
+        "{ran}\nDec 16 01:00:02 web opnterm-job[11]: aa11bb22 exit 2\n"
+    )));
+    let j = l.jobs.iter().find(|j| j.name == "Backup").unwrap();
+    let last = j.last.as_ref().unwrap();
+    assert_eq!((last.ok, last.exit), (Some(false), Some(2)));
+    assert!(j.failed());
+    assert!(j.last_text(l.now).contains("failed (exit 2)"));
+    // BusyBox puts the facility before the tag; no pid.
+    let l = parse_list(&log_with(&format!(
+        "{ran}\nDec 16 01:00:02 web user.notice opnterm-job: aa11bb22 exit 7\n"
+    )));
+    assert_eq!(
+        l.jobs
+            .iter()
+            .find(|j| j.name == "Backup")
+            .unwrap()
+            .last
+            .as_ref()
+            .unwrap()
+            .exit,
+        Some(7)
+    );
+    // A failure with no run line in the log still shows.
+    let l = parse_list(&log_with(
+        "2026-12-16T01:00:02+0000 web opnterm-job[11]: aa11bb22 exit 5\n",
+    ));
+    assert_eq!(
+        l.jobs
+            .iter()
+            .find(|j| j.name == "Backup")
+            .unwrap()
+            .last
+            .as_ref()
+            .unwrap()
+            .exit,
+        Some(5)
+    );
+    // The muted job's id carries the `!`: still its failure.
+    let l = parse_list(&log_with(
+        "2026-12-16T02:00:02+0000 web opnterm-job[11]: cc33dd44! exit 1\n",
+    ));
+    assert!(l.jobs.iter().find(|j| j.name == "Quiet").unwrap().failed());
+    // An earlier failure belongs to an earlier run; another job is not hit.
+    let later = format!(
+        "Dec 16 01:30:00 web CRON[12]: (root) CMD ({})",
+        w("b.sh", "aa11bb22")
+    );
+    let l = parse_list(&log_with(&format!(
+        "{ran}\nDec 16 01:00:02 web opnterm-job[11]: aa11bb22 exit 2\n{later}\n"
+    )));
+    let j = l.jobs.iter().find(|j| j.name == "Backup").unwrap();
+    assert!(!j.failed(), "a later run started: not the failed one");
+    assert!(!l.jobs.iter().find(|j| j.name == "Plain").unwrap().failed());
+    // The run line of a wrapped job is found by its plain command.
+    assert!(j.last.is_some());
+}
+
+#[test]
+fn the_read_command_reads_the_opnterm_job_lines() {
+    let c = read_command(Access::User);
+    assert!(c.contains("journalctl -t opnterm-job"));
+    assert!(c.contains("/var/log/messages"));
+}
+
+#[test]
+fn the_probe_reports_wrapper_failures_and_respects_the_alert_switch() {
+    let p = failed_jobs_probe();
+    assert!(p.contains("journalctl -t opnterm-job") && p.contains("@@opnterm-tail"));
+    assert_eq!(
+        p.matches("journalctl").count(),
+        3,
+        "one more journalctl call, no more"
+    );
+    let out = "@@opnterm-tail aa11bb22 exit 2\n@@opnterm-tail cc33dd44! exit 1\n\
+               @@opnterm-mark 0 1 * * * x # opnterm:aa11bb22 Backup 50\\%\n\
+               @@opnterm-mark 0 2 * * * y # opnterm:cc33dd44! Quiet\n";
+    let f = parse_failed(out);
+    assert_eq!(
+        f,
+        vec![FailedJob {
+            name: "Backup 50%".into(),
+            exit: Some(2)
+        }]
+    );
+    // A job nobody can name (root's, the probe is not root) still alerts.
+    let f = parse_failed("@@opnterm-tail 99999999 exit 3\n");
+    assert_eq!(
+        f,
+        vec![FailedJob {
+            name: "cron job 99999999".into(),
+            exit: Some(3)
+        }]
+    );
+    // Exit 0 and malformed lines are not failures.
+    assert!(parse_failed("@@opnterm-tail aa11bb22 exit 0\n@@opnterm-tail junk\n").is_empty());
+    // Debian's unnamed line for the same failure is not a second alert.
+    let f = parse_failed(
+        "@@opnterm-cron 2026-12-16T01:00:03+0000 h CRON[1]: (CRON) error (grandchild #2 failed with exit status 2)\n\
+         @@opnterm-tail aa11bb22 exit 2\n",
+    );
+    assert_eq!(f.len(), 1);
 }

@@ -1006,6 +1006,10 @@ impl ServicesView {
                     )
                     .child("Alert me if it fails"),
             )
+            .child(caption(
+                "A failed run is recorded in the host's system log (opnterm-job).",
+                theme,
+            ))
             .when(p.alert && !alerts_on, |d| {
                 d.child(caption(
                     "Scheduled job alerts are off for this host: turn them on in its \

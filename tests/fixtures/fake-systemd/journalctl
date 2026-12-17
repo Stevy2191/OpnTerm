@@ -2,13 +2,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # A stand-in for journalctl, for the Services browser test (#107): a unit's
 # lines from /var/lib/fake-systemd/journal, the last -n or those after a
-# cursor (a line number), with --show-cursor's last line. Like the real
+# cursor (a line number), with --show-cursor's last line; -t TAG is the
+# same for a syslog identifier (OpnTerm's `opnterm-job` failure lines). Like the real
 # one, a user outside the journal's groups sees none of the system's lines.
 S=/var/lib/fake-systemd
-unit="" n=10 after=""
+unit="" tag="" n=10 after=""
 while [ $# -gt 0 ]; do
   case "$1" in
   -u) unit="$2"; shift ;;
+  -t) tag="$2"; shift ;;
   -n) n="$2"; shift ;;
   --after-cursor) after="$2"; shift ;;
   --since | --until | -o) shift ;;
@@ -21,7 +23,7 @@ if [ "$(id -u)" != 0 ]; then
   echo "-- No entries --"
   exit 0
 fi
-lines=$(grep -F " ${unit%.service}[" "$S/journal")
+lines=$(grep -F " ${tag:-${unit%.service}}[" "$S/journal")
 total=$(printf '%s\n' "$lines" | grep -c .)
 if [ -n "$after" ]; then
   printf '%s\n' "$lines" | tail -n +"$((after + 1))" | grep .

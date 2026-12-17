@@ -522,7 +522,8 @@ private fun JobSheetPanel(
                 Text("Alert me if it fails")
             }
             Text(
-                "Needs Scheduled job alerts turned on for this host.",
+                "Needs Scheduled job alerts turned on for this host. " +
+                    "A failed run is recorded in the host's system log (opnterm-job).",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
