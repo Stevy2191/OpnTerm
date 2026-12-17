@@ -239,6 +239,8 @@ class EndToEndTest {
         // A snippet with a placeholder, made on the Snippets screen (the
         // + panel's Manage snippets) ...
         rule.onNodeWithContentDescription("Keys, snippets and history").performClick()
+        // The panel slides in: wait for its tab before tapping it.
+        waitFor { rule.onAllNodes(hasText("SNIPPETS")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("SNIPPETS").performClick()
         rule.onNodeWithText("Manage snippets").performClick()
         rule.onNodeWithContentDescription("New snippet").performClick()
@@ -252,6 +254,8 @@ class EndToEndTest {
         rule.onNodeWithText("fixture").performClick()
         waitFor { rule.onAllNodes(hasText("MAIN")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithContentDescription("Keys, snippets and history").performClick()
+        // The panel slides in: wait for its tab before tapping it.
+        waitFor { rule.onAllNodes(hasText("SNIPPETS")).fetchSemanticsNodes().isNotEmpty() }
         rule.onNodeWithText("SNIPPETS").performClick()
         waitForText("Say")
         shot("3-snippets-panel")
