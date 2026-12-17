@@ -36,8 +36,30 @@ use crate::scan_import::{FoundDevice, ScanRow, hosts_from_rows};
 
 /// The most addresses one scan probes (a /22), as in the scanner.
 pub const MAX_TARGETS: usize = 1024;
-/// The most ports one scan probes on each address.
+/// The most ports one scan probes on each address, apart from the "All
+/// ports" preset: a scan of more ports than this is an All ports scan.
 pub const MAX_PORTS: usize = 1024;
+/// The most addresses an All ports scan (more than [`MAX_PORTS`] ports on
+/// each) covers: it is slow and noisy, so it is for a few devices.
+pub const ALL_PORTS_MAX_ADDRESSES: usize = 16;
+/// How long the scanner waits for one port to answer, in milliseconds
+/// (`opnterm_scan::ScanOptions::connect_timeout`'s default).
+pub const PROBE_TIMEOUT_MS: u64 = 800;
+/// The ports OpnTerm connects to: SSH, Telnet, web, RDP
+/// (`opnterm_scan::DEFAULT_PORTS`, which a test keeps equal).
+pub const DEFAULT_PORTS: [u16; 5] = [22, 23, 80, 443, 3389];
+/// The 100 TCP ports most often found open, ascending
+/// (`opnterm_scan::COMMON_PORTS`, which a test keeps equal).
+pub const COMMON_PORTS: [u16; 100] = [
+    7, 9, 13, 21, 22, 23, 25, 26, 37, 53, 79, 80, 81, 88, 106, 110, 111, 113, 119, 135, 139, 143,
+    144, 179, 199, 389, 427, 443, 444, 445, 465, 513, 514, 515, 543, 544, 548, 554, 587, 631, 646,
+    873, 990, 993, 995, 1025, 1026, 1027, 1028, 1029, 1110, 1433, 1720, 1723, 1755, 1900, 2000,
+    2001, 2049, 2121, 2717, 3000, 3128, 3306, 3389, 3986, 4899, 5000, 5009, 5051, 5060, 5101, 5190,
+    5357, 5432, 5631, 5666, 5800, 5900, 6000, 6001, 6646, 7070, 8000, 8008, 8009, 8080, 8081, 8443,
+    8888, 9100, 9999, 10000, 32768, 49152, 49153, 49154, 49155, 49156, 49157,
+];
+/// The All ports range, as typed in a port list.
+pub const ALL_PORTS_TEXT: &str = "1-65535";
 /// Saved address lists kept in the settings, at most.
 pub const MAX_SAVED_TARGETS: usize = 32;
 /// The longest name of a saved address list, in characters.
@@ -545,7 +567,11 @@ impl Column {
     }
 }
 
-/// A port preset of the scan setup.
+/// A port preset of the scan setup, the same on the app and the web page.
+///
+/// Kept in this computer's `settings.json` only (never synced). Stored by
+/// [`PortPreset::key`]; a key this version does not know (an older app
+/// reading `all`) loads as the default, so the rest of the settings load.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PortPreset {
     /// The ports OpnTerm connects to (SSH, Telnet, web, RDP).
@@ -555,15 +581,18 @@ pub enum PortPreset {
     SshOnly,
     /// The 100 most common ports.
     Common,
+    /// Every port, 1\u{2013}65535: slow, for a few addresses.
+    All,
     /// The user's own list.
     Custom,
 }
 
 impl PortPreset {
-    pub const ALL: [PortPreset; 4] = [
+    pub const ALL: [PortPreset; 5] = [
         PortPreset::OpnTerm,
         PortPreset::SshOnly,
         PortPreset::Common,
+        PortPreset::All,
         PortPreset::Custom,
     ];
 
@@ -572,10 +601,12 @@ impl PortPreset {
             PortPreset::OpnTerm => "opnterm",
             PortPreset::SshOnly => "ssh",
             PortPreset::Common => "common100",
+            PortPreset::All => "all",
             PortPreset::Custom => "custom",
         }
     }
 
+    /// The preset stored as `k`; the default for a key not known here.
     pub fn from_key(k: &str) -> PortPreset {
         PortPreset::ALL
             .into_iter()
@@ -585,12 +616,117 @@ impl PortPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            PortPreset::OpnTerm => "Common ports",
+            PortPreset::OpnTerm => "OpnTerm ports",
             PortPreset::SshOnly => "SSH only",
             PortPreset::Common => "Top 100",
+            PortPreset::All => "All ports",
             PortPreset::Custom => "Custom",
         }
     }
+
+    /// The explanation on the preset's button.
+    pub fn tip(self) -> String {
+        match self {
+            PortPreset::OpnTerm => format!(
+                "The ports OpnTerm can connect to: {}",
+                port_list_text(&DEFAULT_PORTS)
+            ),
+            PortPreset::SshOnly => "Only SSH (port 22): the quickest scan".to_string(),
+            PortPreset::Common => format!(
+                "The {} TCP ports most often found open: {}",
+                COMMON_PORTS.len(),
+                port_list_text(&COMMON_PORTS)
+            ),
+            PortPreset::All => format!(
+                "Every TCP port, 1\u{2013}65535. It takes a long while and some firewalls treat \
+                 it as an attack, so it covers at most {ALL_PORTS_MAX_ADDRESSES} addresses at a time."
+            ),
+            PortPreset::Custom => "Your own list, such as 22, 80, 8000-8100".to_string(),
+        }
+    }
+
+    /// The ports of a fixed preset; `None` for Custom.
+    pub fn ports(self) -> Option<Vec<u16>> {
+        match self {
+            PortPreset::OpnTerm => Some(DEFAULT_PORTS.to_vec()),
+            PortPreset::SshOnly => Some(vec![22]),
+            PortPreset::Common => Some(COMMON_PORTS.to_vec()),
+            PortPreset::All => Some((1..=u16::MAX).collect()),
+            PortPreset::Custom => None,
+        }
+    }
+
+    /// The port list as typed (the web page's Ports field); `None` for
+    /// Custom.
+    pub fn text(self) -> Option<String> {
+        match self {
+            PortPreset::All => Some(ALL_PORTS_TEXT.to_string()),
+            p => p
+                .ports()
+                .map(|v| v.iter().map(u16::to_string).collect::<Vec<_>>().join(", ")),
+        }
+    }
+
+    /// Which preset a typed port list is: empty is OpnTerm (the server's
+    /// default), a list equal to a preset's is that preset, else Custom.
+    pub fn of_text(text: &str) -> PortPreset {
+        if text.trim().is_empty() {
+            return PortPreset::OpnTerm;
+        }
+        match parse_scan_ports(text) {
+            Ok(list) => [
+                PortPreset::OpnTerm,
+                PortPreset::SshOnly,
+                PortPreset::Common,
+                PortPreset::All,
+            ]
+            .into_iter()
+            .find(|p| p.ports().as_deref() == Some(&list[..]))
+            .unwrap_or(PortPreset::Custom),
+            Err(_) => PortPreset::Custom,
+        }
+    }
+}
+
+/// Whether a scan of `ports` is an All ports scan (more ports than
+/// [`MAX_PORTS`]): the one the address limit and the time estimate apply to.
+pub fn is_all_ports(ports: &[u16]) -> bool {
+    ports.len() > MAX_PORTS
+}
+
+/// The refusal of an All ports scan of too many addresses.
+pub fn all_ports_limit(addresses: usize, ports: &[u16]) -> Result<(), String> {
+    if is_all_ports(ports) && addresses > ALL_PORTS_MAX_ADDRESSES {
+        return Err(format!(
+            "All ports scans at most {ALL_PORTS_MAX_ADDRESSES} addresses at a time; this range has {addresses}."
+        ));
+    }
+    Ok(())
+}
+
+/// Roughly how long an All ports scan of `addresses` takes, in minutes
+/// (at least 1): each address is 65535 ports, `parallel` of them at a
+/// time, each taking up to the probe timeout. Closed ports on a nearby
+/// device answer at once, so it is often quicker.
+pub fn all_ports_minutes(addresses: usize, parallel: u32) -> u64 {
+    let probes = addresses as u64 * u64::from(u16::MAX);
+    let ms = probes * PROBE_TIMEOUT_MS / u64::from(parallel.max(1));
+    (ms.div_ceil(60_000)).max(1)
+}
+
+/// What the confirmation before an All ports scan says.
+pub fn all_ports_confirm_text(addresses: usize, parallel: u32) -> String {
+    let m = all_ports_minutes(addresses, parallel);
+    format!(
+        "All ports on {addresses} {}: about {m} {}. Some firewalls treat a full scan as an \
+         attack. Scan?",
+        if addresses == 1 {
+            "address"
+        } else {
+            "addresses"
+        },
+        if m == 1 { "minute" } else { "minutes" },
+    )
 }
 
 /// The version of the stored [`DiscoveryPrefs`].
@@ -1069,6 +1205,17 @@ pub fn parse_targets(text: &str) -> Result<Vec<Ipv4Addr>, String> {
 /// Ports from a list such as `22, 80, 8000-8100`: sorted, each once, at
 /// most [`MAX_PORTS`].
 pub fn parse_ports(text: &str) -> Result<Vec<u16>, String> {
+    parse_ports_up_to(text, MAX_PORTS)
+}
+
+/// Like [`parse_ports`], but for a scan that may be an All ports scan: up
+/// to every port. The server reads a scan request's ports with this, and
+/// then applies [`all_ports_limit`].
+pub fn parse_scan_ports(text: &str) -> Result<Vec<u16>, String> {
+    parse_ports_up_to(text, usize::from(u16::MAX))
+}
+
+fn parse_ports_up_to(text: &str, max: usize) -> Result<Vec<u16>, String> {
     let mut set = BTreeSet::new();
     for e in text
         .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
@@ -1087,12 +1234,12 @@ pub fn parse_ports(text: &str) -> Result<Vec<u16>, String> {
         if b < a {
             return Err(bad());
         }
-        if usize::from(b - a) + set.len() >= MAX_PORTS * 2 {
-            return Err(format!("Scan at most {MAX_PORTS} ports at a time."));
+        if usize::from(b - a) + set.len() >= max * 2 {
+            return Err(format!("Scan at most {max} ports at a time."));
         }
         set.extend(a..=b);
-        if set.len() > MAX_PORTS {
-            return Err(format!("Scan at most {MAX_PORTS} ports at a time."));
+        if set.len() > max {
+            return Err(format!("Scan at most {max} ports at a time."));
         }
     }
     if set.is_empty() {
@@ -1432,6 +1579,22 @@ pub fn export_file_name(ext: &str, now_ms: i64) -> String {
 mod mac_source_tests {
     use super::*;
     use opnterm_scan::{Device, MacSource};
+
+    #[test]
+    fn the_port_lists_match_the_scanner() {
+        assert_eq!(DEFAULT_PORTS, opnterm_scan::DEFAULT_PORTS);
+        assert_eq!(COMMON_PORTS, opnterm_scan::COMMON_PORTS);
+        assert_eq!(
+            u128::from(PROBE_TIMEOUT_MS),
+            opnterm_scan::ScanOptions::default()
+                .connect_timeout
+                .as_millis()
+        );
+        assert_eq!(
+            u32::try_from(opnterm_scan::ScanOptions::default().concurrency).unwrap(),
+            DEFAULT_PARALLEL
+        );
+    }
 
     fn scanned(mac: &str, source: MacSource) -> Device {
         let mut d = Device::new(Ipv4Addr::new(10, 1, 1, 1));

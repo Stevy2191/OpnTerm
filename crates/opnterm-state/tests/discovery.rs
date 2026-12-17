@@ -497,3 +497,98 @@ fn notes_are_filtered_and_exported() {
         Some("Spare toner in the hall cupboard")
     );
 }
+
+#[test]
+fn port_presets_are_the_same_everywhere() {
+    use PortPreset::*;
+    let labels: Vec<_> = PortPreset::ALL.iter().map(|p| p.label()).collect();
+    assert_eq!(
+        labels,
+        [
+            "OpnTerm ports",
+            "SSH only",
+            "Top 100",
+            "All ports",
+            "Custom"
+        ]
+    );
+    assert_eq!(OpnTerm.ports().unwrap(), [22, 23, 80, 443, 3389]);
+    assert_eq!(SshOnly.ports().unwrap(), [22]);
+    assert_eq!(Common.ports().unwrap().len(), 100);
+    let all = All.ports().unwrap();
+    assert_eq!((all.len(), all[0], all[65534]), (65535, 1, 65535));
+    assert_eq!(Custom.ports(), None);
+    // The text the web page sends parses back to the same preset.
+    for p in [OpnTerm, SshOnly, Common, All] {
+        let t = p.text().unwrap();
+        assert_eq!(PortPreset::of_text(&t), p, "{t}");
+        assert_eq!(parse_scan_ports(&t).unwrap(), p.ports().unwrap());
+    }
+    assert_eq!(PortPreset::of_text(""), OpnTerm);
+    assert_eq!(PortPreset::of_text("22, 80"), Custom);
+    assert_eq!(PortPreset::of_text("nonsense"), Custom);
+    // Custom stays capped; the All ports range is read only by a scan.
+    assert!(parse_ports("1-65535").is_err());
+    assert!(parse_ports("1-1024").is_ok());
+    assert!(parse_scan_ports("1-65535").is_ok());
+    assert!(parse_scan_ports("0-10").is_err());
+}
+
+#[test]
+fn all_ports_is_limited_to_sixteen_addresses() {
+    let all = PortPreset::All.ports().unwrap();
+    assert!(is_all_ports(&all));
+    assert!(!is_all_ports(&PortPreset::Common.ports().unwrap()));
+    assert!(!is_all_ports(&(1..=1024).collect::<Vec<u16>>()));
+    assert!(all_ports_limit(16, &all).is_ok());
+    assert_eq!(
+        all_ports_limit(17, &all).unwrap_err(),
+        "All ports scans at most 16 addresses at a time; this range has 17."
+    );
+    // The limit is for All ports only.
+    assert!(all_ports_limit(1024, &[22, 80]).is_ok());
+}
+
+#[test]
+fn all_ports_estimate() {
+    // 65535 probes at 128 at a time, 0.8 s each: 409.6 s, about 7 minutes.
+    assert_eq!(all_ports_minutes(1, 128), 7);
+    assert_eq!(all_ports_minutes(4, 128), 28);
+    assert_eq!(all_ports_minutes(4, 512), 7);
+    assert_eq!(all_ports_minutes(16, 1024), 14);
+    // Never less than a minute, and a zero parallel does not divide by it.
+    assert_eq!(all_ports_minutes(1, 1024), 1);
+    assert!(all_ports_minutes(1, 0) > 1);
+    assert_eq!(
+        all_ports_confirm_text(4, 512),
+        "All ports on 4 addresses: about 7 minutes. Some firewalls treat a full scan as an attack. Scan?"
+    );
+    assert!(all_ports_confirm_text(1, 1024).starts_with("All ports on 1 address: about 1 minute."));
+}
+
+#[test]
+fn the_all_preset_is_stored_and_old_apps_fall_back() {
+    let mut p = DiscoveryPrefs::default();
+    assert_eq!(p.ports, PortPreset::OpnTerm);
+    p.ports = PortPreset::All;
+    let json = p.to_json();
+    assert_eq!(json["ports"], "all");
+    assert_eq!(DiscoveryPrefs::from_json(Some(&json)), p);
+    // A key this version does not know (what an older app sees for `all`)
+    // loads as the default, and the rest of the settings still load.
+    let mut v = json.clone();
+    v["ports"] = "something-newer".into();
+    v["parallel"] = 64.into();
+    let back = DiscoveryPrefs::from_json(Some(&v));
+    assert_eq!(back.ports, PortPreset::OpnTerm);
+    assert_eq!(back.parallel, 64);
+    // The stored key of the older presets did not change.
+    for (p, k) in [
+        (PortPreset::OpnTerm, "opnterm"),
+        (PortPreset::SshOnly, "ssh"),
+        (PortPreset::Common, "common100"),
+        (PortPreset::Custom, "custom"),
+    ] {
+        assert_eq!(p.key(), k);
+    }
+}

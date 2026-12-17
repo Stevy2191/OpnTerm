@@ -249,6 +249,49 @@ fn the_relay_rules_and_the_size_limit() {
 }
 
 #[test]
+fn all_ports_scans_at_most_sixteen_addresses() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _admin, reg) = with_admin_env(dir.path(), &[]);
+    let a = access(&reg);
+    let msg =
+        |n: usize| format!("All ports scans at most 16 addresses at a time; this range has {n}.");
+    // Over the limit: refused before anything starts, whatever the page checked.
+    let (st, v) = start(&s, &a, "10.0.0.0/24", "1-65535");
+    assert_eq!(st, 400, "{v}");
+    assert_eq!(v["message"].as_str(), Some(msg(254).as_str()), "{v}");
+    let (st, v) = start(&s, &a, "10.0.0.1-10.0.0.17", "1-65535");
+    assert_eq!(
+        (st, v["message"].as_str()),
+        (400, Some(msg(17).as_str())),
+        "{v}"
+    );
+    // Any list of more than 1024 ports is an All ports scan.
+    let (st, v) = start(&s, &a, "10.0.0.0/24", "1-2000");
+    assert_eq!(
+        (st, v["message"].as_str()),
+        (400, Some(msg(254).as_str())),
+        "{v}"
+    );
+    // Within it, the request is read as any other (the relay refuses this machine).
+    let (st, v) = start(&s, &a, "127.0.0.1", "1-65535");
+    assert_eq!(
+        (st, v["code"].as_str()),
+        (403, Some("relay_refused")),
+        "{v}"
+    );
+    // A list of at most 1024 ports keeps the old size limit only.
+    let (st, v) = start(&s, &a, "127.0.0.0/24", "1-1024");
+    assert_ne!(v["message"].as_str(), Some(msg(254).as_str()), "{v} {st}");
+    // A schedule keeps the 1024-port cap: a full scan is never repeated on a timer.
+    let (st, v) = s.post_auth(
+        "/v1/discovery/schedules",
+        &a,
+        &json!({"targets": "10.0.0.1", "ports": "1-65535", "every_minutes": 60, "enabled": true}),
+    );
+    assert_eq!(st, 400, "{v}");
+}
+
+#[test]
 fn ports_the_relay_refuses_are_left_out() {
     let dir = tempfile::tempdir().unwrap();
     let (s, _admin, reg) = with_admin_env(

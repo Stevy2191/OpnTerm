@@ -23,6 +23,10 @@ pub use opnterm_discovery::discovery::{
     export_json, host_from_device, kind_text, port_list_text, ports_text, rtt_text, service_name,
     suggested_protocol, view_rows,
 };
+pub use opnterm_discovery::discovery::{
+    DEFAULT_PARALLEL, PortPreset, all_ports_confirm_text, all_ports_limit, is_all_ports,
+    parse_scan_ports, parse_targets,
+};
 pub use opnterm_discovery::scan_import::{
     ScanRow, add_label, added_text, hosts_from_rows, scan_rows,
 };

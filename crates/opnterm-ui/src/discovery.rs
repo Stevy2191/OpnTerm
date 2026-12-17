@@ -55,15 +55,16 @@ use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
 use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_scan::{
-    COMMON_PORTS, Community, DEFAULT_PORTS, Device, Interface, MacAddr, Network, ScanEvent,
-    ScanOptions, interfaces, netinfo, reach,
+    Community, Device, Interface, MacAddr, Network, ScanEvent, ScanOptions, interfaces, netinfo,
+    reach,
 };
 use opnterm_state::device_kind::{DeviceId, DeviceKind, DeviceOverrides};
 use opnterm_state::discovery::{
     Column, ConnectKind, DiscoveredDevice, DiscoveryPrefs, PARALLEL_RANGE, PortPreset,
-    apply_overrides, browser_urls, can_wake, connect_host, device_id, export_csv, export_file_name,
-    export_json, host_from_device, kind_text, mac_counts, parse_ports, parse_targets,
-    port_list_text, ports_text, rtt_text, service_name, suggested_protocol, time_text, view_rows,
+    all_ports_confirm_text, all_ports_limit, apply_overrides, browser_urls, can_wake, connect_host,
+    device_id, export_csv, export_file_name, export_json, host_from_device, is_all_ports,
+    kind_text, mac_counts, parse_ports, parse_targets, port_list_text, ports_text, rtt_text,
+    service_name, suggested_protocol, time_text, view_rows,
 };
 use opnterm_state::inventory::{
     Change, DeviceStatus, Inventory, Remembered, ScanSummary, SeenNetwork, change_text,
@@ -623,11 +624,9 @@ impl DiscoveryView {
     }
 
     fn ports(&self, cx: &App) -> Result<Vec<u16>, String> {
-        match self.prefs.ports {
-            PortPreset::OpnTerm => Ok(DEFAULT_PORTS.to_vec()),
-            PortPreset::SshOnly => Ok(vec![22]),
-            PortPreset::Common => Ok(COMMON_PORTS.to_vec()),
-            PortPreset::Custom => parse_ports(self.custom_ports.read(cx).text()),
+        match self.prefs.ports.ports() {
+            Some(p) => Ok(p),
+            None => parse_ports(self.custom_ports.read(cx).text()),
         }
     }
 
@@ -637,6 +636,7 @@ impl DiscoveryView {
         self.setup_error = None;
         if p == PortPreset::Custom
             && self.prefs.ports != PortPreset::Custom
+            && self.prefs.ports != PortPreset::All
             && self.custom_ports.read(cx).text().trim().is_empty()
             && let Ok(current) = self.ports(cx)
         {
@@ -690,6 +690,13 @@ impl DiscoveryView {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
+        self.start_confirmed(false, cx);
+    }
+
+    /// Starts the scan. An All ports scan covers at most
+    /// [`ALL_PORTS_MAX_ADDRESSES`] addresses and first asks (`confirmed`:
+    /// it has been asked).
+    fn start_confirmed(&mut self, confirmed: bool, cx: &mut Context<Self>) {
         if self.running.is_some() {
             return;
         }
@@ -715,6 +722,31 @@ impl DiscoveryView {
                 return;
             }
         };
+        if is_all_ports(&opts.ports) {
+            if let Err(e) = all_ports_limit(addrs.len(), &opts.ports) {
+                self.setup_error = Some(e);
+                cx.notify();
+                return;
+            }
+            if !confirmed {
+                let view = cx.weak_entity();
+                let dialog = cx.new(|cx| {
+                    ConfirmDialog::new(
+                        "Scan all ports?",
+                        all_ports_confirm_text(addrs.len(), opts.concurrency as u32),
+                        "Scan",
+                        move |cx| {
+                            let _ = view.update(cx, |v, cx| v.start_confirmed(true, cx));
+                            Ok(())
+                        },
+                        cx,
+                    )
+                    .safe()
+                });
+                self.modals.update(cx, |m, cx| m.show(dialog, cx));
+                return;
+            }
+        }
         let Some(scanner) = self.scanner(cx) else {
             return;
         };
@@ -2254,31 +2286,7 @@ impl DiscoveryView {
         // Ports, parallel connections, SNMP, Start / Stop.
         let mut presets = segments(theme).flex_none();
         for (i, p) in PortPreset::ALL.into_iter().enumerate() {
-            let (label, tip) = match p {
-                PortPreset::OpnTerm => (
-                    p.label().to_string(),
-                    format!(
-                        "The ports OpnTerm can connect to: {}",
-                        port_list_text(DEFAULT_PORTS)
-                    ),
-                ),
-                PortPreset::SshOnly => (
-                    p.label().to_string(),
-                    "Only SSH (port 22): the quickest scan".to_string(),
-                ),
-                PortPreset::Common => (
-                    format!("{} ({})", p.label(), COMMON_PORTS.len()),
-                    format!(
-                        "The {} TCP ports most often found open: {}",
-                        COMMON_PORTS.len(),
-                        port_list_text(&COMMON_PORTS)
-                    ),
-                ),
-                PortPreset::Custom => (
-                    p.label().to_string(),
-                    "Your own list, such as 22, 80, 8000-8100".to_string(),
-                ),
-            };
+            let (label, tip) = (p.label().to_string(), p.tip());
             presets = presets.child(
                 segment(("disc-ports", i), label, self.prefs.ports == p, true, theme)
                     .flex_none()

@@ -10,7 +10,9 @@ use crate::api::{ApiJson, AuthUser, State};
 use crate::error::AppError;
 use axum::Json;
 use axum::extract::{Path, Query, State as S};
-use opnterm_discovery::discovery::{DiscoveredDevice, from_scan, parse_ports, parse_targets};
+use opnterm_discovery::discovery::{
+    DiscoveredDevice, all_ports_limit, from_scan, parse_scan_ports, parse_targets,
+};
 use opnterm_discovery::wire::to_wire;
 use opnterm_proto::discovery::{
     Device, ScanEvents, ScanInfo, ScanList, ScanRequest, ScanResult, ScanStarted, ScanState,
@@ -279,8 +281,11 @@ pub(crate) fn plan(
         .filter(|p| !p.is_empty())
     {
         None => opnterm_scan::DEFAULT_PORTS.to_vec(),
-        Some(p) => parse_ports(p).map_err(|e| AppError::Told(ErrorCode::BadRequest, e))?,
+        Some(p) => parse_scan_ports(p).map_err(|e| AppError::Told(ErrorCode::BadRequest, e))?,
     };
+    // More than 1024 ports is an All ports scan: it covers a few addresses
+    // only, whatever the client checked.
+    all_ports_limit(all.len(), &ports).map_err(|e| AppError::Told(ErrorCode::BadRequest, e))?;
     let ports: Vec<u16> = ports.into_iter().filter(|p| port_allowed(*p)).collect();
     if ports.is_empty() {
         return Err(AppError::Api(
@@ -643,6 +648,30 @@ mod tests {
         assert!(matches!(e, AppError::Api(ErrorCode::RelayRefused, _)));
         let e = plan(&req("10.0.0.1", Some("80")), 1024, |_| false, |p| p != 80).unwrap_err();
         assert!(matches!(e, AppError::Api(ErrorCode::RelayRefused, _)));
+    }
+
+    #[test]
+    fn all_ports_is_limited_to_sixteen_addresses() {
+        let all = Some("1-65535");
+        let e = plan(&req("10.0.0.0/24", all), 1024, |_| false, |_| true).unwrap_err();
+        match e {
+            AppError::Told(ErrorCode::BadRequest, m) => assert_eq!(
+                m,
+                "All ports scans at most 16 addresses at a time; this range has 254."
+            ),
+            e => panic!("{e:?}"),
+        }
+        let p = plan(&req("10.0.0.1-10.0.0.16", all), 1024, |_| false, |_| true).unwrap();
+        assert_eq!((p.addresses.len(), p.ports.len()), (16, 65535));
+        // 1024 ports or fewer: the usual address limit only.
+        let p = plan(
+            &req("10.0.0.0/24", Some("1-1024")),
+            1024,
+            |_| false,
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(p.addresses.len(), 254);
     }
 
     #[test]

@@ -24,9 +24,9 @@ use opnterm_web_core::browser;
 use opnterm_web_core::core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_web_core::core::model::Protocol;
 use opnterm_web_core::discovery::{
-    self as disc, BRIDGE_NOTE, COLUMNS, Column, ConnectKind, Item, Network, NetworkMode, ScanInfo,
-    ScanRequest, ScanState, Schedule, ScheduleRequest, Status, Switch, Topology, browser_urls,
-    can_wake, known_hosts,
+    self as disc, BRIDGE_NOTE, COLUMNS, Column, ConnectKind, Item, Network, NetworkMode,
+    PortPreset, ScanInfo, ScanRequest, ScanState, Schedule, ScheduleRequest, Status, Switch,
+    Topology, browser_urls, can_wake, known_hosts,
 };
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::editing::folder_paths;
@@ -339,6 +339,38 @@ fn start_scan(ctx: Ctx) {
         snmp_community: snmp,
     };
     d.error.set(None);
+    // More than 1024 ports is an All ports scan: a few addresses only, and
+    // asked about first. (The server enforces the limit too.)
+    if let Some(list) = req
+        .ports
+        .as_deref()
+        .and_then(|p| disc::parse_scan_ports(p).ok())
+        .filter(|l| disc::is_all_ports(l))
+        && let Ok(addrs) = disc::parse_targets(&targets)
+    {
+        if let Err(e) = disc::all_ports_limit(addrs.len(), &list) {
+            d.error.set(Some(e));
+            return;
+        }
+        let q = Ask::new(
+            "Scan all ports?",
+            &disc::all_ports_confirm_text(addrs.len(), disc::DEFAULT_PARALLEL),
+            "Scan",
+            false,
+        );
+        ask_then(q, move || begin_scan(ctx, req));
+        return;
+    }
+    begin_scan(ctx, req);
+}
+
+/// Starts the scan `req` on the server and follows it.
+fn begin_scan(ctx: Ctx, req: ScanRequest) {
+    let d = ctx.disc;
+    if d.busy.get_untracked() || scanning(d) {
+        return;
+    }
+    let targets = req.targets.clone();
     d.busy.set(true);
     leptos::task::spawn_local(async move {
         let Some(n) = net_when_free(ctx).await else {
@@ -828,23 +860,28 @@ fn ScanBar(status: Status) -> impl IntoView {
                 <div class="field disc-presets" role="group" aria-label="Ports to try">
                     <span class="caption">"Port preset"</span>
                     <div class="segs">
-                        <button type="button" class="seg" class:on=move || d.ports.get().trim().is_empty()
-                            on:click=move |_| d.ports.set(String::new())>
-                            "Common ports"
-                        </button>
-                        <button type="button" class="seg" class:on=move || d.ports.get().trim() == "22"
-                            on:click=move |_| d.ports.set("22".into())>
-                            "SSH only"
-                        </button>
-                        <button type="button" class="seg"
-                            class:on=move || { let p = d.ports.get(); !p.trim().is_empty() && p.trim() != "22" }
-                            on:click=move |_| {
-                                if matches!(d.ports.get_untracked().trim(), "" | "22") {
-                                    d.ports.set("22, 80, 443".into());
+                        {PortPreset::ALL
+                            .into_iter()
+                            .map(|p| {
+                                let label = p.label();
+                                view! {
+                                    <button type="button" class="seg" title=p.tip()
+                                        data-preset=p.key()
+                                        class:on=move || PortPreset::of_text(&d.ports.get()) == p
+                                        on:click=move |_| match p.text() {
+                                            Some(t) => d.ports.set(t),
+                                            None => {
+                                                // Custom starts from a short list, or keeps the typed one.
+                                                if PortPreset::of_text(&d.ports.get_untracked()) != PortPreset::Custom {
+                                                    d.ports.set("22, 80, 443".into());
+                                                }
+                                            }
+                                        }>
+                                        {label}
+                                    </button>
                                 }
-                            }>
-                            "Custom"
-                        </button>
+                            })
+                            .collect_view()}
                     </div>
                 </div>
                 <label class="field disc-ports">

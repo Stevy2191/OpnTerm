@@ -387,20 +387,41 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
     ));
 
     let sem = Arc::new(Semaphore::new(opts.concurrency.max(1)));
+    let (opens_tx, mut opens_rx) = mpsc::unbounded_channel::<(Ipv4Addr, u16)>();
     let mut probes = JoinSet::new();
     for addr in targets {
         let (sem, ports, timeout) = (sem.clone(), opts.ports.clone(), opts.connect_timeout);
-        probes.spawn(probe_host(addr, ports, timeout, sem));
+        probes.spawn(probe_host(addr, ports, timeout, sem, opens_tx.clone()));
     }
+    drop(opens_tx);
     let mut answered: BTreeMap<Ipv4Addr, Vec<u16>> = BTreeMap::new();
     let mut banners: HashMap<Ipv4Addr, (u16, String)> = HashMap::new();
     // What has been reported as it came in, to report only changes.
     let mut live: HashMap<Ipv4Addr, Device> = HashMap::new();
     let mut done: usize = 0;
-    while let Some(r) = probes.join_next().await {
-        done += 1;
+    loop {
         let mut changed: Vec<Ipv4Addr> = Vec::new();
-        if let Ok(p) = r
+        let r = tokio::select! {
+            // A port found open before its address is finished: shown at
+            // once, so a long scan streams its results.
+            Some((addr, port)) = opens_rx.recv() => {
+                let d = live.entry(addr).or_insert_with(|| Device::new(addr));
+                if let Err(i) = d.open_ports.binary_search(&port) {
+                    d.open_ports.insert(i, port);
+                    changed.push(addr);
+                }
+                None
+            }
+            r = probes.join_next() => match r {
+                Some(r) => Some(r),
+                None => break,
+            },
+        };
+        let finished = r.is_some();
+        if finished {
+            done += 1;
+        }
+        if let Some(Ok(p)) = r
             && p.answered
         {
             // Only an open port is reported now: an address that only
@@ -441,7 +462,7 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
                 let _ = events.send(ScanEvent::Answered(Box::new(d.clone()))).await;
             }
         }
-        if done.is_multiple_of(8) || done == total {
+        if finished && (done.is_multiple_of(8) || done == total) {
             let _ = events.try_send(ScanEvent::Progress { done, total });
         }
     }
@@ -556,17 +577,43 @@ struct HostProbe {
     ssh: Option<(u16, String)>,
 }
 
+/// Probes `ports` of `addr`. At most `sem`'s permits' worth of probes exist
+/// at a time (a permit is taken before a probe is spawned), so a scan of
+/// all 65535 ports holds only a few hundred tasks, not one per port. Each
+/// open port is sent to `opens` as it is found, so a long scan shows its
+/// results while it runs.
 async fn probe_host(
     addr: Ipv4Addr,
     ports: Vec<u16>,
     timeout: Duration,
     sem: Arc<Semaphore>,
+    opens: mpsc::UnboundedSender<(Ipv4Addr, u16)>,
 ) -> HostProbe {
-    let mut set = JoinSet::new();
+    type Probed = (u16, PortState, Option<String>);
+    let mut set: JoinSet<Probed> = JoinSet::new();
+    let mut open = Vec::new();
+    let mut answered = false;
+    let mut ssh: Option<(u16, String)> = None;
+    let mut take = |(port, state, banner): Probed| match state {
+        PortState::Open => {
+            open.push(port);
+            answered = true;
+            let _ = opens.send((addr, port));
+            if let Some(b) = banner
+                && ssh.as_ref().is_none_or(|(p, _)| *p != 22 && port == 22)
+            {
+                ssh = Some((port, b));
+            }
+        }
+        PortState::Refused => answered = true,
+        PortState::Silent => {}
+    };
     for port in ports {
-        let sem = sem.clone();
+        let Ok(permit) = sem.clone().acquire_owned().await else {
+            break;
+        };
         set.spawn(async move {
-            let _permit = sem.acquire_owned().await.ok();
+            let _permit = permit;
             let (state, banner) = probe(
                 SocketAddr::from((addr, port)),
                 timeout,
@@ -575,24 +622,12 @@ async fn probe_host(
             .await;
             (port, state, banner)
         });
-    }
-    let mut open = Vec::new();
-    let mut answered = false;
-    let mut ssh: Option<(u16, String)> = None;
-    while let Some(Ok((port, state, banner))) = set.join_next().await {
-        match state {
-            PortState::Open => {
-                open.push(port);
-                answered = true;
-                if let Some(b) = banner
-                    && ssh.as_ref().is_none_or(|(p, _)| *p != 22 && port == 22)
-                {
-                    ssh = Some((port, b));
-                }
-            }
-            PortState::Refused => answered = true,
-            PortState::Silent => {}
+        while let Some(Ok(r)) = set.try_join_next() {
+            take(r);
         }
+    }
+    while let Some(Ok(r)) = set.join_next().await {
+        take(r);
     }
     open.sort_unstable();
     HostProbe {

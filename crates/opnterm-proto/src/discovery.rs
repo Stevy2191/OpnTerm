@@ -72,6 +72,8 @@ pub struct ScanRequest {
     /// (`192.168.1.0/24, 10.0.0.5-10.0.0.20`).
     pub targets: String,
     /// The ports to try (`22, 80, 8000-8100`); `None` for the default set.
+    /// More than 1024 ports (`1-65535`) is an All ports scan, which the
+    /// server accepts for at most 16 addresses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ports: Option<String>,
     /// Ask SNMP devices for their names with this community string. Used

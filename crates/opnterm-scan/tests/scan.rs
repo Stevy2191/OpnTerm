@@ -239,3 +239,42 @@ fn common_ports_preset() {
         assert!(opnterm_scan::COMMON_PORTS.contains(p), "{p}");
     }
 }
+
+/// An All ports scan: every port of an address, with the probes held to
+/// the parallel limit (not one task per port), each open port reported as
+/// it is found, and the scan ending with only the open ports kept.
+#[tokio::test]
+async fn all_ports_scan_streams_open_ports() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let opts = ScanOptions {
+        ports: (1..=u16::MAX).collect(),
+        connect_timeout: Duration::from_millis(300),
+        ping_wait: Duration::from_millis(200),
+        resolve_names: false,
+        concurrency: 256,
+        ..ScanOptions::default()
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let task = tokio::spawn(scan(vec![ip("127.0.0.1")], opts, tx));
+    let mut streamed_before_end = false;
+    let mut found = None;
+    while let Some(e) = rx.recv().await {
+        match e {
+            ScanEvent::Answered(d) if d.open_ports.contains(&port) => streamed_before_end = true,
+            ScanEvent::Finished { devices, .. } => found = Some(devices),
+            _ => {}
+        }
+    }
+    task.await.unwrap();
+    assert!(
+        streamed_before_end,
+        "the open port was not reported while scanning"
+    );
+    let devices = found.expect("the scan finished");
+    assert!(devices[0].open_ports.contains(&port));
+    assert!(
+        devices[0].open_ports.len() < 100,
+        "only open ports are kept"
+    );
+}

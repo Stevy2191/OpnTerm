@@ -82,6 +82,51 @@ with Browser(1400, 950) as b:
     assert "bridge network" in note, note
     print("1 Scan network… opens the Discovery tab, with the bridge note")
 
+    # The port presets, the same as the app's: OpnTerm ports (the default),
+    # SSH only, Top 100, All ports, Custom.
+    labels = b.js("[...document.querySelectorAll('.disc-presets .seg')].map(x => x.innerText.trim())")
+    assert labels == ["OpnTerm ports", "SSH only", "Top 100", "All ports", "Custom"], labels
+    on = lambda: b.js("[...document.querySelectorAll('.disc-presets .seg.on')].map(x => x.dataset.preset)")
+    preset = lambda key: b.js(f"document.querySelector('.disc-presets .seg[data-preset=\"{key}\"]').click()")
+    assert on() == ["opnterm"], on()
+    tips = b.js("[...document.querySelectorAll('.disc-presets .seg')].map(x => x.title)")
+    assert "22 SSH, 23 Telnet" in tips[0] and "Only SSH" in tips[1] and "100 TCP ports" in tips[2], tips
+    assert "at most 16 addresses" in tips[3], tips
+    preset("ssh")
+    assert b.js("document.querySelector('#disc-ports').value") == "22" and on() == ["ssh"]
+    preset("common100")
+    top = b.js("document.querySelector('#disc-ports').value").split(", ")
+    assert len(top) == 100 and top[:3] == ["7", "9", "13"] and on() == ["common100"], top
+    preset("opnterm")
+    assert b.js("document.querySelector('#disc-ports').value") == "22, 23, 80, 443, 3389"
+    preset("custom")
+    assert on() == ["custom"], on()
+    # All ports: more than 16 addresses is refused, inline, and nothing starts.
+    preset("all")
+    assert b.js("document.querySelector('#disc-ports').value") == "1-65535" and on() == ["all"]
+    fill(b, "#disc-targets", "10.0.0.0/24")
+    b.js("document.querySelector('#disc-scan').click()")
+    b.wait("(document.querySelector('.banner.err')?.innerText || '').includes('this range has 254')",
+           "the All ports address limit")
+    err = b.js("document.querySelector('.banner.err').innerText")
+    assert "All ports scans at most 16 addresses at a time; this range has 254." in err, err
+    assert not b.js("!!document.querySelector('.modal.confirm')")
+    # A small target asks first, with the estimate; cancelling starts nothing.
+    b.js("document.querySelector('.banner.err .link').click()")
+    fill(b, "#disc-targets", "10.0.0.1-10.0.0.4")
+    b.js("window.__autoconfirm = false; window.__asked.length = 0")
+    b.js("document.querySelector('#disc-scan').click()")
+    b.wait("!!document.querySelector('.modal.confirm')", "the All ports confirmation")
+    asked = b.js("window.__asked[0]")
+    assert asked.startswith("Scan all ports?") and \
+        "All ports on 4 addresses: about 28 minutes. Some firewalls treat a full scan as an attack. Scan?" in asked, asked
+    b.js("document.querySelector('.modal.confirm .confirm-no').click()")
+    b.wait("!document.querySelector('.modal.confirm')", "the confirmation closed")
+    b.js("window.__autoconfirm = true")
+    assert not b.js("(document.querySelector('#disc-progress-text')?.innerText || '').length"), "a scan started"
+    assert not b.js("!!document.querySelector('.banner.err')")
+    print("1b port presets, and All ports: at most 16 addresses, and a confirmation with its estimate")
+
     # A scan of this machine: the SSH and Telnet fixtures' ports.
     fill(b, "#disc-targets", "127.0.0.1")
     fill(b, "#disc-ports", "2222, 2323")
