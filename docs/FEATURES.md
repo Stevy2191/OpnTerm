@@ -47,6 +47,13 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   sidebar, and in a workspace's menu) makes a new workspace of the account; Workspace
   settings has **Rename...** and **Delete workspace...**, which says how many hosts, folders
   and snippets go with it. All three sync to the apps and phones like any other change.
+- **Unlock with my computer login** (desktop, macOS; Settings > Security, off by default):
+  the Local workspace unlocks when you log in to or unlock the computer, and locks when
+  the computer locks or sleeps. Turning it on asks for the master password once and keeps
+  it in the login keychain on this computer only; turning it off, or changing the master
+  password, removes it. Anyone using your unlocked computer can open the workspace without
+  the master password. If it can't unlock (macOS may ask once to allow access after an
+  update), the usual password prompt opens. Server accounts are not affected.
 - **On Android**, **Settings** > **Servers** > **Link a server** signs the phone in to your
   OpnTerm server (address, email or user name, password, two-factor code). Its
   workspaces appear as sections of the host list and sync both ways: on unlock, after
