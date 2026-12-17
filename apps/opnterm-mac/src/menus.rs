@@ -194,7 +194,7 @@ mod tests {
         // KeyBinding::new panics on a malformed keystroke; both tables are
         // built on every platform so the macOS one is checked here too.
         assert_eq!(mac_bindings().len(), 27);
-        assert_eq!(other_bindings().len(), 31);
+        assert_eq!(other_bindings().len(), 32);
         assert_eq!(app_menus().len(), 5);
     }
 
@@ -202,7 +202,8 @@ mod tests {
     fn plain_ctrl_keys_stay_with_the_terminal() {
         // No app shortcut may take a bare Ctrl+<key>: those are terminal
         // input (Ctrl+C, Ctrl+D, Ctrl+W, …). Ctrl+=/-/0 (zoom) and
-        // Ctrl+PageUp/PageDown (tabs) are the deliberate exceptions.
+        // Ctrl+PageUp/PageDown (tabs) and Ctrl+V (paste) are the deliberate
+        // exceptions.
         for b in other_bindings() {
             for k in b.keystrokes() {
                 let k = k.inner();
@@ -212,7 +213,16 @@ mod tests {
                     assert!(
                         matches!(
                             key,
-                            "=" | "+" | "-" | "0" | "pageup" | "pagedown" | "{" | "}" | "<" | ")"
+                            "=" | "+"
+                                | "-"
+                                | "0"
+                                | "v"
+                                | "pageup"
+                                | "pagedown"
+                                | "{"
+                                | "}"
+                                | "<"
+                                | ")"
                         ),
                         "bare ctrl binding: {key}"
                     );
