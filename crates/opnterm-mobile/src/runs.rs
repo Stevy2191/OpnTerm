@@ -202,6 +202,11 @@ pub struct RunHost {
 pub struct RunDetail {
     pub run: RunSummary,
     pub hosts: Vec<RunHost>,
+    /// The Run again button's label ("Run again", or "Pull again" for a
+    /// run that only pulls). Local, never synced.
+    pub again_label: String,
+    /// The button's tooltip, when it has one.
+    pub again_tip: Option<String>,
 }
 
 /// A new run.
@@ -287,6 +292,8 @@ impl Core {
         let (e, live) = (found.entry, found.live);
         let now = now_ms();
         Some(RunDetail {
+            again_label: opnterm_core::run_book::again_label(&e, "Run again").to_string(),
+            again_tip: opnterm_core::run_book::again_tip(&e).map(str::to_string),
             run: summary(&e, live),
             hosts: e
                 .targets

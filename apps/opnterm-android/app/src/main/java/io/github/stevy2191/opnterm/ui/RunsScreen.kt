@@ -533,9 +533,9 @@ fun RunsScreen(state: AppState, scriptId: String?) {
                         } else {
                             when (val a = again) {
                                 null, RunAgain.NotOffered -> {}
-                                is RunAgain.Unavailable -> OutlinedButton(enabled = false, onClick = {}) { Text("Run again") }
+                                is RunAgain.Unavailable -> OutlinedButton(enabled = false, onClick = {}) { Text(d.againLabel) }
                                 else -> OutlinedButton(enabled = againConn == null, onClick = { runAgain(d, a) }) {
-                                    Text(if (a is RunAgain.Schedule) "Run now" else "Run again")
+                                    Text(if (a is RunAgain.Schedule) "Run now" else d.againLabel)
                                 }
                             }
                             if (d.run.deletable) {

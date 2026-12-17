@@ -1263,7 +1263,12 @@ pub(crate) fn RunsPage() -> impl IntoView {
         let title = run.title.clone();
         let again_button = again.map(|a| {
             let ok = a.is_ok();
-            let label = if scheduled { "Run now" } else { "Run again\u{2026}" };
+            let label = if scheduled {
+                "Run now"
+            } else {
+                opnterm_web_core::core::run_book::again_label(&run, "Run again\u{2026}")
+            };
+            let tip = opnterm_web_core::core::run_book::again_tip(&run);
             let a = StoredValue::new(a.ok());
             let title = title.clone();
             view! {
@@ -1271,6 +1276,7 @@ pub(crate) fn RunsPage() -> impl IntoView {
                     type="button"
                     class="secondary"
                     id="run-again"
+                    title=tip
                     prop:disabled=!ok
                     on:click=move |_| {
                         let Some(p) = a.get_value() else { return };

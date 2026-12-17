@@ -19,7 +19,8 @@ use gpui::{
 };
 use opnterm_core::ids::{AccountId, HostId, ScriptId, SnippetId, WorkspaceId};
 use opnterm_core::run_book::{
-    AgainLookup, AgainPlan, RunFilter, again_plan, choices, deletable, merged, searching_text,
+    AgainLookup, AgainPlan, RunFilter, again_label, again_plan, again_tip, choices, deletable,
+    merged, searching_text,
 };
 use opnterm_core::run_history::{Again, RunEntry, RunKind, duration_text};
 use opnterm_state::{AppData, ServerStatus};
@@ -738,8 +739,9 @@ impl RunsView {
         let label = match run.kind {
             RunKind::Scheduled => "Run now\u{2026}",
             RunKind::Script => "Run again\u{2026}",
-            _ => "Run again",
+            _ => again_label(run, "Run again"),
         };
+        let tip = again_tip(run);
         let mut why = None;
         match plan {
             Some(Ok(plan)) => {
@@ -747,6 +749,7 @@ impl RunsView {
                 bar = bar.child(
                     button("run-again", label, ButtonKind::Secondary, theme)
                         .h(px(28.0))
+                        .when_some(tip, |b, t| b.tooltip(tooltip(t)))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.again(&again, plan.clone(), cx)),
                         ),

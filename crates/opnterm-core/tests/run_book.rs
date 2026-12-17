@@ -410,3 +410,31 @@ fn search_says_what_it_covers() {
     );
     assert_eq!(searching_text(&f, 1, false), "Searching all 1 run.");
 }
+
+#[test]
+fn run_again_on_a_pull_says_pull_again() {
+    use opnterm_core::docker::ProjectAction;
+    use opnterm_core::run_book::{again_label, again_tip};
+    let mut pull = run(0, "web-1");
+    pull.kind = RunKind::Docker;
+    pull.title = "Pull & redeploy blog".into();
+    pull.again = Some(Again::Project {
+        name: "blog".into(),
+        action: ProjectAction::Pull,
+    });
+    assert_eq!(again_label(&pull, "Run again"), "Pull again");
+    assert_eq!(
+        again_tip(&pull),
+        Some("Pulls the images again. Redeploy from the Docker tool.")
+    );
+    pull.again = Some(Again::Project {
+        name: "blog".into(),
+        action: ProjectAction::Up,
+    });
+    assert_eq!(again_label(&pull, "Run again"), "Run again");
+    assert_eq!(again_tip(&pull), None);
+    assert_eq!(
+        again_label(&run(0, "web-1"), "Run again\u{2026}"),
+        "Run again\u{2026}"
+    );
+}

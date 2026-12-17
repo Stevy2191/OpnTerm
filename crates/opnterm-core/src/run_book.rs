@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::docker::ProjectAction;
 use crate::ids::{HostId, ScriptId, SnippetId, WorkspaceId};
 use crate::run_history::{Again, CUT_MARK, LocalHistory, Outcome, RunEntry, RunKind, trim_log};
 
@@ -574,6 +575,31 @@ pub fn again_plan(run: &RunEntry, lookup: &dyn AgainLookup) -> Option<Result<Aga
         host,
         again,
     }))
+}
+
+/// Whether Run again on `run` only pulls images. A "Pull & redeploy" run is
+/// stored as `Again::Project` with the Pull action (the synced `Again` has
+/// no pull-and-redeploy action), so it can't be told from a plain Pull run:
+/// both pull again.
+fn pulls_only(run: &RunEntry) -> bool {
+    matches!(
+        run.again,
+        Some(Again::Project {
+            action: ProjectAction::Pull,
+            ..
+        })
+    )
+}
+
+/// The Run again button's label for `run`: `base` ("Run again", "Run
+/// again\u{2026}"), or "Pull again" when all it does is pull the images.
+pub fn again_label<'a>(run: &RunEntry, base: &'a str) -> &'a str {
+    if pulls_only(run) { "Pull again" } else { base }
+}
+
+/// The Run again button's tooltip for `run`, when it needs one.
+pub fn again_tip(run: &RunEntry) -> Option<&'static str> {
+    pulls_only(run).then_some("Pulls the images again. Redeploy from the Docker tool.")
 }
 
 /// Runs a screen can delete: not scheduled runs or approval requests (the
