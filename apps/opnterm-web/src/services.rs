@@ -29,6 +29,22 @@ use crate::app::Ctx;
 use crate::modal::{Ask, ask_then};
 use crate::terminal::{Place, Tab, TabState, Terms, page_ask};
 
+/// The scrolled list and where it was left, so a reload that rebuilds the
+/// rows does not send it back to the top (#121).
+type Scroll = StoredValue<Option<(web_sys::Element, i32)>, LocalStorage>;
+
+fn track_scroll(scroll: Scroll, ev: web_sys::Event) {
+    let el = event_target::<web_sys::Element>(&ev);
+    let top = el.scroll_top();
+    scroll.set_value(Some((el, top)));
+}
+
+fn restore_scroll(scroll: Scroll) {
+    if let Some((el, top)) = scroll.get_value() {
+        request_animation_frame(move || el.set_scroll_top(top));
+    }
+}
+
 /// Log lines kept while following.
 const KEEP_LINES: usize = 5000;
 
@@ -133,6 +149,7 @@ pub(crate) struct Sv {
     pub(crate) user: RwSignal<Option<String>>,
     phase: RwSignal<Phase>,
     services: RwSignal<Vec<Service>>,
+    scroll: Scroll,
     pinned: RwSignal<Vec<String>>,
     filter: RwSignal<ServiceFilter>,
     search: RwSignal<String>,
@@ -242,6 +259,7 @@ impl Sv {
             }
             Some(Ok((text, _))) => {
                 self.services.set(parse_services(&text));
+                restore_scroll(self.scroll);
                 self.terms.set_state(self.id, TabState::Open);
                 self.phase.set(Phase::Ready);
                 if self.selected.get_untracked().is_none() {
@@ -536,6 +554,7 @@ pub(crate) fn ServicesView(id: u32, workspace: WorkspaceId, host: HostId) -> imp
         user: RwSignal::new(None),
         phase: RwSignal::new(Phase::Connecting),
         services: RwSignal::new(Vec::new()),
+        scroll: StoredValue::new_local(None),
         pinned: RwSignal::new(pinned),
         filter: RwSignal::new(ServiceFilter::All),
         search: RwSignal::new(String::new()),
@@ -872,7 +891,7 @@ pub(crate) fn ServicesView(id: u32, workspace: WorkspaceId, host: HostId) -> imp
                                                 .collect_view()}
                                         </div>
                                         {text_input(sv.search, "Search services", false)}
-                                        <ul class="svc-list">{list}</ul>
+                                        <ul class="svc-list" on:scroll=move |ev| track_scroll(sv.scroll, ev)>{list}</ul>
                                     </div>
                                     <div class="svc-right">{detail}</div>
                                 </div>

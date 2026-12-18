@@ -34,6 +34,22 @@ use crate::app::Ctx;
 use crate::modal::{Ask, ask_then};
 use crate::terminal::{Place, Tab, TabState, Terms, page_ask};
 
+/// The scrolled list and where it was left, so a reload that rebuilds the
+/// rows does not send it back to the top (#121).
+type Scroll = StoredValue<Option<(web_sys::Element, i32)>, LocalStorage>;
+
+fn track_scroll(scroll: Scroll, ev: web_sys::Event) {
+    let el = event_target::<web_sys::Element>(&ev);
+    let top = el.scroll_top();
+    scroll.set_value(Some((el, top)));
+}
+
+fn restore_scroll(scroll: Scroll) {
+    if let Some((el, top)) = scroll.get_value() {
+        request_animation_frame(move || el.set_scroll_top(top));
+    }
+}
+
 /// Log lines kept while following.
 const KEEP_LINES: usize = 10_000;
 
@@ -143,6 +159,7 @@ struct Dk {
     busy: RwSignal<bool>,
     live_busy: RwSignal<bool>,
     listing: RwSignal<bool>,
+    scroll: Scroll,
     /// The container whose \u{22ef} menu is open, and Prune\u{2026}'s.
     menu: RwSignal<Option<String>>,
     prune_menu: RwSignal<bool>,
@@ -266,6 +283,7 @@ impl Dk {
                 }
                 let first = list.first().map(|c| c.name.clone());
                 self.containers.set(list);
+                restore_scroll(self.scroll);
                 self.phase.set(Phase::Ready);
                 if self.selected.get_untracked().is_none()
                     && let Some(n) = first
@@ -656,6 +674,7 @@ pub(crate) fn DockerView(id: u32, workspace: WorkspaceId, host: HostId) -> impl 
         busy: RwSignal::new(false),
         live_busy: RwSignal::new(false),
         listing: RwSignal::new(false),
+        scroll: StoredValue::new_local(None),
         menu: RwSignal::new(None),
         prune_menu: RwSignal::new(false),
     };
@@ -1336,7 +1355,7 @@ pub(crate) fn DockerView(id: u32, workspace: WorkspaceId, host: HostId) -> impl 
                     {move || match dk.section.get() {
                         Section::Containers => view! {
                             <div class="dk-split">
-                                <div class="dk-top">{list}</div>
+                                <div class="dk-top" on:scroll=move |ev| track_scroll(dk.scroll, ev)>{list}</div>
                                 {move || dk.selected.get().is_none().then(|| view! {
                                     {move || dk.note.get().map(|(t, err)| view! {
                                         <p class=if err { "err small" } else { "muted small" }>{t}</p>
