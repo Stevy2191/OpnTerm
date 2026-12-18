@@ -87,8 +87,11 @@ impl Palette {
         let Some(t) = self.found(cx).get(i).map(|e| e.target.clone()) else {
             return;
         };
-        cx.emit(Dismissed);
+        // The pick goes first: Dismissed closes the modal, which drops the
+        // palette, and GPUI drops a dropped entity's listeners before it
+        // delivers events still queued, so a pick sent after it was lost.
         cx.emit(PalettePick(t));
+        cx.emit(Dismissed);
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
