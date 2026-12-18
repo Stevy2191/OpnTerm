@@ -604,3 +604,22 @@ fn unlock_with_the_computer_login_is_off_by_default_and_persists() {
     f.save(&path).unwrap();
     assert!(SettingsFile::load(&path).settings.login_unlock);
 }
+
+#[test]
+fn workspaces_left_out_of_the_computer_login_unlock_persist() {
+    assert!(Settings::default().login_unlock_skip.is_empty());
+    let ws = opnterm_core::ids::WorkspaceId(uuid::Uuid::new_v4());
+    let dir = tempfile::tempdir().unwrap();
+    let path = settings_path(dir.path());
+    let mut f = SettingsFile::default();
+    f.settings.login_unlock_skip = vec![ws];
+    f.save(&path).unwrap();
+    assert_eq!(
+        SettingsFile::load(&path).settings.login_unlock_skip,
+        vec![ws]
+    );
+    // Junk in the list is dropped, not the whole list.
+    let id = ws.0.to_string();
+    let parsed = SettingsFile::parse(&format!(r#"{{"login_unlock_skip": ["nope", 3, "{id}"]}}"#));
+    assert_eq!(parsed.settings.login_unlock_skip, vec![ws]);
+}

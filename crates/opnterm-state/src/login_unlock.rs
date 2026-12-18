@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! "Unlock with my computer login" (Settings > Security, off by default): the
-//! rules for when the local workspace locks and unlocks with the computer.
+//! rules for when the workspaces lock and unlock with the computer.
 //!
 //! The decisions live here so they can be tested; the app feeds in what the
 //! system reports (`opnterm-sysevents`) and acts on the answer. The secret
 //! itself is kept by `opnterm_vault::login_unlock`.
 
 use opnterm_core::ids::WorkspaceId;
-use opnterm_core::model::WorkspaceKind;
 
 use crate::appdata::AppData;
 
@@ -34,7 +33,7 @@ pub enum LoginAction {
     Nothing,
     /// Lock the vaults now, without waiting.
     Lock,
-    /// Unlock the local workspace from the keychain item.
+    /// Unlock the workspaces from their keychain items.
     Unlock,
 }
 
@@ -98,14 +97,38 @@ pub fn start_note(login_unlock: bool, read_failed: bool) -> Option<&'static str>
 }
 
 impl AppData {
-    /// The workspaces this feature applies to: local ones only. A server
-    /// account's workspaces never use it.
-    pub fn login_unlock_workspaces(&self) -> Vec<WorkspaceId> {
+    /// The workspace whose keychain item unlocks `ws`: `ws` itself, or for
+    /// a server workspace the first workspace of its account (an account's
+    /// workspaces share one vault and one master password).
+    pub fn login_unlock_key(&self, ws: WorkspaceId) -> WorkspaceId {
+        self.account_of(ws)
+            .and_then(|a| self.workspaces_of(a).first().copied())
+            .unwrap_or(ws)
+    }
+
+    /// What this feature unlocks on this device: every workspace, local
+    /// and server, one entry per server account (see
+    /// [`Self::login_unlock_key`]), less those the user left out (`skip`).
+    pub fn login_unlock_workspaces(&self, skip: &[WorkspaceId]) -> Vec<WorkspaceId> {
+        let mut out: Vec<WorkspaceId> = Vec::new();
+        for w in self.workspaces() {
+            let key = self.login_unlock_key(w.id);
+            if !out.contains(&key) && !skip.contains(&key) {
+                out.push(key);
+            }
+        }
+        out
+    }
+
+    /// The names of the workspaces that `key` unlocks, for the Security
+    /// page ("Home lab, Work" for a server account with two).
+    pub fn login_unlock_label(&self, key: WorkspaceId) -> String {
         self.workspaces()
             .iter()
-            .filter(|w| matches!(w.kind, WorkspaceKind::Local) && self.account_of(w.id).is_none())
-            .map(|w| w.id)
-            .collect()
+            .filter(|w| self.login_unlock_key(w.id) == key)
+            .map(|w| w.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 

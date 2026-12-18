@@ -1127,30 +1127,38 @@ impl Shell {
         }
     }
 
-    /// Opens every local workspace that keeps a computer-login item, with
-    /// no dialog. A failure leaves it locked: the password still works.
+    /// Opens every workspace (local, or a server account's) that keeps a
+    /// computer-login item, with no dialog. A failure leaves it locked: the
+    /// password still works.
     fn login_unlock(&mut self, cx: &mut Context<Self>) {
         let data = self.data.clone();
-        for ws in data.read(cx).login_unlock_workspaces() {
+        let skip = AppSettings::get(cx).login_unlock_skip;
+        for ws in data.read(cx).login_unlock_workspaces(&skip) {
             if !data.read(cx).is_unlocked(ws) && opnterm_vault::login_unlock::has(ws.0) {
                 opnterm_ui::login_unlock::try_unlock(&data, ws, cx, |_, _| {});
             }
         }
     }
 
-    /// The single local workspace at start: unlock it from the keychain if
-    /// the setting is on; if that fails, ask for the password and say why.
+    /// The single workspace at start: unlock it from the keychain if the
+    /// setting is on; if that fails, ask for the password and say why.
     fn unlock_at_start(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
-        let on = AppSettings::get(cx).login_unlock
+        let s = AppSettings::get(cx);
+        let key = self.data.read(cx).login_unlock_key(ws);
+        let on = s.login_unlock
             && opnterm_vault::login_unlock::supported()
-            && self.data.read(cx).login_unlock_workspaces().contains(&ws);
-        let has = on && opnterm_vault::login_unlock::has(ws.0);
+            && self
+                .data
+                .read(cx)
+                .login_unlock_workspaces(&s.login_unlock_skip)
+                .contains(&key);
+        let has = on && opnterm_vault::login_unlock::has(key.0);
         if !login_unlock::unlock_at_start(on, has) {
             return self.show_unlock_with(ws, login_unlock::start_note(on, true), cx);
         }
         let data = self.data.clone();
         let this = cx.weak_entity();
-        opnterm_ui::login_unlock::try_unlock(&data, ws, cx, move |cx, ok| {
+        opnterm_ui::login_unlock::try_unlock(&data, key, cx, move |cx, ok| {
             if !ok {
                 let note = login_unlock::start_note(true, true);
                 let _ = this.update(cx, |shell, cx| shell.show_unlock_with(ws, note, cx));

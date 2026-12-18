@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! "Unlock with my computer login": opens a local workspace from the
-//! password kept in the login keychain, with no dialog. The rules for when
+//! "Unlock with my computer login": opens a workspace (local, or a server
+//! account's) from the password kept in the login keychain, with no dialog. The rules for when
 //! to do it are `opnterm_state::login_unlock`; the item is
 //! `opnterm_vault::login_unlock`.
 
 use gpui::{App, Entity};
 use opnterm_core::ids::WorkspaceId;
+use opnterm_core::secret::Secret;
 use opnterm_state::AppData;
 use opnterm_vault::VaultError;
 
@@ -26,7 +27,9 @@ pub fn try_unlock(
         let d = data.read(cx);
         (d.header(ws).cloned(), d.is_unlocked(ws))
     };
-    let Some(header) = header.filter(|h| !h.is_server() && !unlocked) else {
+    // A server account's header opens with the plain unlock too (the
+    // sign-in key it also gives is not needed: the session resumes).
+    let Some(header) = header.filter(|_| !unlocked) else {
         done(cx, unlocked);
         return;
     };
@@ -61,9 +64,28 @@ pub fn try_unlock(
     .detach();
 }
 
-/// Deletes the items of every local workspace (the setting was turned off).
+/// Deletes the items of every workspace (the setting was turned off).
 pub fn forget_all(data: &Entity<AppData>, cx: &App) {
-    for ws in data.read(cx).login_unlock_workspaces() {
-        opnterm_vault::login_unlock::forget(ws.0);
+    for w in data.read(cx).workspaces() {
+        opnterm_vault::login_unlock::forget(w.id.0);
+    }
+}
+
+/// After `ws` unlocked with the master password `pw`: keeps it for the
+/// computer-login unlock when the setting is on, the workspace is not left
+/// out and has no item yet (a workspace added after the setting was turned
+/// on, or one whose item went stale). Nothing is shown if the keychain
+/// refuses: the password keeps working.
+pub fn remember_after_unlock(data: &Entity<AppData>, ws: WorkspaceId, pw: &Secret, cx: &App) {
+    let s = crate::AppSettings::get(cx);
+    if !s.login_unlock || !opnterm_vault::login_unlock::supported() {
+        return;
+    }
+    let key = data.read(cx).login_unlock_key(ws);
+    if s.login_unlock_skip.contains(&key) || opnterm_vault::login_unlock::has(key.0) {
+        return;
+    }
+    if let Err(e) = opnterm_vault::login_unlock::store(key.0, pw.expose()) {
+        eprintln!("OpnTerm: could not keep the password for the computer login: {e}");
     }
 }

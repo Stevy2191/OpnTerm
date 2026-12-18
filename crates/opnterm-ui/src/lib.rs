@@ -117,8 +117,8 @@ pub use transfer::{ExportDialog, ImportDialog};
 pub use tunnels_dialog::{TunnelsDialog, TunnelsEvent};
 pub use unlock_anim::{UnlockOverlay, UnlockOverlayDone};
 pub use vault_dialogs::{
-    ChangePasswordDialog, ConnectInstead, LOGIN_UNLOCK_HELP, LoginUnlockDialog, RestoreInstead,
-    SetupDialog, UnlockDialog,
+    ChangePasswordDialog, ConnectInstead, LOGIN_UNLOCK_HELP, LoginUnlockChanged, LoginUnlockDialog,
+    RestoreInstead, SetupDialog, UnlockDialog,
 };
 
 gpui::actions!(

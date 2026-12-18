@@ -443,7 +443,8 @@ fn a_password_change_forgets_the_login_keychain_item() {
     let (ws, _) = data
         .create_workspace("Local", WorkspaceKind::Local, PW, SMALL_KDF)
         .unwrap();
-    assert_eq!(data.login_unlock_workspaces(), vec![ws]);
+    assert_eq!(data.login_unlock_workspaces(&[]), vec![ws]);
+    assert!(data.login_unlock_workspaces(&[ws]).is_empty());
     opnterm_vault::login_unlock::store(ws.0, PW).unwrap();
     assert!(opnterm_vault::login_unlock::has(ws.0));
 

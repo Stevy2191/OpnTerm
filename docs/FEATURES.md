@@ -48,12 +48,16 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   settings has **Rename...** and **Delete workspace...**, which says how many hosts, folders
   and snippets go with it. All three sync to the apps and phones like any other change.
 - **Unlock with my computer login** (desktop, macOS; Settings > Security, off by default):
-  the Local workspace unlocks when you log in to or unlock the computer, and locks when
-  the computer locks or sleeps. Turning it on asks for the master password once and keeps
-  it in the login keychain on this computer only; turning it off, or changing the master
-  password, removes it. Anyone using your unlocked computer can open the workspace without
-  the master password. If it can't unlock (macOS may ask once to allow access after an
-  update), the usual password prompt opens. Server accounts are not affected.
+  your workspaces, server accounts included, unlock when you log in to or unlock the
+  computer, and lock when the computer locks or sleeps. Turning it on asks for the master
+  password once and keeps it in the login keychain on this computer only, for every
+  workspace it opens; it also turns the idle timer from its 15-minute default to Never, so
+  the computer's own lock is the lock (a delay you chose stays). A workspace with another
+  master password is listed with its own switch, and is added the next time you unlock it
+  with its password. Each workspace's switch can leave it out. Turning the setting off, or
+  changing a master password, removes the saved password. Anyone using your unlocked
+  computer can open the workspaces without the master password. If it can't unlock (macOS
+  may ask once to allow access after an update), the usual password prompt opens.
 - **On Android**, **Settings** > **Servers** > **Link a server** signs the phone in to your
   OpnTerm server (address, email or user name, password, two-factor code). Its
   workspaces appear as sections of the host list and sync both ways: on unlock, after

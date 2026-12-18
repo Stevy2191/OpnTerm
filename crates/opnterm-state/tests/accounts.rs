@@ -678,3 +678,29 @@ fn the_account_keeps_one_look_and_its_skins_outside_any_workspace() {
     d.remove_account(a).unwrap();
     assert!(d.account_look(a).is_err(), "locked: no account");
 }
+
+#[test]
+fn computer_login_unlock_lists_local_workspaces_and_one_entry_per_account() {
+    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    let (vault, header, _rk) = create_vault("pw", KDF).unwrap();
+    let local = d
+        .add_workspace("Local", WorkspaceKind::Local, vault, header)
+        .unwrap();
+    let (a, first, _) = account(&mut d, URL, "me@example.com", "pw");
+    d.save_host(&host(first, "web")).unwrap();
+    let second = WorkspaceId::new();
+    d.adopt_remote_workspaces(
+        a,
+        &[RemoteWorkspace {
+            id: second,
+            name: "Work".into(),
+        }],
+    )
+    .unwrap();
+    // Both of the account's workspaces use one keychain item.
+    assert_eq!(d.login_unlock_key(second), first);
+    assert_eq!(d.login_unlock_key(local), local);
+    assert_eq!(d.login_unlock_workspaces(&[]), vec![local, first]);
+    assert_eq!(d.login_unlock_workspaces(&[first]), vec![local]);
+    assert!(d.login_unlock_label(first).ends_with(", Work"));
+}

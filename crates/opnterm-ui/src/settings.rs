@@ -532,6 +532,9 @@ pub struct SettingsView {
     /// when Settings opens, on Security and after the switch; never while
     /// rendering.
     touch_id: Vec<WorkspaceId>,
+    /// The workspaces that keep a computer-login item (same rules as
+    /// `touch_id`).
+    login_items: Vec<WorkspaceId>,
     /// Re-reads `touch_id` when the data changes while Security shows (a
     /// password change there forgets the item).
     _touch_id_data: Subscription,
@@ -607,14 +610,26 @@ impl SettingsView {
             defaults_ws: None,
             version_copied: false,
             touch_id: Vec::new(),
+            login_items: Vec::new(),
             _touch_id_data,
         };
         v.refresh_touch_id(cx);
         v
     }
 
-    /// Reads which workspaces keep a Touch ID item (Mac only).
+    /// Reads which workspaces keep a Touch ID item and which a
+    /// computer-login item (Mac only).
     fn refresh_touch_id(&mut self, cx: &App) {
+        self.login_items = if opnterm_vault::login_unlock::supported() {
+            self.data
+                .read(cx)
+                .login_unlock_workspaces(&[])
+                .into_iter()
+                .filter(|w| opnterm_vault::login_unlock::has(w.0))
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.touch_id = if cfg!(target_os = "macos") && opnterm_vault::biometric::supported() {
             self.data
                 .read(cx)
@@ -2105,18 +2120,20 @@ impl SettingsView {
 
     /// Settings > Security > "Unlock with my computer login" (Mac only;
     /// not shown elsewhere). Turning it on asks for the master password
-    /// once; turning it off deletes the keychain items.
-    fn login_unlock_row(
+    /// once; turning it off deletes the keychain items. While it is on,
+    /// each workspace (one row per server account) has its own switch:
+    /// off leaves it out, on asks for its password.
+    fn login_unlock_rows(
         &self,
         s: &Settings,
         cx: &mut Context<Self>,
         theme: &Theme,
-    ) -> Option<gpui::AnyElement> {
+    ) -> Vec<gpui::AnyElement> {
         if !opnterm_vault::login_unlock::supported() {
-            return None;
+            return Vec::new();
         }
         let on = s.login_unlock;
-        Some(
+        let mut rows = vec![
             Self::row_device(
                 "Unlock with my computer login",
                 Some(crate::LOGIN_UNLOCK_HELP),
@@ -2124,18 +2141,82 @@ impl SettingsView {
                     move |this, _, _, cx| {
                         if on {
                             crate::login_unlock::forget_all(&this.data, cx);
-                            this.set(cx, |s| s.login_unlock = false);
+                            this.set(cx, |s| {
+                                s.login_unlock = false;
+                                s.login_unlock_skip.clear();
+                            });
+                            this.refresh_touch_id(cx);
                         } else {
                             let data = this.data.clone();
                             let view = cx.new(|cx| crate::LoginUnlockDialog::new(data, cx));
-                            this.modals.update(cx, |m, cx| m.show(view, cx));
+                            this.show_login_unlock(view, cx);
                         }
                     },
                 )),
                 theme,
             )
             .into_any_element(),
-        )
+        ];
+        let keys = self.data.read(cx).login_unlock_workspaces(&[]);
+        if !on || keys.len() < 2 {
+            return rows;
+        }
+        for (i, key) in keys.into_iter().enumerate() {
+            let left_out = s.login_unlock_skip.contains(&key);
+            let kept = !left_out && self.login_items.contains(&key);
+            let note = if kept {
+                "Opens with your computer login."
+            } else if left_out {
+                "Left out: always asks for its master password."
+            } else {
+                "Has another master password. Turn on to enter it."
+            };
+            let label = self.data.read(cx).login_unlock_label(key);
+            rows.push(
+                Self::row(
+                    &label,
+                    Some(note),
+                    switch(("login-unlock-ws", i), kept, true, theme).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if kept {
+                                opnterm_vault::login_unlock::forget(key.0);
+                                this.set(cx, |s| {
+                                    if !s.login_unlock_skip.contains(&key) {
+                                        s.login_unlock_skip.push(key);
+                                    }
+                                });
+                                this.refresh_touch_id(cx);
+                            } else {
+                                let data = this.data.clone();
+                                let view = cx.new(|cx| {
+                                    crate::LoginUnlockDialog::for_workspace(data, key, cx)
+                                });
+                                this.show_login_unlock(view, cx);
+                            }
+                        },
+                    )),
+                    theme,
+                )
+                .pl(px(18.0))
+                .into_any_element(),
+            );
+        }
+        rows
+    }
+
+    /// Opens `view`; the Security page reads the keychain again when it
+    /// kept a password.
+    fn show_login_unlock(
+        &mut self,
+        view: Entity<crate::LoginUnlockDialog>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.subscribe(&view, |this, _, _: &crate::LoginUnlockChanged, cx| {
+            this.refresh_touch_id(cx);
+            cx.notify();
+        })
+        .detach();
+        self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
     fn security(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
@@ -2164,7 +2245,10 @@ impl SettingsView {
             .flex_col()
             .child(Self::row_device(
                 "Lock the vault after",
-                Some(if s.auto_lock_minutes == 0 && cfg!(target_os = "macos") {
+                Some(if s.auto_lock_minutes == 0 && s.login_unlock {
+                    "Off: the vault locks when the computer sleeps or its screen locks, and \
+                     opens again with your login."
+                } else if s.auto_lock_minutes == 0 && cfg!(target_os = "macos") {
                     "Auto-lock is off: the vault stays unlocked until you lock it (\u{2318}L) or quit."
                 } else if s.auto_lock_minutes == 0 {
                     "Auto-lock is off: the vault stays unlocked until you lock it (Ctrl+Shift+L) or quit."
@@ -2198,7 +2282,7 @@ impl SettingsView {
                 )),
                 theme,
             ))
-            .children(self.login_unlock_row(s, cx, theme))
+            .children(self.login_unlock_rows(s, cx, theme))
             .child(Self::row_device(
                 "Master password",
                 Some("Your recovery key keeps working after a change."),

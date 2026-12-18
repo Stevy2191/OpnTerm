@@ -176,10 +176,13 @@ pub struct Settings {
     pub auto_lock_minutes: u32,
     /// Lock the vault when the computer sleeps or its screen locks.
     pub lock_on_sleep: bool,
-    /// Unlock the local workspace when the computer's login unlocks, and
-    /// lock it when the computer locks (macOS; off by default). Per device:
+    /// Unlock the workspaces when the computer's login unlocks, and lock
+    /// them when the computer locks (macOS; off by default). Per device:
     /// it needs a keychain item made here, so a backup never carries it.
     pub login_unlock: bool,
+    /// Workspaces left out of `login_unlock` on this device (their switch
+    /// turned off on the Security page): they always ask for the password.
+    pub login_unlock_skip: Vec<WorkspaceId>,
     /// Show the notices of server accounts (#111) as system notifications.
     pub server_notices: bool,
     pub option_as_meta: bool,
@@ -268,6 +271,7 @@ impl Default for Settings {
             auto_lock_minutes: DEFAULT_AUTO_LOCK_MINUTES,
             lock_on_sleep: true,
             login_unlock: false,
+            login_unlock_skip: Vec::new(),
             server_notices: true,
             option_as_meta: TerminalPrefs::DEFAULT.option_as_meta,
             copy_on_select: false,
@@ -388,6 +392,7 @@ const KNOWN: &[&str] = &[
     "auto_lock_minutes",
     "lock_on_sleep",
     "login_unlock",
+    "login_unlock_skip",
     "server_notices",
     "option_as_meta",
     "copy_on_select",
@@ -493,6 +498,16 @@ impl SettingsFile {
                 .unwrap_or(d.auto_lock_minutes),
             lock_on_sleep: flag("lock_on_sleep", d.lock_on_sleep),
             login_unlock: flag("login_unlock", d.login_unlock),
+            login_unlock_skip: get("login_unlock_skip")
+                .and_then(Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .filter_map(|u| uuid::Uuid::parse_str(u).ok())
+                        .map(WorkspaceId)
+                        .collect()
+                })
+                .unwrap_or_default(),
             server_notices: flag("server_notices", d.server_notices),
             option_as_meta: flag("option_as_meta", d.option_as_meta),
             copy_on_select: flag("copy_on_select", d.copy_on_select),
@@ -624,6 +639,15 @@ impl SettingsFile {
         // Outside `json!`, which has a recursion limit.
         obj.insert("keep_history".into(), json!(s.keep_history));
         obj.insert("login_unlock".into(), json!(s.login_unlock));
+        obj.insert(
+            "login_unlock_skip".into(),
+            json!(
+                s.login_unlock_skip
+                    .iter()
+                    .map(|w| w.0.to_string())
+                    .collect::<Vec<_>>()
+            ),
+        );
         obj.insert("key_rows".into(), json!(s.key_rows));
         obj.insert(
             "sidebar_workspace".into(),
