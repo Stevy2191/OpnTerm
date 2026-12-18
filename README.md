@@ -43,14 +43,22 @@ and how to verify your download.
 5. **Keep an eye on things**: the **Dashboard** (⌘0) shows which hosts are up and how
    their CPU, memory and disks are doing.
 
-On Linux, app shortcuts use Ctrl+Shift (Ctrl+Shift+K for the Go to palette) so plain Ctrl
-keys reach the terminal.
+On Linux and Windows, app shortcuts use Ctrl+Shift (Ctrl+Shift+K for the Go to palette) so
+plain Ctrl keys reach the terminal.
+
+**Just want a quick session?** Type `user@host` (or `user@host:port`) in the Go to palette
+(⌘K) and press Enter. Recent connections are listed there, and OpnTerm offers to save the
+host once you're in.
 
 ## Highlights
 
 **Terminal**
-- Tabs, split panes, scrollback and search, with clickable URLs and mouse support for
-  tmux, vim and htop.
+- Tabs, scrollback and search, with clickable URLs and mouse support for tmux, vim and
+  htop.
+- Split panes, up to four side by side: drag a tab onto the edge of a pane, or use the
+  **Split** buttons in the tab bar. Type into several panes at once with the shared
+  keyboard.
+- Local shell tabs: your login shell, or PowerShell on Windows.
 - Output coloured by device type (Cisco IOS, Junos, Linux), auto-detected per session.
 - Snippets: send the commands you use often to one tab or many, with `{placeholders}`.
 - Five skins, from Default Dark to Copper Circuit and Cursed, and you can make your own.
@@ -59,6 +67,7 @@ keys reach the terminal.
 - Password, key, keyboard-interactive and agent sign-in (Bitwarden SSH agent too),
   plus legacy algorithms for old network gear.
 - Jump hosts, proxy commands, port forwarding and tunnels that reconnect by themselves.
+- A sudo password saved on a host or a whole folder, typed in for you when `sudo` asks.
 - tmux sessions that survive a dropped connection, and a session browser.
 - Telnet for switches and routers, and an SFTP file manager with **Edit on my Mac**.
 
@@ -68,11 +77,19 @@ keys reach the terminal.
   computer only.
 - Import and export as `.opnterm` files, encrypted when they include secrets.
 
+**Security**
+- Everything is in a vault locked with your master password, which locks itself when the
+  computer sleeps or after a while without use.
+- On a Mac, **Unlock with my computer login** opens your workspaces, server ones included,
+  when you log in to or unlock the Mac, so you aren't asked for the password all day. Each
+  workspace can be left out (Settings > Security).
+
 **Server (optional)**
 - Host your own server in Docker: accounts, invites and two-factor sign-in.
 - Sync hosts, folders and credentials between your computers, end-to-end encrypted.
 - Use OpnTerm in a browser from the server's web page, and update the server from it
-  (a backup is made first, and `opnterm-server rollback` goes back). A team can run
+  (a backup is made first, and `opnterm-server rollback` goes back; it only installs an
+  image signed with OpnTerm's release key). A team can run
   it from the browser alone: import hosts, back up and restore, and discover the
   network from the server, with a map of the managed switches.
 - Forgot the master password? Reset it with the recovery key, in the app or the browser.
@@ -120,7 +137,8 @@ cd OpnTerm
 cargo run -p opnterm-mac --release
 ```
 
-Needs a recent stable Rust and, on Linux, a few development packages. See
+Needs a recent stable Rust and, on Linux, a few development packages (on Windows, the
+Visual Studio C++ build tools). See
 **[docs/BUILDING.md](docs/BUILDING.md)**.
 
 ## Documentation
@@ -128,7 +146,7 @@ Needs a recent stable Rust and, on Linux, a few development packages. See
 | Read this | For |
 |---|---|
 | [docs/FEATURES.md](docs/FEATURES.md) | Every feature, keyboard shortcuts, Bitwarden agent, import and export |
-| [docs/INSTALLING.md](docs/INSTALLING.md) | Installing on Mac, Linux and Android, updating, verifying downloads |
+| [docs/INSTALLING.md](docs/INSTALLING.md) | Installing on Mac, Windows, Linux and Android, updating, verifying downloads |
 | [docs/SERVER.md](docs/SERVER.md) | Hosting a server: install, Cloudflare Tunnel, backups, sync |
 | [docs/WIREGUARD.md](docs/WIREGUARD.md) | Setting up a WireGuard network on OPNsense, pfSense or `wg-easy` to reach your hosts from anywhere |
 | [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) | How the vault and server workspaces protect your secrets |

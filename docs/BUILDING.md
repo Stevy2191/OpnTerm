@@ -29,9 +29,13 @@ cargo test --workspace -- --include-ignored
 To build the dmg yourself, on a Mac: `cargo install cargo-packager --locked` and
 `cargo packager --release -p opnterm-mac --formats dmg`.
 
-The app builds on macOS and Linux. The app crate is called `opnterm-mac` for historical
-reasons; it also builds the Linux app, which the Linux packages install as `opnterm`. On
-Linux it needs these development packages:
+The app builds on macOS, Windows and Linux. The app crate is called `opnterm-mac` for
+historical reasons; it also builds the Windows and Linux apps (the Windows installer
+installs it as `OpnTerm.exe`, the Linux packages as `opnterm`). On Windows it needs the
+Visual Studio C++ build tools with the Windows SDK; set `AWS_LC_SYS_PREBUILT_NASM=1` so
+the crypto library doesn't need NASM. The installer is built with Inno Setup from
+`packaging/windows/opnterm.iss` (see `.github/workflows/windows-packages.yml`). On Linux
+it needs these development packages:
 
 - Debian/Ubuntu: `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev
   libxcb1-dev libfontconfig-dev`
