@@ -3,6 +3,7 @@
 //! title bar, then the layout picker, the Shared keyboard button and the
 //! Snippets button (mockups `DesktopSplit.dc.html`, `SharedKeyboard.dc.html`).
 
+use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, CursorStyle, Div, Entity, FontWeight, Global, Hsla, InteractiveElement,
@@ -29,6 +30,43 @@ struct TabMenu(Option<(opnterm_state::TabId, Point<Pixels>)>);
 
 impl Global for TabMenu {}
 
+/// What a tab carries while dragged from the tab row onto a pane (#122).
+#[derive(Clone, Debug)]
+pub struct DraggedTab {
+    pub tab: opnterm_state::TabId,
+    title: SharedString,
+}
+
+/// The tab being dragged, set when a tab drag starts: the panes show their
+/// drop zones only for a tab drag, not for other drags.
+#[derive(Default)]
+pub(crate) struct TabDrag(pub(crate) Option<opnterm_state::TabId>);
+
+impl Global for TabDrag {}
+
+/// What follows the pointer while a tab is dragged.
+struct TabDragPreview(SharedString);
+
+impl gpui::Render for TabDragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx);
+        div()
+            .flex()
+            .items_center()
+            .h(px(28.0))
+            .px(px(12.0))
+            .rounded(px(7.0))
+            .bg(theme.bg_panel)
+            .border_1()
+            .border_color(theme.accent)
+            .shadow_lg()
+            .text_color(theme.text)
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(self.0.clone())
+    }
+}
+
 /// A tab's right-click menu: Close tab, and for a tab that runs on the
 /// server, Close and end session / Close, keep running (#116).
 fn tab_menu(
@@ -36,14 +74,25 @@ fn tab_menu(
     at: Point<Pixels>,
     workbench: &Entity<Workbench>,
     theme: &Theme,
+    cx: &App,
 ) -> AnyElement {
     #[derive(Clone, Copy)]
     enum Item {
+        SplitRight,
+        SplitDown,
         Close,
         CloseEnding,
         CloseKeeping,
     }
-    let mut items = vec![(Item::Close, "Close tab")];
+    let mut items = Vec::new();
+    // Moving the tab into a new pane needs another tab left behind and
+    // room for a pane.
+    let wb = workbench.read(cx);
+    if wb.can_split() && wb.pane_of(tab.id).is_some_and(|p| wb.entries(p).len() > 1) {
+        items.push((Item::SplitRight, "Move to new pane on the right"));
+        items.push((Item::SplitDown, "Move to new pane below"));
+    }
+    items.push((Item::Close, "Close tab"));
     if tab.on_server {
         items.push((Item::CloseEnding, "Close and end session"));
         items.push((Item::CloseKeeping, "Close, keep running"));
@@ -84,6 +133,17 @@ fn tab_menu(
                 .on_click(move |_, window, cx| {
                     cx.set_global(TabMenu(None));
                     match item {
+                        Item::SplitRight | Item::SplitDown => workbench.update(cx, |w, cx| {
+                            let dir = if matches!(item, Item::SplitRight) {
+                                opnterm_state::SplitDir::Horizontal
+                            } else {
+                                opnterm_state::SplitDir::Vertical
+                            };
+                            if let Some(pane) = w.pane_of(id) {
+                                w.split_moving(id, pane, dir, false);
+                            }
+                            cx.notify();
+                        }),
                         Item::Close => workbench.update(cx, |w, cx| {
                             w.request_close_entry(id);
                             cx.notify();
@@ -425,6 +485,18 @@ impl RenderOnce for TabStrip {
                     &theme,
                 )
                 .id(("tab", id.0))
+                // Dragged onto a pane: moves there, or splits it (#122).
+                .on_drag(
+                    DraggedTab {
+                        tab: id,
+                        title: tab.title.clone().into(),
+                    },
+                    |item, _, _, cx| {
+                        cx.set_global(TabDrag(Some(item.tab)));
+                        let title = item.title.clone();
+                        cx.new(|_| TabDragPreview(title))
+                    },
+                )
                 .on_mouse_down(MouseButton::Right, move |e, window, cx| {
                     cx.stop_propagation();
                     cx.set_global(TabMenu(Some((id, e.position))));
@@ -451,7 +523,7 @@ impl RenderOnce for TabStrip {
             .and_then(|m| m.0)
             .and_then(|(t, at)| tabs.iter().find(|x| x.id == t).map(|t| (t.clone(), at)));
         if let Some((tab, at)) = menu {
-            strip = strip.child(tab_menu(&tab, at, &self.workbench, &theme));
+            strip = strip.child(tab_menu(&tab, at, &self.workbench, &theme, cx));
         }
         // Opens the snippets panel on the right (also View › Snippets,
         // ⌥⌘S / Ctrl+Alt+S).

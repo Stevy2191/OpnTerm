@@ -339,6 +339,12 @@ fn remove_pane(l: &mut Layout, id: PaneId) -> Option<PaneId> {
 
 /// Replaces pane `id` with a split of the old pane (a) and `new` (b).
 fn split_pane(l: &mut Layout, id: PaneId, dir: SplitDir, new: Layout) -> bool {
+    split_pane_at(l, id, dir, new, false)
+}
+
+/// Splits pane `id` into it and `new`; `new` goes first (left/top) when
+/// `before`, else after it (right/below).
+fn split_pane_at(l: &mut Layout, id: PaneId, dir: SplitDir, new: Layout, before: bool) -> bool {
     match l {
         Layout::Pane { id: i, .. } if *i == id => {
             let old = std::mem::replace(
@@ -349,17 +355,18 @@ fn split_pane(l: &mut Layout, id: PaneId, dir: SplitDir, new: Layout) -> bool {
                     active: None,
                 },
             );
+            let (a, b) = if before { (new, old) } else { (old, new) };
             *l = Layout::Split {
                 dir,
                 ratio: 0.5,
-                a: Box::new(old),
-                b: Box::new(new),
+                a: Box::new(a),
+                b: Box::new(b),
             };
             true
         }
         Layout::Pane { .. } => false,
         Layout::Split { a, b, .. } => {
-            split_pane(a, id, dir, new.clone()) || split_pane(b, id, dir, new)
+            split_pane_at(a, id, dir, new.clone(), before) || split_pane_at(b, id, dir, new, before)
         }
     }
 }
@@ -774,6 +781,82 @@ impl Workbench {
         Some((new_id, tab))
     }
 
+    /// Split Right / Split Down on `pane`: when the pane holds more than
+    /// one entry, its active entry (a tab with its host's tool tabs) moves
+    /// into the new pane; otherwise the new pane gets a new Local tab, as
+    /// [`split`](Self::split). Returns the focused pane afterwards.
+    pub fn split_active(&mut self, pane: PaneId, dir: SplitDir) -> PaneId {
+        let active = self.pane(pane).and_then(|(_, a)| a);
+        if self.entries(pane).len() > 1
+            && let Some(tab) = active
+        {
+            return self
+                .split_moving(tab, pane, dir, false)
+                .unwrap_or(self.focused);
+        }
+        self.split(pane, dir)
+    }
+
+    /// Moves the entry holding `tab` (the tab and, if it leads, its host's
+    /// tool tabs) into the pane `to`; the moved tab becomes active there and
+    /// `to` is focused. A pane left empty is removed. Unknown tab or pane,
+    /// or the entry is already in `to`: nothing changes.
+    pub fn move_entry(&mut self, tab: TabId, to: PaneId) {
+        let Some(entry) = self.entry_of(tab) else {
+            return;
+        };
+        if !find_pane(&self.layout, to) || self.pane_of(tab) == Some(to) {
+            return;
+        }
+        for m in &entry.members {
+            let len = self.pane(to).map_or(0, |(t, _)| t.len());
+            self.move_tab(*m, to, len);
+        }
+        self.activate(tab);
+    }
+
+    /// Moves the entry holding `tab` into a new pane split off `target`
+    /// (before it, left/top, when `before`) and focuses that pane. Needs
+    /// room for another pane, unless moving the entry empties its own pane
+    /// (another pane than `target`), which is then removed. The entry must
+    /// not be the only one of `target`. Returns the new pane, or `None`
+    /// when nothing changed.
+    pub fn split_moving(
+        &mut self,
+        tab: TabId,
+        target: PaneId,
+        dir: SplitDir,
+        before: bool,
+    ) -> Option<PaneId> {
+        let entry = self.entry_of(tab)?;
+        let from = self.pane_of(tab)?;
+        if !find_pane(&self.layout, target) {
+            return None;
+        }
+        let from_len = self.pane(from).map_or(0, |(t, _)| t.len());
+        let empties_from = from_len == entry.members.len();
+        if from == target && empties_from {
+            return None;
+        }
+        if !self.can_split() && !empties_from {
+            return None;
+        }
+        let new_id = PaneId(self.next_pane);
+        self.next_pane += 1;
+        let new = Layout::Pane {
+            id: new_id,
+            tabs: Vec::new(),
+            active: None,
+        };
+        split_pane_at(&mut self.layout, target, dir, new, before);
+        for m in &entry.members {
+            let len = self.pane(new_id).map_or(0, |(t, _)| t.len());
+            self.move_tab(*m, new_id, len);
+        }
+        self.activate(tab);
+        Some(new_id)
+    }
+
     /// How many panes are open.
     pub fn pane_count(&self) -> usize {
         count_leaves(&self.layout)
@@ -1132,5 +1215,90 @@ mod tests {
         wb.close(tab);
         assert!(matches!(wb.layout(), Layout::Pane { .. }));
         assert_eq!(wb.focused(), pane);
+    }
+
+    fn host(n: u128) -> HostId {
+        HostId(uuid::Uuid::from_u128(n))
+    }
+
+    #[test]
+    fn split_active_moves_the_active_tab_when_the_pane_has_others() {
+        let mut wb = Workbench::new();
+        let a = wb.open(TabKind::Host(host(1)), "Prox A".into());
+        let b = wb.open(TabKind::Host(host(2)), "Prox B".into());
+        let pane = wb.focused();
+        let new = wb.split_active(pane, SplitDir::Horizontal);
+        assert_ne!(new, pane);
+        assert_eq!(wb.focused(), new);
+        assert_eq!(wb.pane_of(b), Some(new));
+        assert_eq!(wb.pane_of(a), Some(pane));
+        assert_eq!(wb.tabs().count(), 2, "no Local tab was opened");
+        // One entry left: a split opens a Local tab.
+        let again = wb.split_active(new, SplitDir::Vertical);
+        assert_eq!(wb.pane_count(), 3);
+        let (tabs, _) = wb.pane(again).unwrap();
+        assert_eq!(wb.tab(tabs[0]).unwrap().kind, TabKind::Local);
+    }
+
+    #[test]
+    fn split_moving_takes_the_host_tools_along() {
+        let mut wb = Workbench::new();
+        let other = wb.open(TabKind::Local, "zsh".into());
+        let term = wb.open(TabKind::Host(host(1)), "Prox A".into());
+        let files = wb.open(TabKind::Files(host(1)), "Prox A Files".into());
+        let pane = wb.focused();
+        let new = wb
+            .split_moving(term, pane, SplitDir::Horizontal, true)
+            .unwrap();
+        assert_eq!(wb.pane_of(term), Some(new));
+        assert_eq!(wb.pane_of(files), Some(new));
+        assert_eq!(wb.pane_of(other), Some(pane));
+        assert_eq!(wb.active_tab(), Some(term));
+        // `before`: the new pane is on the left.
+        match wb.layout() {
+            Layout::Split { a, .. } => {
+                assert!(matches!(**a, Layout::Pane { id, .. } if id == new))
+            }
+            l => panic!("{l:?}"),
+        }
+        // The only entry of a pane cannot be split off it.
+        assert_eq!(wb.split_moving(term, new, SplitDir::Vertical, false), None);
+    }
+
+    #[test]
+    fn split_moving_from_another_pane_reuses_its_slot_at_the_limit() {
+        let mut wb = Workbench::new();
+        let first = wb.open(TabKind::Local, "1".into());
+        let p1 = wb.focused();
+        for _ in 0..3 {
+            wb.split(wb.focused(), SplitDir::Horizontal);
+        }
+        assert_eq!(wb.pane_count(), MAX_PANES);
+        let lone = wb.active_tab().unwrap();
+        let from = wb.focused();
+        // Moving a pane's only entry next to another pane: the count stays.
+        let new = wb
+            .split_moving(lone, p1, SplitDir::Vertical, false)
+            .unwrap();
+        assert_eq!(wb.pane_count(), MAX_PANES);
+        assert!(!wb.pane_ids().contains(&from));
+        assert_eq!(wb.pane_of(lone), Some(new));
+        // A pane with two entries at the limit: no room.
+        wb.open(TabKind::Local, "2".into());
+        assert_eq!(wb.split_moving(first, p1, SplitDir::Vertical, false), None);
+    }
+
+    #[test]
+    fn move_entry_moves_into_another_pane() {
+        let mut wb = Workbench::new();
+        let a = wb.open(TabKind::Host(host(1)), "A".into());
+        let p1 = wb.focused();
+        let p2 = wb.split(p1, SplitDir::Horizontal);
+        let local = wb.active_tab().unwrap();
+        wb.move_entry(a, p2);
+        assert_eq!(wb.pane_of(a), Some(p2));
+        assert_eq!(wb.pane_count(), 1, "the emptied pane is removed");
+        assert_eq!(wb.focused(), p2);
+        assert_eq!(wb.pane(p2).unwrap().0, &[local, a]);
     }
 }

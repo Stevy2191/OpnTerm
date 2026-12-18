@@ -5012,12 +5012,12 @@ impl Render for Shell {
             .when(can_split, |d| {
                 d.on_action(cx.listener(|this, _: &SplitRight, _, cx| {
                     this.update(cx, |w| {
-                        w.split(w.focused(), SplitDir::Horizontal);
+                        w.split_active(w.focused(), SplitDir::Horizontal);
                     });
                 }))
                 .on_action(cx.listener(|this, _: &SplitDown, _, cx| {
                     this.update(cx, |w| {
-                        w.split(w.focused(), SplitDir::Vertical);
+                        w.split_active(w.focused(), SplitDir::Vertical);
                     });
                 }))
             })

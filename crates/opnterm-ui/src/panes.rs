@@ -76,6 +76,9 @@ struct Ctx<'a> {
     /// Pane headers show the shared keyboard badge (more than two
     /// terminal panes, sharing on).
     badges: bool,
+    /// The tab being dragged from the tab row, if any: panes show where
+    /// it can be dropped.
+    drag: Option<TabId>,
 }
 
 fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
@@ -111,13 +114,123 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
         }
         Layout::Pane { id, active, .. } => {
             let body = with_strip(pane_body(*id, *active, cx), *active, cx);
-            if cx.split {
+            let pane = if cx.split {
                 pane_card(*id, *active, body, cx)
             } else {
                 body
+            };
+            match cx.drag {
+                Some(tab) => with_drop_zones(*id, tab, pane, cx),
+                None => pane,
             }
         }
     }
+}
+
+/// Where a dragged tab lands in a pane: the middle moves it into the pane,
+/// an edge splits the pane there and puts the tab in the new half.
+#[derive(Clone, Copy, PartialEq)]
+enum Zone {
+    Middle,
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// `pane` with its drop zones for the dragged `tab` over it (#122). Only
+/// the zones a drop would change something in are shown: the middle of
+/// another pane, and the edges when there is room for one more pane (or
+/// the tab's own pane goes away as it leaves).
+fn with_drop_zones(pane: PaneId, tab: TabId, body: AnyElement, cx: &Ctx) -> AnyElement {
+    let wb = cx.wb;
+    let Some(from) = wb.pane_of(tab) else {
+        return body;
+    };
+    let entry_len = wb.entry_of(tab).map_or(1, |e| e.members.len());
+    let empties_from = wb.pane(from).is_some_and(|(t, _)| t.len() == entry_len);
+    let can_move = from != pane;
+    let can_split = if from == pane {
+        !empties_from && wb.can_split()
+    } else {
+        empties_from || wb.can_split()
+    };
+    let zones: &[Zone] = match (can_move, can_split) {
+        (true, true) => &[
+            Zone::Left,
+            Zone::Right,
+            Zone::Top,
+            Zone::Bottom,
+            Zone::Middle,
+        ],
+        (true, false) => &[Zone::Middle],
+        (false, true) => &[Zone::Left, Zone::Right, Zone::Top, Zone::Bottom],
+        (false, false) => return body,
+    };
+    let accent = cx.theme.accent;
+    let mut overlay = div().absolute().inset_0().occlude();
+    for &zone in zones {
+        let edge = relative(0.25);
+        let band = relative(0.3);
+        let z = div().absolute();
+        let z = match zone {
+            Zone::Left => z.top_0().bottom_0().left_0().w(edge),
+            Zone::Right => z.top_0().bottom_0().right_0().w(edge),
+            // With the middle shown, the top and bottom bands stop at the
+            // side bands; without it they meet in the middle.
+            Zone::Top => {
+                z.left(edge)
+                    .right(edge)
+                    .top_0()
+                    .h(if can_move { band } else { relative(0.5) })
+            }
+            Zone::Bottom => {
+                z.left(edge)
+                    .right(edge)
+                    .bottom_0()
+                    .h(if can_move { band } else { relative(0.5) })
+            }
+            Zone::Middle => z.left(edge).right(edge).top(band).bottom(band),
+        };
+        let entity = cx.entity.clone();
+        overlay = overlay.child(
+            z.id(("drop-zone", pane.0 * 8 + zone as u64))
+                .rounded(px(PANE_RADIUS))
+                .drag_over::<crate::tabs::DraggedTab>(move |st, _, _, _| {
+                    st.bg(accent.opacity(0.22)).border_2().border_color(accent)
+                })
+                .on_drop(move |item: &crate::tabs::DraggedTab, window, cx| {
+                    cx.set_global(crate::tabs::TabDrag(None));
+                    let tab = item.tab;
+                    entity.update(cx, |w, cx| {
+                        let split = |dir, before| (dir, before);
+                        let (dir, before) = match zone {
+                            Zone::Middle => {
+                                w.move_entry(tab, pane);
+                                cx.notify();
+                                return;
+                            }
+                            Zone::Left => split(SplitDir::Horizontal, true),
+                            Zone::Right => split(SplitDir::Horizontal, false),
+                            Zone::Top => split(SplitDir::Vertical, true),
+                            Zone::Bottom => split(SplitDir::Vertical, false),
+                        };
+                        w.split_moving(tab, pane, dir, before);
+                        cx.notify();
+                    });
+                    window.refresh();
+                }),
+        );
+    }
+    div()
+        .relative()
+        .flex()
+        .size_full()
+        .min_w_0()
+        .min_h_0()
+        .child(body)
+        .child(overlay)
+        .into_any_element()
 }
 
 /// A host tab's body under its tool strip.
@@ -562,7 +675,14 @@ impl RenderOnce for PaneView {
         let wb = self.workbench.read(cx);
         let split = matches!(wb.layout(), Layout::Split { .. });
         let live = live_terminal(wb);
+        // A tab drag that ended anywhere but a drop zone leaves no mark.
+        let drag = if cx.has_active_drag() {
+            cx.try_global::<crate::tabs::TabDrag>().and_then(|d| d.0)
+        } else {
+            None
+        };
         let ctx = Ctx {
+            drag,
             wb,
             entity: &self.workbench,
             theme,
