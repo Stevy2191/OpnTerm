@@ -5,6 +5,7 @@
 //! "Also apply to N hosts with their own". Counting lives in
 //! `opnterm-state::folder_settings`.
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
@@ -18,6 +19,7 @@ use opnterm_core::model::{
     Workspace, WorkspaceKind,
 };
 use opnterm_core::repo::WorkspaceSnapshot;
+use opnterm_core::secret::Secret;
 use opnterm_state::networks::{network_choices, network_label};
 use opnterm_state::{
     AppData, ProxyMode, apply_to_own, apply_to_own_label, device_choices_in, device_label_in,
@@ -86,6 +88,8 @@ pub struct FolderPanel {
     error: Option<String>,
     proxy_mode: ProxyMode,
     proxy_command: Entity<TextField>,
+    /// A new sudo password for the hosts inside (empty keeps the saved one).
+    sudo_password: Entity<TextField>,
     focus: FocusHandle,
     _subs: Vec<gpui::Subscription>,
 }
@@ -123,7 +127,20 @@ impl FolderPanel {
                     .mono()
                     .placeholder("cloudflared access ssh --hostname %h")
             });
+            let sudo_password = cx.new(|cx| {
+                let f = TextField::new("", cx).masked();
+                if folder.defaults.about.sudo_password.is_some() {
+                    f.placeholder("Leave empty to keep the saved one")
+                } else {
+                    f.placeholder("Sudo password")
+                }
+            });
             let subs = vec![
+                cx.subscribe(&sudo_password, |this: &mut Self, _, ev, cx| match ev {
+                    TextFieldEvent::Submit => this.save(cx),
+                    TextFieldEvent::Cancel => cx.emit(Dismissed),
+                    TextFieldEvent::Changed => cx.notify(),
+                }),
                 cx.subscribe(&proxy_command, |this: &mut Self, _, ev, cx| match ev {
                     TextFieldEvent::Submit => this.save(cx),
                     TextFieldEvent::Cancel => cx.emit(Dismissed),
@@ -140,6 +157,7 @@ impl FolderPanel {
                 open_dropdown: None,
                 error: None,
                 proxy_command,
+                sudo_password,
                 focus: cx.focus_handle(),
                 _subs: subs,
             }
@@ -165,6 +183,10 @@ impl FolderPanel {
             self.error = Some(problem);
             cx.notify();
             return;
+        }
+        let typed = self.sudo_password.read(cx).text().to_string();
+        if !typed.is_empty() {
+            self.folder.defaults.about.sudo_password = Some(Secret::from(typed));
         }
         let folder = self.folder.clone();
         let apply = self.apply_to_own;
@@ -424,6 +446,29 @@ impl Render for FolderPanel {
         };
         let tmux = flag(cx, acc!(Tmux, tmux), &d.tmux);
         let sudo = flag(cx, acc!(SudoAutofill, sudo_autofill), &d.sudo_autofill);
+        let sudo_set = d.about.sudo_password.is_some();
+        let sudo_field = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().w(px(240.0)).child(self.sudo_password.clone()))
+                    .when(sudo_set, |r| {
+                        r.child(
+                            button("folder-sudo-clear", "Remove", ButtonKind::Secondary, &theme)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.folder.defaults.about.sudo_password = None;
+                                    this.sudo_password.update(cx, |f, cx| f.set_text("", cx));
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .child(sudo);
         let su = flag(cx, acc!(SuAutofill, su_autofill), &d.su_autofill);
         let metrics = flag(cx, acc!(Metrics, metrics), &d.metrics);
         let history = flag(
@@ -732,7 +777,13 @@ impl Render for FolderPanel {
             .child(Self::row("When the connection drops", on_drop, &theme))
             .child(Self::row("When the shell exits", on_exit, &theme))
             .child(Self::row("Startup snippet", startup, &theme))
-            .child(Self::row("Fill sudo", sudo, &theme))
+            .child(
+                Self::row("Sudo password", sudo_field, &theme).child(caption(
+                    "Offered at sudo prompts on the hosts inside, unless a host or a folder \
+                     nearer to it has its own. Fill sudo (above) turns the offer on or off.",
+                    &theme,
+                )),
+            )
             .child(Self::row("Fill su", su, &theme))
             .child(
                 Self::row("Collect metrics (SSH)", metrics, &theme).child(caption(

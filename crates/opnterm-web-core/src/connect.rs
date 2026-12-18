@@ -96,7 +96,7 @@ pub struct ConnectPlan {
 
 /// The Terminal section's settings as the browser's terminal uses them.
 /// Their logic is `opnterm_core::terminal_behaviour`'s, shared with the
-/// apps. There is no sudo or su fill in the browser, so those are not here.
+/// apps. The browser fills sudo prompts only (no su fill).
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalPlan {
     /// "When the connection drops".
@@ -109,6 +109,10 @@ pub struct TerminalPlan {
     pub quick_actions: Vec<opnterm_core::model::QuickAction>,
     /// "Command history" for this host (the page's own switch also applies).
     pub history: bool,
+    /// The password to offer at a sudo prompt: "Fill sudo" is on and the
+    /// host's own, else the nearest folder's, else its login password.
+    /// `None` turns the offer off.
+    pub sudo_password: Option<Secret>,
 }
 
 impl ConnectPlan {
@@ -378,6 +382,16 @@ pub fn plan(
         startup,
         quick_actions: host.settings.quick_actions.clone(),
         history: eff.command_history.value,
+        // The resolved sudo password (host, then folders), else the login
+        // password: as on desktop.
+        sudo_password: (ssh && eff.sudo_autofill.value)
+            .then(|| {
+                sudo_password_of(ws, host).or_else(|| match &target.login {
+                    Login::Password { password, .. } => Some(password.clone()),
+                    _ => None,
+                })
+            })
+            .flatten(),
     };
     Ok(ConnectPlan {
         host: id,
@@ -632,6 +646,43 @@ mod tests {
         assert_eq!(p.first_hop().name, "router");
         // The password never shows in debug output.
         assert!(!format!("{p:?}").contains("\"pw\""));
+    }
+
+    #[test]
+    fn a_folders_sudo_password_is_offered_when_fill_sudo_is_on() {
+        use opnterm_core::ids::FolderId;
+        use opnterm_core::model::{Folder, SortMode};
+        let mut w = ws();
+        let mut fs = HostSettings::default();
+        fs.about.sudo_password = Some(Secret::from("folder-pw"));
+        fs.sudo_autofill = Inheritable::Value(true);
+        let f = Folder {
+            id: FolderId::new(),
+            workspace: w.id(),
+            parent: None,
+            name: "f".into(),
+            sort_mode: SortMode::Custom,
+            order_key: OrderKey::first(),
+            defaults: fs,
+        };
+        let fid = f.id;
+        w.folders.push(f);
+        let h = add_host(&mut w, "box", Protocol::Ssh);
+        host_mut(&mut w, h).folder = Some(fid);
+        let p = plan(&w, h, &[]).unwrap();
+        assert_eq!(
+            p.terminal.sudo_password.as_ref().map(Secret::expose),
+            Some("folder-pw")
+        );
+        // The host's own wins; turning the switch off on the host drops it.
+        host_mut(&mut w, h).settings.about.sudo_password = Some(Secret::from("own"));
+        let p = plan(&w, h, &[]).unwrap();
+        assert_eq!(
+            p.terminal.sudo_password.as_ref().map(Secret::expose),
+            Some("own")
+        );
+        host_mut(&mut w, h).settings.sudo_autofill = Inheritable::Value(false);
+        assert!(plan(&w, h, &[]).unwrap().terminal.sudo_password.is_none());
     }
 
     #[test]

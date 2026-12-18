@@ -328,10 +328,12 @@ fn sudo(p: Props) -> impl IntoView {
         Signal::stored(true),
         None,
     );
-    let host = p.env.kind.is_host();
+    // A host's own, or a folder's for the hosts inside it; the workspace's
+    // Host defaults are not in the chain.
+    let has_password = !matches!(p.env.kind, super::Kind::Workspace);
     view! {
         <div class="he-stack">
-            {host.then(|| view! {
+            {has_password.then(|| view! {
                 <div class="inline-row">{crate::about::sudo_password_field(p.about)}</div>
             })}
             <div class="he-line"><span class="caption">"Fill sudo prompts"</span> {fill}</div>

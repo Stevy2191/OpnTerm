@@ -741,7 +741,7 @@ impl Session {
         core: Weak<Core>,
     ) {
         use opnterm_state::server_route::{RouteError, with_note};
-        // On the server, only the host's own sudo password is offered: the
+        // On the server, only the resolved sudo password (the host's own, else its folder's) is offered: the
         // login one stays there (#103).
         let server_sudo = match &target {
             Target::Remote { host, settings, .. } => host

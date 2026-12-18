@@ -13,7 +13,8 @@ pub mod pump;
 pub use opnterm_core::reconnect;
 pub mod search;
 pub mod selection;
-pub mod sudo;
+/// Sudo prompt detection lives in `opnterm-core` (the web build shares it).
+pub use opnterm_core::sudo;
 pub mod urls;
 
 pub use highlight_cache::HighlightCache;

@@ -309,6 +309,9 @@ pub struct Terms {
     behaviour: StoredValue<HashMap<u32, TabBehaviour>, LocalStorage>,
     /// The automatic reconnect try each closed tab is waiting for.
     pub retrying: RwSignal<HashMap<u32, u32>>,
+    /// Terminal tabs showing the sudo fill offer (a sudo prompt is on the
+    /// cursor line and a password is saved).
+    pub sudo_offer: RwSignal<HashSet<u32>>,
     /// Each terminal tab's host's quick actions (the strip over it).
     pub quick: RwSignal<HashMap<u32, Vec<opnterm_web_core::core::model::QuickAction>>>,
     /// The next tab opened for this host joins this host tab (the tool
@@ -336,6 +339,10 @@ struct TabBehaviour {
     /// "Reconnect on its own": the tries since the connection dropped.
     retry: AutoReconnect,
     timer: Option<TimeoutHandle>,
+    /// Esc or typing by hand dismissed the sudo offer for this prompt.
+    sudo_quiet: bool,
+    /// Waiting to look at the screen for a sudo prompt.
+    sudo_checking: bool,
 }
 
 /// A tab's session-limit banner (#116).
@@ -394,6 +401,7 @@ impl Terms {
             replies: StoredValue::new_local(HashMap::new()),
             behaviour: StoredValue::new_local(HashMap::new()),
             retrying: RwSignal::new(HashMap::new()),
+            sudo_offer: RwSignal::new(HashSet::new()),
             quick: RwSignal::new(HashMap::new()),
             joining: RwSignal::new(None),
             face: RwSignal::new(HashMap::new()),
@@ -417,6 +425,8 @@ impl Terms {
                         checking: false,
                         retry: AutoReconnect::default(),
                         timer: None,
+                        sudo_quiet: false,
+                        sudo_checking: false,
                     },
                 );
             }
@@ -541,6 +551,94 @@ impl Terms {
                 .behaviour
                 .try_update_value(|b| b.get_mut(&id).is_some_and(|t| t.keep.enter()))
                 .unwrap_or(false)
+    }
+
+    /// Whether tab `id` has a password to offer at sudo prompts.
+    fn has_sudo(&self, id: u32) -> bool {
+        self.behaviour
+            .with_value(|b| b.get(&id).is_some_and(|t| t.plan.sudo_password.is_some()))
+    }
+
+    /// Shows or hides the sudo fill offer for tab `id`'s cursor line, a
+    /// moment after output arrives (once xterm has parsed it).
+    fn check_sudo(&self, id: u32) {
+        if !self.has_sudo(id) {
+            return;
+        }
+        let wanted = self
+            .behaviour
+            .try_update_value(|b| {
+                b.get_mut(&id).is_some_and(|t| {
+                    let wanted = !t.sudo_checking;
+                    t.sudo_checking |= wanted;
+                    wanted
+                })
+            })
+            .unwrap_or(false);
+        if !wanted {
+            return;
+        }
+        let terms = *self;
+        set_timeout(
+            move || {
+                let mut line = String::new();
+                terms.with_term(id, |t| line = t.cursor_line());
+                let prompt = opnterm_web_core::core::sudo::is_sudo_prompt(&line);
+                let quiet = terms
+                    .behaviour
+                    .try_update_value(|b| {
+                        let t = b.get_mut(&id)?;
+                        t.sudo_checking = false;
+                        if !prompt {
+                            t.sudo_quiet = false;
+                        }
+                        Some(t.sudo_quiet)
+                    })
+                    .flatten()
+                    .unwrap_or(true);
+                let on = prompt && !quiet;
+                let _ = terms.sudo_offer.try_update(|s| {
+                    if on {
+                        s.insert(id);
+                    } else {
+                        s.remove(&id);
+                    }
+                });
+            },
+            std::time::Duration::from_millis(150),
+        );
+    }
+
+    /// Takes the offer down; `quiet` keeps it down until the prompt is gone.
+    fn drop_sudo_offer(&self, id: u32, quiet: bool) {
+        let _ = self.sudo_offer.try_update(|s| {
+            s.remove(&id);
+        });
+        if quiet {
+            self.behaviour.update_value(|b| {
+                if let Some(t) = b.get_mut(&id) {
+                    t.sudo_quiet = true;
+                }
+            });
+        }
+    }
+
+    /// Types the saved password and Enter into tab `id`'s sudo prompt. It is
+    /// not kept in the command history or typed into shared panes.
+    fn fill_sudo(&self, id: u32) {
+        let pw = self
+            .behaviour
+            .with_value(|b| b.get(&id).and_then(|t| t.plan.sudo_password.clone()));
+        let s = self
+            .live
+            .with_value(|l| l.get(&id).and_then(|l| l.session.clone()));
+        self.drop_sudo_offer(id, true);
+        if let (Some(pw), Some(s)) = (pw, s) {
+            let mut bytes = pw.expose().as_bytes().to_vec();
+            bytes.push(b'\r');
+            s.send(bytes);
+        }
+        self.with_term(id, |t| t.focus());
     }
 
     /// Types the startup snippet once a prompt shows (looked for a moment
@@ -1659,6 +1757,7 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
             terms.record_output(id, &d);
             terms.capture_feed(id, &d);
             terms.check_startup(id);
+            terms.check_sudo(id);
         }
         Event::Closed(why, reason) => {
             terms.capture_finish(id, None);
@@ -1677,6 +1776,7 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
             terms.stats.update(|m| {
                 m.remove(&id);
             });
+            terms.drop_sudo_offer(id, false);
             terms.set_state(id, TabState::Closed(why));
             terms.ended(ctx, id, &reason);
         }
@@ -2400,6 +2500,15 @@ fn TerminalView(id: u32) -> impl IntoView {
             let s = terms
                 .live
                 .with_value(|l| l.get(&id).and_then(|l| l.session.clone()));
+            if terms.sudo_offer.with_untracked(|o| o.contains(&id)) {
+                // The offer: Enter fills, Esc lets you type, any other key is
+                // typing the password by hand.
+                match d.to_vec().as_slice() {
+                    b"\r" => return terms.fill_sudo(id),
+                    b"\x1b" => return terms.drop_sudo_offer(id, true),
+                    _ => terms.drop_sudo_offer(id, true),
+                }
+            }
             if let Some(s) = s {
                 let m = mods.get_untracked();
                 let bytes = keys::with_mods(&d.to_vec(), m);
@@ -2544,6 +2653,17 @@ fn TerminalView(id: u32) -> impl IntoView {
                             .collect_view()
                     }}
                 </div>
+            </Show>
+            <Show when=move || terms.sudo_offer.with(|o| o.contains(&id))>
+                <button
+                    type="button"
+                    class="term-sudo-offer"
+                    on:click=move |_| terms.fill_sudo(id)
+                >
+                    <b>"Enter"</b>
+                    " fills the sudo password"
+                    <span class="muted">" \u{00b7} Esc to type it"</span>
+                </button>
             </Show>
             <div class="term" node_ref=el></div>
             <Show when=move || terms.phone.get()>

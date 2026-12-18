@@ -621,7 +621,15 @@ button.small { padding: 4px 10px; font-size: calc(13px * var(--z)); }
 .tabview > * { flex: 1; min-height: 0; }
 .pane-drop { position: absolute; z-index: 4; border: 2px dashed transparent; }
 .pane-drop.over { border-color: var(--accent); background: var(--selected); }
-.term-wrap { display: flex; flex-direction: column; height: 100%; }
+.term-wrap { display: flex; flex-direction: column; height: 100%; position: relative; }
+/* The sudo fill offer: Enter fills the saved password, Esc lets you type. */
+.term-sudo-offer {
+  position: absolute; z-index: 5; right: 12px; bottom: 12px; display: flex; gap: 6px;
+  align-items: center; padding: 5px 10px; border-radius: 6px; cursor: pointer;
+  background: var(--card); color: var(--text); border: 1px solid var(--accent);
+  font: inherit; font-size: calc(12px * var(--z));
+}
+.term-sudo-offer b { color: var(--accent); }
 /* content-box: xterm.js's fit reads the parent's computed size as room for
    the rows, which under border-box would include the padding. */
 .term { flex: 1; min-height: 0; padding: 14px 18px; background: var(--term-bg); box-sizing: content-box; }

@@ -61,6 +61,7 @@ pub mod snippets;
 pub mod ssh_config;
 pub mod ssh_config_import;
 pub mod store;
+pub mod sudo;
 pub mod sync_store;
 pub mod tabs;
 pub mod terminal_behaviour;
