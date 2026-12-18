@@ -596,6 +596,7 @@ impl RenderOnce for TabStrip {
                 window.dispatch_action(Box::new(crate::OpenServer), cx);
             });
         let picker = layout_picker(wb, &self.workbench, &theme);
+        let split = split_buttons(wb, &theme);
         let shared = shared_button(wb, &self.workbench, &theme);
         strip
             .child(
@@ -618,6 +619,7 @@ impl RenderOnce for TabStrip {
             .child(div().flex_1())
             .when(has_server, |d| d.child(server))
             .when_some(shared, |d, b| d.child(b))
+            .when_some(split, |d, b| d.child(b))
             .when_some(picker, |d, p| d.child(p))
             .child(snippets)
     }
@@ -642,6 +644,86 @@ fn row_button(id: &'static str, theme: &Theme) -> gpui::Stateful<Div> {
 
 /// Height of the tab row's buttons.
 const ROW_BUTTON: f32 = 28.0;
+
+/// The Split control: "Split" and two buttons, right and down, the same
+/// as Shell › Split Right / Split Down (the current tab moves into the
+/// new pane when the pane holds others; else a new local shell opens
+/// there). Shown while another pane fits.
+fn split_buttons(wb: &Workbench, theme: &Theme) -> Option<Div> {
+    if !wb.can_split() {
+        return None;
+    }
+    let pane = wb.focused();
+    let moves = wb.entries(pane).len() > 1;
+    let what = if moves {
+        "move this tab into a new pane"
+    } else {
+        "open a new shell in a new pane"
+    };
+    let (right_key, down_key) = if cfg!(target_os = "macos") {
+        ("\u{2318}D", "\u{21e7}\u{2318}D")
+    } else {
+        ("Ctrl+Shift+D", "Ctrl+Shift+E")
+    };
+    let mut group = div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(2.0))
+        .p(px(2.0))
+        .pl(px(8.0))
+        .mb(px(4.0))
+        .ml(px(4.0))
+        .rounded(px(7.0))
+        .border_1()
+        .border_color(theme.border)
+        .text_size(px(12.0))
+        .text_color(theme.text_muted)
+        .child(div().mr(px(4.0)).child("Split"));
+    let buttons: [(&'static str, LayoutPreset, String, bool); 2] = [
+        (
+            "split-right",
+            LayoutPreset::SideBySide,
+            format!("Split right: {what} ({right_key})"),
+            true,
+        ),
+        (
+            "split-down",
+            LayoutPreset::Stacked,
+            format!("Split down: {what} ({down_key})"),
+            false,
+        ),
+    ];
+    for (id, icon, tip, right) in buttons {
+        group = group.child(
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(26.0))
+                .h(px(ROW_BUTTON - 6.0))
+                .rounded(px(5.0))
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.bg(theme.bg_panel))
+                .child(crate::icons::icon(
+                    crate::icons::layout_preset(icon),
+                    14.0,
+                    theme.text_muted,
+                ))
+                .tooltip(crate::widgets::tooltip(tip))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    if right {
+                        window.dispatch_action(Box::new(crate::SplitRight), cx);
+                    } else {
+                        window.dispatch_action(Box::new(crate::SplitDown), cx);
+                    }
+                }),
+        );
+    }
+    Some(group)
+}
 
 /// The layout picker: Side by side, Stacked, Grid, One big with the rest
 /// stacked. Shown with two or more panes; the arrangement in use is lit.
