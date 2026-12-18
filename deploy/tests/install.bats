@@ -1328,11 +1328,18 @@ install_for_update() {
     echo 0.3.4 >"$BATS_TEST_TMPDIR/next"
     stub curl 'case "$*" in
   */v1/info*) printf "{\"server_version\":\"%s\",\"setup_needed\":false}\n" "$(cat '"$VER"')" ;;
+  *server-image.json*)
+    out=""; prev=""
+    for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
+    echo signed >"$out" ;;
   *) echo ok ;;
 esac'
     stub docker 'case "$*" in
   info*) exit 0 ;;
   *" version"*) echo "Docker Compose version v2.30.0" ;;
+  *" ps -q "*) echo cid0 ;;
+  inspect*) echo sha256:image ;;
+  *verify-release*) echo sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd ;;
   *" up "*) cp '"$BATS_TEST_TMPDIR/next"' '"$VER"' ;;
 esac
 exit 0'
@@ -1350,6 +1357,9 @@ exit 0'
     [ "$status" -eq 0 ]
     [ ! -e "$DIR/data/update/request" ]
     grep -qx 'OPNTERM_VERSION=0.3.5' "$DIR/.env"
+    # Pinned to the digest the signed manifest gave (#120), not a tag.
+    grep -qx 'OPNTERM_PINNED=ghcr.io/stevy2191/opnterm-server@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd' "$DIR/.env"
+    grep -q 'verify-release v0.3.5' "$STUB_LOG"
     local backup
     backup=$(ls "$DIR"/backups/opnterm-pre-update-0.3.4-to-0.3.5-*Z.tar.gz)
     [ "$(stat -c %a "$backup")" = 600 ]
@@ -1391,6 +1401,9 @@ exit 0'
     stub docker 'case "$*" in
   info*) exit 0 ;;
   *" version"*) echo "Docker Compose version v2.30.0" ;;
+  *" ps -q "*) echo cid0 ;;
+  inspect*) echo sha256:image ;;
+  *verify-release*) echo sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd ;;
   *" pull "*) exit 1 ;;
 esac
 exit 0'
