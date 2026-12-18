@@ -12,7 +12,8 @@ use gpui::{
 };
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::Snippet;
-use opnterm_core::palette::{Entry, search};
+use opnterm_core::palette::{Entry, Kind, search};
+use opnterm_core::quick::{QuickTarget, parse_loose};
 use opnterm_core::tabs::TabId;
 
 use crate::dialogs::Dismissed;
@@ -38,6 +39,10 @@ pub enum PaletteTarget {
     NewHost,
     ImportSshConfig,
     Lock,
+    /// Quick connect to an address (typed, or a recent one).
+    Quick(QuickTarget),
+    /// Forget the recent connections.
+    ClearRecents,
 }
 
 /// The entry picked; the palette closes itself.
@@ -61,8 +66,9 @@ impl Focusable for Palette {
 
 impl Palette {
     pub fn new(entries: Vec<Entry<PaletteTarget>>, cx: &mut Context<Self>) -> Self {
-        let field =
-            cx.new(|cx| TextField::new("", cx).placeholder("Hosts, tabs, snippets, pages\u{2026}"));
+        let field = cx.new(|cx| {
+            TextField::new("", cx).placeholder("Hosts, tabs, snippets, or user@host\u{2026}")
+        });
         let sub = cx.subscribe(&field, |this: &mut Self, _, ev, cx| match ev {
             TextFieldEvent::Submit => this.pick(this.at, cx),
             TextFieldEvent::Cancel => cx.emit(Dismissed),
@@ -79,8 +85,38 @@ impl Palette {
         }
     }
 
-    fn found(&self, cx: &App) -> Vec<&Entry<PaletteTarget>> {
-        search(&self.entries, self.field.read(cx).text(), MAX)
+    /// The lines shown. An empty box lists the recent connections first;
+    /// a typed address adds "Connect to \u{2026}" last, so a saved host
+    /// that matches (even a bare word) is listed above it.
+    fn found(&self, cx: &App) -> Vec<Entry<PaletteTarget>> {
+        let text = self.field.read(cx).text().trim().to_string();
+        let mut v: Vec<Entry<PaletteTarget>> = search(&self.entries, &text, MAX)
+            .into_iter()
+            .cloned()
+            .collect();
+        if text.is_empty() {
+            // Recents, then "Clear", then the rest, each in its order.
+            let rank = |e: &Entry<PaletteTarget>| match (e.kind, &e.target) {
+                (Kind::Recent, _) => 0,
+                (_, PaletteTarget::ClearRecents) => 1,
+                _ => 2,
+            };
+            v.sort_by_key(rank);
+            return v;
+        }
+        if let Some(t) = parse_loose(&text)
+            && !v
+                .iter()
+                .any(|e| e.kind == Kind::Recent && e.title == t.text())
+        {
+            v.push(Entry {
+                kind: Kind::Connect,
+                title: format!("Connect to {}", t.text()),
+                detail: "A new terminal in this workspace".into(),
+                target: PaletteTarget::Quick(t),
+            });
+        }
+        v
     }
 
     fn pick(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -145,7 +181,7 @@ impl Render for Palette {
                     .on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx)))
                     .child(
                         div()
-                            .w(px(58.0))
+                            .w(px(64.0))
                             .flex_shrink_0()
                             .text_size(px(11.0))
                             .text_color(theme.text_muted)

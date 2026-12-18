@@ -30,6 +30,23 @@ enum Target {
     NewHost,
     ImportSsh,
     Lock,
+    /// Quick connect to the typed address.
+    Quick(opnterm_web_core::core::quick::QuickTarget),
+}
+
+/// The lines for `q`: the matches, then "Connect to \u{2026}" when `q` reads
+/// as an address (saved hosts that match stay above it).
+fn lines(all: &[Entry<Target>], q: &str) -> Vec<Entry<Target>> {
+    let mut v: Vec<Entry<Target>> = search(all, q, MAX).into_iter().cloned().collect();
+    if let Some(t) = opnterm_web_core::core::quick::parse_loose(q.trim()) {
+        v.push(Entry {
+            kind: Kind::Connect,
+            title: format!("Connect to {}", t.text()),
+            detail: "A new terminal in this workspace".into(),
+            target: Target::Quick(t),
+        });
+    }
+    v
 }
 
 /// Everything the palette can open now.
@@ -197,6 +214,14 @@ fn run(ctx: Ctx, t: Target) {
         }),
         Target::ImportSsh => ctx.open(Dialog::ImportSsh(None)),
         Target::Lock => ctx.lock(),
+        Target::Quick(t) => {
+            let Some(ws) = ctx.workspace_id() else { return };
+            if !ctx.server.get_untracked().browser_terminals() {
+                ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+                return;
+            }
+            crate::terminal::quick_connect(ctx, ctx.terms, ws, &t);
+        }
     }
 }
 
@@ -223,15 +248,15 @@ pub(crate) fn PaletteDialog() -> impl IntoView {
     let found = Memo::new(move |_| {
         let q = query.get();
         all.with_value(|a| {
-            search(a, &q, MAX)
+            lines(a, &q)
                 .into_iter()
-                .map(|e| (e.kind, e.title.clone(), e.detail.clone()))
+                .map(|e| (e.kind, e.title, e.detail))
                 .collect::<Vec<_>>()
         })
     });
     let pick = move |i: usize| {
         let q = query.get_untracked();
-        let t = all.with_value(|a| search(a, &q, MAX).get(i).map(|e| e.target.clone()));
+        let t = all.with_value(|a| lines(a, &q).get(i).map(|e| e.target.clone()));
         if let Some(t) = t {
             run(ctx, t);
         }
@@ -258,7 +283,7 @@ pub(crate) fn PaletteDialog() -> impl IntoView {
                     node_ref=input
                     type="text"
                     class="palette-input"
-                    placeholder="Hosts, tabs, snippets, pages\u{2026}"
+                    placeholder="Hosts, tabs, snippets, or user@host\u{2026}"
                     aria-label="Search"
                     autocomplete="off"
                     spellcheck="false"

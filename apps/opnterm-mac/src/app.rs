@@ -171,6 +171,12 @@ fn open_data(cx: &mut App) -> Result<AppData, String> {
     AppData::open(&dir.join(DB_FILE)).map_err(|e| startup_error_text(&e))
 }
 
+/// Where the recent connections are kept: next to the database, on this
+/// computer only.
+fn recents_path() -> Option<std::path::PathBuf> {
+    data_dir().map(|d| d.join(opnterm_core::quick::Recents::FILE))
+}
+
 /// The fonts the built-in skins use, built into the app so text looks the
 /// same on every Mac (JetBrains Mono for terminals, Inter for the
 /// interface, and the Cursed faces). Licenses: `assets/fonts/*-LICENSE.txt`.
@@ -653,6 +659,12 @@ struct Shell {
     /// Hosts opened with quick connect (not saved), by id: their tabs plan
     /// their connections from here.
     quick_hosts: HashMap<HostId, opnterm_core::model::Host>,
+    /// Recent quick-connect targets (this computer only).
+    recents: opnterm_core::quick::Recents,
+    /// Quick-connect tabs that were already offered "Save as host".
+    save_offered: std::collections::HashSet<TabId>,
+    /// The quick-connect tab whose "Save as host" offer is showing.
+    save_offer: Option<TabId>,
     files_tabs: HashMap<TabId, FilesTab>,
     /// tmux session browser tabs (same shape as Files tabs).
     tmux_tabs: HashMap<TabId, FilesTab>,
@@ -971,6 +983,11 @@ impl Shell {
             next_capture: 0,
             snippet_runs: HashMap::new(),
             quick_hosts: HashMap::new(),
+            recents: recents_path()
+                .map(|p| opnterm_core::quick::Recents::load(&p))
+                .unwrap_or_default(),
+            save_offered: std::collections::HashSet::new(),
+            save_offer: None,
             files_tabs: HashMap::new(),
             tmux_tabs: HashMap::new(),
             services_tabs: HashMap::new(),
@@ -1494,6 +1511,24 @@ impl Shell {
             T::ImportSshConfig,
         ));
         v.push(action("Lock", "Lock the vaults", T::Lock));
+        // Recent connections, below the saved hosts so those rank first.
+        for text in &self.recents.0 {
+            if let Some(t) = opnterm_core::quick::parse_loose(text) {
+                v.push(entry(
+                    Kind::Recent,
+                    text,
+                    "Recent connection".into(),
+                    T::Quick(t),
+                ));
+            }
+        }
+        if !self.recents.0.is_empty() {
+            v.push(action(
+                "Clear recent connections",
+                "Forget the addresses typed here (this computer only)",
+                T::ClearRecents,
+            ));
+        }
         let view = cx.new(|cx| opnterm_ui::Palette::new(v, cx));
         cx.subscribe(&view, |this, _, pick: &opnterm_ui::PalettePick, cx| {
             this.palette_pick(pick.0.clone(), cx);
@@ -1544,6 +1579,18 @@ impl Shell {
                 .sidebar
                 .update(cx, |s, cx| s.import_ssh_config_current(cx)),
             T::Lock => self.lock(false, cx),
+            T::Quick(t) => {
+                let ws = self.sidebar.read(cx).current_workspace(cx);
+                if let Some(ws) = ws {
+                    self.quick_connect(ws, &t, cx);
+                }
+            }
+            T::ClearRecents => {
+                self.recents.clear();
+                if let Some(p) = recents_path() {
+                    self.recents.save(&p);
+                }
+            }
         }
         cx.notify();
     }
@@ -2884,6 +2931,16 @@ impl Shell {
         match ev {
             TerminalEvent::Connected => {
                 self.set_status(tab, TabStatus::Connected, cx);
+                // A quick-connect tab: offer "Save as host", once.
+                if self
+                    .host_tabs
+                    .get(&tab)
+                    .is_some_and(|h| self.quick_hosts.contains_key(&h.host))
+                    && self.save_offered.insert(tab)
+                {
+                    self.save_offer = Some(tab);
+                    cx.notify();
+                }
                 if let Some(command) = self.pending_quick.remove(&tab) {
                     view.update(cx, |v, _| v.run_quick_action(&command));
                 }
@@ -3104,6 +3161,11 @@ impl Shell {
         t: &opnterm_core::quick::QuickTarget,
         cx: &mut Context<Self>,
     ) {
+        // Remembered on this computer, newest first.
+        self.recents.add(&t.text());
+        if let Some(p) = recents_path() {
+            self.recents.save(&p);
+        }
         let h = opnterm_core::quick::quick_host(t, workspace);
         let id = h.id;
         self.quick_hosts.insert(id, h);
@@ -4841,6 +4903,11 @@ impl Render for Shell {
         let banner = (self.update.clone())
             .filter(|_| !self.banner_closed)
             .map(|u| update_banner(u, &self.update_phase, installable, &theme, cx));
+        // Only while that tab is in front.
+        let save_offer = self
+            .save_offer
+            .filter(|t| self.workbench.read(cx).active_tab() == Some(*t))
+            .map(|_| save_offer_banner(&theme, cx));
         let root = div()
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(|this, _, _, _| this.touch()))
@@ -5069,6 +5136,7 @@ impl Render for Shell {
                                         &theme,
                                     ))
                                     .children(banner)
+                                    .children(save_offer)
                                     .child(div().flex().flex_1().min_h_0().child(PaneView::new(
                                         self.workbench.clone(),
                                         self.content.clone(),
@@ -5188,6 +5256,48 @@ fn update_banner(
                     })),
             )
         })
+}
+
+/// "Connected. Save as host" once after a quick connect.
+fn save_offer_banner(theme: &Theme, cx: &mut Context<Shell>) -> gpui::Div {
+    let link = |id: &'static str, label: &'static str| {
+        div()
+            .id(id)
+            .flex_shrink_0()
+            .text_color(theme.accent)
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .cursor_pointer()
+            .child(label)
+    };
+    div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(12.0))
+        .h(px(32.0))
+        .px(px(14.0))
+        .bg(theme.accent_soft)
+        .border_b_1()
+        .border_color(theme.border)
+        .child(div().child("Connected. Keep this host for next time?"))
+        .child(
+            link("save-offer-save", "Save as host").on_click(cx.listener(|this, _, _, cx| {
+                this.save_offer = None;
+                this.save_tab_as_host(cx);
+                cx.notify();
+            })),
+        )
+        .child(div().flex_1())
+        .child(
+            link("save-offer-close", "\u{2715}")
+                .text_color(theme.text_muted)
+                .font_weight(gpui::FontWeight::NORMAL)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.save_offer = None;
+                    cx.notify();
+                })),
+        )
 }
 
 /// The status bar's connection text for a remote tab going `via` the hops

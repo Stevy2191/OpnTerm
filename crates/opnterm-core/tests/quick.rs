@@ -122,3 +122,51 @@ fn a_quick_host_asks_for_the_password_with_the_user_filled_in() {
     // Each quick host is new.
     assert_ne!(quick_host(&parse("nas.lan").unwrap(), ws).id, h.id);
 }
+
+#[test]
+fn loose_parse_takes_a_bare_name() {
+    use opnterm_core::quick::parse_loose;
+    assert_eq!(parse("nas"), None);
+    assert_eq!(
+        parse_loose("nas"),
+        Some(t(None, "nas", None, Protocol::Ssh))
+    );
+    assert_eq!(
+        parse_loose("ssh://root@nas:2200"),
+        Some(t(Some("root"), "nas", Some(2200), Protocol::Ssh))
+    );
+    assert_eq!(parse_loose("two words"), None);
+    assert_eq!(parse_loose(""), None);
+}
+
+#[test]
+fn recents_are_newest_first_unique_and_capped() {
+    use opnterm_core::quick::{MAX_RECENT, Recents};
+    let mut r = Recents::default();
+    r.add("a@x");
+    r.add("b@x");
+    r.add("a@x");
+    assert_eq!(r.0, ["a@x", "b@x"]);
+    for i in 0..20 {
+        r.add(&format!("h{i}.lan"));
+    }
+    assert_eq!(r.0.len(), MAX_RECENT);
+    assert_eq!(r.0[0], "h19.lan");
+    r.clear();
+    assert!(r.0.is_empty());
+}
+
+#[test]
+fn recents_survive_a_file_round_trip() {
+    use opnterm_core::quick::Recents;
+    let dir = std::env::temp_dir().join(format!("opnterm-recents-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(Recents::FILE);
+    let mut r = Recents::default();
+    r.add("a@x");
+    r.add("b@y:2222");
+    r.save(&path);
+    assert_eq!(Recents::load(&path), r);
+    assert!(Recents::load(&dir.join("missing.json")).0.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

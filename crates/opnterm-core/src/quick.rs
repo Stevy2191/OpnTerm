@@ -48,6 +48,16 @@ fn name_ok(s: &str) -> bool {
 
 /// Reads `text` as an address, or `None` for a plain search.
 pub fn parse(text: &str) -> Option<QuickTarget> {
+    parse_inner(text, true)
+}
+
+/// Like [`parse`], but a bare host name (`nas`) counts too: the palette
+/// offers "Connect to nas" below any saved host that matches.
+pub fn parse_loose(text: &str) -> Option<QuickTarget> {
+    parse_inner(text, false)
+}
+
+fn parse_inner(text: &str, strict: bool) -> Option<QuickTarget> {
     let text = text.trim();
     if text.is_empty() || text.chars().any(char::is_whitespace) {
         return None;
@@ -102,7 +112,7 @@ pub fn parse(text: &str) -> Option<QuickTarget> {
         },
     };
     let looks_like_address = scheme || user.is_some() || port.is_some() || v6 || host.contains('.');
-    looks_like_address.then(|| QuickTarget {
+    (looks_like_address || !strict).then(|| QuickTarget {
         user,
         host: host.to_string(),
         port,
@@ -154,4 +164,53 @@ pub fn saved_form(h: &Host) -> Host {
         c.kind = CredentialKind::AskEveryTime;
     }
     h
+}
+
+/// The most recent quick-connect targets kept.
+pub const MAX_RECENT: usize = 10;
+
+/// Recent quick-connect targets, newest first, as typed text. Kept in a
+/// small file on this computer only; never synced or backed up with the
+/// settings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Recents(pub Vec<String>);
+
+impl Recents {
+    /// File name, next to the database.
+    pub const FILE: &'static str = "recent-connections.json";
+
+    /// Reads the file; a missing or broken one is an empty list.
+    pub fn load(path: &std::path::Path) -> Recents {
+        let list = std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Vec<String>>(&t).ok())
+            .unwrap_or_default();
+        let mut r = Recents::default();
+        for t in list.into_iter().rev() {
+            r.add(&t);
+        }
+        r
+    }
+
+    /// Writes the file (best effort).
+    pub fn save(&self, path: &std::path::Path) {
+        if let Ok(t) = serde_json::to_string(&self.0) {
+            let _ = std::fs::write(path, t);
+        }
+    }
+
+    /// Puts `text` first, once, and keeps [`MAX_RECENT`].
+    pub fn add(&mut self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.0.retain(|t| t != text);
+        self.0.insert(0, text.to_string());
+        self.0.truncate(MAX_RECENT);
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
 }

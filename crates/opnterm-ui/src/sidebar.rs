@@ -965,7 +965,7 @@ impl SidebarView {
     /// The workspace "New host" and "Credentials" act on: the selection's,
     /// else the one the picker shows (one workspace at a time), else the
     /// first unlocked one.
-    fn current_workspace(&self, cx: &App) -> Option<WorkspaceId> {
+    pub fn current_workspace(&self, cx: &App) -> Option<WorkspaceId> {
         let shown = self.shown(cx);
         let data = self.data.read(cx);
         let all: Vec<WorkspaceId> = data.workspaces().iter().map(|w| w.id).collect();
