@@ -11,6 +11,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # aws-lc-sys (rustls' crypto) uses the assembly it ships pre-built for
+  # Windows x64 instead of needing NASM on the runner.
+  AWS_LC_SYS_PREBUILT_NASM: "1"
 
 permissions:
   contents: read

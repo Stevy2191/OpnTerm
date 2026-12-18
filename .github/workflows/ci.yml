@@ -58,6 +58,9 @@ jobs:
   # lints and runs the app's own tests there.
   test-windows:
     runs-on: windows-2022
+    env:
+      # aws-lc-sys uses its pre-built Windows assembly (no NASM needed).
+      AWS_LC_SYS_PREBUILT_NASM: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
