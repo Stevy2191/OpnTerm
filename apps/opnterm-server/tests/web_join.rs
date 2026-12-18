@@ -302,6 +302,14 @@ fn sign_in_animation_default_and_own_choice() {
     let (st, v) = s.put_auth(PREFS, &u, &json!({"signin_animation": null}));
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["signin_animation"], json!(null));
+    // ... and it stays cleared on the next read (and with the field absent).
+    let (_, v) = s.get_auth(PREFS, &u);
+    assert_eq!(v["signin_animation"], json!(null));
+    let (st, _) = s.put_auth(PREFS, &u, &json!({"signin_animation": "off"}));
+    assert_eq!(st, 200);
+    let (st, v) = s.put_auth(PREFS, &u, &json!({}));
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["signin_animation"], json!(null));
 
     // Only for the signed-in person; the admin settings only for admins.
     assert_ne!(s.get(PREFS).0, 200);

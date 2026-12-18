@@ -100,6 +100,20 @@ with Browser(1100, 700) as b:
     assert b.js("document.querySelector('#signin-animation').value") == "off"
     print("7 Off: nothing plays on Cursed or Default Dark, and Off is kept")
 
+    # Back to Server default (saved as null): it sticks, in the picker and
+    # after a reload, and does not fall back to Off or Match skin.
+    pick(b, "")
+    settled(b)
+    assert b.js("document.querySelector('#signin-animation').value") == "", "Server default not selected after choosing it"
+    b.call("Page.reload")
+    b.wait(READY, "the page again")
+    b.sign_in(wait=False)
+    b.wait("document.querySelectorAll('.host-row').length >= 6", "the host list after reload", 60)
+    b.open_settings("General")
+    b.wait("!document.querySelector('#signin-animation').disabled", "Settings, General")
+    assert b.js("document.querySelector('#signin-animation').value") == "", "Server default did not stick after reload"
+    print("8 Server default is kept (and clears the earlier choice) across a reload")
+
     b.close_settings()
     b.assert_clean("animation")
 print("w9_signin_animation passed")

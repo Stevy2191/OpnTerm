@@ -489,7 +489,15 @@ pub(crate) fn SigninAnimationSetting() -> impl IntoView {
                             // A saved value this page no longer offers (a
                             // removed animation) is Match skin; one it offers
                             // only for a skin (Real blood) is listed as saved.
-                            let cur = anim::normalize(&own()).to_string();
+                            // No choice of their own ("" = Server default)
+                            // selects nothing here: `normalize("")` would be
+                            // Match skin and win over the Server default.
+                            let raw = own();
+                            let cur = if raw.is_empty() {
+                                String::new()
+                            } else {
+                                anim::normalize(&raw).to_string()
+                            };
                             let mut opts: Vec<(String, String)> = CHOICES
                                 .iter()
                                 .map(|&(id, name)| (id.to_string(), name.to_string()))
