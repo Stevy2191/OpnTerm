@@ -555,7 +555,7 @@ impl ScriptsView {
     fn export(&mut self, cx: &mut Context<Self>) {
         let Some(s) = self.edited(cx) else { return };
         let bytes = encode(&s);
-        let home = std::env::var_os("HOME")
+        let home = opnterm_core::home_os()
             .map(PathBuf::from)
             .unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some(&export_name(&s)));

@@ -76,6 +76,8 @@ pub struct UpdateInfo {
     /// The files under /usr (`opnterm-<version>-x86_64-linux.tar.gz`),
     /// which the AUR `opnterm-bin` package is made from.
     pub tarball: Option<ReleaseFile>,
+    /// The Windows installer (`OpnTerm-<version>-x64-setup.exe`).
+    pub windows_setup: Option<ReleaseFile>,
     /// The release's `SHA256SUMS`, when it has one.
     pub checksums: Option<ReleaseFile>,
     /// The signature of `SHA256SUMS`, when the release has one.
@@ -91,6 +93,7 @@ impl UpdateInfo {
             InstallKind::Rpm => self.rpm.as_ref(),
             InstallKind::Pacman => self.arch_pkg.as_ref(),
             InstallKind::AurBin | InstallKind::Tarball => self.tarball.as_ref(),
+            InstallKind::WindowsSetup => self.windows_setup.as_ref(),
         }
     }
 
@@ -121,6 +124,9 @@ pub enum InstallKind {
     /// The binary from the tarball, put somewhere by hand and owned by no
     /// package: only the binary is replaced.
     Tarball,
+    /// Installed per user by the Windows installer: the new installer runs
+    /// silently once OpnTerm has quit.
+    WindowsSetup,
 }
 
 /// The package manager that was asked who owns the running binary.
@@ -256,6 +262,7 @@ pub fn parse_latest_release(json: &str) -> Result<UpdateInfo, String> {
     let rpm = find(&|n| n.starts_with("opnterm-") && n.ends_with(".x86_64.rpm"));
     let arch_pkg = find(&|n| n.starts_with("opnterm-") && n.ends_with("-x86_64.pkg.tar.zst"));
     let tarball = find(&|n| n.starts_with("opnterm-") && n.ends_with("-x86_64-linux.tar.gz"));
+    let windows_setup = find(&|n| n.starts_with("OpnTerm-") && n.ends_with("-x64-setup.exe"));
     let checksums = r.assets.iter().find(|a| a.name == CHECKSUMS_FILE).map(file);
     let checksums_sig = r
         .assets
@@ -272,6 +279,7 @@ pub fn parse_latest_release(json: &str) -> Result<UpdateInfo, String> {
         rpm,
         arch_pkg,
         tarball,
+        windows_setup,
         checksums,
         checksums_sig,
     })

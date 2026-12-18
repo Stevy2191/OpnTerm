@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The app icon of the Windows build (Explorer, the taskbar, shortcuts).
+// GPUI embeds the application manifest itself.
+1 ICON "icon.ico"

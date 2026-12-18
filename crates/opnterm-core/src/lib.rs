@@ -71,3 +71,12 @@ pub mod words;
 pub mod workspace_names;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The user's home folder as the environment gives it: `HOME`, else (on
+/// Windows, which does not set `HOME`) `USERPROFILE`.
+pub fn home_os() -> Option<std::ffi::OsString> {
+    ["HOME", "USERPROFILE"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .find(|v| !v.is_empty())
+}

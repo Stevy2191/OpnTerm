@@ -703,7 +703,7 @@ impl AddWorkspaceDialog {
         } else {
             "OpnTerm Recovery Key.txt"
         };
-        let home = std::env::var_os("HOME")
+        let home = opnterm_core::home_os()
             .map(std::path::PathBuf::from)
             .unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some(file));

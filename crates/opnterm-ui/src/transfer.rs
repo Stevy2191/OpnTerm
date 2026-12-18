@@ -41,7 +41,7 @@ fn title(t: impl Into<SharedString>) -> gpui::Div {
 }
 
 fn home() -> PathBuf {
-    std::env::var_os("HOME")
+    opnterm_core::home_os()
         .map(PathBuf::from)
         .unwrap_or_default()
 }

@@ -18,6 +18,9 @@
 //!   the same way, so the AUR helper sees the new version.
 //! - Linux, from the tarball by hand: the binary is replaced (through
 //!   `pkexec` when its folder is not writable).
+//! - Windows, from the installer: the new installer runs silently once
+//!   OpnTerm has quit (per user, so no administrator prompt) and starts the
+//!   new version. A copy unpacked from the zip is updated by hand.
 
 use std::ffi::OsStr;
 use std::io::Write;
@@ -64,6 +67,20 @@ pub fn current_target() -> Result<Target, String> {
                 path,
             })
             .ok_or_else(|| "updating works only from the installed app".to_string());
+    }
+    if cfg!(windows) {
+        // The installer leaves its uninstaller next to the app; the zip
+        // copy has none.
+        let installed = exe
+            .parent()
+            .is_some_and(|d| d.join("unins000.exe").is_file());
+        if !installed {
+            return Err("updating works only from a copy installed with the installer".into());
+        }
+        return Ok(Target {
+            kind: InstallKind::WindowsSetup,
+            path: exe,
+        });
     }
     if !is_installed_linux_binary(&exe) {
         return Err("updating works only from an installed copy of OpnTerm".into());
@@ -183,6 +200,7 @@ async fn prepare_checked(
             InstallKind::Deb | InstallKind::Rpm | InstallKind::Pacman => download_path,
             InstallKind::AurBin => make_aur_package(&download_path, staging.path(), &version)?,
             InstallKind::Tarball => binary_from_tarball(&download_path, staging.path())?,
+            InstallKind::WindowsSetup => download_path,
         };
         Ok(Prepared {
             target,
@@ -210,6 +228,7 @@ pub fn apply(prepared: Prepared) -> Result<PathBuf, String> {
             as_admin("/usr/bin/pacman", &["-U", "--noconfirm"], &staged)?
         }
         InstallKind::Tarball => replace_binary(&staged, staging.path(), &target.path)?,
+        InstallKind::WindowsSetup => install_after_exit(&staged, staging.path(), &target.path)?,
     }
     // The staging folder (and the old app on macOS) goes now.
     drop(staging);
@@ -418,9 +437,12 @@ fn binary_from_tarball(tarball: &Path, staging: &Path) -> Result<PathBuf, String
 /// running process keeps the old file, which it has open.
 fn replace_binary(new: &Path, staging: &Path, exe: &Path) -> Result<(), String> {
     if staging.parent() == exe.parent() {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(new, std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(new, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| e.to_string())?;
+        }
         return std::fs::rename(new, exe)
             .map_err(|e| format!("could not put the new OpnTerm in place: {e}"));
     }
@@ -492,9 +514,56 @@ fn admin_result(code: Option<i32>, stderr: &str, program: &str) -> Result<(), St
     }
 }
 
+/// Windows: moves the verified installer out of the staging folder (which
+/// goes when `apply` returns) and starts a hidden PowerShell that waits for
+/// this process to exit, runs the installer silently, removes it and starts
+/// `exe` again. The installer is per user, so nothing asks for a password.
+fn install_after_exit(setup: &Path, staging: &Path, exe: &Path) -> Result<(), String> {
+    let pending = staging
+        .parent()
+        .ok_or("no folder for the installer")?
+        .join("OpnTerm-setup-pending.exe");
+    std::fs::rename(setup, &pending).map_err(|e| e.to_string())?;
+    let script = windows_install_script(std::process::id(), &pending, exe);
+    Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
+            "-Command",
+            &script,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("could not start the installer: {e}"))
+}
+
+/// The PowerShell [`install_after_exit`] runs. Paths are single-quoted
+/// (a `'` in them doubled), so nothing in them is interpreted.
+fn windows_install_script(pid: u32, setup: &Path, exe: &Path) -> String {
+    let q = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "''"));
+    format!(
+        "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
+         Start-Process -Wait -FilePath {setup} -ArgumentList \
+         '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOCANCEL'; \
+         Remove-Item -LiteralPath {setup} -ErrorAction SilentlyContinue; \
+         Start-Process -FilePath {exe}",
+        setup = q(setup),
+        exe = q(exe),
+    )
+}
+
 /// Starts `app` (the macOS bundle or the Linux binary) once this process
-/// has exited: a detached shell waits for our PID to disappear first.
+/// has exited: a detached shell waits for our PID to disappear first. On
+/// Windows the installer's helper ([`install_after_exit`]) does it.
 pub fn restart_after_exit(app: &Path) -> Result<(), String> {
+    if cfg!(windows) {
+        return Ok(());
+    }
     let script = if cfg!(target_os = "macos") {
         r#"while kill -0 "$1" 2>/dev/null; do sleep 0.2; done; open "$2""#
     } else {
@@ -647,6 +716,19 @@ fn output(cmd: &str, args: &[&std::ffi::OsStr]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_install_script_quotes_paths() {
+        let s = windows_install_script(
+            42,
+            Path::new(r"C:\Users\o'neil\AppData\setup.exe"),
+            Path::new(r"C:\Programs\OpnTerm\OpnTerm.exe"),
+        );
+        assert!(s.starts_with("Wait-Process -Id 42 "));
+        assert!(s.contains(r"'C:\Users\o''neil\AppData\setup.exe'"));
+        assert!(s.contains("'/VERYSILENT'"));
+        assert!(s.ends_with(r"Start-Process -FilePath 'C:\Programs\OpnTerm\OpnTerm.exe'"));
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("opnterm-{name}-{}", std::process::id()));
@@ -1007,6 +1089,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn command_errors_carry_stderr() {
         let e = output("sh", &["-c".as_ref(), "echo boom >&2; exit 3".as_ref()]).unwrap_err();
         assert_eq!(e, "sh: boom");

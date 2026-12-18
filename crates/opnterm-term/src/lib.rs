@@ -22,7 +22,7 @@ pub use input::{Key, KeyInput, Modifiers, encode_key, encode_keystroke};
 pub use log::{LogWriter, SessionLog};
 pub use model::{CellSnapshot, Rgb, RowSnapshot, TermMode, TerminalModel};
 pub use paste::{bracket_paste, paste_bytes, paste_line_count, paste_needs_warning};
-pub use pty::{PtyError, resolve_shell, spawn_local};
+pub use pty::{PtyError, login_args, resolve_shell, spawn_local};
 pub use search::{Match, SearchState};
 pub use selection::{GridPos, SelRange, Selection, SelectionKind};
 pub use urls::find_urls;

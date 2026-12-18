@@ -261,7 +261,7 @@ impl FilesView {
         modals: Entity<ModalLayer>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = opnterm_core::home_os().map(PathBuf::from);
         let start = home
             .as_ref()
             .map(|h| h.join("Downloads"))

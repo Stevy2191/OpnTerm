@@ -732,7 +732,7 @@ impl DockerView {
     fn download(&mut self, cx: &mut Context<Self>) {
         let Some(c) = self.selected() else { return };
         let text = shown_logs(&self.logs, "", self.timestamps).join("\n") + "\n";
-        let home = std::env::var_os("HOME")
+        let home = opnterm_core::home_os()
             .map(PathBuf::from)
             .unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some(&logs_file_name(&c.name)));

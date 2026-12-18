@@ -268,7 +268,7 @@ impl HighlightEditor {
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
-        let home = std::env::var_os("HOME")
+        let home = opnterm_core::home_os()
             .map(PathBuf::from)
             .unwrap_or_default();
         let file = format!("{}.toml", self.saved.id);

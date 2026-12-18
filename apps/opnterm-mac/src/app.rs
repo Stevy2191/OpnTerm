@@ -340,8 +340,14 @@ fn start_log(plan: &ConnectPlan, timestamps: bool) -> Option<LogWriter> {
 /// their home directory, off the main thread.
 fn spawn_login_shell(size: TermSize) -> Result<SessionHandle, String> {
     let shell = resolve_shell(std::env::var("SHELL").ok().as_deref());
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    spawn_local(&shell, &["-l"], home.as_deref(), size).map_err(|e| e.to_string())
+    let home = opnterm_core::home_os().map(PathBuf::from);
+    spawn_local(
+        &shell,
+        opnterm_term::login_args(&shell),
+        home.as_deref(),
+        size,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// Saves a host key the user trusted while connecting (see

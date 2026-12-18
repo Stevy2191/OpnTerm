@@ -3,6 +3,7 @@
 //!
 //! - macOS: `~/Library/Application Support/OpnTerm/`
 //! - Linux: `$XDG_DATA_HOME/opnterm/` (default `~/.local/share/opnterm/`)
+//! - Windows: `%APPDATA%\OpnTerm\`
 //! - `OPNTERM_DATA_DIR` overrides both (tests, portable setups).
 
 use std::ffi::OsString;
@@ -32,7 +33,7 @@ pub fn data_dir() -> Option<PathBuf> {
     resolve_data_dir(
         std::env::var_os(DATA_DIR_ENV),
         dirs::data_dir(),
-        cfg!(target_os = "macos"),
+        cfg!(any(target_os = "macos", windows)),
     )
 }
 
@@ -87,7 +88,7 @@ pub fn restrict_db_files(db: &Path) -> std::io::Result<()> {
 
 /// Where session logs are written: `~/OpnTerm Logs`.
 pub fn log_dir() -> PathBuf {
-    std::env::var_os("HOME")
+    opnterm_core::home_os()
         .map(PathBuf::from)
         .unwrap_or_default()
         .join("OpnTerm Logs")

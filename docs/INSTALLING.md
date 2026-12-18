@@ -98,6 +98,32 @@ install it. You can always install the new release's package by hand as above. A
 go to, Ctrl+Shift+, settings) so plain Ctrl keys reach the terminal. Data lives
 in `~/.local/share/opnterm/` (or `$XDG_DATA_HOME/opnterm/`).
 
+## Windows
+
+Windows 10 and 11 (x86-64). Download `OpnTerm-<version>-x64-setup.exe` from the
+[Releases](https://github.com/Stevy2191/OpnTerm/releases) page and run it. It installs
+for your user only (in `%LOCALAPPDATA%\Programs\OpnTerm`), so it asks for no
+administrator password, and adds OpnTerm to the Start menu (and, if you tick it, the
+desktop). Remove it from Settings > Apps like any other program. The installer isn't
+code-signed yet, so Windows SmartScreen may say it "protected your PC": click **More
+info** > **Run anyway**. To check the file first, compare its SHA-256
+(`Get-FileHash OpnTerm-<version>-x64-setup.exe`) with the line in `SHA256SUMS`, whose
+signature you can check as in [Verify a download](#verify-a-download).
+
+`OpnTerm-<version>-x64-portable.zip` is the same app without an installer: unpack it
+anywhere and run `OpnTerm.exe`.
+
+To update the installed app, click **Update now** in the banner (or Settings >
+General). OpnTerm downloads the new installer, checks it against the signed
+`SHA256SUMS` like the Mac app does, then quits; the installer runs silently and starts
+the new version. The portable copy is updated by hand.
+
+Local shell tabs open PowerShell 7 (`pwsh`) when it is installed, otherwise Windows
+PowerShell. SSH agent login uses the Windows OpenSSH agent (`ssh-agent` service), which
+1Password and Bitwarden can also provide. App shortcuts use Ctrl+Shift, as on Linux.
+Data lives in `%APPDATA%\OpnTerm`. "Unlock with my computer login" and Touch ID are
+Mac only.
+
 ## Moving to a new computer
 
 1. On the old computer, unlock every Local workspace you want to take along, then

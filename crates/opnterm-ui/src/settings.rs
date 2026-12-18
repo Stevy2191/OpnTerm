@@ -828,7 +828,7 @@ impl SettingsView {
                 (SkinSource::Builtin(b), b.key().to_string())
             }
         };
-        let home = std::env::var_os("HOME")
+        let home = opnterm_core::home_os()
             .map(PathBuf::from)
             .unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some(&format!("{name}.opnskin")));

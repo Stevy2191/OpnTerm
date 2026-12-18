@@ -478,7 +478,7 @@ pub async fn test_connection(
 fn open_local(size: TermSize) -> Result<Opened, ConnectError> {
     let env_shell = std::env::var("SHELL").ok();
     let shell = opnterm_term::resolve_shell(env_shell.as_deref());
-    let session = opnterm_term::spawn_local(&shell, &["-l"], None, size)
+    let session = opnterm_term::spawn_local(&shell, opnterm_term::login_args(&shell), None, size)
         .map_err(|e| ConnectError::Io(e.to_string()))?;
     Ok(Opened {
         session,
@@ -920,7 +920,7 @@ fn saved_auth(c: &Credential) -> Result<SshAuth, ConnectError> {
 /// This device's SSH agent, if it has one.
 fn local_agent_socket() -> Option<PathBuf> {
     let env_sock = std::env::var("SSH_AUTH_SOCK").ok();
-    let home = std::env::var_os("HOME")
+    let home = opnterm_core::home_os()
         .map(PathBuf::from)
         .unwrap_or_default();
     detect_agent_sockets(env_sock.as_deref(), Path::new(&home))

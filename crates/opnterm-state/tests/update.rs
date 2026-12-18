@@ -351,3 +351,20 @@ fn version_badge_shows_the_update() {
         "v0.4.9 \u{2192} v0.5.0"
     );
 }
+
+#[test]
+fn windows_release_assets() {
+    let j = r#"{"tag_name":"v0.6.3","html_url":"h","body":"n","assets":[
+    {"name":"OpnTerm-0.6.3-x64-setup.exe","browser_download_url":"https://x/setup"},
+    {"name":"OpnTerm-0.6.3-x64-portable.zip","browser_download_url":"https://x/zip"},
+    {"name":"SHA256SUMS","browser_download_url":"https://x/sums"},
+    {"name":"SHA256SUMS.minisig","browser_download_url":"https://x/sig"}]}"#;
+    let u = parse_latest_release(j).unwrap();
+    assert_eq!(
+        u.package_for(InstallKind::WindowsSetup)
+            .map(|f| f.name.as_str()),
+        Some("OpnTerm-0.6.3-x64-setup.exe")
+    );
+    assert!(u.installable(InstallKind::WindowsSetup));
+    assert!(!u.installable(InstallKind::Deb));
+}

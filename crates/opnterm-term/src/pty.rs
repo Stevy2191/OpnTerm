@@ -36,11 +36,40 @@ impl std::fmt::Display for PtyError {
 
 impl std::error::Error for PtyError {}
 
-/// Returns `env_shell` if it is non-empty and exists, otherwise `/bin/zsh`.
+/// Returns `env_shell` if it is non-empty and exists, otherwise `/bin/zsh`
+/// (on Windows: PowerShell 7 if installed, else Windows PowerShell).
 pub fn resolve_shell(env_shell: Option<&str>) -> PathBuf {
     match env_shell {
         Some(s) if !s.is_empty() && Path::new(s).exists() => PathBuf::from(s),
+        _ if cfg!(windows) => windows_shell(std::env::var_os("PATH").as_deref()),
         _ => PathBuf::from(DEFAULT_SHELL),
+    }
+}
+
+/// `pwsh.exe` when it is on `path`, else `powershell.exe` (always there).
+fn windows_shell(path: Option<&std::ffi::OsStr>) -> PathBuf {
+    let pwsh = path
+        .map(std::env::split_paths)
+        .into_iter()
+        .flatten()
+        .map(|d| d.join("pwsh.exe"))
+        .find(|p| p.is_file());
+    pwsh.unwrap_or_else(|| PathBuf::from("powershell.exe"))
+}
+
+/// The arguments that start `shell` as a login shell: `-l` for a Unix
+/// shell; PowerShell has no login mode (`-NoLogo` hides its banner), and
+/// `cmd.exe` takes none.
+pub fn login_args(shell: &Path) -> &'static [&'static str] {
+    let name = shell
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match name.as_str() {
+        "pwsh" | "powershell" => &["-NoLogo"],
+        "cmd" => &[],
+        _ => &["-l"],
     }
 }
 

@@ -192,34 +192,14 @@ async fn authenticate_limited<H: client::Handler>(
         SshAuth::Agent { .. } => Err(SshError::Io("an SSH agent can't be used here".into())),
         #[cfg(feature = "client")]
         SshAuth::Agent { socket } => {
-            use russh::keys::agent::AgentIdentity;
             use russh::keys::agent::client::AgentClient;
-            let mut agent = AgentClient::connect_uds(&socket)
-                .await
-                .map_err(|e| SshError::Io(format!("ssh agent: {e}")))?;
-            let identities = agent
-                .request_identities()
-                .await
-                .map_err(|e| SshError::Io(format!("ssh agent: {e}")))?;
-            for identity in identities.into_iter().take(agent_limit) {
-                let AgentIdentity::PublicKey { key, .. } = identity else {
-                    continue;
-                };
-                let hash = if key.algorithm().is_rsa() {
-                    handle.best_supported_rsa_hash().await?.flatten()
-                } else {
-                    None
-                };
-                match handle
-                    .authenticate_publickey_with(user, key, hash, &mut agent)
-                    .await
-                {
-                    Ok(r) if r.success() => return Ok(true),
-                    // Rejected, or the agent would not sign: try the next one.
-                    Ok(_) | Err(_) => continue,
-                }
-            }
-            Ok(false)
+            // Windows: the agent is a named pipe (OpenSSH's by default).
+            #[cfg(windows)]
+            let agent = AgentClient::connect_named_pipe(&socket).await;
+            #[cfg(not(windows))]
+            let agent = AgentClient::connect_uds(&socket).await;
+            let agent = agent.map_err(|e| SshError::Io(format!("ssh agent: {e}")))?;
+            agent_auth(handle, user, agent, agent_limit).await
         }
         SshAuth::KeyboardInteractive => {
             let mut reply = handle
@@ -289,4 +269,42 @@ async fn password_via_keyboard_interactive<H: client::Handler>(
         }
     }
     Ok(matches!(reply, KeyboardInteractiveAuthResponse::Success))
+}
+
+/// Offers the agent's keys one by one (at most `limit`).
+#[cfg(feature = "client")]
+async fn agent_auth<H, S>(
+    handle: &mut russh::client::Handle<H>,
+    user: &str,
+    mut agent: russh::keys::agent::client::AgentClient<S>,
+    agent_limit: usize,
+) -> Result<bool, SshError>
+where
+    H: russh::client::Handler,
+    S: russh::keys::agent::client::AgentStream + Send + Unpin + 'static,
+{
+    use russh::keys::agent::AgentIdentity;
+    let identities = agent
+        .request_identities()
+        .await
+        .map_err(|e| SshError::Io(format!("ssh agent: {e}")))?;
+    for identity in identities.into_iter().take(agent_limit) {
+        let AgentIdentity::PublicKey { key, .. } = identity else {
+            continue;
+        };
+        let hash = if key.algorithm().is_rsa() {
+            handle.best_supported_rsa_hash().await?.flatten()
+        } else {
+            None
+        };
+        match handle
+            .authenticate_publickey_with(user, key, hash, &mut agent)
+            .await
+        {
+            Ok(r) if r.success() => return Ok(true),
+            // Rejected, or the agent would not sign: try the next one.
+            Ok(_) | Err(_) => continue,
+        }
+    }
+    Ok(false)
 }

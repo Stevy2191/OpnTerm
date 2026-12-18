@@ -468,7 +468,7 @@ impl TwoFactorDialog {
         };
         let (host, email) = account_label(&self.data, self.ws, cx);
         let text = Zeroizing::new(recovery_codes_file_text(codes, &host, &email));
-        let home = std::env::var_os("HOME")
+        let home = opnterm_core::home_os()
             .map(std::path::PathBuf::from)
             .unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some("OpnTerm Two-Factor Recovery Codes.txt"));

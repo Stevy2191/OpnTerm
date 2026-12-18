@@ -28,6 +28,11 @@ jobs:
   linux:
     uses: ./.github/workflows/linux-packages.yml
 
+  # The Windows installer and portable zip, installed and removed on a
+  # Windows runner before the release is published.
+  windows:
+    uses: ./.github/workflows/windows-packages.yml
+
   # The Android app, signed with the release keystore. Without the keystore
   # secrets the release goes out without an APK (and says so).
   # Setup (once): see "Android signing key" in packaging/android/README.md.
@@ -142,7 +147,7 @@ jobs:
           if-no-files-found: error
 
   dmg:
-    needs: [linux, android, web]
+    needs: [linux, windows, android, web]
     runs-on: macos-15
     permissions:
       contents: write
@@ -324,6 +329,11 @@ jobs:
           path: dist
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-packages
+          path: dist
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.android.outputs.built == 'true'
         with:
           name: android-apk
@@ -343,7 +353,9 @@ jobs:
           ls -la
           shopt -s nullglob
           shasum -a 256 OpnTerm_*.dmg opnterm_*.deb opnterm-*.rpm opnterm-*.pkg.tar.zst opnterm-*-x86_64-linux.tar.gz OpnTerm-*.apk \
+            OpnTerm-*-x64-setup.exe OpnTerm-*-x64-portable.zip \
             opnterm-web-*.tar.gz opnterm-web-*.files.sha256 > SHA256SUMS
+          grep -q 'OpnTerm-.*-x64-setup\.exe$' SHA256SUMS
           grep -q 'opnterm-web-.*\.tar\.gz$' SHA256SUMS
           grep -q 'opnterm-web-.*\.files\.sha256$' SHA256SUMS
           cat SHA256SUMS
@@ -392,6 +404,8 @@ jobs:
             dist/opnterm-*.pkg.tar.zst
             dist/opnterm-*-x86_64-linux.tar.gz
             dist/OpnTerm-*.apk
+            dist/OpnTerm-*-x64-setup.exe
+            dist/OpnTerm-*-x64-portable.zip
             dist/opnterm-web-*.tar.gz
             dist/opnterm-web-*.files.sha256
             dist/SHA256SUMS

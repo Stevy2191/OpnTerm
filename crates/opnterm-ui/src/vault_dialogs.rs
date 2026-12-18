@@ -240,7 +240,7 @@ impl SetupDialog {
     fn save_text(&mut self, cx: &mut Context<Self>) {
         let Some(k) = &self.recovery else { return };
         let text = recovery_file_text(k.expose(), &self.workspace_name);
-        let home = std::env::var_os("HOME")
+        let home = opnterm_core::home_os()
             .map(std::path::PathBuf::from)
             .unwrap_or_default();
         let rx = cx.prompt_for_new_path(&home, Some("OpnTerm Recovery Key.txt"));

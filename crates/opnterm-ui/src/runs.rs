@@ -162,7 +162,7 @@ fn runs(cx: &mut App) -> &mut ScriptRuns {
 
 /// The default folder for device scripts' files: `~/OpnTerm Runs`.
 pub fn default_folder() -> PathBuf {
-    std::env::var_os("HOME")
+    opnterm_core::home_os()
         .map(PathBuf::from)
         .unwrap_or_default()
         .join("OpnTerm Runs")

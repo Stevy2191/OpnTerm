@@ -38,6 +38,10 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 sha2 = "0.10"
 
 # Packaging: `cargo packager --release -p opnterm-mac --formats dmg` (macOS only).
+[build-dependencies]
+# Windows only: embeds the app icon (build.rs).
+embed-resource = "3.0"
+
 [package.metadata.packager]
 product-name = "OpnTerm"
 identifier = "io.github.stevy2191.opnterm"

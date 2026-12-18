@@ -1909,7 +1909,7 @@ impl DiscoveryView {
         };
         let ext = if json { "json" } else { "csv" };
         let name = export_file_name(ext, now_ms());
-        let Some(home) = std::env::var_os("HOME")
+        let Some(home) = opnterm_core::home_os()
             .map(PathBuf::from)
             .filter(|h| !h.as_os_str().is_empty() && h.is_dir())
         else {

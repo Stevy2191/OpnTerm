@@ -1007,7 +1007,7 @@ impl Render for InstallDialog {
 /// The Bitwarden agent socket, if one exists.
 fn bitwarden_socket() -> Option<PathBuf> {
     let env = std::env::var("SSH_AUTH_SOCK").ok();
-    let home = std::env::var_os("HOME")
+    let home = opnterm_core::home_os()
         .map(PathBuf::from)
         .unwrap_or_default();
     detect_agent_sockets(env.as_deref(), Path::new(&home))

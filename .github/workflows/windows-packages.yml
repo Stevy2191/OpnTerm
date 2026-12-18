@@ -1,0 +1,83 @@
+name: Windows packages
+
+# Builds the Windows app (x86-64): the installer (Inno Setup, per user) and a
+# portable zip, then installs, checks and removes it on the runner. The
+# Release workflow calls this; "Run workflow" in the Actions tab runs it
+# alone to try the packages without releasing.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+
+      # No build cache: these packages are released, and other workflows
+      # write to the cache.
+
+      - name: Build the app
+        run: cargo build --release --locked -p opnterm-mac
+
+      - name: Work out the version
+        run: |
+          $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages |
+            Where-Object name -eq 'opnterm-mac' | Select-Object -ExpandProperty version
+          if (-not $v) { throw 'no version' }
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build the installer and the portable zip
+        run: |
+          New-Item -ItemType Directory -Force dist, staging | Out-Null
+          Copy-Item target\release\opnterm-mac.exe staging\OpnTerm.exe
+          $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          & $iscc /Qp "/DAppVersion=$env:VERSION" "/DSourceExe=$PWD\staging\OpnTerm.exe" `
+            "/DOutputDir=$PWD\dist" packaging\windows\opnterm.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed: $LASTEXITCODE" }
+          Copy-Item LICENSE staging\LICENSE.txt
+          Compress-Archive -Path staging\OpnTerm.exe, staging\LICENSE.txt `
+            -DestinationPath "dist\OpnTerm-$env:VERSION-x64-portable.zip"
+          Get-ChildItem dist
+
+      # Silent install (as "Update now" runs it), check, then uninstall.
+      - name: Install, check and remove
+        run: |
+          $setup = "dist\OpnTerm-$env:VERSION-x64-setup.exe"
+          $p = Start-Process -Wait -PassThru -FilePath $setup `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if ($p.ExitCode -ne 0) { throw "install failed: $($p.ExitCode)" }
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\OpnTerm'
+          foreach ($f in 'OpnTerm.exe', 'unins000.exe') {
+            if (-not (Test-Path (Join-Path $app $f))) { throw "$f was not installed" }
+          }
+          $lnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\OpnTerm.lnk'
+          if (-not (Test-Path $lnk)) { throw 'no Start menu shortcut' }
+          $p = Start-Process -Wait -PassThru -FilePath (Join-Path $app 'unins000.exe') `
+            -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+          if ($p.ExitCode -ne 0) { throw "uninstall failed: $($p.ExitCode)" }
+          Start-Sleep -Seconds 3
+          if (Test-Path (Join-Path $app 'OpnTerm.exe')) { throw 'uninstall left the app' }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-packages
+          path: dist/*
+          if-no-files-found: error
