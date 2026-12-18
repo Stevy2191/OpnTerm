@@ -1275,6 +1275,9 @@ button.secondary.current { background: var(--selected); }
 /* On/off settings: a switch. */
 input.switch {
   appearance: none; -webkit-appearance: none; flex: none; margin: 0; cursor: pointer;
+  /* No border or padding from the input rule: the knob is placed inside
+     the border, so a 1px border pushed it off centre. */
+  border: 0; padding: 0;
   width: 34px; height: 20px; border-radius: 999px; position: relative;
   background: var(--border); transition: background 0.15s;
 }
