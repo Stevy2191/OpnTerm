@@ -33,6 +33,7 @@ OPT_DIR=""
 OPT_URL=""
 OPT_PORT=""
 OPT_IMAGE=""
+OPT_VERSION=""
 OPT_YES=0
 OPT_PULL=1
 OPT_BACKUP_DIR=""
@@ -120,6 +121,10 @@ Other options:
   --reconfigure on an existing install, ask the questions again (the current
                 answers are the defaults)
   --image REF   run this image instead of ghcr.io/stevy2191/opnterm-server
+  --version X.Y.Z|latest
+                the release to run. Without it a first install runs the
+                newest release, and an upgrade moves to the newest release
+                (never back to an older one)
   --no-pull     do not pull the image (use one that is already local)
   --backup-dir PATH
                 folder on this host for the server's local backups (default
@@ -163,13 +168,14 @@ die() {
 parse_args() {
     while [[ $# -gt 0 ]]; do
         case $1 in
-            --dir | --url | --port | --image | --backup-dir | --restore | --proxy | --domain | --publish-ports | --trusted-proxies | --discovery-network | --capture | --admin-user | --admin-email)
+            --dir | --url | --port | --image | --version | --backup-dir | --restore | --proxy | --domain | --publish-ports | --trusted-proxies | --discovery-network | --capture | --admin-user | --admin-email)
                 [[ $# -ge 2 && -n $2 ]] || die 2 "$1 needs a value (see --help)"
                 case $1 in
                     --dir) OPT_DIR=$2 ;;
                     --url) OPT_URL=$2 ;;
                     --port) OPT_PORT=$2 ;;
                     --image) OPT_IMAGE=$2 ;;
+                    --version) OPT_VERSION=${2#v} ;;
                     --backup-dir) OPT_BACKUP_DIR=$2 ;;
                     --restore) OPT_RESTORE=$2 ;;
                     --proxy) OPT_PROXY=$2 ;;
@@ -183,7 +189,7 @@ parse_args() {
                 esac
                 shift 2
                 ;;
-            --dir=* | --url=* | --port=* | --image=* | --backup-dir=* | --restore=* | --proxy=* | --domain=* | --publish-ports=* | --trusted-proxies=* | --discovery-network=* | --capture=* | --admin-user=* | --admin-email=*)
+            --dir=* | --url=* | --port=* | --image=* | --version=* | --backup-dir=* | --restore=* | --proxy=* | --domain=* | --publish-ports=* | --trusted-proxies=* | --discovery-network=* | --capture=* | --admin-user=* | --admin-email=*)
                 local name=${1%%=*} value=${1#*=}
                 [[ -n $value ]] || die 2 "$name needs a value (see --help)"
                 parse_args "$name" "$value"
@@ -212,6 +218,9 @@ parse_args() {
             *) die 2 "unknown option: $1 (see --help)" ;;
         esac
     done
+    if [[ -n $OPT_VERSION && $OPT_VERSION != latest && ! $OPT_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        die 2 "--version must be a release like 0.6.2 (or latest), got '$OPT_VERSION'"
+    fi
     if [[ -n $OPT_PORT ]]; then
         valid_port "$OPT_PORT" || die 2 "--port must be a number from 1 to 65535, got '$OPT_PORT'"
     fi
@@ -849,13 +858,27 @@ IMAGE_REPO=ghcr.io/stevy2191/opnterm-server
 # missing, the release has no signed manifest (releases before 0.6.2), or the
 # signature, release or digest does not check out: the caller then runs the
 # tag as before and says so.
+# latest_release: the newest release's version (X.Y.Z), from GitHub.
+latest_release() {
+    local v
+    command -v curl >/dev/null 2>&1 || return 1
+    v=$(curl -fsSL --proto '=https' --max-time 15 -o /dev/null -w '%{url_effective}' \
+        https://github.com/stevy2191/opnterm/releases/latest 2>/dev/null) || return 1
+    v=${v##*/v}
+    [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    printf '%s' "$v"
+}
+
+# newer_version A B: A is a newer X.Y.Z than B.
+newer_version() {
+    [[ $1 != "$2" ]] && [[ $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]
+}
+
 release_digest() {
     local v=$1 tmp f out d
     command -v minisign >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 || return 1
     if [[ $v == latest ]]; then
-        v=$(curl -fsSL --proto '=https' --max-time 15 -o /dev/null -w '%{url_effective}' \
-            https://github.com/stevy2191/opnterm/releases/latest 2>/dev/null) || return 1
-        v=${v##*/v}
+        v=$(latest_release) || return 1
     fi
     [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
     tmp=$(mktemp -d) || return 1
@@ -1446,9 +1469,12 @@ running_version() {
 # or prints why not (and fails). The release's signed server-image.json is checked by
 # the running server's own `opnterm-server verify-release` (the release key is
 # built into it), in a throwaway container with no network: nothing the server
-# container wrote to update/request is trusted, and no mutable tag is.
+# container wrote to update/request is trusted, and no mutable tag is. With
+# minisign on this machine, it checks the signature instead (so a server too
+# old to verify, from before 0.6.2, can still be updated safely).
 RELEASE_FILES=https://github.com/stevy2191/opnterm/releases/download
 IMAGE_REPO=ghcr.io/stevy2191/opnterm-server
+RELEASE_PUBKEY=RWT7zTzCeDI2lrmdBvKX+EhIRoCP8zyHivcaZ+pRyGZYNYj9wxlnbOIg
 verified_image() {
     local v=$1 tmp cid img f out
     command -v curl >/dev/null 2>&1 || { printf '%s' "curl is needed to download the release's signed image manifest"; return 1; }
@@ -1466,7 +1492,16 @@ verified_image() {
         fi
         chmod 644 "$tmp/$f"
     done
-    if ! out=$("${DOCKER[@]}" run --rm --network none --read-only --cap-drop ALL \
+    if command -v minisign >/dev/null 2>&1; then
+        if ! out=$(minisign -V -P "$RELEASE_PUBKEY" -m "$tmp/server-image.json" -x "$tmp/server-image.json.minisig" 2>&1) ||
+            ! printf '%s\n' "$out" | grep -qx "Trusted comment: opnterm-release v$v"; then
+            rm -rf "$tmp"
+            printf '%s' "the image manifest of release $v did not verify against the release key"
+            return 1
+        fi
+        out=$(sed -n 's/^ *"digest": *"\(sha256:[0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$tmp/server-image.json" | head -n 1)
+        grep -qE "^ *\"version\": *\"$v\"" "$tmp/server-image.json" || out=""
+    elif ! out=$("${DOCKER[@]}" run --rm --network none --read-only --cap-drop ALL \
         --security-opt no-new-privileges -v "$tmp:/in:ro" \
         --entrypoint /usr/local/bin/opnterm-server "$img" \
         verify-release "v$v" /in/server-image.json /in/server-image.json.minisig 2>"$tmp/err"); then
@@ -2317,6 +2352,17 @@ main() {
     version=$(env_get "$env" OPNTERM_VERSION)
     version=${version:-${OPNTERM_VERSION:-latest}}
     image=${OPT_IMAGE:-$(env_get "$env" OPNTERM_IMAGE)}
+    # The release to run: --version, else on an upgrade the newest release
+    # when it is newer than the one in .env (an upgrade used to keep the
+    # version .env had, so it never moved on).
+    if [[ -n $OPT_VERSION ]]; then
+        version=$OPT_VERSION
+    elif ((upgrade)) && [[ -z $image ]]; then
+        local newest
+        if newest=$(latest_release) && { [[ $version == latest ]] || newer_version "$newest" "$version"; }; then
+            version=$newest
+        fi
+    fi
 
     # What will happen, before anything is written.
     local reach

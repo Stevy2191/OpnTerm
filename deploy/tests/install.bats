@@ -1470,3 +1470,84 @@ exit 0'
     [ -n "$v" ] && [ "$v" -lt "$b" ] && [ "$b" -lt "$p" ]
     grep -q 'verify-release' "$h"
 }
+
+@test "the helper's release key is the one in packaging/release-signing.pub too" {
+    local key
+    key=$(helper_script | sed -n 's/^RELEASE_PUBKEY=//p')
+    [ "$key" = "$(sed -n 2p "$REPO/packaging/release-signing.pub")" ]
+}
+
+@test "--version takes a release or latest, nothing else" {
+    parse_args --version 0.6.2
+    [ "$OPT_VERSION" = 0.6.2 ]
+    parse_args --version=v0.7.0
+    [ "$OPT_VERSION" = 0.7.0 ]
+    parse_args --version latest
+    [ "$OPT_VERSION" = latest ]
+    run parse_args --version "0.6.2; rm -rf /"
+    [ "$status" -eq 2 ]
+    run parse_args --version nightly
+    [ "$status" -eq 2 ]
+}
+
+@test "an upgrade moves to the newest release, never back; --version picks one" {
+    stub_docker_ok
+    as_root() { :; }
+    local dir=$BATS_TEST_TMPDIR/srv/opnterm
+    run main --yes --proxy local --dir "$dir" --version 0.6.1 --no-pull
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_VERSION=0.6.1' "$dir/.env"
+    export SETUP_NEEDED=false
+    # GitHub says the newest release is 0.6.2.
+    stub curl 'case "$*" in
+  *releases/latest*) echo "https://github.com/stevy2191/opnterm/releases/tag/v0.6.2" ;;
+  *) echo ok ;;
+esac'
+    run main --yes --dir "$dir" --no-pull
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_VERSION=0.6.2' "$dir/.env"
+    # An older "newest" (or none) keeps the version.
+    stub curl 'case "$*" in
+  *releases/latest*) echo "https://github.com/stevy2191/opnterm/releases/tag/v0.5.0" ;;
+  *) echo ok ;;
+esac'
+    run main --yes --dir "$dir" --no-pull
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_VERSION=0.6.2' "$dir/.env"
+    # --version wins.
+    run main --yes --dir "$dir" --no-pull --version 0.6.1
+    [ "$status" -eq 0 ]
+    grep -qx 'OPNTERM_VERSION=0.6.1' "$dir/.env"
+}
+
+@test "with minisign on the host, apply-update checks the signature itself" {
+    install_for_update
+    echo 0.3.5 >"$BATS_TEST_TMPDIR/next"
+    local d=sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+    stub curl 'case "$*" in
+  */v1/info*) printf "{\"server_version\":\"%s\",\"setup_needed\":false}\n" "$(cat '"$VER"')" ;;
+  *server-image.json*)
+    out=""; prev=""
+    for a in "$@"; do [ "$prev" = -o ] && out=$a; prev=$a; done
+    printf "{\n  \"digest\": \"'"$d"'\",\n  \"version\": \"0.3.5\"\n}\n" >"$out" ;;
+  *) echo ok ;;
+esac'
+    stub minisign 'echo "Signature and comment signature verified"; echo "Trusted comment: opnterm-release v0.3.5"'
+    printf '{"version":"0.3.5","at":1}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx "OPNTERM_PINNED=ghcr.io/stevy2191/opnterm-server@$d" "$DIR/.env"
+    grep -q "minisign -V -P RWT7zTzCeDI2" "$STUB_LOG"
+    ! grep -q 'verify-release' "$STUB_LOG"
+
+    # A signature for another release is refused, and nothing changes.
+    stub minisign 'echo "Trusted comment: opnterm-release v0.3.4"'
+    echo 0.3.6 >"$BATS_TEST_TMPDIR/next"
+    printf '{"version":"0.3.6","at":2}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    [ "$status" -ne 0 ]
+    grep -q 'did not verify' "$DIR/data/update/status"
+    grep -qx 'OPNTERM_VERSION=0.3.5' "$DIR/.env"
+}

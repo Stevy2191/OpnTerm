@@ -300,8 +300,11 @@ Account → User name**.
 
 - **Upgrade:** `opnterm-server upgrade`, or run the same one-liner again (it asks
   only to confirm; `--yes` for no questions). It keeps `data/`, `.env` (including the
-  secret key) and the published tunnel ports, pulls the new image and restarts the
-  server. By hand: `docker compose pull && docker compose up -d` in `/opt/opnterm`.
+  secret key) and the published tunnel ports, moves to the newest release (never
+  back to an older one), pulls its image and restarts the server. `--version X.Y.Z`
+  runs that release instead. With `minisign` installed on the host
+  (`apt install minisign`), the image is pinned to its signed digest. By hand:
+  `docker compose pull && docker compose up -d` in `/opt/opnterm`.
   To stay on one version, set `OPNTERM_VERSION=X.Y.Z` in `.env` (the default is
   `latest`).
 - **Update from the web page:** with **Tell me when a newer server is out** on
@@ -335,6 +338,10 @@ Account → User name**.
      pulls it and starts it. If the pull fails, the old version is started again;
      if the new server does not answer, the backup stays and `opnterm-server
      rollback` goes back (it restores the `.env` with the previous pin).
+
+  With `minisign` on the host, the updater checks the signature with it rather than
+  with the running server, so a server from before 0.6.2 (which cannot check it)
+  can still be updated from the web page.
 
   The installer pins the same way when `minisign` is installed on the host
   (`latest` is resolved to the newest release); without it, or for a release from
