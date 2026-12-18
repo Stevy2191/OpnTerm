@@ -315,14 +315,32 @@ Account → User name**.
   root, which:
   1. takes only a newer `X.Y.Z` than the running server (nothing else in the
      request is read), and refuses when `OPNTERM_IMAGE` names your own image;
-  2. stops the server and writes a backup,
+  2. runs only an image whose digest the release signed: the server (before it
+     asks) and the updater (again, on the host, with `opnterm-server
+     verify-release` from the running image, in a container with no network)
+     download the release's `server-image.json` and `server-image.json.minisig`
+     and check them against the release key (`packaging/release-signing.pub`) and
+     the release's version. A release without them (before 0.6.2), a bad
+     signature, another release's manifest, or `latest` is refused, with nothing
+     changed. Also refused: a `compose.yml` from before pinning (run `opnterm-server
+     upgrade` once);
+  3. stops the server and writes a backup,
      `backups/opnterm-pre-update-<old>-to-<new>-<UTC time>.tar.gz` in the install
      folder (`data/`, `.env` and `compose.yml`; 0600, the newest 5 kept). It is not
      encrypted, since it holds `.env` with the secret key, so it always stays in
      the install folder on this machine, never on a share set in
      `OPNTERM_BACKUP_DIR`;
-  3. sets `OPNTERM_VERSION` in `.env`, pulls the release and starts it. If the
-     pull fails, the old version is started again.
+  4. sets `OPNTERM_VERSION` and `OPNTERM_PINNED=ghcr.io/stevy2191/opnterm-server@sha256:…`
+     in `.env` (so the server runs that exact image, not a tag that could be moved),
+     pulls it and starts it. If the pull fails, the old version is started again;
+     if the new server does not answer, the backup stays and `opnterm-server
+     rollback` goes back (it restores the `.env` with the previous pin).
+
+  The installer pins the same way when `minisign` is installed on the host
+  (`latest` is resolved to the newest release); without it, or for a release from
+  before 0.6.2, it runs the tag and says so. The release workflow publishes the
+  signed `server-image.json` (version, image digest, per-platform digests, source
+  commit) after the image, with the release key, so it is not part of `SHA256SUMS`.
 
   The page shows the progress and reloads once the new server answers.
   `opnterm-server rollback` goes back: it puts the newest pre-update backup's

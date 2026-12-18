@@ -14,6 +14,13 @@
 //! apply-update`) sees it, takes only a newer official release, pulls it,
 //! restarts the container and writes `update/status`. It also writes
 //! `update/updater`, which tells the server it is there.
+//!
+//! An update runs only an image whose digest is verified (#120): before it
+//! writes the request, the server downloads the release's signed
+//! `server-image.json`, checks it against the release key (see
+//! [`crate::release`]) and refuses a release without one. The updater checks
+//! the same signature again on the host and pins the deployment to
+//! `ghcr.io/stevy2191/opnterm-server@sha256:...`, never to a tag.
 
 use super::admin::UPDATE_CHECK_SETTING;
 use super::{AdminUser, State};
@@ -26,6 +33,10 @@ use std::time::Duration;
 
 pub(crate) const RELEASES_URL: &str =
     "https://api.github.com/repos/stevy2191/opnterm/releases/latest";
+/// Where a release's files are: `<base>/v<version>/<file>`.
+const DOWNLOAD_BASE: &str = "https://github.com/stevy2191/opnterm/releases/download";
+/// The manifest and its signature are tiny: anything bigger is not one.
+const MANIFEST_MAX: usize = 64 * 1024;
 const EVERY: i64 = 60 * 60;
 const RETRY: i64 = 15 * 60;
 /// "Check now" asks GitHub at most this often.
@@ -41,6 +52,11 @@ pub(crate) struct Updates {
     last: tokio::sync::Mutex<Option<Checked>>,
     /// `<data>/update`: the updater's files.
     dir: PathBuf,
+    /// Where releases' files are downloaded from (tests point it elsewhere).
+    download_base: String,
+    /// The key the image manifest is checked against: the release key, or
+    /// a test key in debug builds' tests.
+    release_key: String,
 }
 
 #[derive(Clone)]
@@ -55,7 +71,19 @@ impl Updates {
             url: url.unwrap_or_else(|| RELEASES_URL.into()),
             last: Default::default(),
             dir: data_dir.join("update"),
+            download_base: DOWNLOAD_BASE.into(),
+            release_key: crate::release::RELEASE_PUBLIC_KEY.into(),
         }
+    }
+
+    /// Tests (debug builds only, see `Config::test_release_files`): another
+    /// download base and release key.
+    pub(crate) fn with_test_release_files(mut self, files: Option<(String, String)>) -> Self {
+        if let Some((base, key)) = files {
+            self.download_base = base;
+            self.release_key = key;
+        }
+        self
     }
 
     fn can_update(&self) -> bool {
@@ -89,6 +117,10 @@ impl Updates {
 struct Requested {
     version: String,
     at: i64,
+    /// The verified image digest (`sha256:...`). Informational: the host
+    /// updater verifies the release's signature itself and ignores this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    digest: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -176,6 +208,17 @@ pub async fn run(
             ));
         }
     }
+    // Refuse a release whose image digest is not signed, before anything is
+    // asked of the host.
+    let image = verified_image(&u.download_base, &u.release_key, &want)
+        .await
+        .map_err(|e| {
+            tracing::warn!("update to {want} refused: {e}");
+            AppError::bad_request(
+                "that release has no verified signed image (see the server log): \
+                 the server updates only to a release whose image digest is signed",
+            )
+        })?;
     let t = now();
     if let Some(run) = u.run().await
         && matches!(run.state.as_str(), "requested" | "running")
@@ -186,13 +229,57 @@ pub async fn run(
     let body = serde_json::to_vec(&Requested {
         version: want.clone(),
         at: t,
+        digest: Some(image.digest.clone()),
     })
     .map_err(|e| AppError::Internal(e.to_string()))?;
     write_atomically(&u.dir, "request", &body)
         .await
         .map_err(|e| AppError::Internal(format!("cannot write the update request: {e}")))?;
-    tracing::info!("admin asked to update the server to {want}");
+    tracing::info!("admin asked to update the server to {want} ({image})");
     Ok(Json(Empty {}))
+}
+
+/// The release's signed image manifest, downloaded and verified.
+async fn verified_image(
+    base: &str,
+    key: &str,
+    version: &str,
+) -> Result<crate::release::VerifiedImage, String> {
+    let failed = |what: &str, e: reqwest::Error| {
+        tracing::warn!("update: cannot download {what}: {e}");
+        format!(
+            "{version} has no signed image manifest ({what}) that could be downloaded: \
+             the server only updates to a release whose image is signed"
+        )
+    };
+    let client = reqwest::Client::builder()
+        .user_agent(concat!("OpnTerm-Server/", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .build()
+        .map_err(|e| failed("client", e))?;
+    let get = |file: &'static str| {
+        let url = format!("{base}/v{version}/{file}");
+        let client = client.clone();
+        async move {
+            let r = client
+                .get(url)
+                .send()
+                .await
+                .and_then(|r| r.error_for_status())
+                .map_err(|e| failed(file, e))?;
+            let b = r.bytes().await.map_err(|e| failed(file, e))?;
+            if b.len() > MANIFEST_MAX {
+                return Err(format!("{file} is too big to be an image manifest"));
+            }
+            Ok::<_, String>(b)
+        }
+    };
+    let manifest = get(crate::release::MANIFEST_FILE).await?;
+    let sig = get(crate::release::MANIFEST_SIG_FILE).await?;
+    let sig =
+        String::from_utf8(sig.to_vec()).map_err(|_| "the signature is not text".to_string())?;
+    crate::release::verify_with(key, &manifest, &sig, version)
 }
 
 /// Writes `name` in `dir` through a temporary file, so the updater never

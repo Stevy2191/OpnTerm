@@ -755,7 +755,7 @@ compose() {
     shift
     # .env decides the port, image and version: ignore same-named shell variables,
     # which compose would otherwise prefer when interpolating compose.yml.
-    env -u OPNTERM_PORT -u OPNTERM_IMAGE -u OPNTERM_VERSION -u OPNTERM_BACKUP_DIR \
+    env -u OPNTERM_PORT -u OPNTERM_IMAGE -u OPNTERM_PINNED -u OPNTERM_VERSION -u OPNTERM_BACKUP_DIR \
         -u OPNTERM_HTTP_BIND -u COMPOSE_PROFILES \
         "${COMPOSE[@]}" --project-directory "$dir" -f "$dir/compose.yml" "$@"
 }
@@ -838,6 +838,47 @@ prepare_dir() {
     done
 }
 
+# The release signing key (packaging/release-signing.pub; a test checks it).
+RELEASE_PUBKEY=RWT7zTzCeDI2lrmdBvKX+EhIRoCP8zyHivcaZ+pRyGZYNYj9wxlnbOIg
+RELEASE_FILES=https://github.com/stevy2191/opnterm/releases/download
+IMAGE_REPO=ghcr.io/stevy2191/opnterm-server
+
+# release_digest VERSION|latest: the image digest (sha256:...) from the
+# release's signed server-image.json (#120), checked with minisign against the
+# release key; prints it. Fails, printing nothing, when minisign or curl is
+# missing, the release has no signed manifest (releases before 0.6.2), or the
+# signature, release or digest does not check out: the caller then runs the
+# tag as before and says so.
+release_digest() {
+    local v=$1 tmp f out d
+    command -v minisign >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 || return 1
+    if [[ $v == latest ]]; then
+        v=$(curl -fsSL --proto '=https' --max-time 15 -o /dev/null -w '%{url_effective}' \
+            https://github.com/stevy2191/opnterm/releases/latest 2>/dev/null) || return 1
+        v=${v##*/v}
+    fi
+    [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+    tmp=$(mktemp -d) || return 1
+    for f in server-image.json server-image.json.minisig; do
+        curl -fsSL --proto '=https' --max-time 30 --max-filesize 65536 -o "$tmp/$f" "$RELEASE_FILES/v$v/$f" 2>/dev/null || {
+            rm -rf "$tmp"
+            return 1
+        }
+    done
+    # The signature covers the manifest and its trusted comment, which names
+    # this release: another release's signed manifest does not pass.
+    if ! out=$(minisign -V -P "$RELEASE_PUBKEY" -m "$tmp/server-image.json" -x "$tmp/server-image.json.minisig" 2>/dev/null) ||
+        ! printf '%s\n' "$out" | grep -qx "Trusted comment: opnterm-release v$v"; then
+        rm -rf "$tmp"
+        return 1
+    fi
+    d=$(sed -n 's/^ *"digest": *"\(sha256:[0-9a-f]\{64\}\)",\{0,1\}$/\1/p' "$tmp/server-image.json" | head -n 1)
+    grep -qE "^ *\"version\": *\"$v\"" "$tmp/server-image.json" || d=""
+    rm -rf "$tmp"
+    [[ -n $d ]] || return 1
+    printf '%s' "$d"
+}
+
 # write_env FILE url secret port version image [backup_dir]: write .env (0600),
 # keeping any other KEY=value lines a previous .env had (e.g.
 # OPNTERM_TRUSTED_PROXIES, and OPNTERM_BACKUP_DIR unless a new one is given).
@@ -859,7 +900,7 @@ write_env() {
             printf 'OPNTERM_BACKUP_DIR=%s\n' "$backup_dir"
         fi
         if [[ -r $file ]]; then
-            local skip='OPNTERM_PUBLIC_URL|OPNTERM_SECRET_KEY|OPNTERM_PORT|OPNTERM_VERSION|OPNTERM_IMAGE'
+            local skip='OPNTERM_PUBLIC_URL|OPNTERM_SECRET_KEY|OPNTERM_PORT|OPNTERM_VERSION|OPNTERM_IMAGE|OPNTERM_PINNED'
             [[ -z $backup_dir ]] || skip="$skip|OPNTERM_BACKUP_DIR"
             grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$file" |
                 grep -vE "^($skip)=" || true
@@ -958,7 +999,7 @@ compose_base() {
 # server has users); most are set in the app instead (Settings > Workspaces).
 services:
   opnterm-server:
-    image: ${OPNTERM_IMAGE:-ghcr.io/stevy2191/opnterm-server:${OPNTERM_VERSION:-latest}}
+    image: ${OPNTERM_IMAGE:-${OPNTERM_PINNED:-ghcr.io/stevy2191/opnterm-server:${OPNTERM_VERSION:-latest}}}
     env_file: .env
     environment:
       # Inside the container the server always listens on 8740 and keeps its
@@ -1173,7 +1214,7 @@ setup_docker() {
 
 # .env decides the port, image and version, not same-named shell variables.
 compose() {
-    env -u OPNTERM_PORT -u OPNTERM_IMAGE -u OPNTERM_VERSION -u OPNTERM_BACKUP_DIR \
+    env -u OPNTERM_PORT -u OPNTERM_IMAGE -u OPNTERM_PINNED -u OPNTERM_VERSION -u OPNTERM_BACKUP_DIR \
         -u OPNTERM_HTTP_BIND -u COMPOSE_PROFILES \
         "${COMPOSE[@]}" --project-directory "$DIR" -f "$YML" "$@"
 }
@@ -1401,6 +1442,60 @@ running_version() {
     printf '%s' "$info" | sed -n 's/.*"server_version" *: *"v\{0,1\}\([0-9][0-9.]*\)".*/\1/p'
 }
 
+# verified_image VERSION: prints the image digest of release VERSION (#120),
+# or prints why not (and fails). The release's signed server-image.json is checked by
+# the running server's own `opnterm-server verify-release` (the release key is
+# built into it), in a throwaway container with no network: nothing the server
+# container wrote to update/request is trusted, and no mutable tag is.
+RELEASE_FILES=https://github.com/stevy2191/opnterm/releases/download
+IMAGE_REPO=ghcr.io/stevy2191/opnterm-server
+verified_image() {
+    local v=$1 tmp cid img f out
+    command -v curl >/dev/null 2>&1 || { printf '%s' "curl is needed to download the release's signed image manifest"; return 1; }
+    cid=$(compose ps -q "$SERVICE" 2>/dev/null | head -n 1) || cid=""
+    img=""
+    [[ -z $cid ]] || img=$("${DOCKER[@]}" inspect --format '{{.Image}}' "$cid" 2>/dev/null) || img=""
+    [[ -n $img ]] || { printf '%s' "the running server's image could not be found"; return 1; }
+    tmp=$(mktemp -d) || { printf '%s' "no temporary folder"; return 1; }
+    chmod 755 "$tmp"
+    for f in server-image.json server-image.json.minisig; do
+        if ! curl -fsSL --proto '=https' --max-time 30 --max-filesize 65536 -o "$tmp/$f" "$RELEASE_FILES/v$v/$f"; then
+            rm -rf "$tmp"
+            printf '%s' "release $v has no signed image manifest ($f); updating only to a release whose image digest is signed"
+            return 1
+        fi
+        chmod 644 "$tmp/$f"
+    done
+    if ! out=$("${DOCKER[@]}" run --rm --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges -v "$tmp:/in:ro" \
+        --entrypoint /usr/local/bin/opnterm-server "$img" \
+        verify-release "v$v" /in/server-image.json /in/server-image.json.minisig 2>"$tmp/err"); then
+        printf '%s' "the image manifest of release $v did not verify: $(tr -d '\n' <"$tmp/err" | cut -c1-200)"
+        rm -rf "$tmp"
+        return 1
+    fi
+    rm -rf "$tmp"
+    if [[ ! $out =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        printf '%s' "the image manifest of release $v gave no digest"
+        return 1
+    fi
+    printf '%s' "$out"
+}
+
+# set_pin REF: pin the image to REF (an image@sha256:...), or, with nothing,
+# go back to following OPNTERM_VERSION.
+set_pin() {
+    local tmp
+    if [[ -n $1 ]]; then
+        env_set "$ENV" OPNTERM_PINNED "$1"
+        return 0
+    fi
+    tmp=$(mktemp "$ENV.XXXXXX")
+    chmod 600 "$tmp"
+    grep -vE '^OPNTERM_PINNED=' "$ENV" >"$tmp" || true
+    mv -f "$tmp" "$ENV"
+}
+
 # version_newer A B: A is a newer X.Y.Z than B.
 version_newer() {
     [[ $1 != "$2" ]] && [[ $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]
@@ -1417,7 +1512,7 @@ wait_up() {
 }
 
 cmd_apply_update() {
-    local req=$UPDATE_DIR/request want cur backups file image
+    local req=$UPDATE_DIR/request want cur backups file image digest pin old_pin
     if [[ ! -f $req ]]; then
         say "No update was asked for."
         return 0
@@ -1445,8 +1540,20 @@ cmd_apply_update() {
         update_status failed "$want" "$want is not newer than the running $cur"
         die "$want is not newer than the running $cur"
     fi
+    # Only an image whose digest the release signed (#120), before anything
+    # is stopped or changed. An install from before this has a compose.yml
+    # that cannot take a pin: it is refused, not run from a tag.
+    if ! grep -q OPNTERM_PINNED "$YML"; then
+        update_status failed "$want" "this install's compose.yml cannot pin the image: run opnterm-server upgrade once"
+        die "compose.yml predates pinned updates; run: opnterm-server upgrade"
+    fi
     update_status running "$want"
-    say "Updating the OpnTerm server from $cur to $want."
+    if ! digest=$(verified_image "$want"); then
+        update_status failed "$want" "$digest; nothing was changed"
+        die "$digest; nothing was changed"
+    fi
+    pin=$IMAGE_REPO@$digest
+    say "Updating the OpnTerm server from $cur to $want ($pin)."
 
     # A backup first, with the server stopped so the database is consistent.
     backups=$(backups_dir)
@@ -1464,9 +1571,12 @@ cmd_apply_update() {
     chmod 600 "$file"
     say "Backup: $file"
 
+    old_pin=$(env_get "$ENV" OPNTERM_PINNED)
     env_set "$ENV" OPNTERM_VERSION "$want"
+    set_pin "$pin"
     if ! compose pull "$SERVICE"; then
         env_set "$ENV" OPNTERM_VERSION "$cur"
+        set_pin "$old_pin"
         compose up -d >/dev/null 2>&1 || true
         update_status failed "$want" "the release image could not be downloaded; the server runs $cur again"
         die "could not pull the $want image; back on $cur"
@@ -2295,6 +2405,22 @@ main() {
     backups=$(prepare_backups "$dir")
     install_updater "$dir"
     say "Wrote $dir/compose.yml and $dir/.env."
+
+    # Run the release's image by its signed digest, not by a tag that could be
+    # moved (#120). Needs minisign here; without it, or for a release without
+    # a signed manifest, the tag is used as before (web updates always verify).
+    if ((OPT_PULL)) && [[ -z $image ]]; then
+        local digest
+        if digest=$(release_digest "$version"); then
+            (
+                umask 077
+                env_set "$env" OPNTERM_PINNED "$IMAGE_REPO@$digest"
+            )
+            say "Pinned the image to $IMAGE_REPO@$digest (verified against the release key)."
+        else
+            warn "could not verify a signed image digest for $version (needs minisign and a release from 0.6.2 on): running the tag $version, which is not pinned."
+        fi
+    fi
 
     if ((OPT_PULL)); then
         compose "$dir" pull "$SERVICE"

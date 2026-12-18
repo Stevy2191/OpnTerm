@@ -1427,3 +1427,33 @@ exit 0'
     helper_script >"$BATS_TEST_TMPDIR/opnterm-server"
     shellcheck "$BATS_TEST_TMPDIR/opnterm-server"
 }
+
+@test "the release key in the script is the one in packaging/release-signing.pub" {
+    [ "$RELEASE_PUBKEY" = "$(sed -n 2p "$REPO/packaging/release-signing.pub")" ]
+}
+
+@test "the compose file runs a pinned image when OPNTERM_PINNED is set, and never a bare tag by default" {
+    grep -qF 'image: ${OPNTERM_IMAGE:-${OPNTERM_PINNED:-ghcr.io/stevy2191/opnterm-server:${OPNTERM_VERSION:-latest}}}' "$REPO/deploy/compose.yml"
+}
+
+@test "release_digest does nothing without minisign" {
+    local only=$BATS_TEST_TMPDIR/nominisign
+    mkdir -p "$only"
+    PATH=$only
+    run release_digest 0.6.2
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+}
+
+@test "the helper's updater verifies the signed image manifest before it changes anything" {
+    local h=$BATS_TEST_TMPDIR/helper.sh
+    helper_script >"$h"
+    bash -n "$h"
+    # verification comes before the backup and the pull, and pins by digest
+    local v b p
+    v=$(grep -n 'verified_image "\$want"' "$h" | head -n 1 | cut -d: -f1)
+    b=$(grep -n 'compose stop "\$SERVICE"' "$h" | head -n 1 | cut -d: -f1)
+    p=$(grep -n 'set_pin "\$pin"' "$h" | head -n 1 | cut -d: -f1)
+    [ -n "$v" ] && [ "$v" -lt "$b" ] && [ "$b" -lt "$p" ]
+    grep -q 'verify-release' "$h"
+}

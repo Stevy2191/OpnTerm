@@ -108,6 +108,44 @@ fn fake_github(body: &'static str) -> (String, std::sync::mpsc::Receiver<()>) {
     (url, rx)
 }
 
+/// A stand-in for a release's download page: `<base>/v999.0.0/<file>`
+/// serves the signed image manifest fixtures (signed with a throwaway key,
+/// `tests/fixtures/update/test.pub`), anything else 404.
+fn fake_downloads() -> String {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/download", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut c in l.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = c.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]);
+            let path = head.split_whitespace().nth(1).unwrap_or("");
+            let body: Option<&[u8]> = match path {
+                "/download/v999.0.0/server-image.json" => {
+                    Some(include_bytes!("fixtures/update/server-image.json"))
+                }
+                "/download/v999.0.0/server-image.json.minisig" => {
+                    Some(include_bytes!("fixtures/update/server-image.json.minisig"))
+                }
+                _ => None,
+            };
+            let (status, body) = match body {
+                Some(b) => ("200 OK", b),
+                None => ("404 Not Found", &b""[..]),
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = c.write_all(body);
+        }
+    });
+    base
+}
+
+const TEST_RELEASE_KEY: &str = include_str!("fixtures/update/test.pub");
+
 #[test]
 fn update_notice_only_when_turned_on() {
     let dir = tempfile::tempdir().unwrap();
@@ -154,7 +192,15 @@ fn update_from_the_web_page() {
     let (url, asked) = fake_github(
         r#"{"tag_name":"v999.0.0","html_url":"https://github.com/stevy2191/opnterm/releases/tag/v999.0.0"}"#,
     );
-    let (s, _admin, reg) = with_admin_env(dir.path(), &[("OPNTERM_TEST_RELEASES_URL", &url)]);
+    let downloads = fake_downloads();
+    let (s, _admin, reg) = with_admin_env(
+        dir.path(),
+        &[
+            ("OPNTERM_TEST_RELEASES_URL", &url),
+            ("OPNTERM_TEST_DOWNLOAD_BASE", &downloads),
+            ("OPNTERM_TEST_RELEASE_KEY", TEST_RELEASE_KEY),
+        ],
+    );
     let a = access(&reg);
     let (_, breg) = user(&s, dir.path(), "user@example.com");
     let run = |t: &str, v: &str| s.post_auth("/v1/admin/update/run", t, &json!({"version": v}));
@@ -194,6 +240,11 @@ fn update_from_the_web_page() {
     assert_eq!(st, 200, "{v}");
     let req: Value = serde_json::from_slice(&std::fs::read(upd.join("request")).unwrap()).unwrap();
     assert_eq!(req["version"], json!("999.0.0"));
+    // The digest from the signed manifest (#120).
+    assert_eq!(
+        req["digest"],
+        json!("sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    );
     // One at a time.
     assert_eq!(run(&a, "999.0.0").0, 429);
     let (_, v) = s.get_auth("/v1/admin/update", &a);
@@ -313,4 +364,39 @@ fn no_browser_terminals_without_the_web_files() {
         &json!({"registration_open": false, "require_2fa": false, "web_client": true}),
     );
     assert_eq!(s.get("/v1/info").1["browser_terminals"], json!(false));
+}
+
+/// A release whose image manifest is not signed with the trusted key is
+/// refused, and nothing is asked of the host (#120).
+#[test]
+fn update_refuses_an_unsigned_image() {
+    let dir = tempfile::tempdir().unwrap();
+    let (url, _asked) = fake_github(
+        r#"{"tag_name":"v999.0.0","html_url":"https://github.com/stevy2191/opnterm/releases/tag/v999.0.0"}"#,
+    );
+    let downloads = fake_downloads();
+    // Signed, but not with the key this server trusts.
+    let other = "untrusted comment: minisign public key: 96363278C23CCDFB\n\
+                 RWT7zTzCeDI2lrmdBvKX+EhIRoCP8zyHivcaZ+pRyGZYNYj9wxlnbOIg\n";
+    let (s, _admin, reg) = with_admin_env(
+        dir.path(),
+        &[
+            ("OPNTERM_TEST_RELEASES_URL", &url),
+            ("OPNTERM_TEST_DOWNLOAD_BASE", &downloads),
+            ("OPNTERM_TEST_RELEASE_KEY", other),
+        ],
+    );
+    let a = access(&reg);
+    s.put_auth(
+        "/v1/admin/settings",
+        &a,
+        &json!({"registration_open": false, "require_2fa": false, "update_check": true}),
+    );
+    s.get_auth("/v1/admin/update", &a);
+    let upd = dir.path().join("update");
+    std::fs::create_dir_all(&upd).unwrap();
+    std::fs::write(upd.join("updater"), "systemd\n").unwrap();
+    let (st, v) = s.post_auth("/v1/admin/update/run", &a, &json!({"version": "999.0.0"}));
+    assert_eq!(st, 400, "{v}");
+    assert!(!upd.join("request").exists());
 }

@@ -12,6 +12,8 @@ packaging/
 # ...except the app icons and the logo the web client's build copies in.
 !packaging/linux/icons/
 !packaging/logo/opnterm-icon.svg
+# ...and the release public key the server embeds (src/release.rs).
+!packaging/release-signing.pub
 tests/
 deploy/
 dist/

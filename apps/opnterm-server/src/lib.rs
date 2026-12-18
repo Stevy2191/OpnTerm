@@ -16,6 +16,7 @@ mod limit;
 mod notify;
 mod pages;
 mod relay;
+pub mod release;
 mod sessions;
 mod totp;
 mod web;
@@ -131,7 +132,8 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         tunnels: sessions::tunnels::Tunnels::new(config.sessions.clone()),
         monitor: sessions::monitor::Monitor::default(),
         runs: sessions::schedules::Runs::default(),
-        updates: api::update::Updates::new(config.test_releases_url.clone(), &config.data_dir),
+        updates: api::update::Updates::new(config.test_releases_url.clone(), &config.data_dir)
+            .with_test_release_files(config.test_release_files.clone()),
         discovery: discovery::Discovery::new(config.discovery.clone()),
         pusher: tokio::sync::Notify::new(),
     });

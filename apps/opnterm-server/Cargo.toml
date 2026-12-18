@@ -68,6 +68,8 @@ tracing = "0.1"
 # The opt-in update notice: asks GitHub for the newest release.
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
 semver = "1"
+# The signed server-image manifest of a release (#120); the apps use it too.
+minisign-verify = "0.3"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [target.'cfg(unix)'.dependencies]

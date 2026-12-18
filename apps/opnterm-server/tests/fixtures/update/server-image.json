@@ -1,0 +1,1 @@
+{"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","image":"ghcr.io/stevy2191/opnterm-server","platforms":{"amd64":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","arm64":"sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},"revision":"0123456789abcdef0123456789abcdef01234567","version":"999.0.0"}

@@ -6,7 +6,7 @@
 # server has users); most are set in the app instead (Settings > Workspaces).
 services:
   opnterm-server:
-    image: ${OPNTERM_IMAGE:-ghcr.io/stevy2191/opnterm-server:${OPNTERM_VERSION:-latest}}
+    image: ${OPNTERM_IMAGE:-${OPNTERM_PINNED:-ghcr.io/stevy2191/opnterm-server:${OPNTERM_VERSION:-latest}}}
     env_file: .env
     environment:
       # Inside the container the server always listens on 8740 and keeps its

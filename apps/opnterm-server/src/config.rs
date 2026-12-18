@@ -40,6 +40,11 @@ pub struct Config {
     /// Debug builds only (`OPNTERM_TEST_RELEASES_URL`): where the update
     /// check asks for the newest release instead of GitHub.
     pub test_releases_url: Option<String>,
+    /// Debug builds only (`OPNTERM_TEST_DOWNLOAD_BASE` and
+    /// `OPNTERM_TEST_RELEASE_KEY`): where an update downloads a release's
+    /// signed image manifest, and the public key it is checked against,
+    /// instead of GitHub and the release key.
+    pub test_release_files: Option<(String, String)>,
     /// The private sessions key for server sessions (`OPNTERM_SESSIONS_KEY`,
     /// or a file named by `OPNTERM_SESSIONS_KEY_FILE`). Kept apart from the
     /// database and never put in backups, so a stolen backup can't open what
@@ -258,6 +263,7 @@ impl Config {
             sessions: SessionsConfig::from_vars(&get)?,
             test_sftp_key: test_sftp_key(&get),
             test_releases_url: test_releases_url(&get),
+            test_release_files: test_release_files(&get),
             sessions_key,
             sessions_key_previous,
             bind,
@@ -317,6 +323,19 @@ fn test_releases_url(get: &impl Fn(&str) -> Option<String>) -> Option<String> {
 
 #[cfg(not(debug_assertions))]
 fn test_releases_url(_get: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    None
+}
+
+#[cfg(debug_assertions)]
+fn test_release_files(get: &impl Fn(&str) -> Option<String>) -> Option<(String, String)> {
+    Some((
+        get("OPNTERM_TEST_DOWNLOAD_BASE")?,
+        get("OPNTERM_TEST_RELEASE_KEY")?,
+    ))
+}
+
+#[cfg(not(debug_assertions))]
+fn test_release_files(_get: &impl Fn(&str) -> Option<String>) -> Option<(String, String)> {
     None
 }
 

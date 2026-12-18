@@ -135,13 +135,13 @@ Every release's `SHA256SUMS` is signed with
 [packaging/release-signing.pub](../packaging/release-signing.pub):
 
 ```
-RWRdORos37zNKYy/rMUoLxTmta7NM6+vuFrjHL9KfKduzr0Szq30ZUE6
+RWT7zTzCeDI2lrmdBvKX+EhIRoCP8zyHivcaZ+pRyGZYNYj9wxlnbOIg
 ```
 
 Download `SHA256SUMS` and `SHA256SUMS.minisig` next to the package, then:
 
 ```sh
-minisign -Vm SHA256SUMS -P RWRdORos37zNKYy/rMUoLxTmta7NM6+vuFrjHL9KfKduzr0Szq30ZUE6
+minisign -Vm SHA256SUMS -P RWT7zTzCeDI2lrmdBvKX+EhIRoCP8zyHivcaZ+pRyGZYNYj9wxlnbOIg
 shasum -a 256 -c --ignore-missing SHA256SUMS   # sha256sum on Linux
 ```
 

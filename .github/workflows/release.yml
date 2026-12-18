@@ -638,6 +638,98 @@ jobs:
               '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $p)] | length == 1'
           done
 
+      # The multi-arch image's digest and the per-platform ones, for the signed
+      # manifest server-image-manifest publishes (#120).
+      - name: Record the image digests
+        env:
+          V: ${{ needs.server-image-meta.outputs.version }}
+          SHA: ${{ needs.server-image-meta.outputs.sha }}
+        run: |
+          set -euo pipefail
+          INDEX="$(docker buildx imagetools inspect "$IMAGE:$V" --format '{{json .Manifest.Digest}}' | jq -r .)"
+          # The per-platform digests come from the manifest list at exactly
+          # that digest (the registry checks the content against it).
+          RAW="$(docker buildx imagetools inspect --raw "$IMAGE@$INDEX")"
+          for d in "$INDEX" $(printf '%s' "$RAW" | jq -r '.manifests[].digest'); do
+            if ! printf '%s' "$d" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+              echo "\"$d\" is not an image digest."
+              exit 1
+            fi
+          done
+          mkdir -p "$RUNNER_TEMP/manifest"
+          printf '%s' "$RAW" | jq -S \
+            --arg v "$V" --arg image "$IMAGE" --arg digest "$INDEX" --arg rev "$SHA" \
+            '{version: $v, image: $image, digest: $digest, revision: $rev,
+              platforms: ([.manifests[] | select(.platform.os == "linux") | {key: .platform.architecture, value: .digest}] | from_entries)}' \
+            > "$RUNNER_TEMP/manifest/server-image.json"
+          jq -e '.platforms.amd64 and .platforms.arm64' "$RUNNER_TEMP/manifest/server-image.json"
+          cat "$RUNNER_TEMP/manifest/server-image.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: server-image-manifest
+          path: ${{ runner.temp }}/manifest/server-image.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Log out of GHCR
         if: always()
         run: docker logout ghcr.io
+
+  # Signs the image's digest with the release key and adds it to the release
+  # (#120): a server updates only to an image whose digest is in
+  # server-image.json, verified against packaging/release-signing.pub, never
+  # to a mutable tag. It cannot go into SHA256SUMS (signed before the release
+  # is published, which is before the image exists), so it has its own
+  # signature, with the same trusted comment: the release it belongs to.
+  # No packages permission: it only adds two files to the release.
+  server-image-manifest:
+    needs: [server-image-meta, server-image-publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ needs.server-image-meta.outputs.tag }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server-image-manifest
+          path: ${{ runner.temp }}/manifest
+
+      - name: Sign the image manifest
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          TAG: ${{ needs.server-image-meta.outputs.tag }}
+          V: ${{ needs.server-image-meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "The MINISIGN_SECRET_KEY secret is not set."
+            exit 1
+          fi
+          M="$RUNNER_TEMP/manifest/server-image.json"
+          jq -e --arg v "$V" '.version == $v and .image == "ghcr.io/stevy2191/opnterm-server"' "$M"
+          cargo install rsign2 --locked --version 0.6.7
+          KEY="$RUNNER_TEMP/release.key"
+          trap 'rm -f "$KEY"' EXIT
+          (umask 077; printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEY")
+          rsign sign -W -s "$KEY" -t "opnterm-release $TAG" -x "$M.minisig" "$M"
+          # Check it against the key the server ships with, not the secret.
+          rsign verify -P "$(sed -n 2p packaging/release-signing.pub)" -x "$M.minisig" "$M"
+          grep -qx "trusted comment: opnterm-release $TAG" "$M.minisig"
+
+      - name: Add them to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.server-image-meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber \
+            "$RUNNER_TEMP/manifest/server-image.json" "$RUNNER_TEMP/manifest/server-image.json.minisig"

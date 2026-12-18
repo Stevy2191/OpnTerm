@@ -14,6 +14,7 @@ fn main() {
     }
     match std::env::args().nth(1).as_deref() {
         Some("restore") => restore(),
+        Some("verify-release") => release_command(),
         Some("create-admin") => admin_command(opnterm_server::admin_cli::create_admin),
         Some("reset-admin-password") => {
             admin_command(opnterm_server::admin_cli::reset_admin_password)
@@ -78,6 +79,21 @@ fn restore() -> ! {
         },
     };
     match opnterm_server::restore(&args, &key) {
+        Ok(lines) => {
+            for l in lines {
+                println!("{l}");
+            }
+            std::process::exit(0);
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// `verify-release TAG MANIFEST SIG`: the host updater's check of a release's
+/// signed image manifest. Prints the verified image digest.
+fn release_command() -> ! {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    match opnterm_server::release::cli(&args) {
         Ok(lines) => {
             for l in lines {
                 println!("{l}");
