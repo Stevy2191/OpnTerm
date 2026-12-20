@@ -150,11 +150,18 @@ fn broken_packets_give_none() {
     );
     let mut c = challenge((10, 0, 1), &[av(1, &utf16("A"))]);
     c[40..42].copy_from_slice(&u16::MAX.to_le_bytes());
-    let _ = parse_challenge(&c, NOW);
+    // A length past the end reads what is there.
+    assert_eq!(
+        parse_challenge(&c, NOW).unwrap().computer.as_deref(),
+        Some("A")
+    );
     let mut c = challenge((10, 0, 1), &[]);
     c.extend_from_slice(&[1, 0, 0xFF, 0xFF, 0, 0]);
     c[40] = 6;
-    let _ = parse_challenge(&c, NOW);
+    // A name that claims more than is left is not read.
+    let info = parse_challenge(&c, NOW).unwrap();
+    assert_eq!(info.computer, None);
+    assert_eq!(info.version, Some((10, 0, 1)));
     assert_eq!(parse_challenge(&vec![0xFF; 64 * 1024], NOW), None);
     assert_eq!(parse_challenge(&[], NOW), None);
     assert_eq!(parse_smb1_reply(&vec![0xFF; 64 * 1024]), None);
@@ -252,12 +259,40 @@ async fn no_login_is_sent() {
 }
 
 #[tokio::test]
-async fn a_closed_smb1_answer_means_off() {
-    // Connection 2 closes at once: SMB1 is off; connection 1 gets nothing.
-    let addr = server(|s| async move { drop(s) }).await;
+async fn a_closed_smb1_answer_means_off_when_smb2_answered() {
+    // Connection 1 gets its SMB2 reply, then nothing more; connection 2
+    // closes at once: it speaks SMB2, and SMB1 is off.
+    let addr = server(|mut s| async move {
+        if let Some(first) = frame(&mut s).await
+            && first.starts_with(b"\xFESMB")
+        {
+            let _ = s.write_all(&reply(b"")).await;
+        }
+    })
+    .await;
     let info = ask(addr).await.unwrap();
     assert_eq!(info.smb1, Some(false));
     assert_eq!(info.computer, None);
+}
+
+#[tokio::test]
+async fn a_service_that_closes_on_everything_says_nothing_about_smb1() {
+    // Not an SMB server at all (or one that hangs up): nothing is known,
+    // and certainly not that "old file sharing is off".
+    let addr = server(|s| async move { drop(s) }).await;
+    assert_eq!(ask(addr).await, None);
+}
+
+#[test]
+fn a_version_is_read_only_after_the_fixed_head() {
+    // A target-info offset of 48 puts the list where the version would
+    // be: those bytes are not a version.
+    let mut c = challenge((10, 0, 1), &[av(1, &utf16("A"))]);
+    c[44..48].copy_from_slice(&48u32.to_le_bytes());
+    assert_eq!(parse_challenge(&c, NOW).and_then(|i| i.version), None);
+    // At 56, as Windows sends it, it is read.
+    let c = challenge((10, 0, 1), &[av(1, &utf16("A"))]);
+    assert_eq!(parse_challenge(&c, NOW).unwrap().version, Some((10, 0, 1)));
 }
 
 #[test]

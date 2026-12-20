@@ -661,3 +661,21 @@ fn merge_keeps_windows_details() {
     d.merge(n, 6);
     assert_eq!(d.uptime_s, Some(99));
 }
+
+#[test]
+fn a_pc_that_leaves_its_domain_loses_it() {
+    let mut d = dev("10.0.0.9");
+    d.smb_os = Some("Windows 11 (22631)".into());
+    d.domain = Some("EXAMPLE".into());
+    // A newer report that read the version but no domain: it has none now.
+    let mut n = dev("10.0.0.9");
+    n.smb_os = Some("Windows 11 (22631)".into());
+    d.merge(n, 6);
+    assert_eq!(d.domain, None);
+    // A report that did not ask (no Windows details at all) keeps it.
+    let mut d = dev("10.0.0.9");
+    d.smb_os = Some("Windows 11 (22631)".into());
+    d.domain = Some("EXAMPLE".into());
+    d.merge(dev("10.0.0.9"), 7);
+    assert_eq!(d.domain.as_deref(), Some("EXAMPLE"));
+}

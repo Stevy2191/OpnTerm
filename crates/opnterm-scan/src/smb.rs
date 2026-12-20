@@ -83,8 +83,12 @@ pub fn parse_challenge(packet: &[u8], now_ms: i64) -> Option<SmbInfo> {
         return None;
     }
     let flags = u32_at(m, 20)?;
+    let off = u32_at(m, 44)? as usize;
     let mut info = SmbInfo::default();
+    // The version sits in bytes 48-55, so the target information must start
+    // after it: a server whose list starts earlier has no version there.
     if flags & FLAG_VERSION != 0
+        && off >= 56
         && let Some(v) = m.get(48..52)
     {
         let build = u16_at(m, 50)?;
@@ -92,7 +96,6 @@ pub fn parse_challenge(packet: &[u8], now_ms: i64) -> Option<SmbInfo> {
     }
     // Target information: a list of (id, length, value).
     let len = usize::from(u16_at(m, 40)?);
-    let off = u32_at(m, 44)? as usize;
     let list = m.get(off..).unwrap_or_default();
     let list = &list[..len.min(list.len())];
     let (mut computer, mut domain) = (None, None);
@@ -258,37 +261,60 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-async fn challenge(addr: SocketAddr) -> Option<SmbInfo> {
+/// What connection 1 got.
+#[derive(Default)]
+struct Smb2 {
+    /// The server answered NEGOTIATE as SMB2.
+    answered: bool,
+    info: Option<SmbInfo>,
+}
+
+async fn challenge(addr: SocketAddr, state: &std::sync::Mutex<Smb2>) -> Option<()> {
     let mut s = TcpStream::connect(addr).await.ok()?;
     s.write_all(&negotiate2()).await.ok()?;
     let reply = read_reply(&mut s).await?;
     if reply.get(4..8) != Some(b"\xFESMB") {
         return None;
     }
+    // Kept as it comes: the time limit may cut the rest short.
+    state.lock().unwrap_or_else(|e| e.into_inner()).answered = true;
     s.write_all(&session_setup2()).await.ok()?;
     let reply = read_reply(&mut s).await?;
-    parse_challenge(&reply, now_ms())
+    let info = parse_challenge(&reply, now_ms());
+    state.lock().unwrap_or_else(|e| e.into_inner()).info = info;
+    Some(())
 }
 
-async fn smb1(addr: SocketAddr) -> Option<bool> {
+/// What connection 2 got.
+enum Smb1 {
+    /// An answer: whether the dialect was accepted, or `None` when it was
+    /// not an SMB reply.
+    Answer(Option<bool>),
+    /// Closed or reset on the question.
+    Closed,
+}
+
+async fn smb1(addr: SocketAddr) -> Option<Smb1> {
     let mut s = TcpStream::connect(addr).await.ok()?;
     s.write_all(&negotiate1()).await.ok()?;
-    match read_reply(&mut s).await {
-        Some(reply) => parse_smb1_reply(&reply),
-        // Closed or reset on the question: it does not speak SMB1.
-        None => Some(false),
-    }
+    Some(match read_reply(&mut s).await {
+        Some(reply) => Smb1::Answer(parse_smb1_reply(&reply)),
+        None => Smb1::Closed,
+    })
 }
 
 /// Asks the computer at `addr` (port 445) who it is. `None` when neither
 /// question was answered.
+///
+/// SMB1 counts as off when the server answered the first question as SMB2
+/// and then closed on the second, or said it takes no SMB1 dialect. A
+/// server that answered neither as SMB says nothing about SMB1 (it may not
+/// share files at all).
 pub async fn ask(addr: SocketAddr) -> Option<SmbInfo> {
-    let (first, second) = tokio::join!(
+    let state = std::sync::Mutex::new(Smb2::default());
+    let (_, second) = tokio::join!(
         async {
-            tokio::time::timeout(CONNECTION_TIME, challenge(addr))
-                .await
-                .ok()
-                .flatten()
+            let _ = tokio::time::timeout(CONNECTION_TIME, challenge(addr, &state)).await;
         },
         async {
             tokio::time::timeout(CONNECTION_TIME, smb1(addr))
@@ -297,7 +323,14 @@ pub async fn ask(addr: SocketAddr) -> Option<SmbInfo> {
                 .flatten()
         },
     );
-    match (first, second) {
+    let Smb2 { answered, info } =
+        std::mem::take(&mut *state.lock().unwrap_or_else(|e| e.into_inner()));
+    let smb1 = match second {
+        Some(Smb1::Answer(a)) => a,
+        Some(Smb1::Closed) if answered => Some(false),
+        _ => None,
+    };
+    match (info, smb1) {
         (Some(mut info), smb1) => {
             info.smb1 = smb1;
             Some(info)

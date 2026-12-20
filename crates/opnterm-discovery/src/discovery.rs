@@ -372,6 +372,11 @@ impl DiscoveredDevice {
         // Learned once, kept: a report made before it was known says nothing.
         self.gateway |= newer.gateway;
         self.forwards |= newer.forwards;
+        // A report that read the Windows version but found no domain says
+        // the computer has none now.
+        if newer.smb_os.is_some() && newer.domain.is_none() {
+            self.domain = None;
+        }
         keep(&mut self.smb_os, newer.smb_os);
         keep(&mut self.domain, newer.domain);
         keep(&mut self.smb1, newer.smb1);

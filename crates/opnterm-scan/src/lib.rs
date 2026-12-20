@@ -401,6 +401,12 @@ pub enum ScanEvent {
     Updated(Box<Device>),
     /// [`ask_snmp`] is over; sent just before its [`ScanEvent::Finished`].
     /// `router_answered` is false when no router answered SNMP.
+    ///
+    /// That `Finished` is **not** a full scan's: its devices are the ones
+    /// given to `ask_snmp`, with only their SNMP details changed, and
+    /// nothing was pinged or port-checked. A handler for it must merge the
+    /// details and leave last-seen times, the scanned-range memory and the
+    /// scan's duration alone.
     Asked { router_answered: bool },
     /// The scan finished: the devices found, by address.
     Finished {
@@ -440,6 +446,7 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
         events,
         |addr, timeout| probe(addr, timeout, banner::wants_banner(addr.port())),
         |addr, port| banner::fetch_http(SocketAddrV4::new(addr, port)),
+        smb::ask,
         true,
         &started,
     )
@@ -455,21 +462,34 @@ const ASK_LIMIT: Duration = Duration::from_secs(5);
 /// [`ScanEvent::Updated`]; then [`ScanEvent::Asked`] and a
 /// [`ScanEvent::Finished`] with the whole list, whose ports and ping are
 /// as they were given. Ends when `events` is dropped, and in 5 s at most.
+///
+/// The closing [`ScanEvent::Finished`] is not a full scan's (see
+/// [`ScanEvent::Asked`]): merge it, do not treat it as a scan that ran.
 pub async fn ask_snmp(devices: Vec<Device>, community: Community, events: mpsc::Sender<ScanEvent>) {
     let gateways = tokio::task::spawn_blocking(netinfo::gateways)
         .await
         .unwrap_or_default();
     let routers: Vec<Ipv4Addr> = gateways.iter().map(|g| g.addr).collect();
-    ask_snmp_at(devices, community, &routers, names::snmp::PORT, events).await;
+    ask_snmp_at(
+        devices,
+        community,
+        &routers,
+        names::snmp::PORT,
+        ASK_LIMIT,
+        events,
+    )
+    .await;
 }
 
-/// [`ask_snmp`] with the routers and the SNMP port given (for tests).
+/// [`ask_snmp`] with the routers, the SNMP port and the time limit given
+/// (for tests).
 #[doc(hidden)]
 pub async fn ask_snmp_at(
     mut devices: Vec<Device>,
     community: Community,
     routers: &[Ipv4Addr],
     port: u16,
+    limit: Duration,
     events: mpsc::Sender<ScanEvent>,
 ) {
     let addrs: Vec<Ipv4Addr> = devices.iter().map(|d| d.addr).collect();
@@ -477,25 +497,31 @@ pub async fn ask_snmp_at(
     // may only tell about those.
     let known: HashSet<Ipv4Addr> = addrs.iter().copied().collect();
     let (tx, mut rx) = mpsc::channel::<(Ipv4Addr, names::Finding)>(64);
-    let mut router_answered = false;
+    // Set as soon as a router answers, so the time limit cannot hide it.
+    let router_seen = std::sync::atomic::AtomicBool::new(false);
     {
         let ask = async {
-            let got = names::snmp::lookup(&addrs, &known, &community.0, routers, port, &tx).await;
+            names::snmp::lookup(
+                &addrs,
+                &known,
+                &community.0,
+                routers,
+                port,
+                &router_seen,
+                &tx,
+            )
+            .await;
             drop(tx);
-            got
         };
         tokio::pin!(ask);
         let mut asking = true;
-        let deadline = tokio::time::sleep(ASK_LIMIT);
+        let deadline = tokio::time::sleep(limit);
         tokio::pin!(deadline);
         loop {
             tokio::select! {
                 () = events.closed() => return,
                 () = &mut deadline => break,
-                got = &mut ask, if asking => {
-                    asking = false;
-                    router_answered = got;
-                }
+                () = &mut ask, if asking => asking = false,
                 found = rx.recv() => {
                     let Some((addr, finding)) = found else { break };
                     if let Some(d) = devices.iter_mut().find(|d| d.addr == addr)
@@ -509,6 +535,7 @@ pub async fn ask_snmp_at(
         }
     }
     devices.sort_by_key(|d| d.addr);
+    let router_answered = router_seen.load(Ordering::Relaxed);
     if events
         .send(ScanEvent::Asked { router_answered })
         .await
@@ -674,6 +701,10 @@ struct Identified {
 
 /// Web pages read at once, across the whole scan.
 const WEB_AT_ONCE: usize = 8;
+/// Windows computers asked at once, across the whole scan.
+const SMB_AT_ONCE: usize = 8;
+/// Connections one Windows question opens at once.
+const SMB_CONNECTIONS: u32 = 2;
 /// How long after the last port check the web stage may still run.
 const WEB_STAGE: Duration = Duration::from_secs(20);
 
@@ -682,12 +713,14 @@ type Pending<T> = Option<Pin<Box<dyn Future<Output = T> + Send>>>;
 /// [`scan`] with the port check, and whether to ping, put in by the caller
 /// (so tests can simulate a network), and a count of the devices that were
 /// identified.
-async fn scan_with<P, F, W, H>(
+#[allow(clippy::too_many_arguments)]
+async fn scan_with<P, F, W, H, S, A>(
     targets: Vec<Ipv4Addr>,
     opts: ScanOptions,
     events: mpsc::Sender<ScanEvent>,
     probe: P,
     fetch: W,
+    smb_ask: S,
     use_ping: bool,
     identified: &AtomicUsize,
 ) where
@@ -695,6 +728,8 @@ async fn scan_with<P, F, W, H>(
     F: Future<Output = (PortState, Option<String>)> + Send + 'static,
     W: Fn(Ipv4Addr, u16) -> H + Clone + Send + Sync + 'static,
     H: Future<Output = Option<banner::HttpInfo>> + Send + 'static,
+    S: Fn(SocketAddr) -> A + Clone + Send + Sync + 'static,
+    A: Future<Output = Option<smb::SmbInfo>> + Send + 'static,
 {
     let total = targets.len();
     let _ = events.send(ScanEvent::Progress { done: 0, total }).await;
@@ -731,6 +766,7 @@ async fn scan_with<P, F, W, H>(
     // One limit on connections for both steps; every port counted.
     let limit = opts.concurrency.max(1);
     let sem = Arc::new(Semaphore::new(limit));
+    let smb_permits = SMB_CONNECTIONS.min(u32::try_from(limit).unwrap_or(u32::MAX));
     let find_ports = dedup(&opts.find_ports);
     let in_find: HashSet<u16> = find_ports.iter().copied().collect();
     let ident_ports: Arc<[u16]> = dedup(&opts.ports)
@@ -888,15 +924,16 @@ async fn scan_with<P, F, W, H>(
             });
         }
         // Port 445 open: ask the Windows computer who it is.
-        while smb_set.len() < WEB_AT_ONCE
+        while smb_set.len() < SMB_AT_ONCE
             && let Some(addr) = smb_queue.pop_front()
         {
-            let (sem, tx) = (sem.clone(), found_tx.clone());
+            let (sem, tx, ask) = (sem.clone(), found_tx.clone(), smb_ask.clone());
             smb_set.spawn(async move {
-                let Ok(_permit) = sem.acquire_owned().await else {
+                // The question opens two connections at once.
+                let Ok(_permits) = sem.acquire_many_owned(smb_permits).await else {
                     return;
                 };
-                if let Some(info) = smb::ask(SocketAddr::new(addr.into(), SMB_PORT)).await {
+                if let Some(info) = ask(SocketAddr::new(addr.into(), SMB_PORT)).await {
                     let _ = tx.send((addr, names::Finding::Smb(info))).await;
                 }
             });
@@ -1170,6 +1207,7 @@ mod tests {
             tx,
             |_, _| async { (PortState::Refused, None) },
             |_, _| async { None },
+            |_| async { None },
             false,
             &identified,
         )
@@ -1215,9 +1253,28 @@ mod tests {
         W: Fn(Ipv4Addr, u16) -> H + Clone + Send + Sync + 'static,
         H: Future<Output = Option<banner::HttpInfo>> + Send + 'static,
     {
+        timed_smb(targets, opts, probe, fetch, |_| async { None }).await
+    }
+
+    /// [`timed`], with the Windows question put in too.
+    async fn timed_smb<P, F, W, H, S, A>(
+        targets: Vec<Ipv4Addr>,
+        opts: ScanOptions,
+        probe: P,
+        fetch: W,
+        smb_ask: S,
+    ) -> Vec<(tokio::time::Instant, ScanEvent)>
+    where
+        P: Fn(SocketAddr, Duration) -> F + Clone + Send + Sync + 'static,
+        F: Future<Output = (PortState, Option<String>)> + Send + 'static,
+        W: Fn(Ipv4Addr, u16) -> H + Clone + Send + Sync + 'static,
+        H: Future<Output = Option<banner::HttpInfo>> + Send + 'static,
+        S: Fn(SocketAddr) -> A + Clone + Send + Sync + 'static,
+        A: Future<Output = Option<smb::SmbInfo>> + Send + 'static,
+    {
         let identified = AtomicUsize::new(0);
         let (tx, mut rx) = mpsc::channel(4096);
-        let run = scan_with(targets, opts, tx, probe, fetch, false, &identified);
+        let run = scan_with(targets, opts, tx, probe, fetch, smb_ask, false, &identified);
         let drain = async {
             let mut out = Vec::new();
             while let Some(e) = rx.recv().await {
@@ -1348,6 +1405,7 @@ mod tests {
             tx,
             probe,
             |_, _| async { None },
+            |_| async { None },
             true,
             &identified,
         );
@@ -1417,6 +1475,181 @@ mod tests {
         };
         assert_eq!(devices.len(), 40);
         assert!(devices.iter().all(|d| d.open_ports == vec![80]));
+    }
+
+    /// A pretend network: `open(addr)` lists the ports each device has open.
+    fn open_on(
+        open: fn(Ipv4Addr) -> &'static [u16],
+    ) -> impl Fn(SocketAddr, Duration) -> std::future::Ready<(PortState, Option<String>)>
+    + Clone
+    + Send
+    + Sync
+    + 'static {
+        move |a, _| {
+            let IpAddr::V4(ip) = a.ip() else {
+                unreachable!()
+            };
+            let state = if open(ip).contains(&a.port()) {
+                PortState::Open
+            } else {
+                PortState::Silent
+            };
+            std::future::ready((state, None))
+        }
+    }
+
+    /// Port 445 found in the first look on one device and in identifying
+    /// on another: both are asked, and what they say reaches the list.
+    #[tokio::test(start_paused = true)]
+    async fn windows_computers_are_asked_whichever_step_finds_port_445() {
+        let asked: Arc<Mutex<Vec<SocketAddr>>> = Arc::default();
+        let log = asked.clone();
+        let ask = move |a: SocketAddr| {
+            log.lock().unwrap().push(a);
+            let name = format!("PC-{}", a.ip());
+            async move {
+                Some(smb::SmbInfo {
+                    computer: Some(name),
+                    ..smb::SmbInfo::default()
+                })
+            }
+        };
+        // 445 is a first-look port: every device with it open is found by
+        // it. Nothing else is open, so the other ports are never tried.
+        let opts = ScanOptions {
+            find_ports: vec![445],
+            ports: vec![445, 80],
+            ..quiet()
+        };
+        let probe = open_on(|ip| if ip.octets()[3] <= 2 { &[445] } else { &[] });
+        let events = timed_smb(net(6, 3), opts, probe, |_, _| async { None }, ask.clone()).await;
+        let Some((_, ScanEvent::Finished { devices, .. })) = events.last() else {
+            panic!("{:?}", events.last())
+        };
+        assert_eq!(devices.len(), 2, "{devices:?}");
+        for d in devices {
+            let want = format!("PC-{}", d.addr);
+            assert_eq!(
+                d.smb.as_ref().and_then(|s| s.computer.as_deref()),
+                Some(want.as_str()),
+                "{d:?}"
+            );
+        }
+        let mut got: Vec<SocketAddr> = asked.lock().unwrap().drain(..).collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                SocketAddr::from(([10, 9, 6, 1], 445)),
+                SocketAddr::from(([10, 9, 6, 2], 445))
+            ]
+        );
+
+        // 445 is not a first-look port: found by the web port first, then
+        // in identifying.
+        let opts = ScanOptions {
+            find_ports: vec![80],
+            ports: vec![80, 445],
+            ..quiet()
+        };
+        let probe = open_on(|ip| match ip.octets()[3] {
+            1 => &[80, 445],
+            2 => &[80],
+            _ => &[],
+        });
+        let events = timed_smb(net(7, 3), opts, probe, |_, _| async { None }, ask).await;
+        let Some((_, ScanEvent::Finished { devices, .. })) = events.last() else {
+            panic!("{:?}", events.last())
+        };
+        assert_eq!(devices.len(), 2, "{devices:?}");
+        let with: Vec<Ipv4Addr> = devices
+            .iter()
+            .filter(|d| d.smb.is_some())
+            .map(|d| d.addr)
+            .collect();
+        assert_eq!(with, vec![Ipv4Addr::new(10, 9, 7, 1)]);
+        assert_eq!(
+            asked.lock().unwrap().as_slice(),
+            [SocketAddr::from(([10, 9, 7, 1], 445))]
+        );
+        // The findings were sent as device changes, not only at the end.
+        assert!(events.iter().any(|(_, e)| matches!(
+            e,
+            ScanEvent::Updated(d) | ScanEvent::Answered(d) if d.smb.is_some()
+        )));
+    }
+
+    /// A Windows computer that never answers does not hold up the scan:
+    /// the stage ends 20 s after the last port check.
+    #[tokio::test(start_paused = true)]
+    async fn a_windows_computer_that_never_answers_does_not_hold_up_the_scan() {
+        let last_check = Arc::new(Mutex::new(tokio::time::Instant::now()));
+        let seen = last_check.clone();
+        let probe = move |a: SocketAddr, t: Duration| {
+            let seen = seen.clone();
+            async move {
+                let r = if a.port() == 445 {
+                    PortState::Open
+                } else {
+                    tokio::time::sleep(t).await;
+                    PortState::Silent
+                };
+                *seen.lock().unwrap() = tokio::time::Instant::now();
+                (r, None)
+            }
+        };
+        let opts = ScanOptions {
+            find_ports: vec![445],
+            ports: vec![445, 80],
+            ..quiet()
+        };
+        let stuck = |_: SocketAddr| std::future::pending::<Option<smb::SmbInfo>>();
+        let events = timed_smb(net(8, 20), opts, probe, |_, _| async { None }, stuck).await;
+        let end = events.last().unwrap().0;
+        let after = end - *last_check.lock().unwrap();
+        assert!(after <= Duration::from_secs(21), "{after:?}");
+        let Some((_, ScanEvent::Finished { devices, .. })) = events.last() else {
+            panic!()
+        };
+        assert_eq!(devices.len(), 20);
+        assert!(devices.iter().all(|d| d.smb.is_none()));
+    }
+
+    /// Windows questions stay within 8 at once, and each holds two of the
+    /// scan's connections.
+    #[tokio::test(start_paused = true)]
+    async fn windows_questions_are_limited_and_count_both_connections() {
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let finished = Arc::new(AtomicUsize::new(0));
+        let (n, m, f) = (now.clone(), most.clone(), finished.clone());
+        let ask = move |_: SocketAddr| {
+            let (n, m, f) = (n.clone(), m.clone(), f.clone());
+            async move {
+                m.fetch_max(n.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                n.fetch_sub(1, Ordering::SeqCst);
+                f.fetch_add(1, Ordering::SeqCst);
+                None
+            }
+        };
+        let opts = ScanOptions {
+            find_ports: vec![445],
+            ports: vec![445],
+            concurrency: 6,
+            ..quiet()
+        };
+        timed_smb(
+            net(9, 30),
+            opts,
+            open_on(|_| &[445]),
+            |_, _| async { None },
+            ask,
+        )
+        .await;
+        // Six connections, two a question: three at a time.
+        assert_eq!(most.load(Ordering::SeqCst), 3, "{most:?}");
+        // The scan waited for every question.
+        assert_eq!(finished.load(Ordering::SeqCst), 30);
     }
 
     /// Port checks and web reads together never use more connections than

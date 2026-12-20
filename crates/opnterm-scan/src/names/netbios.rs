@@ -146,7 +146,7 @@ pub(crate) async fn lookup(addrs: &[Ipv4Addr], known: &HashSet<Ipv4Addr>, tx: &T
     };
     let id = request_id() as u16;
     let packet = status_query(id);
-    ask_and_listen(&sock, &packet, addrs, known, PORT, tx, |b| {
+    ask_and_listen(&sock, &packet, addrs, known, PORT, tx, |b, _| {
         let st = parse_status(b, Some(id))?;
         let mut out = Vec::new();
         if let Some(n) = st.name {

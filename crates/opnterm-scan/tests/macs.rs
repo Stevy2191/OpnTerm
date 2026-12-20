@@ -174,7 +174,9 @@ async fn agent(walk: &str) -> SocketAddr {
 }
 
 /// The gateway from the issue: a UniFi router at 10.1.1.1 that answers
-/// SNMP, routes, and knows two devices on its subnet.
+/// SNMP, routes, and knows two devices on its subnet. The devices have
+/// loopback addresses, so that a test that asks them over the network
+/// never leaves this computer.
 const GATEWAY: &str = r#"
 .1.3.6.1.2.1.1.1.0 = STRING: "Ubiquiti UniFi UDM-SE"
 .1.3.6.1.2.1.2.2.1.6.1 = Hex-STRING: 00 00 00 00 00 00
@@ -182,8 +184,8 @@ const GATEWAY: &str = r#"
 .1.3.6.1.2.1.4.1.0 = INTEGER: forwarding(1)
 .1.3.6.1.2.1.4.20.1.2.10.1.1.1 = INTEGER: 4
 .1.3.6.1.2.1.4.20.1.2.127.0.0.1 = INTEGER: 1
-.1.3.6.1.2.1.4.35.1.4.4.1.4.10.1.1.2 = Hex-STRING: 24 A4 3C 0D 0E 0F
-.1.3.6.1.2.1.4.35.1.4.4.1.4.10.1.1.3 = Hex-STRING: 3C 2A F4 01 02 03
+.1.3.6.1.2.1.4.35.1.4.4.1.4.127.0.0.2 = Hex-STRING: 24 A4 3C 0D 0E 0F
+.1.3.6.1.2.1.4.35.1.4.4.1.4.127.0.0.3 = Hex-STRING: 3C 2A F4 01 02 03
 .1.3.6.1.2.1.4.35.1.4.4.1.4.10.1.10.7 = Hex-STRING: 3C 2A F4 09 09 09
 "#;
 
@@ -199,8 +201,19 @@ async fn the_gateways_own_mac_and_its_arp_table() {
     assert!(own.forwards);
 
     let (tx, mut rx) = tokio::sync::mpsc::channel(32);
-    let known: HashSet<Ipv4Addr> = ["10.1.1.1", "10.1.1.2", "10.1.1.3"].map(ip).into();
-    snmp::macs(&[(peer, ip("10.1.1.1"))], &[], &known, "public", t, &tx).await;
+    let known: HashSet<Ipv4Addr> = ["10.1.1.1", "127.0.0.2", "127.0.0.3"].map(ip).into();
+    let seen = std::sync::atomic::AtomicBool::new(false);
+    snmp::macs(
+        &[(peer, ip("10.1.1.1"))],
+        &[],
+        &known,
+        "public",
+        t,
+        &seen,
+        &tx,
+    )
+    .await;
+    assert!(seen.load(std::sync::atomic::Ordering::Relaxed));
     drop(tx);
     let mut got = Vec::new();
     while let Some((addr, f)) = rx.recv().await {
@@ -218,12 +231,12 @@ async fn the_gateways_own_mac_and_its_arp_table() {
                 MacSource::DeviceSnmp
             ),
             (
-                ip("10.1.1.2"),
+                ip("127.0.0.2"),
                 mac("24:a4:3c:0d:0e:0f"),
                 MacSource::RouterArp
             ),
             (
-                ip("10.1.1.3"),
+                ip("127.0.0.3"),
                 mac("3c:2a:f4:01:02:03"),
                 MacSource::RouterArp
             ),
@@ -429,6 +442,14 @@ async fn asked(
     devices: Vec<Device>,
     router: SocketAddr,
 ) -> (Vec<opnterm_scan::ScanEvent>, std::time::Duration) {
+    asked_within(devices, router, Duration::from_secs(5)).await
+}
+
+async fn asked_within(
+    devices: Vec<Device>,
+    router: SocketAddr,
+    limit: Duration,
+) -> (Vec<opnterm_scan::ScanEvent>, std::time::Duration) {
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let start = std::time::Instant::now();
     let run = tokio::spawn(async move {
@@ -437,6 +458,7 @@ async fn asked(
             opnterm_scan::Community("public".into()),
             &[router.ip().to_string().parse().unwrap()],
             router.port(),
+            limit,
             tx,
         )
         .await;
@@ -452,7 +474,7 @@ async fn asked(
 #[tokio::test]
 async fn the_router_fills_in_missing_macs() {
     let router = agent(GATEWAY).await;
-    let before = vec![found("10.1.1.2"), found("10.1.1.3")];
+    let before = vec![found("127.0.0.2"), found("127.0.0.3")];
     let (events, _) = asked(before.clone(), router).await;
     let n = events.len();
     assert!(matches!(
@@ -485,7 +507,7 @@ async fn a_silent_router_is_reported() {
     // Bound, never answered.
     let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
     let router = sock.local_addr().unwrap();
-    let before = vec![found("10.1.1.2"), found("10.1.1.3")];
+    let before = vec![found("127.0.0.2"), found("127.0.0.3")];
     let (events, took) = asked(before.clone(), router).await;
     let n = events.len();
     assert!(matches!(
@@ -500,4 +522,149 @@ async fn a_silent_router_is_reported() {
     assert_eq!(devices, &before);
     assert!(took < Duration::from_secs(6), "{took:?}");
     drop(sock);
+}
+
+/// How a fake agent treats one request.
+enum Reply {
+    Now,
+    After(Duration),
+    /// A whole-request error (`noSuchName`), as some small agents give.
+    Error,
+    Silent,
+}
+
+/// An agent that decides, request by request, how to answer: for a
+/// device that is slow or odd. It listens on 127.0.0.1 only.
+async fn odd_agent(
+    walk: &str,
+    how: impl Fn(&opnterm_scan::snmp::message::Pdu) -> Reply + Send + 'static,
+) -> SocketAddr {
+    use opnterm_scan::snmp::ber::GET_RESPONSE;
+    use opnterm_scan::snmp::message::{Pdu, parse_v2c, v2c};
+    let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = sock.local_addr().unwrap();
+    let mut agent = Agent::new(parse_walk_text(walk), Some("public".into()), None);
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 65_535];
+        loop {
+            let Ok((n, from)) = sock.recv_from(&mut buf).await else {
+                continue;
+            };
+            let Some((community, pdu)) = parse_v2c(&buf[..n]) else {
+                continue;
+            };
+            let answer = match how(&pdu) {
+                Reply::Silent => continue,
+                Reply::Now => agent.answer(&buf[..n]),
+                Reply::After(d) => {
+                    tokio::time::sleep(d).await;
+                    agent.answer(&buf[..n])
+                }
+                Reply::Error => Some(v2c(
+                    &community,
+                    &Pdu {
+                        tag: GET_RESPONSE,
+                        request_id: pdu.request_id,
+                        a: 2,
+                        b: 1,
+                        binds: pdu.binds.clone(),
+                    },
+                )),
+            };
+            if let Some(a) = answer {
+                let _ = sock.send_to(&a, from).await;
+            }
+        }
+    });
+    addr
+}
+
+fn asks_for(pdu: &opnterm_scan::snmp::message::Pdu, oid: &[u32]) -> bool {
+    pdu.binds.iter().any(|(o, _)| o == oid)
+}
+
+/// A gateway whose own MAC lookup is slow (it never answers) and whose
+/// ARP table is slow too: the ask ends before the table is read in full,
+/// but the router did answer, and the table is read first, not after the
+/// per-device step.
+#[tokio::test]
+async fn a_router_that_answered_is_reported_even_when_the_ask_is_cut() {
+    use opnterm_scan::names::snmp::SYS_NAME;
+    let router = odd_agent(
+        r#"
+.1.3.6.1.2.1.1.5.0 = STRING: "gw"
+.1.3.6.1.2.1.4.35.1.4.4.1.4.127.0.0.1 = Hex-STRING: 24 A4 3C 0D 0E 0F
+"#,
+        |pdu| {
+            if pdu.tag == opnterm_scan::snmp::ber::GET_REQUEST {
+                if asks_for(pdu, SYS_NAME) {
+                    Reply::Now
+                } else {
+                    // The device's own MAC: never.
+                    Reply::Silent
+                }
+            } else {
+                Reply::After(Duration::from_millis(600))
+            }
+        },
+    )
+    .await;
+    // The device is the router itself, asked on 127.0.0.1.
+    let (events, took) = asked_within(
+        vec![found("127.0.0.1")],
+        router,
+        Duration::from_millis(1100),
+    )
+    .await;
+    let n = events.len();
+    assert!(
+        matches!(
+            events[n - 2],
+            opnterm_scan::ScanEvent::Asked {
+                router_answered: true
+            }
+        ),
+        "{events:?}"
+    );
+    assert!(took < Duration::from_millis(2500), "{took:?}");
+    let opnterm_scan::ScanEvent::Finished { devices, .. } = &events[n - 1] else {
+        panic!("Finished comes last: {events:?}");
+    };
+    // Its table was read: the MAC came from the router.
+    assert_eq!(devices[0].mac, Some(mac("24:a4:3c:0d:0e:0f")));
+    assert_eq!(devices[0].mac_source, Some(MacSource::RouterArp));
+}
+
+/// An agent that fails the whole request for a missing uptime still gives
+/// its name and description.
+#[tokio::test]
+async fn an_agent_that_rejects_the_uptimes_still_gives_its_name() {
+    use opnterm_scan::names::snmp::HR_SYSTEM_UPTIME;
+    let device = odd_agent(
+        r#"
+.1.3.6.1.2.1.1.1.0 = STRING: "Tiny Switch 1.0"
+.1.3.6.1.2.1.1.5.0 = STRING: "closet-sw"
+"#,
+        |pdu| {
+            if asks_for(pdu, HR_SYSTEM_UPTIME) {
+                Reply::Error
+            } else if asks_for(pdu, opnterm_scan::names::snmp::SYS_NAME) {
+                Reply::Now
+            } else {
+                Reply::Silent
+            }
+        },
+    )
+    .await;
+    let (events, _) = asked(vec![found("127.0.0.1")], device).await;
+    let n = events.len();
+    let opnterm_scan::ScanEvent::Finished { devices, .. } = &events[n - 1] else {
+        panic!("Finished comes last: {events:?}");
+    };
+    assert_eq!(devices[0].sys_descr.as_deref(), Some("Tiny Switch 1.0"));
+    assert!(
+        devices[0].names.iter().any(|(_, name)| name == "closet-sw"),
+        "{:?}",
+        devices[0].names
+    );
 }

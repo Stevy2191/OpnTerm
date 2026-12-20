@@ -418,7 +418,8 @@ pub(crate) async fn lookup(plan: Plan, tx: Tx) {
     let addrs = &plan.addrs;
     let snmp = async {
         if let Some(c) = &plan.snmp {
-            snmp::lookup(addrs, &known, c, &plan.routers, snmp::PORT, &tx).await;
+            let seen = std::sync::atomic::AtomicBool::new(false);
+            snmp::lookup(addrs, &known, c, &plan.routers, snmp::PORT, &seen, &tx).await;
         }
     };
     let dns = async {
@@ -545,7 +546,7 @@ pub(crate) async fn ask_and_listen(
     known: &HashSet<Ipv4Addr>,
     port: u16,
     tx: &Tx,
-    parse: impl Fn(&[u8]) -> Option<Vec<Finding>>,
+    parse: impl Fn(&[u8], Ipv4Addr) -> Option<Vec<Finding>>,
 ) {
     let start = Instant::now();
     send_each(sock, packet, addrs, port).await;
@@ -575,7 +576,7 @@ pub(crate) async fn ask_and_listen(
             if !known.contains(&from) || answered.contains(&from) {
                 continue;
             }
-            let Some(found) = parse(&buf[..n]) else {
+            let Some(found) = parse(&buf[..n], from) else {
                 continue;
             };
             answered.insert(from);
