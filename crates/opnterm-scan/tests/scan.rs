@@ -241,11 +241,17 @@ fn useful_ports_list() {
     }
 }
 
+/// Held by the test that tries every port of 127.0.0.1 and by the one that
+/// counts stray connections there: side by side, the first would knock on
+/// the second's listener.
+static LOOPBACK_PORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// An All ports scan: every port of an address, with the probes held to
 /// the parallel limit (not one task per port), each open port reported as
 /// it is found, and the scan ending with only the open ports kept.
 #[tokio::test]
 async fn all_ports_scan_streams_open_ports() {
+    let _alone = LOOPBACK_PORTS.lock().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let opts = ScanOptions {
@@ -342,6 +348,7 @@ async fn other_ports_are_tried_only_after_it_is_found() {
 
 #[tokio::test]
 async fn my_own_ports_are_the_only_ones_tried() {
+    let _alone = LOOPBACK_PORTS.lock().await;
     let (a, hits_a) = counting_listener().await;
     let (b, _) = counting_listener().await;
     let events = run(vec![ip("127.0.0.1")], quick().with_ports(vec![b])).await;
