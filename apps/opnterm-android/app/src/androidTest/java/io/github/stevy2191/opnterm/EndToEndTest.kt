@@ -9,6 +9,7 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -232,7 +233,7 @@ class EndToEndTest {
         // The session bar (Back, sessions, keyboard, +) is on screen and not
         // painted over by the terminal, which once drew outside its own bounds.
         rule.onNodeWithContentDescription("Keys, snippets and history").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Back to hosts").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Back").assertIsDisplayed()
         // The key row stays: its page label shows.
         rule.onNodeWithText("MAIN").assertIsDisplayed()
 
@@ -277,8 +278,12 @@ class EndToEndTest {
         rule.onNodeWithContentDescription("Back").performClick()
         waitFor { rule.onAllNodes(hasText("phone-files-test")).fetchSemanticsNodes().isEmpty() }
 
-        // Back to hosts: Home lists the open session.
-        rule.onNodeWithContentDescription("Back to hosts").performClick()
+        // Back returns to Sessions, where this terminal was opened from (#158).
+        rule.onNodeWithContentDescription("Back").performClick()
+        waitFor { rule.onAllNodes(hasText("Sessions") and isSelectable()).fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasText("Sessions") and isSelectable()).assertIsSelected()
+        // Home lists the open session.
+        rule.onNodeWithText("Home").performClick()
         // Section titles are drawn in capitals.
         waitFor { rule.onAllNodes(hasText("Open sessions", ignoreCase = true)).fetchSemanticsNodes().isNotEmpty() }
         shot("4-home")

@@ -118,7 +118,7 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
     LaunchedEffect(status) {
         if (status is SessionStatus.Closed && endKind == EndKind.EXITED && behaviour?.keepTab == false) {
             state.sessions.closeByUser(open.id)
-            state.go(Screen.Home)
+            state.leaveSession()
         }
     }
     // "Reconnect on its own" runs in the shared core (2, 4, 8, 16, 32, then
@@ -188,7 +188,7 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
             view.showKeyboard()
             keyboardShown = true
         } else {
-            state.go(Screen.Home)
+            state.leaveSession()
         }
     }
 
@@ -424,23 +424,23 @@ private fun SessionMenu(
             DropdownMenuItem(text = { Text("Close") }, onClick = {
                 setExpanded(false)
                 state.sessions.closeByUser(open.id)
-                state.go(Screen.Home)
+                state.leaveSession()
             })
             DropdownMenuItem(text = { Text("Close and end session") }, onClick = {
                 setExpanded(false)
                 state.sessions.closeByUser(open.id, end = true)
-                state.go(Screen.Home)
+                state.leaveSession()
             })
             DropdownMenuItem(text = { Text("Close, keep running") }, onClick = {
                 setExpanded(false)
                 state.sessions.closeByUser(open.id, end = false)
-                state.go(Screen.Home)
+                state.leaveSession()
             })
         } else {
             DropdownMenuItem(text = { Text("Disconnect") }, onClick = {
                 setExpanded(false)
                 state.sessions.closeByUser(open.id)
-                state.go(Screen.Home)
+                state.leaveSession()
             })
         }
     }

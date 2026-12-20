@@ -181,7 +181,7 @@ jobs:
         run: docker compose -f tests/fixtures/compose.yml up -d --build --wait sshd-modern
       - name: Build and lint
         working-directory: apps/opnterm-android
-        run: ./gradlew --no-daemon lintDebug assembleDebug assembleDebugAndroidTest
+        run: ./gradlew --no-daemon lintDebug testDebugUnitTest assembleDebug assembleDebugAndroidTest
       - name: Start the emulator
         timeout-minutes: 15
         run: |

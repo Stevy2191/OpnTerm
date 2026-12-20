@@ -112,7 +112,7 @@ fun LimitBanner(state: AppState, open: OpenSession, modifier: Modifier = Modifie
                 TextButton(onClick = { state.reopen(open, direct = true) }, enabled = !busy) {
                     Text("Connect from this device")
                 }
-                TextButton(onClick = { state.sessions.close(open.id); state.go(io.github.stevy2191.opnterm.Screen.Home) }) {
+                TextButton(onClick = { state.sessions.close(open.id); state.leaveSession() }) {
                     Text("Close")
                 }
             }

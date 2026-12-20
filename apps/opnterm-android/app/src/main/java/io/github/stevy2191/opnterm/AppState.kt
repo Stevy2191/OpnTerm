@@ -100,6 +100,18 @@ sealed interface Screen {
     data class Tunnels(val hostId: String) : Screen
 }
 
+/**
+ * Where leaving a session returns after going from `from` to `to`: the screen
+ * a terminal or tmux list was opened from. Going between sessions, or to a
+ * session's files and back, keeps `back`.
+ */
+internal fun sessionBackAfter(back: Screen, from: Screen, to: Screen): Screen = when {
+    to !is Screen.Terminal && to !is Screen.Tmux -> back
+    from is Screen.Terminal || from is Screen.Tmux || from is Screen.Files -> back
+    from == Screen.Setup || from == Screen.Unlock || from is Screen.Recovery -> Screen.Home
+    else -> from
+}
+
 /** Navigation and the calls into the Rust core (off the main thread). */
 class AppState(app: Application) : AndroidViewModel(app) {
     private val opn = app as OpnTermApp
@@ -742,6 +754,12 @@ class AppState(app: Application) : AndroidViewModel(app) {
     var networksBack: Screen = Screen.Settings
         private set
 
+    /** Where a session's terminal or tmux list returns when it is left or closed. */
+    private var sessionBack: Screen = Screen.Home
+
+    /** Leaves a session's screen for the one it was opened from (#158). */
+    fun leaveSession() = go(sessionBack)
+
     fun go(screen: Screen) {
         if (guardUnsaved && !(screen is Screen.SettingsPage && screen.key == "host-defaults")) {
             unsavedLeave.value = screen
@@ -750,6 +768,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         if (screen == Screen.Networks) {
             networksBack = if (_screen.value == Screen.Home) Screen.Home else Screen.Settings
         }
+        sessionBack = sessionBackAfter(sessionBack, _screen.value, screen)
         _error.value = null
         _screen.value = screen
         if (screen == Screen.Hosts || screen == Screen.Home) reloadHosts()

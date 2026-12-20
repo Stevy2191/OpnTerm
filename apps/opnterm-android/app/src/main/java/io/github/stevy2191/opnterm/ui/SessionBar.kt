@@ -73,9 +73,9 @@ private fun statusColour(status: SessionStatus) = when (status) {
 
 /**
  * Above the keys, left to right: the open sessions (with Close all), Back
- * to the hosts, a tab for each session with its ×, show or hide the soft
- * keyboard, and `+` (the panel with every key, the snippets and the
- * history).
+ * (to the screen it was opened from), a tab for each session with its ×,
+ * show or hide the soft keyboard, and `+` (the panel with every key, the
+ * snippets and the history).
  */
 @Composable
 fun SessionBar(
@@ -90,11 +90,13 @@ fun SessionBar(
     val sessions by state.sessions.sessions.collectAsStateWithLifecycle()
     var list by remember { mutableStateOf(false) }
 
-    /** Closes session `s`; when it is the one shown, the next one takes its place (else the hosts). */
+    /** Closes session `s`; when it is the one shown, the next one takes its place (else the screen it was opened from). */
     fun close(s: OpenSession) {
         val i = sessions.indexOfFirst { it.id == s.id }
         val next = sessions.getOrNull(i + 1) ?: sessions.getOrNull(i - 1)
-        if (s.id == current.id) state.go(next?.let { Screen.Terminal(it.id) } ?: Screen.Home)
+        if (s.id == current.id) {
+            if (next != null) state.go(Screen.Terminal(next.id)) else state.leaveSession()
+        }
         state.sessions.closeByUser(s.id)
     }
 
@@ -120,12 +122,12 @@ fun SessionBar(
                 HorizontalDivider()
                 DropdownMenuItem(text = { Text("Close all") }, onClick = {
                     list = false
-                    state.go(Screen.Home)
+                    state.leaveSession()
                     sessions.toList().forEach { state.sessions.closeByUser(it.id) }
                 })
             }
         }
-        BarButton(Icons.AutoMirrored.Filled.ArrowBack, "Back to hosts") { state.go(Screen.Home) }
+        BarButton(Icons.AutoMirrored.Filled.ArrowBack, "Back") { state.leaveSession() }
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             for (s in sessions) {
                 val st by s.status.collectAsStateWithLifecycle()

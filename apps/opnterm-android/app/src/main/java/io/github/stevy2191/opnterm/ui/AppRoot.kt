@@ -32,6 +32,9 @@ fun AppRoot(state: AppState, screen: Screen, activity: FragmentActivity) {
     }
 }
 
+/** The tabs that open sessions. */
+private val sessionTabs = listOf(Screen.Home, Screen.Dashboard, Screen.Hosts, Screen.Sessions, Screen.Search)
+
 @Composable
 private fun Screens(state: AppState, screen: Screen, activity: FragmentActivity) {
     val shared by state.shared.collectAsStateWithLifecycle()
@@ -41,12 +44,26 @@ private fun Screens(state: AppState, screen: Screen, activity: FragmentActivity)
     }
     ServerCloseDialogs(state)
     ReattachDialog(state)
+    // The tab a session was opened from keeps its place (scroll, search)
+    // while the session shows; another tab or the lock forgets it.
+    val kept = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+    LaunchedEffect(screen) {
+        if (isTab(screen) || screen == Screen.Unlock) {
+            sessionTabs.filter { it != screen }.forEach { kept.removeState(it.toString()) }
+        }
+    }
     // The bottom bar's screens draw above it.
     if (isTab(screen)) {
         androidx.compose.material3.Scaffold(bottomBar = { TabBar(state, screen) }) { pad ->
             androidx.compose.foundation.layout.Box(
                 Modifier.padding(pad).consumeWindowInsets(pad),
-            ) { Tab(state, screen) }
+            ) {
+                if (screen in sessionTabs) {
+                    kept.SaveableStateProvider(screen.toString()) { Tab(state, screen) }
+                } else {
+                    Tab(state, screen)
+                }
+            }
         }
         return
     }
@@ -62,7 +79,7 @@ private fun Screens(state: AppState, screen: Screen, activity: FragmentActivity)
             if (host != null) {
                 TmuxScreen(state, host, screen.pick)
             } else {
-                LaunchedEffect(Unit) { state.go(Screen.Home) }
+                LaunchedEffect(Unit) { state.leaveSession() }
             }
         }
         is Screen.Services -> {
@@ -123,7 +140,7 @@ private fun Screens(state: AppState, screen: Screen, activity: FragmentActivity)
             if (open != null) {
                 TerminalScreen(state, open)
             } else {
-                LaunchedEffect(Unit) { state.go(if (state.core.isUnlocked()) Screen.Home else Screen.Unlock) }
+                LaunchedEffect(Unit) { if (state.core.isUnlocked()) state.leaveSession() else state.go(Screen.Unlock) }
             }
         }
     }

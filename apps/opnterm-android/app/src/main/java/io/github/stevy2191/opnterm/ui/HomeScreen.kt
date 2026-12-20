@@ -74,6 +74,7 @@ import io.github.stevy2191.opnterm.AppState
 import io.github.stevy2191.opnterm.BuildConfig
 import io.github.stevy2191.opnterm.Screen
 import io.github.stevy2191.opnterm.session.SessionStatus
+import uniffi.opnterm_mobile.HostInfo
 
 /** The screens on the bottom bar. */
 private val tabs: List<Triple<Screen, String, ImageVector>> = listOf(
@@ -92,6 +93,13 @@ fun tabOf(screen: Screen): Screen? = when (screen) {
     Screen.Search -> Screen.Home
     else -> tabs.firstOrNull { it.first == screen }?.first
 }
+
+/** Home's hosts when none is pinned: the last used first, then by name, at most [HOME_HOSTS]. */
+internal fun homeHosts(hosts: List<HostInfo>, lastConnected: Map<String, Long>): List<HostInfo> =
+    hosts.sortedWith(compareByDescending<HostInfo> { lastConnected[it.id] ?: 0L }.thenBy { it.name.lowercase() })
+        .take(HOME_HOSTS)
+
+private const val HOME_HOSTS = 8
 
 /** Whether `screen` is drawn above the bottom bar. */
 fun isTab(screen: Screen) = tabOf(screen) != null
@@ -195,7 +203,11 @@ fun HomeScreen(state: AppState) {
     val quickHost = remember(quick) { state.quickHost(quick) }
     val connectQuick = { quickHost?.let { state.connect(it) } }
     val scope by state.scope.collectAsStateWithLifecycle()
-    val pins = hosts.filter { it.id in pinned && state.inScope(scope, it.workspaceId, it.synced, servers) }
+    val inScope = hosts.filter { state.inScope(scope, it.workspaceId, it.synced, servers) }
+    val pins = inScope.filter { it.id in pinned }
+    // Nothing pinned: the hosts themselves, last used first (#158).
+    val lastConnected by state.lastConnected.collectAsStateWithLifecycle()
+    val listed = pins.ifEmpty { homeHosts(inScope, lastConnected) }
     val shownCards = servers.filter { scope == AppState.SCOPE_ALL || scope == it.id }.mapNotNull { cards[it.id] }
     val alerts = shownCards.flatMap { it.alerts }
     val connectedHosts = open.filter { it.status.value == SessionStatus.Connected }.map { it.host.id }.toSet()
@@ -320,22 +332,30 @@ fun HomeScreen(state: AppState) {
                 items(open, key = { "s${it.id}" }) { s -> SessionCard(state, s) }
                 item { Spacer(Modifier.height(4.dp)) }
             }
-            if (pins.isNotEmpty()) {
-                item { Section("Pinned") }
-                items(pins, key = { "p${it.id}" }) { h ->
+            if (listed.isNotEmpty()) {
+                item { Section(if (pins.isNotEmpty()) "Pinned" else "Hosts") }
+                items(listed, key = { "p${it.id}" }) { h ->
                     HostRow(
                         h,
                         connected = h.id in connectedHosts,
                         onOpen = { state.connect(h) },
                         onTmux = { state.go(Screen.Tmux(h.id, pick = false)) },
-                        pinned = true,
-                        onPin = { state.setPinned(h.id, false) },
+                        pinned = h.id in pinned,
+                        onPin = { state.setPinned(h.id, h.id !in pinned) },
                         onEdit = { state.go(Screen.Hosts) },
                         onDelete = { state.go(Screen.Hosts) },
                     )
                 }
             }
-            if (open.isEmpty() && pins.isEmpty()) {
+            if (pins.isEmpty() && listed.size < inScope.size) {
+                item {
+                    TextButton(
+                        onClick = { state.go(Screen.Hosts) },
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    ) { Text("All ${inScope.size} hosts") }
+                }
+            }
+            if (open.isEmpty() && listed.isEmpty()) {
                 item {
                     Column(
                         Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 40.dp),
@@ -346,7 +366,7 @@ fun HomeScreen(state: AppState) {
                             if (hosts.isEmpty()) {
                                 "Type an address above to connect at once, or add your hosts."
                             } else {
-                                "Open a host from Hosts. Pin the ones you use most (long-press, Pin to Home) to have them here."
+                                "No hosts here. Choose another workspace above, or add one in Hosts."
                             },
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,

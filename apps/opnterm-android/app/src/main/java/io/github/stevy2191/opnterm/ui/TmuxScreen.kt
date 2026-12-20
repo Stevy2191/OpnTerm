@@ -81,7 +81,7 @@ fun TmuxScreen(state: AppState, host: HostInfo, pick: Boolean) {
     var renaming by remember { mutableStateOf<TmuxInfo?>(null) }
     var ending by remember { mutableStateOf<TmuxInfo?>(null) }
     val scope = rememberCoroutineScope()
-    val back = { state.go(Screen.Home) }
+    val back = { state.leaveSession() }
     BackHandler { back() }
 
     fun names() = (listing as? Listing.Ready)?.sessions?.map { it.name } ?: emptyList()
