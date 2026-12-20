@@ -339,12 +339,12 @@ async fn scan_reports_the_ssh_banner() {
         }
     });
     let opts = ScanOptions {
-        ports: vec![port],
         connect_timeout: Duration::from_millis(300),
         ping_wait: Duration::from_millis(200),
         resolve_names: false,
         ..ScanOptions::default()
-    };
+    }
+    .with_ports(vec![port]);
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     scan(vec![Ipv4Addr::LOCALHOST], opts, tx).await;
     let mut last = None;

@@ -656,8 +656,7 @@ impl DiscoveryView {
             }
         };
         let community = self.community.read(cx).text().trim().to_string();
-        Ok(ScanOptions {
-            ports,
+        let opts = ScanOptions {
             concurrency: parallel as usize,
             snmp: self.snmp.then(|| {
                 Community(if community.is_empty() {
@@ -667,6 +666,13 @@ impl DiscoveryView {
                 })
             }),
             ..ScanOptions::default()
+        };
+        // The default list is looked at in two steps; the user's own ports
+        // are the only ones tried, on every address.
+        Ok(if self.prefs.ports == PortPreset::Custom {
+            opts.with_ports(ports)
+        } else {
+            opts
         })
     }
 
@@ -825,6 +831,8 @@ impl DiscoveryView {
                 self.state.done = done;
                 self.state.total = total;
             }
+            // Not drawn yet.
+            ScanEvent::Checked(_) | ScanEvent::Ports { .. } => {}
             ScanEvent::Answered(d) => {
                 let addr = d.addr;
                 if self.upsert(*d, now, false) {
@@ -1785,7 +1793,9 @@ impl DiscoveryView {
         }
         let now = now_ms();
         match ev {
-            ScanEvent::Progress { .. } => return,
+            ScanEvent::Progress { .. } | ScanEvent::Checked(_) | ScanEvent::Ports { .. } => {
+                return;
+            }
             ScanEvent::Answered(d) => {
                 self.upsert(*d, now, false);
             }

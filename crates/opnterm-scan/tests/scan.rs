@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use opnterm_scan::*;
@@ -160,12 +162,12 @@ async fn scan_finds_a_local_listener() {
         .unwrap()
         .port();
     let opts = ScanOptions {
-        ports: vec![closed, port],
         connect_timeout: Duration::from_millis(300),
         ping_wait: Duration::from_millis(200),
         resolve_names: false,
         ..ScanOptions::default()
-    };
+    }
+    .with_ports(vec![closed, port]);
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     scan(vec![ip("127.0.0.1")], opts, tx).await;
     let mut events = Vec::new();
@@ -203,12 +205,12 @@ async fn refusals_are_not_streamed() {
         .unwrap()
         .port();
     let opts = ScanOptions {
-        ports: vec![closed],
         connect_timeout: Duration::from_millis(300),
         ping_wait: Duration::from_millis(200),
         resolve_names: false,
         ..ScanOptions::default()
-    };
+    }
+    .with_ports(vec![closed]);
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     scan(vec![ip("127.0.0.1")], opts, tx).await;
     let mut events = Vec::new();
@@ -247,13 +249,13 @@ async fn all_ports_scan_streams_open_ports() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let opts = ScanOptions {
-        ports: (1..=u16::MAX).collect(),
         connect_timeout: Duration::from_millis(300),
         ping_wait: Duration::from_millis(200),
         resolve_names: false,
         concurrency: 256,
         ..ScanOptions::default()
-    };
+    }
+    .with_ports((1..=u16::MAX).collect());
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let task = tokio::spawn(scan(vec![ip("127.0.0.1")], opts, tx));
     let mut streamed_before_end = false;
@@ -276,4 +278,129 @@ async fn all_ports_scan_streams_open_ports() {
         devices[0].open_ports.len() < 100,
         "only open ports are kept"
     );
+}
+
+/// A listener that counts the connections it gets.
+async fn counting_listener() -> (u16, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((s, _)) = listener.accept().await {
+            seen.fetch_add(1, Ordering::SeqCst);
+            held.push(s);
+        }
+    });
+    (port, count)
+}
+
+fn quick() -> ScanOptions {
+    ScanOptions {
+        connect_timeout: Duration::from_millis(300),
+        find_timeout: Duration::from_millis(300),
+        ping_wait: Duration::from_millis(200),
+        resolve_names: false,
+        ..ScanOptions::default()
+    }
+}
+
+async fn run(targets: Vec<Ipv4Addr>, opts: ScanOptions) -> Vec<ScanEvent> {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let task = tokio::spawn(scan(targets, opts, tx));
+    let mut events = Vec::new();
+    while let Some(e) = rx.recv().await {
+        events.push(e);
+    }
+    task.await.unwrap();
+    events
+}
+
+#[tokio::test]
+async fn other_ports_are_tried_only_after_it_is_found() {
+    let (a, _) = counting_listener().await;
+    let (b, hits_b) = counting_listener().await;
+    let (a, b) = (a, b);
+    let opts = ScanOptions {
+        find_ports: vec![a],
+        ports: vec![a, b],
+        ..quick()
+    };
+    let events = run(vec![ip("127.0.0.1")], opts).await;
+    let Some(ScanEvent::Finished { devices, .. }) = events.last() else {
+        panic!("{events:?}");
+    };
+    let mut both = vec![a, b];
+    both.sort_unstable();
+    assert_eq!(devices[0].open_ports, both);
+    assert!(hits_b.load(Ordering::SeqCst) >= 1);
+    // The second port was reported after the first one.
+    let first_a = events
+        .iter()
+        .position(|e| matches!(e, ScanEvent::Answered(d) if d.open_ports.contains(&a)))
+        .expect("found by the find step");
+    let with_b = events
+        .iter()
+        .position(|e| matches!(e, ScanEvent::Answered(d) if d.open_ports.contains(&b)))
+        .expect("found by the identify step");
+    assert!(first_a <= with_b);
+}
+
+#[tokio::test]
+async fn my_own_ports_are_the_only_ones_tried() {
+    let (a, hits_a) = counting_listener().await;
+    let (b, _) = counting_listener().await;
+    let events = run(vec![ip("127.0.0.1")], quick().with_ports(vec![b])).await;
+    let Some(ScanEvent::Finished { devices, .. }) = events.last() else {
+        panic!("{events:?}");
+    };
+    assert_eq!(devices[0].open_ports, vec![b]);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(hits_a.load(Ordering::SeqCst), 0, "port {a} was tried");
+}
+
+#[tokio::test]
+async fn each_address_is_checked_once() {
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let targets: Vec<Ipv4Addr> = (1..=6).map(|i| Ipv4Addr::new(127, 0, 0, i)).collect();
+    let events = run(targets.clone(), quick().with_ports(vec![closed])).await;
+    let mut checked: Vec<Ipv4Addr> = events
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Checked(a) => Some(a.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    checked.sort_unstable();
+    assert_eq!(checked, targets);
+}
+
+#[tokio::test]
+async fn one_address_reports_its_ports() {
+    let ports: Vec<u16> = (20_000..20_040).collect();
+    let events = run(vec![ip("127.0.0.1")], quick().with_ports(ports)).await;
+    let counts: Vec<(usize, usize)> = events
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Ports { done, total } => Some((*done, *total)),
+            _ => None,
+        })
+        .collect();
+    assert!(!counts.is_empty(), "{events:?}");
+    assert!(counts.iter().all(|(_, t)| *t == 40), "{counts:?}");
+    assert!(counts.windows(2).all(|w| w[0].0 <= w[1].0), "{counts:?}");
+    assert_eq!(counts.last(), Some(&(40, 40)));
+    // Several addresses: no port counts.
+    let two = run(
+        vec![ip("127.0.0.1"), ip("127.0.0.2")],
+        quick().with_ports(vec![20_000]),
+    )
+    .await;
+    assert!(!two.iter().any(|e| matches!(e, ScanEvent::Ports { .. })));
 }

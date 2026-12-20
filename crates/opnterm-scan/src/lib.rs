@@ -34,13 +34,18 @@ pub mod neigh;
 pub mod netinfo;
 pub mod oui;
 pub mod snmp;
+mod sweep;
 pub mod targets;
 pub mod topology;
 pub mod wol;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::future::Future;
 use std::io;
+use std::mem::take;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -193,8 +198,15 @@ pub fn reach(addr: Ipv4Addr, ifaces: &[Interface]) -> Reach {
 /// How a scan behaves.
 #[derive(Clone, Debug)]
 pub struct ScanOptions {
+    /// Every port to try on a device that was found: the ports of
+    /// `find_ports` in the first look, the rest once a device answers.
     pub ports: Vec<u16>,
-    /// How long one port connection may take.
+    /// The few ports every address is tried on to see whether a device is
+    /// there.
+    pub find_ports: Vec<u16>,
+    /// How long one port connection may take in the first look.
+    pub find_timeout: Duration,
+    /// How long one port connection may take when identifying a device.
     pub connect_timeout: Duration,
     /// How long to wait for ping replies after the last request.
     pub ping_wait: Duration,
@@ -224,12 +236,25 @@ impl Default for ScanOptions {
     fn default() -> Self {
         ScanOptions {
             ports: USEFUL_PORTS.to_vec(),
+            find_ports: FIND_PORTS.to_vec(),
+            find_timeout: Duration::from_millis(500),
             connect_timeout: Duration::from_millis(800),
             ping_wait: Duration::from_millis(1500),
             concurrency: 128,
             ping_interval: Duration::from_millis(2),
             resolve_names: true,
             snmp: None,
+        }
+    }
+}
+
+impl ScanOptions {
+    /// Tries exactly `ports`, on every address: for "My own ports".
+    pub fn with_ports(self, ports: Vec<u16>) -> Self {
+        ScanOptions {
+            find_ports: ports.clone(),
+            ports,
+            ..self
         }
     }
 }
@@ -340,6 +365,12 @@ impl Device {
 pub enum ScanEvent {
     /// `done` of `total` addresses checked.
     Progress { done: usize, total: usize },
+    /// Addresses whose first look is over (answered or not), at least every
+    /// 250 ms while there are any.
+    Checked(Vec<Ipv4Addr>),
+    /// `done` of `total` ports tried, at most every 250 ms, and only when
+    /// the scan has a single address ("Check all ports" shows it).
+    Ports { done: usize, total: usize },
     /// During the sweep: a device has an open port or answered ping (or
     /// now both). Only its address, ports and ping are known yet.
     /// Addresses that only refused connections are not reported here;
@@ -361,8 +392,174 @@ pub enum ScanEvent {
     },
 }
 
-/// Scans `targets`, reporting through `events`. Abort the task to cancel.
+/// How often streamed results (checked addresses, ports tried) are sent.
+const REPORT_EVERY: Duration = Duration::from_millis(250);
+
+/// Stops its task when dropped, so a cancelled scan leaves nothing behind.
+struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Scans `targets`, reporting through `events`. Dropping the future (or
+/// aborting its task) cancels everything it started.
+///
+/// Two steps: every address is first tried on the few `find_ports` (and
+/// pinged), a few addresses at a time; a device that answers is then tried
+/// on the rest of the ports and asked for its web page, while the devices
+/// found are asked for their names.
 pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sender<ScanEvent>) {
+    let started = AtomicUsize::new(0);
+    scan_with(
+        targets,
+        opts,
+        events,
+        |addr, timeout| probe(addr, timeout, banner::wants_banner(addr.port())),
+        true,
+        &started,
+    )
+    .await;
+}
+
+/// What a scan knows while it runs.
+#[derive(Default)]
+struct Run {
+    live: HashMap<Ipv4Addr, Device>,
+    /// Addresses whose first look is over.
+    checked: HashSet<Ipv4Addr>,
+    /// Checked since the last report.
+    unreported: Vec<Ipv4Addr>,
+    /// Addresses that refused and nothing else.
+    refused_only: BTreeSet<Ipv4Addr>,
+    done: usize,
+    /// Devices to identify, in order, and every address ever queued.
+    queue: VecDeque<Ipv4Addr>,
+    queued: HashSet<Ipv4Addr>,
+}
+
+impl Run {
+    fn device(&mut self, addr: Ipv4Addr) -> &mut Device {
+        self.live.entry(addr).or_insert_with(|| Device::new(addr))
+    }
+
+    fn enqueue(&mut self, addr: Ipv4Addr) {
+        if self.queued.insert(addr) {
+            self.queue.push_back(addr);
+        }
+    }
+
+    /// A port answered; the device if that changed anything.
+    fn open(&mut self, addr: Ipv4Addr, port: u16, banner: Option<String>) -> Option<Device> {
+        let d = self.device(addr);
+        let mut changed = false;
+        if let Err(i) = d.open_ports.binary_search(&port) {
+            d.open_ports.insert(i, port);
+            changed = true;
+        }
+        if let Some(b) = banner
+            && d.ssh_port.is_none_or(|p| p != 22 && port == 22)
+        {
+            d.ssh_port = Some(port);
+            d.ssh_banner = Some(b);
+            changed = true;
+        }
+        changed.then(|| d.clone())
+    }
+
+    /// The first look at `addr` is over.
+    fn checked(&mut self, addr: Ipv4Addr, refused: bool) {
+        self.done += 1;
+        self.checked.insert(addr);
+        self.unreported.push(addr);
+        if refused {
+            self.refused_only.insert(addr);
+        } else if self
+            .live
+            .get(&addr)
+            .is_some_and(|d| d.ping || !d.open_ports.is_empty())
+        {
+            self.enqueue(addr);
+        }
+    }
+
+    /// Ping replies: the devices that are new, which are queued once their
+    /// first look is over.
+    fn pings(&mut self, replies: &HashMap<Ipv4Addr, icmp::Reply>) -> Vec<Device> {
+        let mut new: Vec<Ipv4Addr> = replies
+            .keys()
+            .filter(|a| !self.live.get(a).is_some_and(|d| d.ping))
+            .copied()
+            .collect();
+        new.sort_unstable();
+        let mut out = Vec::new();
+        for addr in new {
+            let reply = replies[&addr];
+            let d = self.device(addr);
+            d.ping = true;
+            d.rtt = Some(reply.rtt);
+            d.ttl = reply.ttl;
+            out.push(d.clone());
+            if self.checked.contains(&addr) {
+                self.enqueue(addr);
+            }
+        }
+        out
+    }
+}
+
+/// Identifies one device: the rest of its ports, then its web pages.
+async fn identify<P, F>(
+    addr: Ipv4Addr,
+    ports: Arc<[u16]>,
+    web_open: Vec<u16>,
+    sem: Arc<Semaphore>,
+    probe: P,
+    hits: mpsc::Sender<sweep::Hit>,
+    findings: names::Tx,
+) where
+    P: Fn(SocketAddr) -> F + Sync,
+    F: std::future::Future<Output = (PortState, Option<String>)> + Send + 'static,
+{
+    let Some(tried) = sweep::try_ports(addr, &ports, &sem, &probe, &hits).await else {
+        return;
+    };
+    let web: Vec<(Ipv4Addr, u16)> = web_open
+        .into_iter()
+        .chain(tried.open)
+        .filter(|p| banner::HTTP_PORTS.contains(p))
+        .collect::<BTreeSet<u16>>()
+        .into_iter()
+        .map(|p| (addr, p))
+        .collect();
+    if !web.is_empty() {
+        let known = Arc::new(HashSet::from([addr]));
+        let _ = tokio::time::timeout(
+            banner::HTTP_STAGE,
+            banner::http_lookup(&web, &known, &findings),
+        )
+        .await;
+    }
+}
+
+type Pending<T> = Option<Pin<Box<dyn Future<Output = T> + Send>>>;
+
+/// [`scan`] with the port check, and whether to ping, put in by the caller
+/// (so tests can simulate a network), and a count of the devices that were
+/// identified.
+async fn scan_with<P, F>(
+    targets: Vec<Ipv4Addr>,
+    opts: ScanOptions,
+    events: mpsc::Sender<ScanEvent>,
+    probe: P,
+    use_ping: bool,
+    identified: &AtomicUsize,
+) where
+    P: Fn(SocketAddr, Duration) -> F + Clone + Send + Sync + 'static,
+    F: Future<Output = (PortState, Option<String>)> + Send + 'static,
+{
     let total = targets.len();
     let _ = events.send(ScanEvent::Progress { done: 0, total }).await;
 
@@ -375,180 +572,293 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
     } else {
         None
     };
-    // Ping runs alongside the port probes.
+    // Ping runs alongside the port checks.
     let pinged: Arc<Mutex<HashMap<Ipv4Addr, icmp::Reply>>> = Arc::default();
-    let ping = tokio::spawn(icmp::sweep(
-        targets.clone(),
-        opts.ping_interval,
-        opts.ping_wait,
-        pinged.clone(),
-    ));
-
-    let sem = Arc::new(Semaphore::new(opts.concurrency.max(1)));
-    let (opens_tx, mut opens_rx) = mpsc::unbounded_channel::<(Ipv4Addr, u16)>();
-    let mut probes = JoinSet::new();
-    for addr in targets {
-        let (sem, ports, timeout) = (sem.clone(), opts.ports.clone(), opts.connect_timeout);
-        probes.spawn(probe_host(addr, ports, timeout, sem, opens_tx.clone()));
-    }
-    drop(opens_tx);
-    let mut answered: BTreeMap<Ipv4Addr, Vec<u16>> = BTreeMap::new();
-    let mut banners: HashMap<Ipv4Addr, (u16, String)> = HashMap::new();
-    // What has been reported as it came in, to report only changes.
-    let mut live: HashMap<Ipv4Addr, Device> = HashMap::new();
-    let mut done: usize = 0;
-    loop {
-        let mut changed: Vec<Ipv4Addr> = Vec::new();
-        let r = tokio::select! {
-            // A port found open before its address is finished: shown at
-            // once, so a long scan streams its results.
-            Some((addr, port)) = opens_rx.recv() => {
-                let d = live.entry(addr).or_insert_with(|| Device::new(addr));
-                if let Err(i) = d.open_ports.binary_search(&port) {
-                    d.open_ports.insert(i, port);
-                    changed.push(addr);
-                }
-                None
-            }
-            r = probes.join_next() => match r {
-                Some(r) => Some(r),
-                None => break,
-            },
-        };
-        let finished = r.is_some();
-        if finished {
-            done += 1;
+    let ping = use_ping.then(|| {
+        AbortOnDrop(tokio::spawn(icmp::sweep(
+            targets.clone(),
+            opts.ping_interval,
+            opts.ping_wait,
+            pinged.clone(),
+        )))
+    });
+    let ping_fut = async move {
+        match ping {
+            Some(mut p) => (&mut p.0).await.unwrap_or(false),
+            None => false,
         }
-        if let Some(Ok(p)) = r
-            && p.answered
+    };
+    tokio::pin!(ping_fut);
+    let mut ping_over = false;
+    let mut ping_available = false;
+
+    // One limit on connections for both steps; every port counted.
+    let limit = opts.concurrency.max(1);
+    let sem = Arc::new(Semaphore::new(limit));
+    let find_ports = dedup(&opts.find_ports);
+    let in_find: HashSet<u16> = find_ports.iter().copied().collect();
+    let ident_ports: Arc<[u16]> = dedup(&opts.ports)
+        .into_iter()
+        .filter(|p| !in_find.contains(p))
+        .collect();
+    let ports_total = find_ports.len() + ident_ports.len();
+    let tried = Arc::new(AtomicUsize::new(0));
+    let counted = |timeout: Duration| {
+        let (probe, tried) = (probe.clone(), tried.clone());
+        move |addr: SocketAddr| {
+            let (check, tried) = (probe(addr, timeout), tried.clone());
+            async move {
+                let r = check.await;
+                tried.fetch_add(1, Ordering::Relaxed);
+                r
+            }
+        }
+    };
+
+    let (hits_tx, mut hits_rx) = mpsc::channel::<sweep::Hit>(256);
+    let (found_tx, mut found_rx) = mpsc::channel::<(Ipv4Addr, names::Finding)>(256);
+    let find = sweep::find_shared(
+        targets,
+        &find_ports,
+        limit,
+        sem.clone(),
+        counted(opts.find_timeout),
+        hits_tx.clone(),
+    );
+    tokio::pin!(find);
+    let mut find_over = false;
+
+    let ident_at_once = (limit / ident_ports.len().max(1)).max(1);
+    let mut idents: JoinSet<()> = JoinSet::new();
+    let mut run = Run::default();
+    let mut table: Pending<(Vec<Neighbour>, Vec<Interface>)> = None;
+    let mut names_lookup: Pending<()> = None;
+    let mut refusals_ignored = false;
+    let mut table_over = false;
+    let mut found_sent = false;
+
+    let mut tick =
+        tokio::time::interval_at(tokio::time::Instant::now() + REPORT_EVERY, REPORT_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut ports_sent = 0;
+
+    // A change to a device: new before `Found`, an update after it.
+    macro_rules! changed {
+        ($d:expr) => {{
+            let d = Box::new($d);
+            let _ = events
+                .send(if found_sent {
+                    ScanEvent::Updated(d)
+                } else {
+                    ScanEvent::Answered(d)
+                })
+                .await;
+        }};
+    }
+    macro_rules! hit {
+        ($h:expr) => {
+            match $h {
+                sweep::Hit::Open { addr, port, banner } => {
+                    if let Some(d) = run.open(addr, port, banner) {
+                        changed!(d);
+                    }
+                }
+                sweep::Hit::Done { addr, refused } => {
+                    run.checked(addr, refused);
+                    if run.done == total || run.done.is_multiple_of(8) {
+                        if run.done == total {
+                            let _ = events
+                                .send(ScanEvent::Checked(take(&mut run.unreported)))
+                                .await;
+                        }
+                        let _ = events
+                            .send(ScanEvent::Progress {
+                                done: run.done,
+                                total,
+                            })
+                            .await;
+                    }
+                }
+            }
+        };
+    }
+
+    loop {
+        // Identify the devices that answered, a few at a time.
+        while idents.len() < ident_at_once
+            && let Some(addr) = run.queue.pop_front()
         {
-            // Only an open port is reported now: an address that only
-            // refused may be a firewall answering for it, which only the
-            // end of the sweep can tell (it comes with `Found`).
-            if !p.open.is_empty() || live.contains_key(&p.addr) {
-                let d = live.entry(p.addr).or_insert_with(|| Device::new(p.addr));
-                d.open_ports = p.open.clone();
-                d.ssh_banner = p.ssh.as_ref().map(|(_, b)| b.clone());
-                d.ssh_port = p.ssh.as_ref().map(|(port, _)| *port);
-                changed.push(p.addr);
+            let web_open = run.device(addr).open_ports.clone();
+            identified.fetch_add(1, Ordering::Relaxed);
+            idents.spawn(identify(
+                addr,
+                ident_ports.clone(),
+                web_open,
+                sem.clone(),
+                counted(opts.connect_timeout),
+                hits_tx.clone(),
+                found_tx.clone(),
+            ));
+        }
+        if table_over && run.queue.is_empty() && idents.is_empty() && names_lookup.is_none() {
+            break;
+        }
+        tokio::select! {
+            Some(h) = hits_rx.recv() => hit!(h),
+            () = &mut find, if !find_over => {
+                find_over = true;
+                // Everything it sent is in the channel already.
+                while let Ok(h) = hits_rx.try_recv() {
+                    hit!(h);
+                }
+                if !run.unreported.is_empty() {
+                    let _ = events.send(ScanEvent::Checked(take(&mut run.unreported))).await;
+                }
             }
-            if let Some(b) = p.ssh {
-                banners.insert(p.addr, b);
+            available = &mut ping_fut, if find_over && !ping_over => {
+                ping_over = true;
+                ping_available = available;
+                let replies = take(&mut *pinged.lock().unwrap_or_else(|e| e.into_inner()));
+                for d in run.pings(&replies) {
+                    changed!(d);
+                }
+                let refusal_only = run
+                    .refused_only
+                    .iter()
+                    .filter(|a| !replies.contains_key(a))
+                    .count();
+                refusals_ignored = refusals_unreliable(refusal_only, total);
+                // Only now is it known whether refusals mean devices.
+                if !refusals_ignored {
+                    for addr in run.refused_only.clone() {
+                        run.device(addr);
+                        run.enqueue(addr);
+                    }
+                }
+                // The sweep made the system ask for each address's MAC
+                // (ARP), so the table has entries for the devices that
+                // answered it.
+                let target_set: HashSet<Ipv4Addr> = scanned.iter().copied().collect();
+                let known: HashSet<Ipv4Addr> = run.live.keys().copied().collect();
+                table = Some(Box::pin(async move {
+                    let (table, ifaces) = tokio::task::spawn_blocking(|| {
+                        oui::table();
+                        (neigh::read_table(), interfaces())
+                    })
+                    .await
+                    .unwrap_or_default();
+                    // Linux may still be confirming some entries: give
+                    // them a few seconds.
+                    let table = neigh::settle(
+                        table,
+                        neigh::read_table,
+                        &target_set,
+                        &known,
+                        Duration::from_secs(6),
+                    )
+                    .await;
+                    (table, ifaces)
+                }));
             }
-            answered.insert(p.addr, p.open);
+            (table_read, ifaces) = async { table.as_mut().expect("polled only when set").await }, if table.is_some() => {
+                table = None;
+                table_over = true;
+                let mut devices: Vec<Device> = run.live.values().cloned().collect();
+                devices.sort_by_key(|d| d.addr);
+                attach_neighbours(&mut devices, before.as_deref(), &table_read, &scanned, &ifaces);
+                for d in &devices {
+                    run.live.insert(d.addr, d.clone());
+                    // Found through the neighbour table: identified too.
+                    run.enqueue(d.addr);
+                }
+                if opts.resolve_names && !devices.is_empty() {
+                    found_sent = true;
+                    let _ = events.send(ScanEvent::Found { devices: devices.clone() }).await;
+                    let plan = names::Plan {
+                        addrs: devices.iter().map(|d| d.addr).collect(),
+                        // Multicast stays on the scanned subnet's own link.
+                        multicast_if: scanned
+                            .first()
+                            .and_then(|a| ifaces.iter().find(|i| i.network.contains(*a)))
+                            .map(|i| i.addr),
+                        dns: true,
+                        snmp: opts.snmp.as_ref().map(|c| c.0.clone()),
+                        // Each device's web pages are read as it is identified.
+                        http: Vec::new(),
+                        routers: Vec::new(),
+                    };
+                    let tx = found_tx.clone();
+                    names_lookup = Some(Box::pin(async move {
+                        let mut plan = plan;
+                        // A routed subnet: this computer's gateways may
+                        // know its devices' MACs (their ARP tables, over
+                        // SNMP, #54).
+                        if plan.snmp.is_some() && plan.multicast_if.is_none() {
+                            plan.routers = tokio::task::spawn_blocking(netinfo::gateways)
+                                .await
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(|g| g.addr)
+                                .collect();
+                        }
+                        names::lookup(plan, tx).await;
+                    }));
+                }
+            }
+            () = async { names_lookup.as_mut().expect("polled only when set").await }, if names_lookup.is_some() => {
+                names_lookup = None;
+            }
+            _ = idents.join_next(), if !idents.is_empty() => {}
+            Some((addr, finding)) = found_rx.recv() => {
+                if let Some(d) = run.live.get_mut(&addr)
+                    && names::apply(d, finding)
+                {
+                    let d = d.clone();
+                    changed!(d);
+                }
+            }
+            _ = tick.tick() => {
+                if !run.unreported.is_empty() {
+                    let _ = events.send(ScanEvent::Checked(take(&mut run.unreported))).await;
+                }
+                let n = tried.load(Ordering::Relaxed).min(ports_total);
+                if total == 1 && n != ports_sent {
+                    ports_sent = n;
+                    let _ = events.send(ScanEvent::Ports { done: n, total: ports_total }).await;
+                }
+            }
         }
         // Ping replies that came in meanwhile.
-        let replies: Vec<(Ipv4Addr, icmp::Reply)> = pinged
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|(a, r)| (*a, *r))
-            .collect();
-        for (addr, reply) in replies {
-            let d = live.entry(addr).or_insert_with(|| Device::new(addr));
-            if !d.ping {
-                d.ping = true;
-                d.rtt = Some(reply.rtt);
-                d.ttl = reply.ttl;
-                changed.push(addr);
+        if !ping_over {
+            let replies: HashMap<Ipv4Addr, icmp::Reply> =
+                pinged.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            for d in run.pings(&replies) {
+                changed!(d);
             }
         }
-        changed.sort_unstable();
-        changed.dedup();
-        for addr in changed {
-            if let Some(d) = live.get(&addr) {
-                let _ = events.send(ScanEvent::Answered(Box::new(d.clone()))).await;
-            }
+    }
+    // What the last devices sent before they ended.
+    while let Ok((addr, finding)) = found_rx.try_recv() {
+        if let Some(d) = run.live.get_mut(&addr)
+            && names::apply(d, finding)
+        {
+            let d = d.clone();
+            changed!(d);
         }
-        if finished && (done.is_multiple_of(8) || done == total) {
-            let _ = events.try_send(ScanEvent::Progress { done, total });
-        }
     }
-    let ping_available = ping.await.unwrap_or(false);
-    let pinged = std::mem::take(&mut *pinged.lock().unwrap_or_else(|e| e.into_inner()));
-    let refusal_only = answered
-        .iter()
-        .filter(|(a, open)| open.is_empty() && !pinged.contains_key(a))
-        .count();
-    let refusals_ignored = refusals_unreliable(refusal_only, total);
-    if refusals_ignored {
-        answered.retain(|a, open| !open.is_empty() || pinged.contains_key(a));
+    while let Ok(h) = hits_rx.try_recv() {
+        hit!(h);
     }
-    for addr in pinged.keys() {
-        answered.entry(*addr).or_default();
-    }
-
-    let mut devices: Vec<Device> = answered
-        .into_iter()
-        .map(|(addr, open_ports)| Device {
-            ping: pinged.contains_key(&addr),
-            rtt: pinged.get(&addr).map(|r| r.rtt),
-            ttl: pinged.get(&addr).and_then(|r| r.ttl),
-            ssh_port: banners.get(&addr).map(|(p, _)| *p),
-            ssh_banner: banners.remove(&addr).map(|(_, b)| b),
-            open_ports,
-            ..Device::new(addr)
-        })
-        .collect();
-    // The sweep made the system ask for each address's MAC (ARP), so the
-    // table now has entries for the devices that answered it.
-    let (table, ifaces) = tokio::task::spawn_blocking(|| {
-        oui::table();
-        (neigh::read_table(), interfaces())
-    })
-    .await
-    .unwrap_or_default();
-    // Linux may still be confirming some entries: give them a few seconds.
-    let target_set: HashSet<Ipv4Addr> = scanned.iter().copied().collect();
-    let known: HashSet<Ipv4Addr> = devices.iter().map(|d| d.addr).collect();
-    let table = neigh::settle(
-        table,
-        neigh::read_table,
-        &target_set,
-        &known,
-        Duration::from_secs(6),
-    )
-    .await;
-    attach_neighbours(&mut devices, before.as_deref(), &table, &scanned, &ifaces);
-    if opts.resolve_names && !devices.is_empty() {
+    if total == 1 && ports_sent != ports_total {
         let _ = events
-            .send(ScanEvent::Found {
-                devices: devices.clone(),
+            .send(ScanEvent::Ports {
+                done: ports_total,
+                total: ports_total,
             })
             .await;
-        let plan = names::Plan {
-            addrs: devices.iter().map(|d| d.addr).collect(),
-            // Multicast stays on the scanned subnet's own link.
-            multicast_if: scanned
-                .first()
-                .and_then(|a| ifaces.iter().find(|i| i.network.contains(*a)))
-                .map(|i| i.addr),
-            dns: true,
-            snmp: opts.snmp.as_ref().map(|c| c.0.clone()),
-            http: devices
-                .iter()
-                .flat_map(|d| {
-                    d.open_ports
-                        .iter()
-                        .filter(|p| banner::HTTP_PORTS.contains(p))
-                        .map(|p| (d.addr, *p))
-                })
-                .collect(),
-            routers: Vec::new(),
-        };
-        let mut plan = plan;
-        // A routed subnet: this computer's gateways may know its devices'
-        // MACs (their ARP tables, over SNMP, #54).
-        if plan.snmp.is_some() && plan.multicast_if.is_none() {
-            plan.routers = tokio::task::spawn_blocking(netinfo::gateways)
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|g| g.addr)
-                .collect();
-        }
-        look_up_names(&mut devices, plan, &events).await;
     }
+    let mut devices: Vec<Device> = run.live.into_values().collect();
+    devices.sort_by_key(|d| d.addr);
     let _ = events
         .send(ScanEvent::Finished {
             devices,
@@ -558,82 +868,16 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
         .await;
 }
 
+/// `ports` without repeats, in order.
+fn dedup(ports: &[u16]) -> Vec<u16> {
+    let mut seen = HashSet::new();
+    ports.iter().copied().filter(|p| seen.insert(*p)).collect()
+}
 /// Whether `refusal_only` addresses (that only refused connections) out of
 /// `total` look like a firewall answering for everyone rather than real
 /// devices: at least 16 addresses scanned and over 90% refused.
 pub fn refusals_unreliable(refusal_only: usize, total: usize) -> bool {
     total >= 16 && refusal_only * 10 > total * 9
-}
-
-/// The result of probing one address's ports.
-struct HostProbe {
-    addr: Ipv4Addr,
-    /// Something answered: a port accepted or refused a connection.
-    answered: bool,
-    open: Vec<u16>,
-    /// The SSH version line an open port sent (port 22's first).
-    ssh: Option<(u16, String)>,
-}
-
-/// Probes `ports` of `addr`. At most `sem`'s permits' worth of probes exist
-/// at a time (a permit is taken before a probe is spawned), so a scan of
-/// all 65535 ports holds only a few hundred tasks, not one per port. Each
-/// open port is sent to `opens` as it is found, so a long scan shows its
-/// results while it runs.
-async fn probe_host(
-    addr: Ipv4Addr,
-    ports: Vec<u16>,
-    timeout: Duration,
-    sem: Arc<Semaphore>,
-    opens: mpsc::UnboundedSender<(Ipv4Addr, u16)>,
-) -> HostProbe {
-    type Probed = (u16, PortState, Option<String>);
-    let mut set: JoinSet<Probed> = JoinSet::new();
-    let mut open = Vec::new();
-    let mut answered = false;
-    let mut ssh: Option<(u16, String)> = None;
-    let mut take = |(port, state, banner): Probed| match state {
-        PortState::Open => {
-            open.push(port);
-            answered = true;
-            let _ = opens.send((addr, port));
-            if let Some(b) = banner
-                && ssh.as_ref().is_none_or(|(p, _)| *p != 22 && port == 22)
-            {
-                ssh = Some((port, b));
-            }
-        }
-        PortState::Refused => answered = true,
-        PortState::Silent => {}
-    };
-    for port in ports {
-        let Ok(permit) = sem.clone().acquire_owned().await else {
-            break;
-        };
-        set.spawn(async move {
-            let _permit = permit;
-            let (state, banner) = probe(
-                SocketAddr::from((addr, port)),
-                timeout,
-                banner::wants_banner(port),
-            )
-            .await;
-            (port, state, banner)
-        });
-        while let Some(Ok(r)) = set.try_join_next() {
-            take(r);
-        }
-    }
-    while let Some(Ok(r)) = set.join_next().await {
-        take(r);
-    }
-    open.sort_unstable();
-    HostProbe {
-        addr,
-        answered,
-        open,
-        ssh,
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -672,29 +916,44 @@ pub async fn probe(
     }
 }
 
-/// Asks for the devices' names and applies each finding as it comes in,
-/// reporting the changed device.
-async fn look_up_names(
-    devices: &mut [Device],
-    plan: names::Plan,
-    events: &mpsc::Sender<ScanEvent>,
-) {
-    let (tx, mut rx) = mpsc::channel(256);
-    let index: std::collections::HashMap<Ipv4Addr, usize> = devices
-        .iter()
-        .enumerate()
-        .map(|(i, d)| (d.addr, i))
-        .collect();
-    let apply = async {
-        while let Some((addr, finding)) = rx.recv().await {
-            if let Some(&i) = index.get(&addr)
-                && names::apply(&mut devices[i], finding)
-            {
-                let _ = events
-                    .send(ScanEvent::Updated(Box::new(devices[i].clone())))
-                    .await;
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A firewall that refuses every address: nothing is listed and no
+    /// device is identified.
+    #[tokio::test]
+    async fn refused_everywhere_starts_nothing() {
+        let targets: Vec<Ipv4Addr> = (1..=20).map(|i| Ipv4Addr::new(127, 0, 5, i)).collect();
+        let identified = AtomicUsize::new(0);
+        let (tx, mut rx) = mpsc::channel(256);
+        let opts = ScanOptions {
+            resolve_names: false,
+            ..ScanOptions::default()
+        };
+        scan_with(
+            targets,
+            opts,
+            tx,
+            |_, _| async { (PortState::Refused, None) },
+            false,
+            &identified,
+        )
+        .await;
+        let mut last = None;
+        while let Some(e) = rx.recv().await {
+            last = Some(e);
         }
-    };
-    tokio::join!(names::lookup(plan, tx), apply);
+        let Some(ScanEvent::Finished {
+            devices,
+            refusals_ignored,
+            ..
+        }) = last
+        else {
+            panic!("{last:?}");
+        };
+        assert!(refusals_ignored);
+        assert!(devices.is_empty(), "{devices:?}");
+        assert_eq!(identified.load(Ordering::Relaxed), 0);
+    }
 }

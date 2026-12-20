@@ -253,6 +253,9 @@ pub(crate) fn network_of(ip: Ipv4Addr, own: &[Network], typed: &[Network]) -> Ne
 pub(crate) struct Plan {
     pub addresses: Vec<Ipv4Addr>,
     pub ports: Vec<u16>,
+    /// The ports every address is looked at on first; the same as `ports`
+    /// for the user's own list.
+    pub find_ports: Vec<u16>,
     pub left_out: u32,
 }
 
@@ -283,10 +286,24 @@ pub(crate) fn plan(
         None => opnterm_scan::USEFUL_PORTS.to_vec(),
         Some(p) => parse_scan_ports(p).map_err(|e| AppError::Told(ErrorCode::BadRequest, e))?,
     };
+    // The default list is looked at in two steps; the user's own list is
+    // the only one tried, on every address.
+    let default_list = ports == opnterm_scan::USEFUL_PORTS;
     // More than 1024 ports is an All ports scan: it covers a few addresses
     // only, whatever the client checked.
     all_ports_limit(all.len(), &ports).map_err(|e| AppError::Told(ErrorCode::BadRequest, e))?;
     let ports: Vec<u16> = ports.into_iter().filter(|p| port_allowed(*p)).collect();
+    // The relay's rules hold for the first look too: with nothing left, it
+    // goes by ping alone.
+    let find_ports: Vec<u16> = if default_list {
+        opnterm_scan::FIND_PORTS
+            .iter()
+            .copied()
+            .filter(|p| port_allowed(*p))
+            .collect()
+    } else {
+        ports.clone()
+    };
     if ports.is_empty() {
         return Err(AppError::Api(
             ErrorCode::RelayRefused,
@@ -305,6 +322,7 @@ pub(crate) fn plan(
         left_out: (total - addresses.len()) as u32,
         addresses,
         ports,
+        find_ports,
     })
 }
 
@@ -376,6 +394,7 @@ pub(crate) async fn start(
     };
     let opts = ScanOptions {
         ports: p.ports.clone(),
+        find_ports: p.find_ports.clone(),
         snmp: req
             .snmp_community
             .filter(|c| !c.trim().is_empty())
@@ -409,6 +428,8 @@ async fn run(state: State, a: Access, scan: Arc<Scan>, plan: Plan, opts: ScanOpt
                 p.done = done as u32;
                 p.total = total as u32;
             }
+            // Not drawn yet.
+            ScanEvent::Checked(_) | ScanEvent::Ports { .. } => {}
             ScanEvent::Answered(d) | ScanEvent::Updated(d) => {
                 scan.update(from_scan(*d, now, &plan.ports));
             }
@@ -648,6 +669,27 @@ mod tests {
         assert!(matches!(e, AppError::Api(ErrorCode::RelayRefused, _)));
         let e = plan(&req("10.0.0.1", Some("80")), 1024, |_| false, |p| p != 80).unwrap_err();
         assert!(matches!(e, AppError::Api(ErrorCode::RelayRefused, _)));
+    }
+
+    #[test]
+    fn the_first_look_keeps_to_the_relay_rules_too() {
+        let find = opnterm_scan::FIND_PORTS;
+        // The default list: its few first-look ports, minus the refused.
+        let p = plan(&req("10.0.0.1", None), 1024, |_| false, |port| port != 22).unwrap();
+        assert!(!p.find_ports.contains(&22) && !p.ports.contains(&22));
+        assert_eq!(p.find_ports.len(), find.len() - 1);
+        // Nothing left for the first look: ping alone.
+        let p = plan(
+            &req("10.0.0.1", None),
+            1024,
+            |_| false,
+            |port| !find.contains(&port),
+        )
+        .unwrap();
+        assert!(p.find_ports.is_empty() && !p.ports.is_empty());
+        // Their own ports are the only ones tried.
+        let p = plan(&req("10.0.0.1", Some("22, 80")), 1024, |_| false, |_| true).unwrap();
+        assert_eq!((p.find_ports, p.ports), (vec![22, 80], vec![22, 80]));
     }
 
     #[test]

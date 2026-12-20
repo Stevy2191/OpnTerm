@@ -43,7 +43,7 @@ required-features = ["agent"]
 libc = "0.2"
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "test-util"] }
 # The pretend switch (tests/topology.rs).
 opnterm-scan = { path = ".", features = ["agent"] }
 zeroize.workspace = true
