@@ -8,6 +8,7 @@ use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::{Host, HostSettings, Protocol};
 use opnterm_core::order::OrderKey;
 use opnterm_core::repo::WorkspaceSnapshot;
+use opnterm_state::device_kind::DeviceKind;
 use opnterm_state::discovery::*;
 use opnterm_state::ports;
 use serde_json::{Value, json};
@@ -606,4 +607,57 @@ fn the_port_choice_is_stored_and_old_keys_fall_back() {
     assert_eq!(back.parallel, 64);
     assert_eq!(PortPreset::Useful.key(), "useful");
     assert_eq!(PortPreset::Custom.key(), "custom");
+}
+
+fn smb_dev(os: &str) -> DiscoveredDevice {
+    let mut d = dev("10.0.0.9");
+    d.open_ports = vec![445];
+    d.smb_os = Some(os.into());
+    d.refresh_guess();
+    d
+}
+
+#[test]
+fn a_windows_pc_is_recognised() {
+    let d = smb_dev("Windows 11 (22631)");
+    assert_eq!(d.kind(), DeviceKind::WindowsPc);
+    assert_eq!(d.guess.os_text().as_deref(), Some("Windows"));
+}
+
+#[test]
+fn a_mac_sharing_files_stays_a_mac() {
+    let mut d = smb_dev("Windows 10 (19045)");
+    d.device_model = Some("MacBookPro18,3".into());
+    d.refresh_guess();
+    assert_eq!(d.kind(), DeviceKind::Mac);
+    let os = d.guess.os_text().unwrap_or_default();
+    assert!(!os.contains("Windows"), "{os}");
+}
+
+#[test]
+fn samba_is_not_windows() {
+    let d = smb_dev("Samba");
+    assert_ne!(d.kind(), DeviceKind::WindowsPc);
+    assert!(!d.guess.os_text().unwrap_or_default().contains("Windows"));
+}
+
+#[test]
+fn merge_keeps_windows_details() {
+    let mut d = dev("10.0.0.9");
+    d.smb_os = Some("Windows 11 (22631)".into());
+    d.domain = Some("EXAMPLE".into());
+    d.smb1 = Some(true);
+    d.clock_skew_ms = Some(40);
+    d.uptime_s = Some(7);
+    d.merge(dev("10.0.0.9"), 5);
+    assert_eq!(d.smb_os.as_deref(), Some("Windows 11 (22631)"));
+    assert_eq!(d.domain.as_deref(), Some("EXAMPLE"));
+    assert_eq!(d.smb1, Some(true));
+    assert_eq!(d.clock_skew_ms, Some(40));
+    assert_eq!(d.uptime_s, Some(7));
+    // A newer value replaces.
+    let mut n = dev("10.0.0.9");
+    n.uptime_s = Some(99);
+    d.merge(n, 6);
+    assert_eq!(d.uptime_s, Some(99));
 }

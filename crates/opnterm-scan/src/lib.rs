@@ -315,6 +315,8 @@ pub struct Device {
     pub forwards: bool,
     /// What its Windows file-sharing port says about it.
     pub smb: Option<smb::SmbInfo>,
+    /// How long it has been running, in seconds (SNMP).
+    pub uptime_s: Option<u64>,
 }
 
 impl Device {
@@ -344,6 +346,7 @@ impl Device {
             gateway: false,
             forwards: false,
             smb: None,
+            uptime_s: None,
         }
     }
 

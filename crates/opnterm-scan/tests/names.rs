@@ -404,6 +404,8 @@ fn snmp_reply(id: u8, error: u8, binds: &[(&[u8], u8, &[u8])]) -> Vec<u8> {
 
 const SYS_NAME_OID: &[u8] = &[0x2b, 6, 1, 2, 1, 1, 5, 0];
 const SYS_DESCR_OID: &[u8] = &[0x2b, 6, 1, 2, 1, 1, 1, 0];
+const SYS_UPTIME_OID: &[u8] = &[0x2b, 6, 1, 2, 1, 1, 3, 0];
+const HR_UPTIME_OID: &[u8] = &[0x2b, 6, 1, 2, 1, 25, 1, 1, 0];
 
 fn switch_reply() -> Vec<u8> {
     snmp_reply(
@@ -424,25 +426,58 @@ fn switch_reply() -> Vec<u8> {
 fn snmp_request_bytes() {
     let r = snmp::get_request(b"public", 1);
     let expected: Vec<u8> = [
-        &[0x30, 0x34, 0x02, 0x01, 0x01, 0x04, 0x06][..],
+        &[0x30, 0x51, 0x02, 0x01, 0x01, 0x04, 0x06][..],
         b"public",
         &[
-            0xa0, 0x27, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00,
+            0xa0, 0x44, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00, 0x02, 0x01, 0x00,
         ],
-        &[0x30, 0x1c],
+        &[0x30, 0x39],
         &[0x30, 0x0c, 0x06, 0x08],
         SYS_NAME_OID,
         &[0x05, 0x00],
         &[0x30, 0x0c, 0x06, 0x08],
         SYS_DESCR_OID,
         &[0x05, 0x00],
+        &[0x30, 0x0d, 0x06, 0x09],
+        HR_UPTIME_OID,
+        &[0x05, 0x00],
+        &[0x30, 0x0c, 0x06, 0x08],
+        SYS_UPTIME_OID,
+        &[0x05, 0x00],
     ]
     .concat();
     assert_eq!(r, expected);
     // Long community strings use the long length form.
     let long = snmp::get_request(&[b'c'; 200], 0x7fff_ffff);
-    assert_eq!(&long[..2], &[0x30, 0x81]);
-    assert_eq!(long[2] as usize, long.len() - 3);
+    assert_eq!(&long[..2], &[0x30, 0x82]);
+    assert_eq!(
+        usize::from(u16::from_be_bytes([long[2], long[3]])),
+        long.len() - 4
+    );
+}
+
+#[test]
+fn snmp_uptime_prefers_the_hosts_own() {
+    // 8_640_000 hundredths: one day. TimeTicks is 0x43.
+    let day = &[0x00, 0x83, 0xd6, 0x00][..];
+    let hour = &[0x05, 0x7e, 0x40][..];
+    let both = snmp_reply(
+        42,
+        0,
+        &[(SYS_UPTIME_OID, 0x43, hour), (HR_UPTIME_OID, 0x43, day)],
+    );
+    assert_eq!(
+        snmp::parse_response(&both, 42).unwrap().uptime_s,
+        Some(86_400)
+    );
+    let only_sys = snmp_reply(42, 0, &[(SYS_UPTIME_OID, 0x43, hour)]);
+    assert_eq!(
+        snmp::parse_response(&only_sys, 42).unwrap().uptime_s,
+        Some(3_600)
+    );
+    // Not a time: ignored.
+    let odd = snmp_reply(42, 0, &[(HR_UPTIME_OID, 0x04, b"soon")]);
+    assert_eq!(snmp::parse_response(&odd, 42), None);
 }
 
 #[test]

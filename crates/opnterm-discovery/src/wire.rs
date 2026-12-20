@@ -53,6 +53,13 @@ pub fn to_wire(d: &DiscoveredDevice) -> Device {
             })
             .collect(),
         ttl: d.ttl,
+        smb_os: d.smb_os.clone(),
+        domain: d.domain.clone(),
+        smb1: d.smb1,
+        clock_skew_ms: d.clock_skew_ms,
+        uptime_s: d.uptime_s,
+        gateway: d.gateway,
+        forwards: d.forwards,
         kind: kind.key().to_string(),
         kind_label: kind.label().to_string(),
         os: d.guess.os_text(),
@@ -140,9 +147,13 @@ fn fields(d: &Device) -> Option<DiscoveredDevice> {
             })
             .collect(),
         ttl: d.ttl,
-        // Not on the wire yet.
-        gateway: false,
-        forwards: false,
+        gateway: d.gateway,
+        forwards: d.forwards,
+        smb_os: d.smb_os.clone(),
+        domain: d.domain.clone(),
+        smb1: d.smb1,
+        clock_skew_ms: d.clock_skew_ms,
+        uptime_s: d.uptime_s,
         guess: Default::default(),
         user_name: d.user_name.clone(),
         user_kind: d.user_kind.as_deref().and_then(DeviceKind::from_key),
@@ -210,6 +221,84 @@ mod tests {
         let json = serde_json::to_string(&w).unwrap();
         let again: Device = serde_json::from_str(&json).unwrap();
         assert_eq!(again, w);
+    }
+
+    fn windows_pc() -> DiscoveredDevice {
+        let mut d = DiscoveredDevice {
+            addr: Some(Ipv4Addr::new(192, 168, 1, 30)),
+            open_ports: vec![445],
+            smb_os: Some("Windows 11 (22631)".into()),
+            domain: Some("EXAMPLE".into()),
+            smb1: Some(false),
+            clock_skew_ms: Some(-250),
+            uptime_s: Some(86_400),
+            gateway: true,
+            forwards: true,
+            answering: true,
+            ..Default::default()
+        };
+        d.refresh_guess();
+        d
+    }
+
+    #[test]
+    fn new_details_cross_the_wire() {
+        let d = windows_pc();
+        let w = to_wire(&d);
+        let json = serde_json::to_string(&w).unwrap();
+        let again: Device = serde_json::from_str(&json).unwrap();
+        for back in [
+            from_wire(&again).unwrap(),
+            from_wire_as_sent(&again).unwrap(),
+        ] {
+            assert_eq!(back.smb_os, d.smb_os);
+            assert_eq!(back.domain, d.domain);
+            assert_eq!(back.smb1, Some(false));
+            assert_eq!(back.clock_skew_ms, Some(-250));
+            assert_eq!(back.uptime_s, Some(86_400));
+            assert!(back.gateway && back.forwards);
+        }
+    }
+
+    #[test]
+    fn nothing_new_is_sent_when_nothing_is_known() {
+        let json = serde_json::to_string(&to_wire(&printer())).unwrap();
+        for key in [
+            "smb_os",
+            "domain",
+            "smb1",
+            "clock_skew_ms",
+            "uptime_s",
+            "\"gateway\"",
+            "\"forwards\"",
+        ] {
+            assert!(!json.contains(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn older_wire_devices_still_load() {
+        // What an older server sent: none of the new keys.
+        let mut json: serde_json::Value = serde_json::to_value(to_wire(&windows_pc())).unwrap();
+        let object = json.as_object_mut().unwrap();
+        for key in [
+            "smb_os",
+            "domain",
+            "smb1",
+            "clock_skew_ms",
+            "uptime_s",
+            "gateway",
+            "forwards",
+        ] {
+            assert!(object.remove(key).is_some(), "{key}");
+        }
+        let w: Device = serde_json::from_value(json).unwrap();
+        let d = from_wire(&w).unwrap();
+        assert_eq!(
+            (d.smb_os, d.domain, d.smb1, d.clock_skew_ms, d.uptime_s),
+            (None, None, None, None, None)
+        );
+        assert!(!d.gateway && !d.forwards);
     }
 
     #[test]

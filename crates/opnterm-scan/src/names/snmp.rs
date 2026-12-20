@@ -26,8 +26,8 @@ use zeroize::Zeroizing;
 
 use super::{Finding, NameSource, Tx, ask_and_listen, request_id, udp_socket};
 use crate::snmp::ber::{
-    self as ber, Ber, GET_REQUEST, GET_RESPONSE, NULL, OCTET_STRING, OID, SEQUENCE, decode_oid,
-    int, oid, tlv,
+    self as ber, Ber, GET_REQUEST, GET_RESPONSE, NULL, OCTET_STRING, OID, SEQUENCE, TIME_TICKS,
+    decode_oid, decode_unsigned, int, oid, tlv,
 };
 use crate::snmp::{Client, Security, Walk};
 use crate::{MacAddr, MacSource};
@@ -35,6 +35,10 @@ use crate::{MacAddr, MacSource};
 pub const PORT: u16 = 161;
 pub const SYS_DESCR: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 1, 0];
 pub const SYS_NAME: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 5, 0];
+/// `hrSystemUptime.0` (the host's uptime) and `sysUpTime.0` (the SNMP
+/// agent's), in hundredths of a second.
+pub const HR_SYSTEM_UPTIME: &[u32] = &[1, 3, 6, 1, 2, 1, 25, 1, 1, 0];
+pub const SYS_UP_TIME: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 3, 0];
 /// The longest community string sent.
 pub const MAX_COMMUNITY: usize = 255;
 /// `ipAdEntIfIndex`, then the address's four bytes.
@@ -66,11 +70,11 @@ const MAC_TIMEOUT: Duration = Duration::from_millis(800);
 /// SNMP version field for v2c.
 const V2C: i64 = 1;
 
-/// A GET request for `sysName.0` and `sysDescr.0`.
+/// A GET request for `sysName.0`, `sysDescr.0` and the two uptimes.
 pub fn get_request(community: &[u8], request_id: i32) -> Vec<u8> {
     let community = &community[..community.len().min(MAX_COMMUNITY)];
     let mut binds = Vec::new();
-    for o in [SYS_NAME, SYS_DESCR] {
+    for o in [SYS_NAME, SYS_DESCR, HR_SYSTEM_UPTIME, SYS_UP_TIME] {
         binds.extend(tlv(SEQUENCE, &[oid(o), tlv(NULL, &[])].concat()));
     }
     let pdu = tlv(
@@ -94,6 +98,9 @@ pub fn get_request(community: &[u8], request_id: i32) -> Vec<u8> {
 pub struct SysInfo {
     pub sys_name: Option<String>,
     pub sys_descr: Option<String>,
+    /// How long it has been running, in seconds: `hrSystemUptime`, else
+    /// `sysUpTime`.
+    pub uptime_s: Option<u64>,
 }
 
 /// Parses a GET response; it must answer `request_id` without an error.
@@ -110,16 +117,30 @@ pub fn parse_response(b: &[u8], request_id: i32) -> Option<SysInfo> {
     pdu.int()?;
     let mut binds = Ber(pdu.expect(SEQUENCE)?);
     let mut info = SysInfo::default();
+    let mut sys_up = None;
     for _ in 0..16 {
         let Some(bind) = binds.expect(SEQUENCE) else {
             break;
         };
         let mut bind = Ber(bind);
         let o = decode_oid(bind.expect(OID)?)?;
-        // Anything but a string (noSuchObject and the like) is skipped.
-        let Some((OCTET_STRING, value)) = bind.next() else {
+        // Anything but a string or a time (noSuchObject and the like) is
+        // skipped.
+        let Some((tag, value)) = bind.next() else {
             continue;
         };
+        if tag == TIME_TICKS {
+            let secs = decode_unsigned(value).map(|t| t / 100);
+            if o == HR_SYSTEM_UPTIME {
+                info.uptime_s = secs;
+            } else if o == SYS_UP_TIME {
+                sys_up = secs;
+            }
+            continue;
+        }
+        if tag != OCTET_STRING {
+            continue;
+        }
         let text = String::from_utf8_lossy(value).into_owned();
         if o == SYS_NAME {
             info.sys_name = Some(text);
@@ -127,6 +148,7 @@ pub fn parse_response(b: &[u8], request_id: i32) -> Option<SysInfo> {
             info.sys_descr = Some(text);
         }
     }
+    info.uptime_s = info.uptime_s.or(sys_up);
     (info != SysInfo::default()).then_some(info)
 }
 
@@ -156,6 +178,9 @@ pub(crate) async fn lookup(
             }
             if let Some(d) = info.sys_descr {
                 out.push(Finding::SysDescr(d));
+            }
+            if let Some(u) = info.uptime_s {
+                out.push(Finding::Uptime(u));
             }
             Some(out)
         })

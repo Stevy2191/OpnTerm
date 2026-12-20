@@ -250,6 +250,8 @@ pub enum Finding {
     /// What its Windows file-sharing port said; its computer name is also
     /// a name from [`NameSource::Windows`].
     Smb(crate::smb::SmbInfo),
+    /// How long it has been running, in seconds (SNMP).
+    Uptime(u64),
 }
 
 /// Applies a finding to `d`. Returns whether anything changed.
@@ -358,6 +360,7 @@ pub fn apply(d: &mut Device, f: Finding) -> bool {
             }
             changed
         }
+        Finding::Uptime(s) => d.uptime_s.replace(s) != Some(s),
         Finding::Forwards => !std::mem::replace(&mut d.forwards, true),
         Finding::Smb(info) => {
             if info == crate::smb::SmbInfo::default() || d.smb.as_ref() == Some(&info) {

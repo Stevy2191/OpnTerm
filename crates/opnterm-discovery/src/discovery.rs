@@ -121,6 +121,17 @@ pub struct DiscoveredDevice {
     pub gateway: bool,
     /// Its SNMP says it forwards traffic.
     pub forwards: bool,
+    /// The OS its file sharing names: `Samba`, or a Windows name with its
+    /// build (`Windows 11 (22631)`).
+    pub smb_os: Option<String>,
+    /// Its Windows domain; not a workgroup name equal to its computer's.
+    pub domain: Option<String>,
+    /// Whether the old SMB1 file sharing is switched on; none: not known.
+    pub smb1: Option<bool>,
+    /// Its clock minus ours, in milliseconds.
+    pub clock_skew_ms: Option<i64>,
+    /// How long it has been running, in seconds (SNMP).
+    pub uptime_s: Option<u64>,
     /// Its guessed type and OS ([`DiscoveredDevice::refresh_guess`]).
     pub guess: Guess,
     /// The name the user gave it.
@@ -149,6 +160,13 @@ pub struct WebPage {
 /// scan that tried `probed`.
 pub fn from_scan(d: opnterm_scan::Device, now: i64, probed: &[u16]) -> DiscoveredDevice {
     let upnp = d.upnp.clone().unwrap_or_default();
+    // A domain controller or directory server shows both ports.
+    let server = d.open_ports.contains(&88) && d.open_ports.contains(&389);
+    let smb_os = d
+        .smb
+        .as_ref()
+        .and_then(|s| s.version)
+        .and_then(|v| smb_os_name(v, server));
     DiscoveredDevice {
         addr: Some(d.addr),
         name: d.best_name().map(str::to_string),
@@ -197,12 +215,28 @@ pub fn from_scan(d: opnterm_scan::Device, now: i64, probed: &[u16]) -> Discovere
         ttl: d.ttl,
         gateway: d.gateway,
         forwards: d.forwards,
+        smb_os,
+        domain: d.smb.as_ref().and_then(|s| s.domain.clone()),
+        smb1: d.smb.as_ref().and_then(|s| s.smb1),
+        clock_skew_ms: d.smb.as_ref().and_then(|s| s.clock_skew_ms),
+        uptime_s: d.uptime_s,
         // Guessed and overridden by the view (`upsert`).
         guess: Default::default(),
         user_name: None,
         user_kind: None,
         user_notes: None,
         guessed_from: 0,
+    }
+}
+
+#[cfg(feature = "scan")]
+/// The OS an SMB version says: Samba announces 6.1 with no build, Windows
+/// a build number.
+fn smb_os_name((major, minor, build): (u8, u8, u16), server: bool) -> Option<String> {
+    match (major, minor, build) {
+        (6, 1, 0) => Some("Samba".to_string()),
+        (_, _, 0) => None,
+        (_, _, b) => crate::windows::windows_name(b, server),
     }
 }
 
@@ -268,7 +302,7 @@ impl DiscoveredDevice {
                 .flat_map(|w| [w.title.as_deref(), w.realm.as_deref()])
                 .flatten()
                 .collect(),
-            smb_os: None,
+            smb_os: self.smb_os.as_deref(),
             sys_descr: self.sys_descr.as_deref(),
             ttl: self.ttl,
             gateway: self.gateway,
@@ -338,6 +372,11 @@ impl DiscoveredDevice {
         // Learned once, kept: a report made before it was known says nothing.
         self.gateway |= newer.gateway;
         self.forwards |= newer.forwards;
+        keep(&mut self.smb_os, newer.smb_os);
+        keep(&mut self.domain, newer.domain);
+        keep(&mut self.smb1, newer.smb1);
+        keep(&mut self.clock_skew_ms, newer.clock_skew_ms);
+        keep(&mut self.uptime_s, newer.uptime_s);
         // A banner whose port the newer report tried and found closed no
         // longer tells what the device is.
         let closed = |p: u16| newer.probed.contains(&p) && !newer.open_ports.contains(&p);
@@ -1590,5 +1629,41 @@ mod mac_source_tests {
         );
         assert_eq!(kept.mac.as_deref(), Some("74:83:c2:12:34:56"));
         assert_eq!(kept.mac_source.as_deref(), Some("from the device (SNMP)"));
+    }
+
+    fn windows_scan(version: Option<(u8, u8, u16)>, ports: &[u16]) -> Device {
+        let mut d = Device::new(Ipv4Addr::new(10, 1, 1, 2));
+        d.open_ports = ports.to_vec();
+        d.smb = Some(opnterm_scan::smb::SmbInfo {
+            computer: Some("PC-ONE".into()),
+            domain: Some("EXAMPLE".into()),
+            version,
+            clock_skew_ms: Some(-1500),
+            smb1: Some(true),
+        });
+        d.uptime_s = Some(90);
+        d
+    }
+
+    #[test]
+    fn windows_details_come_from_the_smb_answer() {
+        let d = from_scan(windows_scan(Some((10, 0, 22631)), &[445]), 1, &[]);
+        assert_eq!(d.smb_os.as_deref(), Some("Windows 11 (22631)"));
+        assert_eq!(d.domain.as_deref(), Some("EXAMPLE"));
+        assert_eq!(d.smb1, Some(true));
+        assert_eq!(d.clock_skew_ms, Some(-1500));
+        assert_eq!(d.uptime_s, Some(90));
+        // Ports 88 and 389 make it a server: only the server name shows.
+        let dc = from_scan(windows_scan(Some((10, 0, 17763)), &[88, 389, 445]), 1, &[]);
+        assert_eq!(dc.smb_os.as_deref(), Some("Windows Server 2019 (17763)"));
+        // Samba says 6.1 with no build; no version, or an unknown build,
+        // says nothing.
+        let samba = from_scan(windows_scan(Some((6, 1, 0)), &[445]), 1, &[]);
+        assert_eq!(samba.smb_os.as_deref(), Some("Samba"));
+        assert_eq!(from_scan(windows_scan(None, &[445]), 1, &[]).smb_os, None);
+        assert_eq!(
+            from_scan(windows_scan(Some((10, 0, 1234)), &[445]), 1, &[]).smb_os,
+            None
+        );
     }
 }

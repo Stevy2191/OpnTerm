@@ -251,6 +251,27 @@ pub struct Device {
     pub web: Vec<WebPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<u8>,
+    /// The OS its file sharing names (`Samba`, `Windows 11 (22631)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smb_os: Option<String>,
+    /// Its Windows domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// Whether the old SMB1 file sharing is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smb1: Option<bool>,
+    /// Its clock minus the scanner's, in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clock_skew_ms: Option<i64>,
+    /// How long it has been running, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uptime_s: Option<u64>,
+    /// It is one of the scanner's default gateways.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gateway: bool,
+    /// Its SNMP says it forwards traffic.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forwards: bool,
     /// Its type (`router`, `printer`; `unknown`), the user's when set.
     pub kind: String,
     /// "Router", "Printer".
