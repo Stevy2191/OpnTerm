@@ -24,6 +24,10 @@ struct Rec {
     /// The OS version it announces over Bonjour.
     os_version: Option<&'static str>,
     sys_descr: Option<&'static str>,
+    /// It is one of this computer's default gateways.
+    gateway: bool,
+    /// Its SNMP says it forwards traffic.
+    forwards: bool,
 }
 
 fn device(r: Rec) -> DiscoveredDevice {
@@ -55,6 +59,8 @@ fn device(r: Rec) -> DiscoveredDevice {
         device_model: r.model.map(str::to_string),
         os_version: r.os_version.map(str::to_string),
         sys_descr: r.sys_descr.map(str::to_string),
+        gateway: r.gateway,
+        forwards: r.forwards,
         ping: r.ttl.is_some(),
         answering: true,
         ..DiscoveredDevice::default()
@@ -361,6 +367,60 @@ fn airplay_alone_is_not_a_tv() {
         "{:?}",
         d.guess
     );
+}
+
+/// The router this computer reaches the network through is a router,
+/// whatever its manufacturer's other rules lean to.
+#[test]
+fn this_networks_gateway_is_a_router() {
+    let d = device(Rec {
+        vendor: Some("Ubiquiti Inc"),
+        ports: &[80, 443],
+        gateway: true,
+        ..Rec::default()
+    });
+    let g = &d.guess;
+    assert_eq!(g.kind, DeviceKind::Router, "{g:?}");
+    assert!(g.confidence >= 90, "{g:?}");
+    assert!(
+        g.why.iter().any(|w| w.contains("This network's router")),
+        "{g:?}"
+    );
+}
+
+/// A Linux server running Docker forwards traffic and is still a server.
+#[test]
+fn a_docker_host_is_not_a_router() {
+    let d = device(Rec {
+        ports: &[22, 80],
+        ssh: Some("SSH-2.0-OpenSSH_9.6p1 Ubuntu-3"),
+        forwards: true,
+        ..Rec::default()
+    });
+    assert_eq!(d.guess.kind, DeviceKind::LinuxServer, "{:?}", d.guess);
+}
+
+/// A Cisco that forwards is a router rather than a switch.
+#[test]
+fn a_cisco_that_forwards_is_a_router() {
+    let d = device(Rec {
+        vendor: Some("Cisco Systems, Inc"),
+        forwards: true,
+        ..Rec::default()
+    });
+    assert_eq!(d.guess.kind, DeviceKind::Router, "{:?}", d.guess);
+}
+
+/// A later report without the flags does not clear them.
+#[test]
+fn a_later_report_keeps_gateway_and_forwards() {
+    let mut d = device(Rec {
+        gateway: true,
+        forwards: true,
+        ..Rec::default()
+    });
+    d.merge(device(Rec::default()), 10);
+    assert!(d.gateway && d.forwards);
 }
 
 /// Quantum-Gate from a real scan: a UniFi gateway across a router (so no

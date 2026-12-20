@@ -223,6 +223,7 @@ pub async fn macs(
             let _ = tx.send((ip, Finding::Mac(m, MacSource::DeviceSnmp))).await;
         }
         if answer.forwards {
+            let _ = tx.send((ip, Finding::Forwards)).await;
             forwarding.push(peer);
         }
     }

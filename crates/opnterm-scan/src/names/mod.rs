@@ -243,6 +243,8 @@ pub enum Finding {
     /// Its MAC address and where it came from (#54); a better source
     /// replaces a worse one, and only a single device's address is kept.
     Mac(crate::MacAddr, crate::MacSource),
+    /// Its SNMP says it forwards traffic (`ipForwarding` is 1).
+    Forwards,
 }
 
 /// Applies a finding to `d`. Returns whether anything changed.
@@ -351,6 +353,7 @@ pub fn apply(d: &mut Device, f: Finding) -> bool {
             }
             changed
         }
+        Finding::Forwards => !std::mem::replace(&mut d.forwards, true),
         Finding::Mac(mac, source) => {
             if !mac.is_unicast() {
                 return false;

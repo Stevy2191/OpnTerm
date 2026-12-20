@@ -140,6 +140,9 @@ fn fields(d: &Device) -> Option<DiscoveredDevice> {
             })
             .collect(),
         ttl: d.ttl,
+        // Not on the wire yet.
+        gateway: false,
+        forwards: false,
         guess: Default::default(),
         user_name: d.user_name.clone(),
         user_kind: d.user_kind.as_deref().and_then(DeviceKind::from_key),

@@ -405,3 +405,14 @@ fn the_new_sources_rank_below_upnp_mac_address() {
         "from the device (HomeKit ID, may not be the real address)"
     );
 }
+
+#[test]
+fn forwarding_is_learned_once_and_kept() {
+    let mut d = Device::new(ip("10.1.1.1"));
+    assert!(!d.forwards && !d.gateway);
+    assert!(names::apply(&mut d, Finding::Forwards));
+    assert!(d.forwards);
+    // Told again, nothing changes; nothing clears it.
+    assert!(!names::apply(&mut d, Finding::Forwards));
+    assert!(d.forwards);
+}

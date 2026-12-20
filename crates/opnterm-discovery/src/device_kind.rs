@@ -187,6 +187,10 @@ pub struct Signals<'a> {
     pub sys_descr: Option<&'a str>,
     /// The TTL of its ping reply.
     pub ttl: Option<u8>,
+    /// It is one of this computer's default gateways.
+    pub gateway: bool,
+    /// Its SNMP says it forwards traffic (`ipForwarding` is 1).
+    pub forwards: bool,
 }
 
 // --- Rules --------------------------------------------------------------
@@ -241,6 +245,8 @@ struct RawRule {
     smb: Option<String>,
     sys_descr: Option<String>,
     ttl: Option<[u8; 2]>,
+    gateway: Option<bool>,
+    forwards: Option<bool>,
 }
 
 /// Where a text matcher looks.
@@ -312,6 +318,8 @@ enum Matcher {
     /// None of these ports is open.
     NoPorts(Vec<u16>),
     Ttl(u8, u8),
+    Gateway(bool),
+    Forwards(bool),
 }
 
 impl Matcher {
@@ -355,6 +363,10 @@ impl Matcher {
                 .ttl
                 .filter(|t| (*lo..=*hi).contains(t))
                 .map(|t| format!("TTL {t}")),
+            Matcher::Gateway(want) => (s.gateway == *want).then(|| "default gateway".to_string()),
+            Matcher::Forwards(want) => {
+                (s.forwards == *want).then(|| "forwards traffic".to_string())
+            }
         }
     }
 }
@@ -531,6 +543,12 @@ pub fn parse_rules(text: &str) -> Result<RuleSet, String> {
                 return Err(format!("rule {n}: ttl range {lo}..{hi}"));
             }
             m.push(Matcher::Ttl(lo, hi));
+        }
+        if let Some(b) = r.gateway {
+            m.push(Matcher::Gateway(b));
+        }
+        if let Some(b) = r.forwards {
+            m.push(Matcher::Forwards(b));
         }
         if m.is_empty() {
             return Err(format!("rule {n}: has no matcher"));

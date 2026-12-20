@@ -117,6 +117,10 @@ pub struct DiscoveredDevice {
     pub web: Vec<WebPage>,
     /// The TTL of its ping reply, where known.
     pub ttl: Option<u8>,
+    /// It is one of this computer's default gateways.
+    pub gateway: bool,
+    /// Its SNMP says it forwards traffic.
+    pub forwards: bool,
     /// Its guessed type and OS ([`DiscoveredDevice::refresh_guess`]).
     pub guess: Guess,
     /// The name the user gave it.
@@ -191,6 +195,8 @@ pub fn from_scan(d: opnterm_scan::Device, now: i64, probed: &[u16]) -> Discovere
             })
             .collect(),
         ttl: d.ttl,
+        gateway: d.gateway,
+        forwards: d.forwards,
         // Guessed and overridden by the view (`upsert`).
         guess: Default::default(),
         user_name: None,
@@ -265,6 +271,8 @@ impl DiscoveredDevice {
             smb_os: None,
             sys_descr: self.sys_descr.as_deref(),
             ttl: self.ttl,
+            gateway: self.gateway,
+            forwards: self.forwards,
         }
     }
 
@@ -327,6 +335,9 @@ impl DiscoveredDevice {
         }
         keep_list(&mut self.web, newer.web);
         keep(&mut self.ttl, newer.ttl);
+        // Learned once, kept: a report made before it was known says nothing.
+        self.gateway |= newer.gateway;
+        self.forwards |= newer.forwards;
         // A banner whose port the newer report tried and found closed no
         // longer tells what the device is.
         let closed = |p: u16| newer.probed.contains(&p) && !newer.open_ports.contains(&p);

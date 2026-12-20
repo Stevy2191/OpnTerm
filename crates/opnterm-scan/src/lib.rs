@@ -306,6 +306,10 @@ pub struct Device {
     /// Found only through the neighbour table: it answered ARP but neither
     /// ping nor a port.
     pub arp_only: bool,
+    /// It is one of this computer's default gateways.
+    pub gateway: bool,
+    /// Its SNMP says it forwards traffic (`ipForwarding` is 1).
+    pub forwards: bool,
 }
 
 impl Device {
@@ -332,6 +336,8 @@ impl Device {
             mac_source: None,
             vendor: None,
             arp_only: false,
+            gateway: false,
+            forwards: false,
         }
     }
 
@@ -438,11 +444,17 @@ struct Run {
     /// Devices to identify, in order, and every address ever queued.
     queue: VecDeque<Ipv4Addr>,
     queued: HashSet<Ipv4Addr>,
+    /// This computer's default gateways, read once when the scan starts.
+    gateways: HashSet<Ipv4Addr>,
 }
 
 impl Run {
     fn device(&mut self, addr: Ipv4Addr) -> &mut Device {
-        self.live.entry(addr).or_insert_with(|| Device::new(addr))
+        let gateway = self.gateways.contains(&addr);
+        self.live.entry(addr).or_insert_with(|| Device {
+            gateway,
+            ..Device::new(addr)
+        })
     }
 
     fn enqueue(&mut self, addr: Ipv4Addr) {
@@ -630,7 +642,15 @@ async fn scan_with<P, F>(
 
     let ident_at_once = (limit / ident_ports.len().max(1)).max(1);
     let mut idents: JoinSet<()> = JoinSet::new();
-    let mut run = Run::default();
+    // The system tool that lists them runs once, off the async threads.
+    let gateways = tokio::task::spawn_blocking(netinfo::gateways)
+        .await
+        .unwrap_or_default();
+    let gateway_addrs: Vec<Ipv4Addr> = gateways.iter().map(|g| g.addr).collect();
+    let mut run = Run {
+        gateways: gateway_addrs.iter().copied().collect(),
+        ..Run::default()
+    };
     let mut table: Pending<(Vec<Neighbour>, Vec<Interface>)> = None;
     let mut names_lookup: Pending<()> = None;
     let mut refusals_ignored = false;
@@ -766,7 +786,8 @@ async fn scan_with<P, F>(
                 let mut devices: Vec<Device> = run.live.values().cloned().collect();
                 devices.sort_by_key(|d| d.addr);
                 attach_neighbours(&mut devices, before.as_deref(), &table_read, &scanned, &ifaces);
-                for d in &devices {
+                for d in &mut devices {
+                    d.gateway = run.gateways.contains(&d.addr);
                     run.live.insert(d.addr, d.clone());
                     // Found through the neighbour table: identified too.
                     run.enqueue(d.addr);
@@ -788,18 +809,14 @@ async fn scan_with<P, F>(
                         routers: Vec::new(),
                     };
                     let tx = found_tx.clone();
+                    let routers = gateway_addrs.clone();
                     names_lookup = Some(Box::pin(async move {
                         let mut plan = plan;
                         // A routed subnet: this computer's gateways may
                         // know its devices' MACs (their ARP tables, over
                         // SNMP, #54).
                         if plan.snmp.is_some() && plan.multicast_if.is_none() {
-                            plan.routers = tokio::task::spawn_blocking(netinfo::gateways)
-                                .await
-                                .unwrap_or_default()
-                                .into_iter()
-                                .map(|g| g.addr)
-                                .collect();
+                            plan.routers = routers;
                         }
                         names::lookup(plan, tx).await;
                     }));
