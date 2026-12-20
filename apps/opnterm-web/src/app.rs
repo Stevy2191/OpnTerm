@@ -879,6 +879,7 @@ pub fn App() -> impl IntoView {
     watch_activity(ctx);
     watch_page_close(ctx);
     watch_shortcuts(ctx);
+    watch_keyboard(ctx);
     leptos::task::spawn_local(crate::passkey::load(ctx));
     ctx.join.set(crate::join::token_from_address());
     leptos::task::spawn_local(resume(ctx));
@@ -1003,6 +1004,60 @@ pub fn App() -> impl IntoView {
             <crate::recover::AdminRecoveryNoticeDialog />
         </div>
     }
+}
+
+/// Gives the keyboard back to the terminal on show when a click left it on
+/// a button or on nothing (the Shared keyboard button, the gap between
+/// panes), or when what had it is gone (a dialog closed), so typing goes
+/// on (#132). Text fields, dialogs and menus keep it, and so does a button
+/// reached with Tab. Not for touch, where it would open the on-screen
+/// keyboard.
+fn watch_keyboard(ctx: Ctx) {
+    // After the page has acted on the click or key.
+    let later = move |buttons: bool| {
+        set_timeout(
+            move || {
+                if ctx.screen.get_untracked() == Screen::Vault && keyboard_is_idle(buttons) {
+                    ctx.terms.focus_active();
+                }
+            },
+            std::time::Duration::from_millis(0),
+        );
+    };
+    window_event_listener(leptos::ev::click, move |ev| {
+        use wasm_bindgen::JsCast;
+        let touch = ev
+            .dyn_ref::<web_sys::PointerEvent>()
+            .is_some_and(|p| p.pointer_type() == "touch");
+        // A button pressed with the keyboard clicks too, with no count.
+        if ev.detail() > 0 && !touch {
+            later(true);
+        }
+    });
+    window_event_listener(leptos::ev::keyup, move |_| later(false));
+}
+
+/// Whether nothing on the page is using the keyboard: it is on the page
+/// itself (or, with `buttons`, on a button), with no dialog or menu open
+/// and no text selected to copy.
+fn keyboard_is_idle(buttons: bool) -> bool {
+    const HOLDS: &str = "[role=dialog], [role=alertdialog], [role=menu], .overlay, .menu-backdrop";
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let Some(doc) = window.document() else {
+        return false;
+    };
+    let idle = doc.active_element().is_none_or(|e| {
+        let tag = e.tag_name();
+        tag == "BODY" || (buttons && tag == "BUTTON")
+    });
+    let selected = window
+        .get_selection()
+        .ok()
+        .flatten()
+        .is_some_and(|s| !s.is_collapsed());
+    idle && !selected && doc.query_selector(HOLDS).ok().flatten().is_none()
 }
 
 /// Whether the keyboard is in a terminal.

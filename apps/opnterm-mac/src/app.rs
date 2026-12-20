@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
-    App, AppContext, AsyncApp, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    App, AppContext, AsyncApp, Bounds, Context, Entity, FocusHandle, InteractiveElement,
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task,
     TitlebarOptions, WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::FluentBuilder,
     px, size,
@@ -42,13 +42,13 @@ use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
     AddWorkspaceDialog, AppSettings, CheckForUpdates, CloseTab, ConfirmDialog, Connector,
     ConnectorHandle, DashboardView, FilesEvent, FilesView, FocusHostSearch, ForwardsDialog,
-    HostKeyChangedDialog, ImportHosts, InstallUpdate, LockVault, ModalLayer, ModalsClosed,
-    NetworkScanner, NewLocalTab, NextTab, Offload, OpenDashboard, OpenFilesHere, OpenSettings,
-    PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit, ScanEvents, ScanHandle,
-    ScanNetwork, ScannerHandle, SettingsView, SetupDialog, ShowForwards, ShowNetworks, ShowTunnels,
-    SidebarEvent, SidebarView, SnippetsEvent, SnippetsPanel, SplitDown, SplitRight, TerminalEvent,
-    TerminalView, TestDone, Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck,
-    apply_appearance, skinned_status_bar,
+    HostKeyChangedDialog, ImportHosts, InstallUpdate, KeyboardAt, LockVault, ModalLayer,
+    ModalsClosed, NetworkScanner, NewLocalTab, NextTab, Offload, OpenDashboard, OpenFilesHere,
+    OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit,
+    ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView, SetupDialog, ShowForwards,
+    ShowNetworks, ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent, SnippetsPanel, SplitDown,
+    SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar, ToggleSnippets,
+    UnlockDialog, UpdateCheck, apply_appearance, moves_to_page, skinned_status_bar,
 };
 use opnterm_ui::{Rail, RailEvent};
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
@@ -853,6 +853,12 @@ impl Shell {
             ),
             cx.subscribe(&modals, |this: &mut Shell, _, _: &ModalsClosed, cx| {
                 // Give the keyboard back to the active terminal.
+                this.focused_tab = None;
+                cx.notify();
+            }),
+            // What had the keyboard is gone (a closed panel's search field):
+            // it goes back to the active tab.
+            cx.on_focus_lost(_window, |this: &mut Shell, _, cx| {
                 this.focused_tab = None;
                 cx.notify();
             }),
@@ -4800,39 +4806,48 @@ impl Shell {
         }
     }
 
-    /// Gives keyboard focus to the active tab's terminal when the active tab
-    /// changes (or its terminal appears).
-    fn focus_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Keeps the keyboard on the active tab's page: its terminal, or the
+    /// page itself. It moves there when the active tab changes, and comes
+    /// back when a click (a toolbar button, a pane header, the gap between
+    /// panes) left it on the window, where typing goes nowhere (#132).
+    /// Text fields outside the page (the drawer's search, say) keep it.
+    fn focus_active_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_page_focus(cx);
         if self.modals.read(cx).is_open() {
             return;
         }
         let active = self.workbench.read(cx).active_tab();
-        if active == self.focused_tab {
+        let page = active
+            .and_then(|t| self.content.page_focus.get(&t))
+            .cloned();
+        let target = active
+            .and_then(|t| self.content.view_focus(t, self.workbench.read(cx), cx))
+            .or_else(|| page.clone())
+            .unwrap_or_else(|| self.focus.clone());
+        let focused = window.focused(cx);
+        let at = match &focused {
+            None => KeyboardAt::Nowhere,
+            Some(f) if *f == self.focus || Some(f) == page.as_ref() => KeyboardAt::Nowhere,
+            Some(f) if page.as_ref().is_some_and(|p| p.contains(f, window)) => KeyboardAt::InPage,
+            Some(_) => KeyboardAt::Elsewhere,
+        };
+        if moves_to_page(active != self.focused_tab, at) {
+            target.focus(window, cx);
+        }
+        self.focused_tab = active;
+    }
+
+    /// Every tab has a focus handle for its page, made here.
+    fn refresh_page_focus(&mut self, cx: &mut Context<Self>) {
+        let tabs: HashSet<TabId> = self.workbench.read(cx).tabs().map(|t| t.id).collect();
+        let have = &self.content.page_focus;
+        if have.len() == tabs.len() && tabs.iter().all(|t| have.contains_key(t)) {
             return;
         }
-        let dashboard = active
-            .filter(|t| {
-                self.workbench
-                    .read(cx)
-                    .tab(*t)
-                    .is_some_and(|t| t.kind == TabKind::Dashboard)
-            })
-            .and(self.content.dashboard.clone());
-        if let Some(view) = active.and_then(|t| self.content.terminals.get(&t)) {
-            view.focus_handle(cx).focus(window, cx);
-            self.focused_tab = active;
-        } else if let Some(view) = dashboard {
-            view.focus_handle(cx).focus(window, cx);
-            self.focused_tab = active;
-        } else if let Some(view) = active.and_then(|t| self.content.metrics.get(&t)) {
-            view.focus_handle(cx).focus(window, cx);
-            self.focused_tab = active;
-        } else if let Some(view) = active.and_then(|t| self.content.discovery.get(&t)) {
-            view.focus_handle(cx).focus(window, cx);
-            self.focused_tab = active;
-        } else if active.is_none() {
-            self.focus.focus(window, cx);
-            self.focused_tab = None;
+        let have = &mut Rc::make_mut(&mut self.content).page_focus;
+        have.retain(|t, _| tabs.contains(t));
+        for t in tabs {
+            have.entry(t).or_insert_with(|| cx.focus_handle());
         }
     }
 
@@ -4892,7 +4907,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.focus_active_terminal(window, cx);
+        self.focus_active_page(window, cx);
         self.refresh_tool_strips(cx);
         let theme = Theme::get(cx).clone();
         let status = self.status(cx);

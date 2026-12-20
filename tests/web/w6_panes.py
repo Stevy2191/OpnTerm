@@ -118,6 +118,54 @@ with Browser(1500, 950) as b:
     assert not b.js("!!document.querySelector('.dialog')"), "asked about the host key again"
     print("5 three panes:", r)
 
+    # The keyboard goes back to the focused pane's terminal after a click
+    # with the mouse on a toolbar button, a pane header or the gap between
+    # panes (#132). Real key presses: b.type() would focus a terminal.
+    KEYS_IN = VISIBLE + ".findIndex(v => v.contains(document.activeElement))"
+
+    def mouse(x, y):
+        for t in ("mousePressed", "mouseReleased"):
+            b.call("Input.dispatchMouseEvent", type=t, x=x, y=y, button="left", clickCount=1)
+
+    def mouse_on(sel):
+        x, y, w, h = b.js("window.__rect(document.querySelector(%s))" % json.dumps(sel))
+        mouse(x + w / 2, y + h / 2)
+
+    def keys_reach(pane, after):
+        b.wait(KEYS_IN + " == %d" % pane, "the keyboard in pane %d after %s" % (pane, after), 5)
+        word = "kbd" + "abcdefgh"[keys_reach.n]
+        keys_reach.n += 1
+        for c in word:
+            b.key(c, c, ord(c.upper()))
+        b.wait("window.__screen(%d).includes(%s)" % (pane, json.dumps(word)), "typing after " + after)
+        b.key("Enter", "\r", 13)
+
+    keys_reach.n = 0
+    keys_reach(2, "the split")
+    mouse_on(".shared-toggle")
+    b.wait("!!document.querySelector('.shared-strip')", "the shared keyboard on")
+    keys_reach(2, "Shared keyboard on")
+    mouse_on(".shared-toggle")
+    b.wait("!document.querySelector('.shared-strip')", "the shared keyboard off")
+    keys_reach(2, "Shared keyboard off")
+    mouse_on(".pane-card.focused .pane-title")
+    keys_reach(2, "a click on its own header")
+    first = b.js("window.__rect(document.querySelector('.pane-card'))")
+    mouse(first[0] + first[2] + 3, first[1] + first[3] / 2)
+    keys_reach(2, "a click between panes")
+    mouse_on(".snippets-toggle")
+    b.wait("!!document.querySelector('aside.snippets')", "the snippets panel")
+    keys_reach(2, "opening Snippets")
+    b.js("document.querySelector('aside.snippets .snippet button.secondary').click()")
+    b.wait("!!document.querySelector('aside.snippets form.vars input')", "the variables form")
+    mouse_on("aside.snippets form.vars input")
+    time.sleep(0.3)
+    assert b.js("document.activeElement.tagName") == "INPUT", "a text field lost the keyboard"
+    mouse_on(".snippets-toggle")
+    b.wait("!document.querySelector('aside.snippets')", "the snippets panel closed")
+    keys_reach(2, "closing Snippets from its field")
+    print("5b the keyboard stays with the focused pane")
+
     b.js("document.querySelector('.snippets-toggle').click()")
     b.wait("!!document.querySelector('aside.snippets')", "the snippets panel")
     cards = lambda: b.js("[...document.querySelectorAll('aside.snippets .snippet .name')].map(x => x.innerText)")

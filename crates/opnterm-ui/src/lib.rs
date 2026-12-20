@@ -93,7 +93,7 @@ pub use metrics_page::MetricsView;
 pub use modal::{ModalLayer, ModalsClosed};
 pub use offload::{AsyncRuntime, Offload, Spawner, offload, spawn_async};
 pub use palette::{Palette, PalettePick, PaletteTarget};
-pub use panes::{PaneContent, PaneView};
+pub use panes::{KeyboardAt, PaneContent, PaneView, moves_to_page};
 pub use profiles::Profiles;
 pub use rail::{Rail, RailEvent};
 pub use scan::{NetworkScanner, ScanEvents, ScanHandle, ScannerHandle};

@@ -828,6 +828,17 @@ impl Terms {
         }
     }
 
+    /// Gives the shown tab's terminal the keyboard (a page or a Files tab
+    /// has none). Not on a phone, where that opens the on-screen keyboard.
+    pub fn focus_active(&self) {
+        if self.phone.get_untracked() {
+            return;
+        }
+        if let Some(id) = self.active.get_untracked() {
+            self.with_term(id, |t| t.focus());
+        }
+    }
+
     /// Back to the sessions after the hosts: the focused pane's tab.
     pub fn show_sessions(&self) {
         let id = self

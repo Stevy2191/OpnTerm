@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
-    RenderOnce, SharedString, Styled, Window, div, prelude::*, px, relative,
+    AnyElement, App, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::*, px, relative,
 };
 use opnterm_core::main_layout::{PANE_GAP, PANE_HEADER, PANE_RADIUS};
 use opnterm_state::{Layout, PaneId, SplitDir, Tab, TabId, TabKind, Workbench};
@@ -30,6 +30,10 @@ pub struct PaneContent {
     /// Docker tabs (#106).
     pub docker: HashMap<TabId, Entity<crate::docker_view::DockerView>>,
     pub messages: HashMap<TabId, String>,
+    /// Each tab's page, as a place for the keyboard: a page without one of
+    /// its own (Settings, say) is focused here, and the window can tell
+    /// whether the keyboard is inside a page.
+    pub page_focus: HashMap<TabId, FocusHandle>,
     /// The tool strips of host tabs, by the tab each entry leads with.
     pub strips: HashMap<TabId, crate::tool_strip::ToolStrip>,
     /// What picking a tool in a strip does (the Shell shows or opens it).
@@ -50,6 +54,45 @@ pub struct PaneContent {
     pub credentials: HashMap<TabId, Entity<crate::credentials::CredentialsView>>,
     /// The Settings tab's page (one per window), by tab.
     pub settings: HashMap<TabId, Entity<crate::settings::SettingsView>>,
+}
+
+impl PaneContent {
+    /// The focus handle of tab `t`'s own view, if its kind has one.
+    pub fn view_focus(&self, t: TabId, wb: &Workbench, cx: &App) -> Option<FocusHandle> {
+        if let Some(v) = self.terminals.get(&t) {
+            return Some(v.focus_handle(cx));
+        }
+        if wb.tab(t).is_some_and(|t| t.kind == TabKind::Dashboard) {
+            return self.dashboard.as_ref().map(|v| v.focus_handle(cx));
+        }
+        self.files
+            .get(&t)
+            .map(|v| v.focus_handle(cx))
+            .or_else(|| self.metrics.get(&t).map(|v| v.focus_handle(cx)))
+            .or_else(|| self.discovery.get(&t).map(|v| v.focus_handle(cx)))
+    }
+}
+
+/// Where the keyboard is, for [`moves_to_page`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyboardAt {
+    /// On the window or a page's background: typing goes nowhere.
+    Nowhere,
+    /// On something in the active tab's page.
+    InPage,
+    /// On something else: a panel's field, or another tab's page.
+    Elsewhere,
+}
+
+/// Whether the keyboard moves to the active tab's page: always from
+/// nowhere, and from elsewhere when the active tab changed. What was
+/// clicked in the page (a field in another pane) keeps it.
+pub fn moves_to_page(tab_changed: bool, at: KeyboardAt) -> bool {
+    match at {
+        KeyboardAt::Nowhere => true,
+        KeyboardAt::InPage => false,
+        KeyboardAt::Elsewhere => tab_changed,
+    }
 }
 
 /// Renders a [`Workbench`] layout: pane cards 6 px apart, or one pane.
@@ -510,6 +553,10 @@ fn pane_body(pane: PaneId, active: Option<TabId>, cx: &Ctx) -> AnyElement {
     let theme = cx.theme;
     let pane_div = div()
         .id(("pane", pane.0))
+        .when_some(
+            active.and_then(|t| cx.content.page_focus.get(&t)),
+            |d, f| d.track_focus(f),
+        )
         .flex()
         .size_full()
         .items_center()
@@ -522,7 +569,12 @@ fn pane_body(pane: PaneId, active: Option<TabId>, cx: &Ctx) -> AnyElement {
         } else {
             theme.text_muted
         })
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+        // On the way in: a text field keeps its click from the pane, and
+        // the outline is to show where typing goes.
+        .capture_any_mouse_down(move |ev, _, cx| {
+            if ev.button != MouseButton::Left {
+                return;
+            }
             entity.update(cx, |w, cx| {
                 if w.focused() != pane {
                     w.focus(pane);
@@ -710,5 +762,33 @@ impl RenderOnce for PaneView {
                     .when(split, |d| d.p(px(PANE_GAP)))
                     .child(render_layout(wb.layout(), &ctx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keyboard_comes_back_from_a_click_on_the_window() {
+        // A toolbar button, a pane header or the gap between panes, with
+        // the same tab active before and after (#132).
+        assert!(moves_to_page(false, KeyboardAt::Nowhere));
+    }
+
+    #[test]
+    fn the_keyboard_follows_the_active_tab() {
+        assert!(moves_to_page(true, KeyboardAt::Elsewhere));
+        assert!(moves_to_page(true, KeyboardAt::Nowhere));
+    }
+
+    #[test]
+    fn a_field_keeps_the_keyboard() {
+        // The drawer's or the snippets panel's search.
+        assert!(!moves_to_page(false, KeyboardAt::Elsewhere));
+        // A field clicked in another pane, which makes that pane's tab the
+        // active one.
+        assert!(!moves_to_page(true, KeyboardAt::InPage));
+        assert!(!moves_to_page(false, KeyboardAt::InPage));
     }
 }
