@@ -43,7 +43,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::io;
 use std::mem::take;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -254,6 +254,8 @@ impl ScanOptions {
         ScanOptions {
             find_ports: ports.clone(),
             ports,
+            // Own ports wait as long for a connection as they always did.
+            find_timeout: self.connect_timeout,
             ..self
         }
     }
@@ -374,8 +376,11 @@ pub enum ScanEvent {
     /// Addresses whose first look is over (answered or not), at least every
     /// 250 ms while there are any.
     Checked(Vec<Ipv4Addr>),
-    /// `done` of `total` ports tried, at most every 250 ms, and only when
-    /// the scan has a single address ("Check all ports" shows it).
+    /// `done` of `total` ports tried, at most every 250 ms. Sent when the
+    /// scan has a single address (every port it will try, "Check all ports"
+    /// shows it), or when the first look has more ports than connections
+    /// (`find_ports.len() > concurrency`: the first-look ports of all
+    /// addresses), so the count moves even where an address takes long.
     Ports { done: usize, total: usize },
     /// During the sweep: a device has an open port or answered ping (or
     /// now both). Only its address, ports and ping are known yet.
@@ -424,6 +429,7 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
         opts,
         events,
         |addr, timeout| probe(addr, timeout, banner::wants_banner(addr.port())),
+        |addr, port| banner::fetch_http(SocketAddrV4::new(addr, port)),
         true,
         &started,
     )
@@ -471,6 +477,11 @@ impl Run {
             d.open_ports.insert(i, port);
             changed = true;
         }
+        // A port answered: it is more than a neighbour-table entry.
+        if d.arp_only {
+            d.arp_only = false;
+            changed = true;
+        }
         if let Some(b) = banner
             && d.ssh_port.is_none_or(|p| p != 22 && port == 22)
         {
@@ -488,7 +499,10 @@ impl Run {
         self.unreported.push(addr);
         if refused {
             self.refused_only.insert(addr);
-        } else if self
+        }
+        // A device that answered ping or has a port open is identified now,
+        // refusals or not.
+        if self
             .live
             .get(&addr)
             .is_some_and(|d| d.ping || !d.open_ports.is_empty())
@@ -511,6 +525,7 @@ impl Run {
             let reply = replies[&addr];
             let d = self.device(addr);
             d.ping = true;
+            d.arp_only = false;
             d.rtt = Some(reply.rtt);
             d.ttl = reply.ttl;
             out.push(d.clone());
@@ -522,7 +537,9 @@ impl Run {
     }
 }
 
-/// Identifies one device: the rest of its ports, then its web pages.
+/// Identifies one device: the rest of its ports. Returns the web ports it
+/// has open, which the scan reads in its web stage; a device's other
+/// details never wait for its web page.
 async fn identify<P, F>(
     addr: Ipv4Addr,
     ports: Arc<[u16]>,
@@ -530,47 +547,47 @@ async fn identify<P, F>(
     sem: Arc<Semaphore>,
     probe: P,
     hits: mpsc::Sender<sweep::Hit>,
-    findings: names::Tx,
-) where
+) -> Vec<(Ipv4Addr, u16)>
+where
     P: Fn(SocketAddr) -> F + Sync,
     F: std::future::Future<Output = (PortState, Option<String>)> + Send + 'static,
 {
     let Some(tried) = sweep::try_ports(addr, &ports, &sem, &probe, &hits).await else {
-        return;
+        return Vec::new();
     };
-    let web: Vec<(Ipv4Addr, u16)> = web_open
+    web_open
         .into_iter()
         .chain(tried.open)
         .filter(|p| banner::HTTP_PORTS.contains(p))
         .collect::<BTreeSet<u16>>()
         .into_iter()
         .map(|p| (addr, p))
-        .collect();
-    if !web.is_empty() {
-        let known = Arc::new(HashSet::from([addr]));
-        let _ = tokio::time::timeout(
-            banner::HTTP_STAGE,
-            banner::http_lookup(&web, &known, &findings),
-        )
-        .await;
-    }
+        .collect()
 }
+
+/// Web pages read at once, across the whole scan.
+const WEB_AT_ONCE: usize = 8;
+/// How long after the last port check the web stage may still run.
+const WEB_STAGE: Duration = Duration::from_secs(20);
 
 type Pending<T> = Option<Pin<Box<dyn Future<Output = T> + Send>>>;
 
 /// [`scan`] with the port check, and whether to ping, put in by the caller
 /// (so tests can simulate a network), and a count of the devices that were
 /// identified.
-async fn scan_with<P, F>(
+async fn scan_with<P, F, W, H>(
     targets: Vec<Ipv4Addr>,
     opts: ScanOptions,
     events: mpsc::Sender<ScanEvent>,
     probe: P,
+    fetch: W,
     use_ping: bool,
     identified: &AtomicUsize,
 ) where
     P: Fn(SocketAddr, Duration) -> F + Clone + Send + Sync + 'static,
     F: Future<Output = (PortState, Option<String>)> + Send + 'static,
+    W: Fn(Ipv4Addr, u16) -> H + Clone + Send + Sync + 'static,
+    H: Future<Output = Option<banner::HttpInfo>> + Send + 'static,
 {
     let total = targets.len();
     let _ = events.send(ScanEvent::Progress { done: 0, total }).await;
@@ -614,8 +631,10 @@ async fn scan_with<P, F>(
         .filter(|p| !in_find.contains(p))
         .collect();
     let ports_total = find_ports.len() + ident_ports.len();
-    let tried = Arc::new(AtomicUsize::new(0));
-    let counted = |timeout: Duration| {
+    // Ports tried in the first look, and in identifying.
+    let find_tried = Arc::new(AtomicUsize::new(0));
+    let ident_tried = Arc::new(AtomicUsize::new(0));
+    let counted = |timeout: Duration, tried: &Arc<AtomicUsize>| {
         let (probe, tried) = (probe.clone(), tried.clone());
         move |addr: SocketAddr| {
             let (check, tried) = (probe(addr, timeout), tried.clone());
@@ -634,14 +653,18 @@ async fn scan_with<P, F>(
         &find_ports,
         limit,
         sem.clone(),
-        counted(opts.find_timeout),
+        counted(opts.find_timeout, &find_tried),
         hits_tx.clone(),
     );
     tokio::pin!(find);
     let mut find_over = false;
 
     let ident_at_once = (limit / ident_ports.len().max(1)).max(1);
-    let mut idents: JoinSet<()> = JoinSet::new();
+    let mut idents: JoinSet<Vec<(Ipv4Addr, u16)>> = JoinSet::new();
+    // Web pages to read, read by the scan-wide web stage.
+    let mut web_queue: VecDeque<(Ipv4Addr, u16)> = VecDeque::new();
+    let mut web_set: JoinSet<()> = JoinSet::new();
+    let mut web_deadline: Option<tokio::time::Instant> = None;
     // The system tool that lists them runs once, off the async threads.
     let gateways = tokio::task::spawn_blocking(netinfo::gateways)
         .await
@@ -661,6 +684,26 @@ async fn scan_with<P, F>(
         tokio::time::interval_at(tokio::time::Instant::now() + REPORT_EVERY, REPORT_EVERY);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ports_sent = 0;
+    let mut progress_sent = 0;
+    // The ports tried are reported for a single address (all its ports), or
+    // when the first look has more ports than connections (all addresses'
+    // first-look ports); otherwise addresses done say enough.
+    let ports_report: Option<usize> = if total == 1 {
+        Some(ports_total)
+    } else if find_ports.len() > limit {
+        Some(total * find_ports.len())
+    } else {
+        None
+    };
+    let ports_done = || {
+        let n = find_tried.load(Ordering::Relaxed)
+            + if total == 1 {
+                ident_tried.load(Ordering::Relaxed)
+            } else {
+                0
+            };
+        n.min(ports_report.unwrap_or(0))
+    };
 
     // A change to a device: new before `Found`, an update after it.
     macro_rules! changed {
@@ -685,12 +728,12 @@ async fn scan_with<P, F>(
                 }
                 sweep::Hit::Done { addr, refused } => {
                     run.checked(addr, refused);
-                    if run.done == total || run.done.is_multiple_of(8) {
-                        if run.done == total {
-                            let _ = events
-                                .send(ScanEvent::Checked(take(&mut run.unreported)))
-                                .await;
-                        }
+                    // The rest is reported from the tick, at most every 250 ms.
+                    if run.done == total {
+                        let _ = events
+                            .send(ScanEvent::Checked(take(&mut run.unreported)))
+                            .await;
+                        progress_sent = run.done;
                         let _ = events
                             .send(ScanEvent::Progress {
                                 done: run.done,
@@ -715,12 +758,30 @@ async fn scan_with<P, F>(
                 ident_ports.clone(),
                 web_open,
                 sem.clone(),
-                counted(opts.connect_timeout),
+                counted(opts.connect_timeout, &ident_tried),
                 hits_tx.clone(),
-                found_tx.clone(),
             ));
         }
-        if table_over && run.queue.is_empty() && idents.is_empty() && names_lookup.is_none() {
+        // Web pages are read by one stage for the whole scan: a few at a
+        // time, each holding a connection of the shared limit.
+        while web_set.len() < WEB_AT_ONCE
+            && let Some((addr, port)) = web_queue.pop_front()
+        {
+            let (sem, tx, fetch) = (sem.clone(), found_tx.clone(), fetch.clone());
+            web_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return;
+                };
+                if let Some(info) = fetch(addr, port).await {
+                    let _ = tx.send((addr, names::Finding::Http(info))).await;
+                }
+            });
+        }
+        let ports_over = table_over && run.queue.is_empty() && idents.is_empty();
+        if ports_over && web_deadline.is_none() {
+            web_deadline = Some(tokio::time::Instant::now() + WEB_STAGE);
+        }
+        if ports_over && web_queue.is_empty() && web_set.is_empty() && names_lookup.is_none() {
             break;
         }
         tokio::select! {
@@ -825,7 +886,18 @@ async fn scan_with<P, F>(
             () = async { names_lookup.as_mut().expect("polled only when set").await }, if names_lookup.is_some() => {
                 names_lookup = None;
             }
-            _ = idents.join_next(), if !idents.is_empty() => {}
+            Some(r) = idents.join_next(), if !idents.is_empty() => {
+                if let Ok(web) = r {
+                    web_queue.extend(web);
+                }
+            }
+            _ = web_set.join_next(), if !web_set.is_empty() => {}
+            () = async { tokio::time::sleep_until(web_deadline.expect("polled only when set")).await },
+                if web_deadline.is_some() && !(web_queue.is_empty() && web_set.is_empty()) => {
+                // Too slow: what has not been read is left out.
+                web_queue.clear();
+                web_set = JoinSet::new();
+            }
             Some((addr, finding)) = found_rx.recv() => {
                 if let Some(d) = run.live.get_mut(&addr)
                     && names::apply(d, finding)
@@ -838,10 +910,16 @@ async fn scan_with<P, F>(
                 if !run.unreported.is_empty() {
                     let _ = events.send(ScanEvent::Checked(take(&mut run.unreported))).await;
                 }
-                let n = tried.load(Ordering::Relaxed).min(ports_total);
-                if total == 1 && n != ports_sent {
-                    ports_sent = n;
-                    let _ = events.send(ScanEvent::Ports { done: n, total: ports_total }).await;
+                if run.done != progress_sent {
+                    progress_sent = run.done;
+                    let _ = events.send(ScanEvent::Progress { done: run.done, total }).await;
+                }
+                if let Some(of) = ports_report {
+                    let n = ports_done();
+                    if n != ports_sent {
+                        ports_sent = n;
+                        let _ = events.send(ScanEvent::Ports { done: n, total: of }).await;
+                    }
                 }
             }
         }
@@ -866,14 +944,17 @@ async fn scan_with<P, F>(
     while let Ok(h) = hits_rx.try_recv() {
         hit!(h);
     }
-    if total == 1 && ports_sent != ports_total {
+    if let Some(of) = ports_report
+        && ports_sent != of
+    {
         let _ = events
             .send(ScanEvent::Ports {
-                done: ports_total,
-                total: ports_total,
+                done: of,
+                total: of,
             })
             .await;
     }
+    let _ = progress_sent; // the `hit!` above is the last to set it
     let mut devices: Vec<Device> = run.live.into_values().collect();
     devices.sort_by_key(|d| d.addr);
     let _ = events
@@ -953,6 +1034,7 @@ mod tests {
             opts,
             tx,
             |_, _| async { (PortState::Refused, None) },
+            |_, _| async { None },
             false,
             &identified,
         )
@@ -972,5 +1054,376 @@ mod tests {
         assert!(refusals_ignored);
         assert!(devices.is_empty(), "{devices:?}");
         assert_eq!(identified.load(Ordering::Relaxed), 0);
+    }
+
+    fn net(third: u8, n: u8) -> Vec<Ipv4Addr> {
+        (1..=n).map(|i| Ipv4Addr::new(10, 9, third, i)).collect()
+    }
+
+    fn quiet() -> ScanOptions {
+        ScanOptions {
+            resolve_names: false,
+            ..ScanOptions::default()
+        }
+    }
+
+    /// Runs a simulated scan, with the time each event came.
+    async fn timed<P, F, W, H>(
+        targets: Vec<Ipv4Addr>,
+        opts: ScanOptions,
+        probe: P,
+        fetch: W,
+    ) -> Vec<(tokio::time::Instant, ScanEvent)>
+    where
+        P: Fn(SocketAddr, Duration) -> F + Clone + Send + Sync + 'static,
+        F: Future<Output = (PortState, Option<String>)> + Send + 'static,
+        W: Fn(Ipv4Addr, u16) -> H + Clone + Send + Sync + 'static,
+        H: Future<Output = Option<banner::HttpInfo>> + Send + 'static,
+    {
+        let identified = AtomicUsize::new(0);
+        let (tx, mut rx) = mpsc::channel(4096);
+        let run = scan_with(targets, opts, tx, probe, fetch, false, &identified);
+        let drain = async {
+            let mut out = Vec::new();
+            while let Some(e) = rx.recv().await {
+                out.push((tokio::time::Instant::now(), e));
+            }
+            out
+        };
+        tokio::join!(run, drain).1
+    }
+
+    /// The longest time the counter (addresses checked, or ports tried)
+    /// sat still from the start to the end of the first look.
+    fn longest_still(
+        events: &[(tokio::time::Instant, ScanEvent)],
+        start: tokio::time::Instant,
+    ) -> Duration {
+        let (mut last, mut gap) = (start, Duration::ZERO);
+        let (mut done_seen, mut ports_seen) = (usize::MAX, usize::MAX);
+        for (at, e) in events {
+            let moved = match e {
+                ScanEvent::Progress { done, .. } if *done != done_seen => {
+                    done_seen = *done;
+                    true
+                }
+                ScanEvent::Ports { done, .. } if *done != ports_seen => {
+                    ports_seen = *done;
+                    true
+                }
+                _ => false,
+            };
+            if moved {
+                gap = gap.max(*at - last);
+                last = *at;
+            }
+            if matches!(e, ScanEvent::Progress { done, total } if done == total) {
+                break;
+            }
+        }
+        gap
+    }
+
+    async fn silent(_: SocketAddr, t: Duration) -> (PortState, Option<String>) {
+        tokio::time::sleep(t).await;
+        (PortState::Silent, None)
+    }
+
+    /// A scan that is stopped while it pings leaves no task behind: the
+    /// ICMP receive loop ends with it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stopped_scan_leaves_no_task_running() {
+        let handle = tokio::runtime::Handle::current();
+        let before = handle.metrics().num_alive_tasks();
+        for _ in 0..3 {
+            let (tx, _rx) = mpsc::channel(4096);
+            let opts = quiet().with_ports(vec![1]);
+            let task = tokio::spawn(scan(vec![Ipv4Addr::LOCALHOST], opts, tx));
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            task.abort();
+            let _ = task.await;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(handle.metrics().num_alive_tasks(), before);
+    }
+
+    /// A device that answers ping and refuses the first-look ports is
+    /// identified at once, whichever of the two is learned first.
+    #[test]
+    fn a_pinged_device_that_refuses_is_queued() {
+        let a = Ipv4Addr::new(10, 9, 0, 1);
+        let reply = icmp::Reply {
+            rtt: Duration::from_millis(1),
+            ttl: Some(64),
+        };
+        let replies = HashMap::from([(a, reply)]);
+        let mut run = Run::default();
+        run.pings(&replies);
+        run.checked(a, true);
+        assert_eq!(run.queue, VecDeque::from([a]));
+        let mut run = Run::default();
+        run.checked(a, true);
+        assert!(run.queue.is_empty());
+        run.pings(&replies);
+        assert_eq!(run.queue, VecDeque::from([a]));
+    }
+
+    /// The same, in a scan: the ping is seen while the first look still
+    /// runs, and the rest of the ports are tried before it is over.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pinged_device_that_refuses_is_identified_before_the_find_step_ends() {
+        if !matches!(
+            icmp::ping_once(Ipv4Addr::LOCALHOST, 1, Duration::from_millis(500)).await,
+            Ok(Some(_))
+        ) {
+            eprintln!("skipped: no ping on this machine");
+            return;
+        }
+        let targets: Vec<Ipv4Addr> = (1..=60).map(|i| Ipv4Addr::new(127, 0, 0, i)).collect();
+        let start = std::time::Instant::now();
+        let first_other = Arc::new(Mutex::new(None));
+        let seen = first_other.clone();
+        let identified = AtomicUsize::new(0);
+        let (tx, mut rx) = mpsc::channel(4096);
+        let opts = ScanOptions {
+            find_ports: vec![80],
+            ports: vec![80, 81],
+            ..quiet()
+        };
+        let probe = move |a: SocketAddr, t: Duration| {
+            let seen = seen.clone();
+            async move {
+                if a.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST) {
+                    // It refuses only after its ping reply is in.
+                    if a.port() == 80 {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                    }
+                    if a.port() == 81 {
+                        seen.lock().unwrap().get_or_insert(start.elapsed());
+                    }
+                    return (PortState::Refused, None);
+                }
+                tokio::time::sleep(t.max(Duration::from_secs(3))).await;
+                (PortState::Silent, None)
+            }
+        };
+        let run = scan_with(
+            targets,
+            opts,
+            tx,
+            probe,
+            |_, _| async { None },
+            true,
+            &identified,
+        );
+        let drain = async {
+            let mut find_end = None;
+            while let Some(e) = rx.recv().await {
+                if matches!(e, ScanEvent::Progress { done, total } if done == total) {
+                    find_end = Some(start.elapsed());
+                }
+            }
+            find_end
+        };
+        let ((), find_end) = tokio::join!(run, drain);
+        let (first, find_end) = (first_other.lock().unwrap().unwrap(), find_end.unwrap());
+        assert!(
+            first + Duration::from_secs(1) < find_end,
+            "identified at {first:?}, first look over at {find_end:?}"
+        );
+    }
+
+    /// A device found only by ARP, then found to have a port open, is no
+    /// longer "ARP only".
+    #[test]
+    fn an_open_port_clears_arp_only() {
+        let a = Ipv4Addr::new(10, 9, 0, 1);
+        let mut run = Run::default();
+        run.device(a).arp_only = true;
+        assert!(run.open(a, 62078, None).is_some());
+        assert!(!run.live[&a].arp_only);
+        let mut run = Run::default();
+        run.device(a).arp_only = true;
+        let reply = icmp::Reply {
+            rtt: Duration::from_millis(1),
+            ttl: None,
+        };
+        run.pings(&HashMap::from([(a, reply)]));
+        assert!(!run.live[&a].arp_only);
+    }
+
+    /// Many web servers that accept and never answer do not hold up the
+    /// scan: web reads are one stage that ends 20 s after the last port
+    /// check.
+    #[tokio::test(start_paused = true)]
+    async fn many_silent_web_servers_do_not_hold_up_the_scan() {
+        let last_check = Arc::new(Mutex::new(tokio::time::Instant::now()));
+        let seen = last_check.clone();
+        let web = move |a: SocketAddr, t: Duration| {
+            let seen = seen.clone();
+            async move {
+                let r = if a.port() == 80 {
+                    PortState::Open
+                } else {
+                    tokio::time::sleep(t).await;
+                    PortState::Silent
+                };
+                *seen.lock().unwrap() = tokio::time::Instant::now();
+                (r, None)
+            }
+        };
+        let stuck = |_: Ipv4Addr, _: u16| std::future::pending::<Option<banner::HttpInfo>>();
+        let events = timed(net(1, 40), quiet(), web, stuck).await;
+        let end = events.last().unwrap().0;
+        let after = end - *last_check.lock().unwrap();
+        assert!(after <= Duration::from_secs(21), "{after:?}");
+        let Some((_, ScanEvent::Finished { devices, .. })) = events.last() else {
+            panic!()
+        };
+        assert_eq!(devices.len(), 40);
+        assert!(devices.iter().all(|d| d.open_ports == vec![80]));
+    }
+
+    /// Port checks and web reads together never use more connections than
+    /// `concurrency`, and web reads stay within 8 at once.
+    #[tokio::test(start_paused = true)]
+    async fn connections_never_exceed_concurrency_web_reads_included() {
+        let now = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let web_now = Arc::new(AtomicUsize::new(0));
+        let web_most = Arc::new(AtomicUsize::new(0));
+        let (n, m) = (now.clone(), most.clone());
+        let probe = move |a: SocketAddr, t: Duration| {
+            let (n, m) = (n.clone(), m.clone());
+            async move {
+                m.fetch_max(n.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                let r = if a.port() == 80 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    PortState::Open
+                } else {
+                    tokio::time::sleep(t).await;
+                    PortState::Silent
+                };
+                n.fetch_sub(1, Ordering::SeqCst);
+                (r, None)
+            }
+        };
+        let (n, m, wn, wm) = (now.clone(), most.clone(), web_now.clone(), web_most.clone());
+        let fetch = move |_: Ipv4Addr, _: u16| {
+            let (n, m, wn, wm) = (n.clone(), m.clone(), wn.clone(), wm.clone());
+            async move {
+                m.fetch_max(n.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                wm.fetch_max(wn.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(2500)).await;
+                n.fetch_sub(1, Ordering::SeqCst);
+                wn.fetch_sub(1, Ordering::SeqCst);
+                None
+            }
+        };
+        let opts = ScanOptions {
+            concurrency: 16,
+            ..quiet()
+        };
+        timed(net(2, 30), opts, probe, fetch).await;
+        assert!(most.load(Ordering::SeqCst) <= 16, "{most:?}");
+        assert!(most.load(Ordering::SeqCst) > 8, "the limit was not reached");
+        assert!(web_most.load(Ordering::SeqCst) <= 8, "{web_most:?}");
+        assert!(
+            web_most.load(Ordering::SeqCst) > 1,
+            "web reads ran one by one"
+        );
+    }
+
+    /// The counter moves at least every second, at low concurrency and
+    /// with a long own list.
+    #[tokio::test(start_paused = true)]
+    async fn the_counter_moves_at_least_every_second() {
+        let start = tokio::time::Instant::now();
+        let opts = ScanOptions {
+            concurrency: 16,
+            ..quiet()
+        };
+        let events = timed(net(3, 64), opts, silent, |_, _| async { None }).await;
+        let gap = longest_still(&events, start);
+        assert!(gap <= Duration::from_secs(1), "concurrency 16: {gap:?}");
+
+        let start = tokio::time::Instant::now();
+        let own: Vec<u16> = (1000..1100).collect();
+        let events = timed(net(4, 64), quiet().with_ports(own), silent, |_, _| async {
+            None
+        })
+        .await;
+        let gap = longest_still(&events, start);
+        assert!(gap <= Duration::from_secs(1), "100 own ports: {gap:?}");
+    }
+
+    /// A first look with more ports than connections reports the ports
+    /// tried, out of addresses x first-look ports.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_first_look_reports_the_ports_tried() {
+        let start = tokio::time::Instant::now();
+        let own: Vec<u16> = (1000..1100).collect();
+        let opts = ScanOptions {
+            concurrency: 16,
+            ..quiet().with_ports(own)
+        };
+        let events = timed(net(5, 6), opts, silent, |_, _| async { None }).await;
+        let ports: Vec<(usize, usize)> = events
+            .iter()
+            .filter_map(|(_, e)| match e {
+                ScanEvent::Ports { done, total } => Some((*done, *total)),
+                _ => None,
+            })
+            .collect();
+        assert!(ports.len() > 4, "{ports:?}");
+        assert!(ports.iter().all(|(_, t)| *t == 600), "{ports:?}");
+        assert!(ports.windows(2).all(|w| w[0].0 <= w[1].0));
+        let gap = longest_still(&events, start);
+        assert!(gap <= Duration::from_secs(1), "{gap:?}");
+    }
+
+    /// An address that said nothing in the first look is never tried on
+    /// the other ports; one that answered is, and only afterwards.
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_address_is_never_tried_on_the_other_ports() {
+        let (a, b) = (Ipv4Addr::new(10, 9, 6, 1), Ipv4Addr::new(10, 9, 6, 2));
+        let log: Arc<Mutex<Vec<(Ipv4Addr, u16)>>> = Arc::default();
+        let seen = log.clone();
+        let probe = move |s: SocketAddr, t: Duration| {
+            let seen = seen.clone();
+            async move {
+                let IpAddr::V4(ip) = s.ip() else {
+                    unreachable!()
+                };
+                seen.lock().unwrap().push((ip, s.port()));
+                if ip == a && s.port() == 80 {
+                    return (PortState::Open, None);
+                }
+                tokio::time::sleep(t).await;
+                (PortState::Silent, None)
+            }
+        };
+        let opts = ScanOptions {
+            find_ports: vec![80, 81],
+            ports: vec![80, 81, 82, 83],
+            ..quiet()
+        };
+        timed(vec![a, b], opts, probe, |_, _| async { None }).await;
+        let log = log.lock().unwrap();
+        assert!(
+            log.iter().filter(|(ip, _)| *ip == b).all(|(_, p)| *p <= 81),
+            "{log:?}"
+        );
+        let at = |ip, port| log.iter().position(|e| *e == (ip, port));
+        assert!(at(a, 82).is_some() && at(a, 83).is_some(), "{log:?}");
+        assert!(at(a, 82) > at(a, 81), "{log:?}");
+    }
+
+    /// Own ports wait as long as they always did.
+    #[test]
+    fn own_ports_keep_the_connect_timeout() {
+        let o = ScanOptions::default().with_ports(vec![22]);
+        assert_eq!(o.find_timeout, o.connect_timeout);
+        assert_eq!(o.find_timeout, Duration::from_millis(800));
     }
 }

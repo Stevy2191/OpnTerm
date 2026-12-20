@@ -711,6 +711,22 @@ pub fn identify_with(rules: &RuleSet, s: &Signals) -> Guess {
         }
     }
 
+    // This computer's default gateway is the network's router, whatever
+    // its maker's other rules lean to; the OS guess below stays.
+    if s.gateway {
+        const WHY: &str = "This network's router";
+        let was_router = guess.kind == DeviceKind::Router;
+        guess.kind = DeviceKind::Router;
+        guess.confidence = if was_router {
+            guess.confidence.max(GATEWAY_CONFIDENCE)
+        } else {
+            GATEWAY_CONFIDENCE
+        };
+        guess.why.retain(|w| w != WHY);
+        guess.why.insert(0, WHY.to_string());
+        guess.why.truncate(6);
+    }
+
     // The OS: highest score above its threshold, ties by name.
     let mut os_ranked: Vec<(&String, i32)> = oses.iter().map(|(o, v)| (o, v.0)).collect();
     os_ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
@@ -733,6 +749,9 @@ pub fn identify_with(rules: &RuleSet, s: &Signals) -> Guess {
     }
     guess
 }
+
+/// The confidence in "Router" for a default gateway.
+const GATEWAY_CONFIDENCE: u8 = 95;
 
 /// The OS names the rules give Apple's devices.
 const APPLE_OSES: &[&str] = &["macOS", "iOS/iPadOS", "tvOS", "watchOS"];

@@ -33,7 +33,8 @@
 #   smb          the OS an SMB server names
 #   sys_descr    SNMP sysDescr
 #   ttl          [low, high]: the TTL of the ping reply
-#   gateway      true: one of this computer's default gateways
+#   gateway      true: one of this computer's default gateways (a gateway is
+#                always called Router, whatever the rules say: see identify)
 #   forwards     true: its SNMP says it forwards traffic (ipForwarding)
 #   why          optional: the text shown instead of the matched signals
 
@@ -41,14 +42,10 @@ settings = { min_score = 30, min_confidence = 25, min_os_score = 20 }
 
 rule = [
   # --- Manufacturers: network gear ----------------------------------------
-  { gateway = true, type = 'router', weight = 100, why = "This network's router" },
-  # Weights stop at 100, so the router's lead over what the manufacturer
-  # leans to is made by taking those away.
-  { gateway = true, type = 'access_point', weight = -40 },
-  { gateway = true, type = 'switch', weight = -40 },
-  { gateway = true, type = 'firewall', weight = -40 },
-  # A Linux server running Docker forwards too: only a hint.
+  # A Linux server running Docker forwards too: only a hint, and less of
+  # one when its SNMP says "Linux" and nothing else points to a router.
   { forwards = true, type = 'router', weight = 30, why = 'Forwards traffic' },
+  { forwards = true, sys_descr = '(?i)linux', type = 'router', weight = -25 },
   { vendor = '(?i)cisco systems', type = 'switch', weight = 35 },
   { vendor = '(?i)cisco systems', type = 'router', weight = 20 },
   { vendor = '(?i)cisco systems', type = 'access_point', weight = 8 },

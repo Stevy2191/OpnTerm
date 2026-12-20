@@ -40,9 +40,11 @@ pub async fn sweep(
     let sock = Arc::new(sock);
     // When each request went out, for the round-trip time.
     let sent: Arc<Mutex<HashMap<Ipv4Addr, Instant>>> = Arc::default();
-    let rx = {
+    // Stopped with this function, however it ends: if the caller drops it
+    // (a stopped scan), the receive loop must not outlive it.
+    let _rx = {
         let (sock, replied, sent) = (sock.clone(), replied.clone(), sent.clone());
-        tokio::spawn(async move {
+        AbortOnDrop(tokio::spawn(async move {
             let mut buf = [0u8; 1500];
             loop {
                 let Ok((n, from)) = sock.recv_from(&mut buf).await else {
@@ -64,7 +66,7 @@ pub async fn sweep(
                         });
                 }
             }
-        })
+        }))
     };
     let id = (std::process::id() & 0xffff) as u16;
     for (seq, addr) in targets.iter().enumerate() {
@@ -77,8 +79,16 @@ pub async fn sweep(
         tokio::time::sleep(interval).await;
     }
     tokio::time::sleep(wait).await;
-    rx.abort();
     true
+}
+
+/// Aborts its task when dropped.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// Pings `addr` once: the round-trip time, `Ok(None)` when no reply came
@@ -165,6 +175,32 @@ pub fn checksum(data: &[u8]) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dropping a sweep that is waiting for replies ends its receive loop.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_sweep_leaves_no_task() {
+        if !matches!(
+            ping_once(Ipv4Addr::LOCALHOST, 1, Duration::from_millis(500)).await,
+            Ok(Some(_))
+        ) {
+            eprintln!("skipped: no ping on this machine");
+            return;
+        }
+        let handle = tokio::runtime::Handle::current();
+        let before = handle.metrics().num_alive_tasks();
+        let task = tokio::spawn(sweep(
+            vec![Ipv4Addr::LOCALHOST],
+            Duration::from_millis(1),
+            Duration::from_secs(30),
+            Arc::default(),
+        ));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(handle.metrics().num_alive_tasks() > before);
+        task.abort();
+        let _ = task.await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(handle.metrics().num_alive_tasks(), before);
+    }
 
     #[test]
     fn request_checksum_verifies() {

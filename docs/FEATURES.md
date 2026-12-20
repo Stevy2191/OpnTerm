@@ -799,7 +799,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   full backup of the app (`.opnbackup`) to restore on a new computer
 - **Scan network**: find devices on a subnet (picked from your Mac's networks, or
   typed as `192.168.1.0/24` or `10.0.9.10-50`) and add the ones you tick as hosts.
-  It pings each address and tries the SSH, Telnet, web and RDP ports, looks up names,
+  It works in two steps: first every address is pinged and tried on a few ports (SSH, web,
+  RDP and some others) to see what is there; then only the devices that answer are tried on
+  the rest of the ports and asked for their web page. It also looks up names,
   suggests SSH or Telnet, and marks devices you already have. Right-click a folder,
   or Shell > Scan Network for Hosts. "Ports to check" picks the TCP ports tried
   (Everything useful, or your own list; hover one to see its ports; 1-65535 is every port, for a few addresses). Tick devices and "Add N hosts" puts them in a folder, each once. Each scan

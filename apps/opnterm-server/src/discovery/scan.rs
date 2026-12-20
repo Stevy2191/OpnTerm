@@ -256,7 +256,24 @@ pub(crate) struct Plan {
     /// The ports every address is looked at on first; the same as `ports`
     /// for the user's own list.
     pub find_ports: Vec<u16>,
+    /// The ports are the user's own list, tried on every address.
+    pub own_list: bool,
     pub left_out: u32,
+}
+
+/// The scan's options for a plan; the user's own ports wait as long for a
+/// connection as they always did.
+fn options(p: &Plan, snmp: Option<Community>) -> ScanOptions {
+    let mut o = ScanOptions {
+        ports: p.ports.clone(),
+        find_ports: p.find_ports.clone(),
+        snmp,
+        ..Default::default()
+    };
+    if p.own_list {
+        o.find_timeout = o.connect_timeout;
+    }
+    o
 }
 
 /// Checks a scan request: the addresses and ports, the size limit, and
@@ -293,14 +310,19 @@ pub(crate) fn plan(
     // only, whatever the client checked.
     all_ports_limit(all.len(), &ports).map_err(|e| AppError::Told(ErrorCode::BadRequest, e))?;
     let ports: Vec<u16> = ports.into_iter().filter(|p| port_allowed(*p)).collect();
-    // The relay's rules hold for the first look too: with nothing left, it
-    // goes by ping alone.
+    // The relay's rules hold for the first look too. With none of the usual
+    // first-look ports allowed, the first look uses the allowed ports.
     let find_ports: Vec<u16> = if default_list {
-        opnterm_scan::FIND_PORTS
+        let usual: Vec<u16> = opnterm_scan::FIND_PORTS
             .iter()
             .copied()
             .filter(|p| port_allowed(*p))
-            .collect()
+            .collect();
+        if usual.is_empty() {
+            ports.clone()
+        } else {
+            usual
+        }
     } else {
         ports.clone()
     };
@@ -323,6 +345,7 @@ pub(crate) fn plan(
         addresses,
         ports,
         find_ports,
+        own_list: !default_list,
     })
 }
 
@@ -392,15 +415,12 @@ pub(crate) async fn start(
         total: p.addresses.len() as u32,
         left_out: p.left_out,
     };
-    let opts = ScanOptions {
-        ports: p.ports.clone(),
-        find_ports: p.find_ports.clone(),
-        snmp: req
-            .snmp_community
+    let opts = options(
+        &p,
+        req.snmp_community
             .filter(|c| !c.trim().is_empty())
             .map(Community),
-        ..Default::default()
-    };
+    );
     tracing::info!(
         "discovery scan started: {} addresses{}",
         p.addresses.len(),
@@ -678,7 +698,8 @@ mod tests {
         let p = plan(&req("10.0.0.1", None), 1024, |_| false, |port| port != 22).unwrap();
         assert!(!p.find_ports.contains(&22) && !p.ports.contains(&22));
         assert_eq!(p.find_ports.len(), find.len() - 1);
-        // Nothing left for the first look: ping alone.
+        // Nothing of the usual first look allowed: the first look uses the
+        // allowed ports.
         let p = plan(
             &req("10.0.0.1", None),
             1024,
@@ -686,10 +707,22 @@ mod tests {
             |port| !find.contains(&port),
         )
         .unwrap();
-        assert!(p.find_ports.is_empty() && !p.ports.is_empty());
+        assert!(!p.ports.is_empty() && p.find_ports == p.ports);
+        assert!(p.find_ports.iter().all(|port| !find.contains(port)));
         // Their own ports are the only ones tried.
         let p = plan(&req("10.0.0.1", Some("22, 80")), 1024, |_| false, |_| true).unwrap();
         assert_eq!((p.find_ports, p.ports), (vec![22, 80], vec![22, 80]));
+    }
+
+    /// Their own ports wait as long as they always did.
+    #[test]
+    fn own_ports_keep_the_connect_timeout() {
+        let p = plan(&req("10.0.0.1", Some("22")), 1024, |_| false, |_| true).unwrap();
+        let o = options(&p, None);
+        assert_eq!(o.find_timeout, o.connect_timeout);
+        let p = plan(&req("10.0.0.1", None), 1024, |_| false, |_| true).unwrap();
+        let o = options(&p, None);
+        assert!(o.find_timeout < o.connect_timeout);
     }
 
     #[test]

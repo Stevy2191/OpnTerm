@@ -735,3 +735,110 @@ fn hostile_signals_do_not_break_the_guess() {
     // The why stays short.
     assert!(d.guess.why.iter().all(|w| w.chars().count() < 80));
 }
+
+/// The gateway is the router, whatever the maker's other rules lean to,
+/// with high confidence.
+#[test]
+fn a_gateway_is_a_router_whoever_made_it() {
+    for vendor in [
+        "Ubiquiti Inc",
+        "Cisco Systems, Inc",
+        "Fortinet, Inc.",
+        "Netgate",
+        "Raspberry Pi Trading Ltd",
+        "Synology Incorporated",
+    ] {
+        let d = device(Rec {
+            vendor: Some(vendor),
+            ports: &[80, 443],
+            gateway: true,
+            ..Rec::default()
+        });
+        let g = &d.guess;
+        assert_eq!(g.kind, DeviceKind::Router, "{vendor}: {g:?}");
+        assert!(g.confidence >= 90, "{vendor}: {g:?}");
+        assert_eq!(
+            g.why.first().map(String::as_str),
+            Some("This network's router")
+        );
+    }
+}
+
+/// A firewall that is the gateway is still called Router, and a device
+/// that is not the gateway stays a firewall.
+#[test]
+fn a_firewall_that_is_the_gateway_is_a_router() {
+    for (vendor, title, name) in [
+        ("Fortinet, Inc.", "FortiGate", "fortigate-1"),
+        ("Netgate", "pfSense - Login", "pfsense"),
+    ] {
+        let rec = |gateway| Rec {
+            vendor: Some(vendor),
+            ports: &[80, 443],
+            names: Box::leak(Box::new([("DNS", name)])),
+            web: Some((80, None, Some(title))),
+            gateway,
+            ..Rec::default()
+        };
+        let g = device(rec(true)).guess;
+        assert_eq!(g.kind, DeviceKind::Router, "{vendor}: {g:?}");
+        assert!(g.confidence >= 90, "{vendor}: {g:?}");
+        let g = device(rec(false)).guess;
+        assert_eq!(g.kind, DeviceKind::Firewall, "{vendor}: {g:?}");
+        assert!(g.confidence >= 90, "{vendor}: {g:?}");
+    }
+}
+
+/// A Linux gateway is a router, and its OS guess stays.
+#[test]
+fn a_linux_gateway_is_a_router_and_still_linux() {
+    let d = device(Rec {
+        ports: &[22, 53],
+        ssh: Some("SSH-2.0-OpenSSH_9.6p1 Ubuntu-3"),
+        ttl: Some(64),
+        gateway: true,
+        ..Rec::default()
+    });
+    let g = &d.guess;
+    assert_eq!(g.kind, DeviceKind::Router, "{g:?}");
+    assert!(g.confidence >= 90, "{g:?}");
+    assert_eq!(g.os.as_deref(), Some("Linux"), "{g:?}");
+}
+
+/// A type the user set wins over the gateway.
+#[test]
+fn the_users_type_wins_over_the_gateway() {
+    let mut d = device(Rec {
+        gateway: true,
+        ..Rec::default()
+    });
+    d.user_kind = Some(DeviceKind::Firewall);
+    assert_eq!(d.kind(), DeviceKind::Firewall);
+}
+
+/// A thin Docker host: forwards, answers DNS and web, says "Linux" over
+/// SNMP and shows no SSH line. Not a router.
+#[test]
+fn a_thin_docker_host_is_not_a_router() {
+    let d = device(Rec {
+        forwards: true,
+        ttl: Some(64),
+        ports: &[53, 80],
+        sys_descr: Some("Linux host 6.8.0 x86_64"),
+        ..Rec::default()
+    });
+    assert_ne!(d.guess.kind, DeviceKind::Router, "{:?}", d.guess);
+}
+
+/// A router that runs Linux and forwards stays one.
+#[test]
+fn a_linux_router_that_forwards_is_still_a_router() {
+    let d = device(Rec {
+        vendor: Some("Ubiquiti Inc"),
+        forwards: true,
+        ports: &[22, 80, 443],
+        sys_descr: Some("Ubiquiti UniFi UDM-SE 4.0.6 Linux 4.19.152 al324"),
+        ..Rec::default()
+    });
+    assert_eq!(d.guess.kind, DeviceKind::Router, "{:?}", d.guess);
+}

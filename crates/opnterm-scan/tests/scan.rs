@@ -335,16 +335,9 @@ async fn other_ports_are_tried_only_after_it_is_found() {
     both.sort_unstable();
     assert_eq!(devices[0].open_ports, both);
     assert!(hits_b.load(Ordering::SeqCst) >= 1);
-    // The second port was reported after the first one.
-    let first_a = events
-        .iter()
-        .position(|e| matches!(e, ScanEvent::Answered(d) if d.open_ports.contains(&a)))
-        .expect("found by the find step");
-    let with_b = events
-        .iter()
-        .position(|e| matches!(e, ScanEvent::Answered(d) if d.open_ports.contains(&b)))
-        .expect("found by the identify step");
-    assert!(first_a <= with_b);
+    // That a silent address is never tried on the second port, and that
+    // the second port comes after the first, is checked in the scan's own
+    // tests (a recording probe).
 }
 
 #[tokio::test]
