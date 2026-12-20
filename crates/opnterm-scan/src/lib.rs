@@ -62,20 +62,18 @@ pub use names::{NameSource, UpnpInfo, best_name};
 pub use neigh::{Neighbour, attach_neighbours};
 pub use targets::{MAX_TARGETS, Network, Targets, mask, prefix_of};
 
-/// Ports probed by default: SSH, Telnet, and common management ports that
-/// show a device is there (web UI, RDP).
-pub const DEFAULT_PORTS: &[u16] = &[22, 23, 80, 443, 3389];
-
-/// The "Common 100" preset: the 100 TCP ports most often found open
-/// (after nmap's frequency table), ascending.
-pub const COMMON_PORTS: [u16; 100] = [
-    7, 9, 13, 21, 22, 23, 25, 26, 37, 53, 79, 80, 81, 88, 106, 110, 111, 113, 119, 135, 139, 143,
-    144, 179, 199, 389, 427, 443, 444, 445, 465, 513, 514, 515, 543, 544, 548, 554, 587, 631, 646,
-    873, 990, 993, 995, 1025, 1026, 1027, 1028, 1029, 1110, 1433, 1720, 1723, 1755, 1900, 2000,
-    2001, 2049, 2121, 2717, 3000, 3128, 3306, 3389, 3986, 4899, 5000, 5009, 5051, 5060, 5101, 5190,
-    5357, 5432, 5631, 5666, 5800, 5900, 6000, 6001, 6646, 7070, 8000, 8008, 8009, 8080, 8081, 8443,
-    8888, 9100, 9999, 10000, 32768, 49152, 49153, 49154, 49155, 49156, 49157,
+/// The ports whose answers say what a device is, ascending. The plain
+/// words for each are in `opnterm_discovery::ports::USEFUL`, which a test
+/// keeps equal to this list.
+pub const USEFUL_PORTS: &[u16] = &[
+    21, 22, 23, 25, 53, 80, 88, 135, 139, 389, 443, 445, 515, 548, 554, 631, 1433, 1521, 1883,
+    2049, 3306, 3389, 5000, 5001, 5060, 5432, 5900, 5985, 6379, 7000, 8000, 8006, 8008, 8009, 8080,
+    8123, 8443, 8883, 9000, 9090, 9100, 10000, 32400, 62078,
 ];
+
+/// The few ports a first look at an address tries: enough to tell that a
+/// device is there.
+pub const FIND_PORTS: &[u16] = &[22, 23, 80, 135, 443, 445, 3389, 8080, 9100];
 
 /// Pings `addr` once (unprivileged ICMP): the round-trip time, `Ok(None)`
 /// when no reply came within `timeout`, or an error when ping is not
@@ -225,7 +223,7 @@ impl std::fmt::Debug for Community {
 impl Default for ScanOptions {
     fn default() -> Self {
         ScanOptions {
-            ports: DEFAULT_PORTS.to_vec(),
+            ports: USEFUL_PORTS.to_vec(),
             connect_timeout: Duration::from_millis(800),
             ping_wait: Duration::from_millis(1500),
             concurrency: 128,

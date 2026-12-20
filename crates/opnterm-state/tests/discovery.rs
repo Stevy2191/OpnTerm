@@ -9,7 +9,8 @@ use opnterm_core::model::{Host, HostSettings, Protocol};
 use opnterm_core::order::OrderKey;
 use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_state::discovery::*;
-use serde_json::Value;
+use opnterm_state::ports;
+use serde_json::{Value, json};
 
 fn dev(ip: &str) -> DiscoveredDevice {
     DiscoveredDevice {
@@ -499,33 +500,53 @@ fn notes_are_filtered_and_exported() {
 }
 
 #[test]
+fn useful_ports_match_the_scanner_and_have_words() {
+    let ours: Vec<u16> = ports::USEFUL.iter().map(|(p, _)| *p).collect();
+    assert_eq!(ours, opnterm_scan::USEFUL_PORTS); // both ascending
+    assert!(opnterm_scan::FIND_PORTS.iter().all(|p| ours.contains(p)));
+}
+
+#[test]
+fn offers_are_plain_and_not_repeated() {
+    assert_eq!(ports::offers_text(&[22, 80, 443]), "SSH, Web page");
+    assert_eq!(
+        ports::offers_text(&[139, 445, 3389]),
+        "File sharing, Remote Desktop"
+    );
+    assert_eq!(ports::offers_text(&[80, 8081]), "Web page, port 8081");
+    assert_eq!(ports::offers_text(&[]), "");
+    assert_eq!(ports::port_words(62078), Some("iPhone or iPad"));
+    assert_eq!(ports::port_words(8081), None);
+}
+
+#[test]
+fn old_port_choices_load() {
+    for old in ["opnterm", "ssh", "common100", "all"] {
+        assert_eq!(PortPreset::from_key(old), PortPreset::Useful);
+    }
+    let p = DiscoveryPrefs::from_json(Some(&json!({"ports":"custom","custom_ports":"22, 8081"})));
+    assert_eq!(
+        (p.ports, p.custom_ports.as_str()),
+        (PortPreset::Custom, "22, 8081")
+    );
+}
+
+#[test]
 fn port_presets_are_the_same_everywhere() {
     use PortPreset::*;
     let labels: Vec<_> = PortPreset::ALL.iter().map(|p| p.label()).collect();
-    assert_eq!(
-        labels,
-        [
-            "OpnTerm ports",
-            "SSH only",
-            "Top 100",
-            "All ports",
-            "Custom"
-        ]
-    );
-    assert_eq!(OpnTerm.ports().unwrap(), [22, 23, 80, 443, 3389]);
-    assert_eq!(SshOnly.ports().unwrap(), [22]);
-    assert_eq!(Common.ports().unwrap().len(), 100);
-    let all = All.ports().unwrap();
-    assert_eq!((all.len(), all[0], all[65534]), (65535, 1, 65535));
+    assert_eq!(labels, ["Everything useful", "My own ports"]);
+    assert_eq!(Useful.key(), "useful");
+    assert_eq!(Custom.key(), "custom");
+    assert_eq!(Useful.ports().unwrap(), opnterm_scan::USEFUL_PORTS);
     assert_eq!(Custom.ports(), None);
     // The text the web page sends parses back to the same preset.
-    for p in [OpnTerm, SshOnly, Common, All] {
-        let t = p.text().unwrap();
-        assert_eq!(PortPreset::of_text(&t), p, "{t}");
-        assert_eq!(parse_scan_ports(&t).unwrap(), p.ports().unwrap());
-    }
-    assert_eq!(PortPreset::of_text(""), OpnTerm);
+    let t = Useful.text().unwrap();
+    assert_eq!(PortPreset::of_text(&t), Useful, "{t}");
+    assert_eq!(parse_scan_ports(&t).unwrap(), Useful.ports().unwrap());
+    assert_eq!(PortPreset::of_text(""), Useful);
     assert_eq!(PortPreset::of_text("22, 80"), Custom);
+    assert_eq!(PortPreset::of_text("1-65535"), Custom);
     assert_eq!(PortPreset::of_text("nonsense"), Custom);
     // Custom stays capped; the All ports range is read only by a scan.
     assert!(parse_ports("1-65535").is_err());
@@ -536,9 +557,10 @@ fn port_presets_are_the_same_everywhere() {
 
 #[test]
 fn all_ports_is_limited_to_sixteen_addresses() {
-    let all = PortPreset::All.ports().unwrap();
+    // Typing 1-65535 as own ports is every port.
+    let all = parse_scan_ports("1-65535").unwrap();
     assert!(is_all_ports(&all));
-    assert!(!is_all_ports(&PortPreset::Common.ports().unwrap()));
+    assert!(!is_all_ports(&PortPreset::Useful.ports().unwrap()));
     assert!(!is_all_ports(&(1..=1024).collect::<Vec<u16>>()));
     assert!(all_ports_limit(16, &all).is_ok());
     assert_eq!(
@@ -567,28 +589,21 @@ fn all_ports_estimate() {
 }
 
 #[test]
-fn the_all_preset_is_stored_and_old_apps_fall_back() {
+fn the_port_choice_is_stored_and_old_keys_fall_back() {
     let mut p = DiscoveryPrefs::default();
-    assert_eq!(p.ports, PortPreset::OpnTerm);
-    p.ports = PortPreset::All;
+    assert_eq!(p.ports, PortPreset::Useful);
+    p.ports = PortPreset::Custom;
     let json = p.to_json();
-    assert_eq!(json["ports"], "all");
+    assert_eq!(json["ports"], "custom");
     assert_eq!(DiscoveryPrefs::from_json(Some(&json)), p);
-    // A key this version does not know (what an older app sees for `all`)
-    // loads as the default, and the rest of the settings still load.
+    // A key this version does not know loads as the default, and the rest
+    // of the settings still load.
     let mut v = json.clone();
     v["ports"] = "something-newer".into();
     v["parallel"] = 64.into();
     let back = DiscoveryPrefs::from_json(Some(&v));
-    assert_eq!(back.ports, PortPreset::OpnTerm);
+    assert_eq!(back.ports, PortPreset::Useful);
     assert_eq!(back.parallel, 64);
-    // The stored key of the older presets did not change.
-    for (p, k) in [
-        (PortPreset::OpnTerm, "opnterm"),
-        (PortPreset::SshOnly, "ssh"),
-        (PortPreset::Common, "common100"),
-        (PortPreset::Custom, "custom"),
-    ] {
-        assert_eq!(p.key(), k);
-    }
+    assert_eq!(PortPreset::Useful.key(), "useful");
+    assert_eq!(PortPreset::Custom.key(), "custom");
 }

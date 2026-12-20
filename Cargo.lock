@@ -5692,6 +5692,7 @@ dependencies = [
  "opnterm-highlight",
  "opnterm-metrics",
  "opnterm-proto",
+ "opnterm-scan",
  "opnterm-skin",
  "opnterm-sync",
  "opnterm-vault",

@@ -13,6 +13,7 @@ pub mod dashboard;
 pub mod server_route;
 pub use opnterm_discovery::device_kind;
 pub use opnterm_discovery::discovery;
+pub use opnterm_discovery::ports;
 pub mod files;
 pub mod folder_settings;
 pub mod fonts;

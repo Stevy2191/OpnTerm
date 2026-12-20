@@ -82,28 +82,23 @@ with Browser(1400, 950) as b:
     assert "bridge network" in note, note
     print("1 Scan network… opens the Discovery tab, with the bridge note")
 
-    # The port presets, the same as the app's: OpnTerm ports (the default),
-    # SSH only, Top 100, All ports, Custom.
+    # The port choices, the same as the app's: Everything useful (the
+    # default) and My own ports.
     labels = b.js("[...document.querySelectorAll('.disc-presets .seg')].map(x => x.innerText.trim())")
-    assert labels == ["OpnTerm ports", "SSH only", "Top 100", "All ports", "Custom"], labels
+    assert labels == ["Everything useful", "My own ports"], labels
     on = lambda: b.js("[...document.querySelectorAll('.disc-presets .seg.on')].map(x => x.dataset.preset)")
     preset = lambda key: b.js(f"document.querySelector('.disc-presets .seg[data-preset=\"{key}\"]').click()")
-    assert on() == ["opnterm"], on()
+    assert on() == ["useful"], on()
     tips = b.js("[...document.querySelectorAll('.disc-presets .seg')].map(x => x.title)")
-    assert "22 SSH, 23 Telnet" in tips[0] and "Only SSH" in tips[1] and "100 TCP ports" in tips[2], tips
-    assert "at most 16 addresses" in tips[3], tips
-    preset("ssh")
-    assert b.js("document.querySelector('#disc-ports').value") == "22" and on() == ["ssh"]
-    preset("common100")
-    top = b.js("document.querySelector('#disc-ports').value").split(", ")
-    assert len(top) == 100 and top[:3] == ["7", "9", "13"] and on() == ["common100"], top
-    preset("opnterm")
-    assert b.js("document.querySelector('#disc-ports').value") == "22, 23, 80, 443, 3389"
+    assert "22 SSH, 23 Telnet" in tips[0] and "at most 16 addresses" in tips[1], tips
     preset("custom")
     assert on() == ["custom"], on()
-    # All ports: more than 16 addresses is refused, inline, and nothing starts.
-    preset("all")
-    assert b.js("document.querySelector('#disc-ports').value") == "1-65535" and on() == ["all"]
+    preset("useful")
+    assert on() == ["useful"], on()
+    # All ports, typed as own ports: more than 16 addresses is refused,
+    # inline, and nothing starts.
+    fill(b, "#disc-ports", "1-65535")
+    assert on() == ["custom"], on()
     fill(b, "#disc-targets", "10.0.0.0/24")
     b.js("document.querySelector('#disc-scan').click()")
     b.wait("(document.querySelector('.banner.err')?.innerText || '').includes('this range has 254')",
@@ -125,7 +120,7 @@ with Browser(1400, 950) as b:
     b.js("window.__autoconfirm = true")
     assert not b.js("(document.querySelector('#disc-progress-text')?.innerText || '').length"), "a scan started"
     assert not b.js("!!document.querySelector('.banner.err')")
-    print("1b port presets, and All ports: at most 16 addresses, and a confirmation with its estimate")
+    print("1b port choices, and 1-65535 as own ports: at most 16 addresses, and a confirmation with its estimate")
 
     # A scan of this machine: the SSH and Telnet fixtures' ports.
     fill(b, "#disc-targets", "127.0.0.1")

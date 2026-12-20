@@ -3,7 +3,7 @@
 //!
 //! - **Scan setup** at the top: this computer's networks (picked from a
 //!   list), typed addresses, subnets and ranges, saved address lists, the
-//!   ports to try (presets or a custom list), SNMP (off unless turned on,
+//!   ports to try (the useful ones or your own list), SNMP (off unless turned on,
 //!   with its community masked and never saved) and the parallel limit.
 //! - **Table**: devices stream in as they answer and fill in as names
 //!   arrive. Columns can be chosen and reordered (remembered in the
@@ -627,7 +627,6 @@ impl DiscoveryView {
         self.setup_error = None;
         if p == PortPreset::Custom
             && self.prefs.ports != PortPreset::Custom
-            && self.prefs.ports != PortPreset::All
             && self.custom_ports.read(cx).text().trim().is_empty()
             && let Ok(current) = self.ports(cx)
         {

@@ -232,11 +232,10 @@ async fn refusals_are_not_streamed() {
 }
 
 #[test]
-fn common_ports_preset() {
-    assert_eq!(opnterm_scan::COMMON_PORTS.len(), 100);
-    assert!(opnterm_scan::COMMON_PORTS.windows(2).all(|w| w[0] < w[1]));
-    for p in opnterm_scan::DEFAULT_PORTS {
-        assert!(opnterm_scan::COMMON_PORTS.contains(p), "{p}");
+fn useful_ports_list() {
+    assert!(opnterm_scan::USEFUL_PORTS.windows(2).all(|w| w[0] < w[1]));
+    for p in opnterm_scan::FIND_PORTS {
+        assert!(opnterm_scan::USEFUL_PORTS.contains(p), "{p}");
     }
 }
 

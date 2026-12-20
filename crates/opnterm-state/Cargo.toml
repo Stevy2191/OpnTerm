@@ -38,5 +38,7 @@ sha2 = "0.11.2"
 
 [dev-dependencies]
 tempfile = "3"
+# The port list here is kept equal to the scanner's.
+opnterm-scan = { path = "../opnterm-scan" }
 # An in-memory stand-in for the login keychain, for the forget tests.
 opnterm-vault = { path = "../opnterm-vault", features = ["test-util"] }

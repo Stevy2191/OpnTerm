@@ -8,6 +8,7 @@
 //!   type and notes for a device.
 //! - [`discovery`]: a found device, the table's columns, sorting and
 //!   filtering, what to scan (addresses and ports), actions and export.
+//! - [`ports`]: the list of useful ports, and their plain words.
 //! - [`inventory`]: remembered networks and their devices, and which are
 //!   new, changed and gone after a scan.
 //! - [`scan_import`]: found devices made into saved hosts.
@@ -17,6 +18,7 @@
 pub mod device_kind;
 pub mod discovery;
 pub mod inventory;
+pub mod ports;
 pub mod scan_import;
 #[cfg(feature = "proto")]
 pub mod wire;

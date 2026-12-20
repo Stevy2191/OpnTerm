@@ -280,7 +280,7 @@ pub(crate) fn plan(
         .map(str::trim)
         .filter(|p| !p.is_empty())
     {
-        None => opnterm_scan::DEFAULT_PORTS.to_vec(),
+        None => opnterm_scan::USEFUL_PORTS.to_vec(),
         Some(p) => parse_scan_ports(p).map_err(|e| AppError::Told(ErrorCode::BadRequest, e))?,
     };
     // More than 1024 ports is an All ports scan: it covers a few addresses

@@ -45,19 +45,6 @@ pub const ALL_PORTS_MAX_ADDRESSES: usize = 16;
 /// How long the scanner waits for one port to answer, in milliseconds
 /// (`opnterm_scan::ScanOptions::connect_timeout`'s default).
 pub const PROBE_TIMEOUT_MS: u64 = 800;
-/// The ports OpnTerm connects to: SSH, Telnet, web, RDP
-/// (`opnterm_scan::DEFAULT_PORTS`, which a test keeps equal).
-pub const DEFAULT_PORTS: [u16; 5] = [22, 23, 80, 443, 3389];
-/// The 100 TCP ports most often found open, ascending
-/// (`opnterm_scan::COMMON_PORTS`, which a test keeps equal).
-pub const COMMON_PORTS: [u16; 100] = [
-    7, 9, 13, 21, 22, 23, 25, 26, 37, 53, 79, 80, 81, 88, 106, 110, 111, 113, 119, 135, 139, 143,
-    144, 179, 199, 389, 427, 443, 444, 445, 465, 513, 514, 515, 543, 544, 548, 554, 587, 631, 646,
-    873, 990, 993, 995, 1025, 1026, 1027, 1028, 1029, 1110, 1433, 1720, 1723, 1755, 1900, 2000,
-    2001, 2049, 2121, 2717, 3000, 3128, 3306, 3389, 3986, 4899, 5000, 5009, 5051, 5060, 5101, 5190,
-    5357, 5432, 5631, 5666, 5800, 5900, 6000, 6001, 6646, 7070, 8000, 8008, 8009, 8080, 8081, 8443,
-    8888, 9100, 9999, 10000, 32768, 49152, 49153, 49154, 49155, 49156, 49157,
-];
 /// The All ports range, as typed in a port list.
 pub const ALL_PORTS_TEXT: &str = "1-65535";
 /// Saved address lists kept in the settings, at most.
@@ -567,41 +554,27 @@ impl Column {
     }
 }
 
-/// A port preset of the scan setup, the same on the app and the web page.
+/// A port choice of the scan setup, the same on the app and the web page.
 ///
 /// Kept in this computer's `settings.json` only (never synced). Stored by
-/// [`PortPreset::key`]; a key this version does not know (an older app
-/// reading `all`) loads as the default, so the rest of the settings load.
+/// [`PortPreset::key`]; a key this version does not know (the older
+/// `opnterm`, `ssh`, `common100` and `all`) loads as the default, so the
+/// rest of the settings load.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PortPreset {
-    /// The ports OpnTerm connects to (SSH, Telnet, web, RDP).
+    /// The useful ports ([`crate::ports::USEFUL`]).
     #[default]
-    OpnTerm,
-    /// SSH (port 22) only: the quickest scan.
-    SshOnly,
-    /// The 100 most common ports.
-    Common,
-    /// Every port, 1\u{2013}65535: slow, for a few addresses.
-    All,
-    /// The user's own list.
+    Useful,
+    /// The user's own list; `1-65535` there is every port.
     Custom,
 }
 
 impl PortPreset {
-    pub const ALL: [PortPreset; 5] = [
-        PortPreset::OpnTerm,
-        PortPreset::SshOnly,
-        PortPreset::Common,
-        PortPreset::All,
-        PortPreset::Custom,
-    ];
+    pub const ALL: [PortPreset; 2] = [PortPreset::Useful, PortPreset::Custom];
 
     pub fn key(self) -> &'static str {
         match self {
-            PortPreset::OpnTerm => "opnterm",
-            PortPreset::SshOnly => "ssh",
-            PortPreset::Common => "common100",
-            PortPreset::All => "all",
+            PortPreset::Useful => "useful",
             PortPreset::Custom => "custom",
         }
     }
@@ -616,42 +589,34 @@ impl PortPreset {
 
     pub fn label(self) -> &'static str {
         match self {
-            PortPreset::OpnTerm => "OpnTerm ports",
-            PortPreset::SshOnly => "SSH only",
-            PortPreset::Common => "Top 100",
-            PortPreset::All => "All ports",
-            PortPreset::Custom => "Custom",
+            PortPreset::Useful => "Everything useful",
+            PortPreset::Custom => "My own ports",
         }
     }
 
     /// The explanation on the preset's button.
     pub fn tip(self) -> String {
         match self {
-            PortPreset::OpnTerm => format!(
-                "The ports OpnTerm can connect to: {}",
-                port_list_text(&DEFAULT_PORTS)
+            PortPreset::Useful => format!(
+                "The ports that show what a device is: {}",
+                port_list_text(&PortPreset::useful_ports())
             ),
-            PortPreset::SshOnly => "Only SSH (port 22): the quickest scan".to_string(),
-            PortPreset::Common => format!(
-                "The {} TCP ports most often found open: {}",
-                COMMON_PORTS.len(),
-                port_list_text(&COMMON_PORTS)
+            PortPreset::Custom => format!(
+                "Your own list, such as 22, 80, 8000-8100. 1-65535 is every port: it takes a \
+                 long while and some firewalls treat it as an attack, so it covers at most \
+                 {ALL_PORTS_MAX_ADDRESSES} addresses at a time."
             ),
-            PortPreset::All => format!(
-                "Every TCP port, 1\u{2013}65535. It takes a long while and some firewalls treat \
-                 it as an attack, so it covers at most {ALL_PORTS_MAX_ADDRESSES} addresses at a time."
-            ),
-            PortPreset::Custom => "Your own list, such as 22, 80, 8000-8100".to_string(),
         }
+    }
+
+    fn useful_ports() -> Vec<u16> {
+        crate::ports::USEFUL.iter().map(|(p, _)| *p).collect()
     }
 
     /// The ports of a fixed preset; `None` for Custom.
     pub fn ports(self) -> Option<Vec<u16>> {
         match self {
-            PortPreset::OpnTerm => Some(DEFAULT_PORTS.to_vec()),
-            PortPreset::SshOnly => Some(vec![22]),
-            PortPreset::Common => Some(COMMON_PORTS.to_vec()),
-            PortPreset::All => Some((1..=u16::MAX).collect()),
+            PortPreset::Useful => Some(PortPreset::useful_ports()),
             PortPreset::Custom => None,
         }
     }
@@ -659,31 +624,21 @@ impl PortPreset {
     /// The port list as typed (the web page's Ports field); `None` for
     /// Custom.
     pub fn text(self) -> Option<String> {
-        match self {
-            PortPreset::All => Some(ALL_PORTS_TEXT.to_string()),
-            p => p
-                .ports()
-                .map(|v| v.iter().map(u16::to_string).collect::<Vec<_>>().join(", ")),
-        }
+        self.ports()
+            .map(|v| v.iter().map(u16::to_string).collect::<Vec<_>>().join(", "))
     }
 
-    /// Which preset a typed port list is: empty is OpnTerm (the server's
-    /// default), a list equal to a preset's is that preset, else Custom.
+    /// Which preset a typed port list is: empty is Useful (the server's
+    /// default), a list equal to Useful is Useful, else Custom.
     pub fn of_text(text: &str) -> PortPreset {
         if text.trim().is_empty() {
-            return PortPreset::OpnTerm;
+            return PortPreset::Useful;
         }
         match parse_scan_ports(text) {
-            Ok(list) => [
-                PortPreset::OpnTerm,
-                PortPreset::SshOnly,
-                PortPreset::Common,
-                PortPreset::All,
-            ]
-            .into_iter()
-            .find(|p| p.ports().as_deref() == Some(&list[..]))
-            .unwrap_or(PortPreset::Custom),
-            Err(_) => PortPreset::Custom,
+            Ok(list) if PortPreset::Useful.ports().as_deref() == Some(&list[..]) => {
+                PortPreset::Useful
+            }
+            _ => PortPreset::Custom,
         }
     }
 }
@@ -765,7 +720,7 @@ impl Default for DiscoveryPrefs {
             hidden: Vec::new(),
             sort: Column::Ip,
             descending: false,
-            ports: PortPreset::OpnTerm,
+            ports: PortPreset::Useful,
             custom_ports: String::new(),
             parallel: DEFAULT_PARALLEL,
             saved_targets: Vec::new(),
@@ -1582,8 +1537,6 @@ mod mac_source_tests {
 
     #[test]
     fn the_port_lists_match_the_scanner() {
-        assert_eq!(DEFAULT_PORTS, opnterm_scan::DEFAULT_PORTS);
-        assert_eq!(COMMON_PORTS, opnterm_scan::COMMON_PORTS);
         assert_eq!(
             u128::from(PROBE_TIMEOUT_MS),
             opnterm_scan::ScanOptions::default()
