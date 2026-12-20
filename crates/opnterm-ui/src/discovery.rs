@@ -832,7 +832,7 @@ impl DiscoveryView {
                 self.state.total = total;
             }
             // Not drawn yet.
-            ScanEvent::Checked(_) | ScanEvent::Ports { .. } => {}
+            ScanEvent::Checked(_) | ScanEvent::Ports { .. } | ScanEvent::Asked { .. } => {}
             ScanEvent::Answered(d) => {
                 let addr = d.addr;
                 if self.upsert(*d, now, false) {
@@ -1793,7 +1793,10 @@ impl DiscoveryView {
         }
         let now = now_ms();
         match ev {
-            ScanEvent::Progress { .. } | ScanEvent::Checked(_) | ScanEvent::Ports { .. } => {
+            ScanEvent::Progress { .. }
+            | ScanEvent::Checked(_)
+            | ScanEvent::Ports { .. }
+            | ScanEvent::Asked { .. } => {
                 return;
             }
             ScanEvent::Answered(d) => {

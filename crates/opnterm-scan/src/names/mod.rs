@@ -418,7 +418,7 @@ pub(crate) async fn lookup(plan: Plan, tx: Tx) {
     let addrs = &plan.addrs;
     let snmp = async {
         if let Some(c) = &plan.snmp {
-            snmp::lookup(addrs, &known, c, &plan.routers, &tx).await;
+            snmp::lookup(addrs, &known, c, &plan.routers, snmp::PORT, &tx).await;
         }
     };
     let dns = async {

@@ -416,3 +416,88 @@ fn forwarding_is_learned_once_and_kept() {
     assert!(!names::apply(&mut d, Finding::Forwards));
     assert!(d.forwards);
 }
+
+fn found(addr: &str) -> Device {
+    let mut d = Device::new(ip(addr));
+    d.open_ports = vec![22, 80];
+    d.ping = true;
+    d.rtt = Some(Duration::from_millis(3));
+    d
+}
+
+async fn asked(
+    devices: Vec<Device>,
+    router: SocketAddr,
+) -> (Vec<opnterm_scan::ScanEvent>, std::time::Duration) {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+    let start = std::time::Instant::now();
+    let run = tokio::spawn(async move {
+        opnterm_scan::ask_snmp_at(
+            devices,
+            opnterm_scan::Community("public".into()),
+            &[router.ip().to_string().parse().unwrap()],
+            router.port(),
+            tx,
+        )
+        .await;
+    });
+    let mut events = Vec::new();
+    while let Some(e) = rx.recv().await {
+        events.push(e);
+    }
+    run.await.unwrap();
+    (events, start.elapsed())
+}
+
+#[tokio::test]
+async fn the_router_fills_in_missing_macs() {
+    let router = agent(GATEWAY).await;
+    let before = vec![found("10.1.1.2"), found("10.1.1.3")];
+    let (events, _) = asked(before.clone(), router).await;
+    let n = events.len();
+    assert!(matches!(
+        events[n - 2],
+        opnterm_scan::ScanEvent::Asked {
+            router_answered: true
+        }
+    ));
+    let opnterm_scan::ScanEvent::Finished { devices, .. } = &events[n - 1] else {
+        panic!("Finished comes last: {events:?}");
+    };
+    assert_eq!(devices.len(), 2);
+    for (d, want) in devices
+        .iter()
+        .zip(["24:a4:3c:0d:0e:0f", "3c:2a:f4:01:02:03"])
+    {
+        assert_eq!(d.mac, Some(mac(want)));
+        assert_eq!(d.mac_source, Some(MacSource::RouterArp));
+    }
+    for (d, b) in devices.iter().zip(&before) {
+        assert_eq!(
+            (&d.open_ports, d.ping, d.rtt),
+            (&b.open_ports, b.ping, b.rtt)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_silent_router_is_reported() {
+    // Bound, never answered.
+    let sock = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
+    let router = sock.local_addr().unwrap();
+    let before = vec![found("10.1.1.2"), found("10.1.1.3")];
+    let (events, took) = asked(before.clone(), router).await;
+    let n = events.len();
+    assert!(matches!(
+        events[n - 2],
+        opnterm_scan::ScanEvent::Asked {
+            router_answered: false
+        }
+    ));
+    let opnterm_scan::ScanEvent::Finished { devices, .. } = &events[n - 1] else {
+        panic!("Finished comes last: {events:?}");
+    };
+    assert_eq!(devices, &before);
+    assert!(took < Duration::from_secs(6), "{took:?}");
+    drop(sock);
+}

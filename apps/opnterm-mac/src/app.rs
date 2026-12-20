@@ -464,18 +464,21 @@ const INSTALL_WAIT: Duration = Duration::from_secs(30);
 /// Discovery tab on the main thread.
 struct AppScanner;
 
-impl NetworkScanner for AppScanner {
-    fn start(
-        &self,
-        targets: Vec<Ipv4Addr>,
-        opts: opnterm_scan::ScanOptions,
+impl AppScanner {
+    /// Runs `job` (which reports to the channel) and forwards what it
+    /// sends to `on_event` on the main thread.
+    fn run<F>(
         cx: &mut App,
+        job: impl FnOnce(tokio::sync::mpsc::Sender<opnterm_scan::ScanEvent>) -> F,
         mut on_event: ScanEvents,
-    ) -> ScanHandle {
+    ) -> ScanHandle
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let (fwd, events) = async_channel::unbounded();
         let rt = cx.global::<Runtime>();
-        let job = rt.spawn(opnterm_scan::scan(targets, opts, tx));
+        let job = rt.spawn(job(tx));
         // tokio channel -> main thread. Both loops end once the scan task
         // ends (finished or aborted), which closes the channels.
         rt.spawn(async move {
@@ -493,6 +496,32 @@ impl NetworkScanner for AppScanner {
         .detach();
         let abort = job.abort_handle();
         ScanHandle::new(move || abort.abort())
+    }
+}
+
+impl NetworkScanner for AppScanner {
+    fn start(
+        &self,
+        targets: Vec<Ipv4Addr>,
+        opts: opnterm_scan::ScanOptions,
+        cx: &mut App,
+        on_event: ScanEvents,
+    ) -> ScanHandle {
+        Self::run(cx, |tx| opnterm_scan::scan(targets, opts, tx), on_event)
+    }
+
+    fn ask_snmp(
+        &self,
+        devices: Vec<opnterm_scan::Device>,
+        community: opnterm_scan::Community,
+        cx: &mut App,
+        on_event: ScanEvents,
+    ) -> ScanHandle {
+        Self::run(
+            cx,
+            |tx| opnterm_scan::ask_snmp(devices, community, tx),
+            on_event,
+        )
     }
 }
 

@@ -399,6 +399,9 @@ pub enum ScanEvent {
     Found { devices: Vec<Device> },
     /// A device found earlier, with a new name or other detail.
     Updated(Box<Device>),
+    /// [`ask_snmp`] is over; sent just before its [`ScanEvent::Finished`].
+    /// `router_answered` is false when no router answered SNMP.
+    Asked { router_answered: bool },
     /// The scan finished: the devices found, by address.
     Finished {
         devices: Vec<Device>,
@@ -441,6 +444,85 @@ pub async fn scan(targets: Vec<Ipv4Addr>, opts: ScanOptions, events: mpsc::Sende
         &started,
     )
     .await;
+}
+
+/// The most an [`ask_snmp`] waits for answers.
+const ASK_LIMIT: Duration = Duration::from_secs(5);
+
+/// Asks `devices` and this computer's gateways over SNMP, and nothing else:
+/// no ping, no port checks. What they say (names, MAC addresses, uptime,
+/// whether they route) is merged into the devices, each change sent as
+/// [`ScanEvent::Updated`]; then [`ScanEvent::Asked`] and a
+/// [`ScanEvent::Finished`] with the whole list, whose ports and ping are
+/// as they were given. Ends when `events` is dropped, and in 5 s at most.
+pub async fn ask_snmp(devices: Vec<Device>, community: Community, events: mpsc::Sender<ScanEvent>) {
+    let gateways = tokio::task::spawn_blocking(netinfo::gateways)
+        .await
+        .unwrap_or_default();
+    let routers: Vec<Ipv4Addr> = gateways.iter().map(|g| g.addr).collect();
+    ask_snmp_at(devices, community, &routers, names::snmp::PORT, events).await;
+}
+
+/// [`ask_snmp`] with the routers and the SNMP port given (for tests).
+#[doc(hidden)]
+pub async fn ask_snmp_at(
+    mut devices: Vec<Device>,
+    community: Community,
+    routers: &[Ipv4Addr],
+    port: u16,
+    events: mpsc::Sender<ScanEvent>,
+) {
+    let addrs: Vec<Ipv4Addr> = devices.iter().map(|d| d.addr).collect();
+    // Answers are kept for the addresses the caller gave, and the routers
+    // may only tell about those.
+    let known: HashSet<Ipv4Addr> = addrs.iter().copied().collect();
+    let (tx, mut rx) = mpsc::channel::<(Ipv4Addr, names::Finding)>(64);
+    let mut router_answered = false;
+    {
+        let ask = async {
+            let got = names::snmp::lookup(&addrs, &known, &community.0, routers, port, &tx).await;
+            drop(tx);
+            got
+        };
+        tokio::pin!(ask);
+        let mut asking = true;
+        let deadline = tokio::time::sleep(ASK_LIMIT);
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                () = events.closed() => return,
+                () = &mut deadline => break,
+                got = &mut ask, if asking => {
+                    asking = false;
+                    router_answered = got;
+                }
+                found = rx.recv() => {
+                    let Some((addr, finding)) = found else { break };
+                    if let Some(d) = devices.iter_mut().find(|d| d.addr == addr)
+                        && names::apply(d, finding)
+                        && events.send(ScanEvent::Updated(Box::new(d.clone()))).await.is_err()
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    devices.sort_by_key(|d| d.addr);
+    if events
+        .send(ScanEvent::Asked { router_answered })
+        .await
+        .is_err()
+    {
+        return;
+    }
+    let _ = events
+        .send(ScanEvent::Finished {
+            devices,
+            ping_available: true,
+            refusals_ignored: false,
+        })
+        .await;
 }
 
 /// What a scan knows while it runs.

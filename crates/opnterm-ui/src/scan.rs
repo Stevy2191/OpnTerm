@@ -39,6 +39,17 @@ pub trait NetworkScanner {
         cx: &mut App,
         on_event: ScanEvents,
     ) -> ScanHandle;
+
+    /// Asks `devices` and this computer's gateways over SNMP only
+    /// (`opnterm_scan::ask_snmp`); the events end with `Asked`, then
+    /// `Finished`.
+    fn ask_snmp(
+        &self,
+        devices: Vec<opnterm_scan::Device>,
+        community: opnterm_scan::Community,
+        cx: &mut App,
+        on_event: ScanEvents,
+    ) -> ScanHandle;
 }
 
 /// The installed [`NetworkScanner`], as a GPUI global.

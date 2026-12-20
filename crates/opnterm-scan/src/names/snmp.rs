@@ -154,15 +154,19 @@ pub fn parse_response(b: &[u8], request_id: i32) -> Option<SysInfo> {
 
 /// Asks each address for `sysName` and `sysDescr`; then asks those that
 /// answered, and `routers`, for MAC addresses (see the module docs).
+///
+/// `port` is where devices listen (161; a test agent's own port). Returns
+/// whether a router (one of `routers`, or a device that forwards) answered.
 pub(crate) async fn lookup(
     addrs: &[Ipv4Addr],
     known: &HashSet<Ipv4Addr>,
     community: &str,
     routers: &[Ipv4Addr],
+    port: u16,
     tx: &Tx,
-) {
+) -> bool {
     let Ok(sock) = udp_socket(None, 1) else {
-        return;
+        return false;
     };
     let id = request_id() as i32;
     let packet = get_request(community.as_bytes(), id);
@@ -170,7 +174,7 @@ pub(crate) async fn lookup(
     let (fwd, mut rx) = mpsc::channel::<(Ipv4Addr, Finding)>(64);
     let mut answered: Vec<Ipv4Addr> = Vec::new();
     let ask = async move {
-        ask_and_listen(&sock, &packet, addrs, known, PORT, &fwd, |b| {
+        ask_and_listen(&sock, &packet, addrs, known, port, &fwd, |b| {
             let info = parse_response(b, id)?;
             let mut out = Vec::new();
             if let Some(n) = info.sys_name {
@@ -196,27 +200,33 @@ pub(crate) async fn lookup(
     };
     tokio::join!(ask, pass);
     if answered.is_empty() && routers.is_empty() {
-        return;
+        return false;
     }
+    let mut router_answered = answered.iter().any(|a| routers.contains(a));
     let targets: Vec<(SocketAddr, Ipv4Addr)> = answered
         .iter()
-        .map(|a| (SocketAddr::from((*a, PORT)), *a))
+        .map(|a| (SocketAddr::from((*a, port)), *a))
         .collect();
     let extra: Vec<SocketAddr> = routers
         .iter()
         .filter(|r| !answered.contains(r))
-        .map(|r| SocketAddr::from((*r, PORT)))
+        .map(|r| SocketAddr::from((*r, port)))
         .collect();
-    let _ = tokio::time::timeout(
+    if let Ok(got) = tokio::time::timeout(
         MAC_STAGE,
         macs(&targets, &extra, known, community, MAC_TIMEOUT, tx),
     )
-    .await;
+    .await
+    {
+        router_answered |= got;
+    }
+    router_answered
 }
 
 /// The MAC lookups: each of `devices` (its SNMP address and the address
 /// scanned) for its own MAC, then the ARP tables of the routers among them
-/// and of `routers`. Findings for addresses in `known` go to `tx`.
+/// and of `routers`. Findings for addresses in `known` go to `tx`. Returns
+/// whether any router (one that forwards, or in `routers`) answered.
 pub async fn macs(
     devices: &[(SocketAddr, Ipv4Addr)],
     routers: &[SocketAddr],
@@ -224,11 +234,12 @@ pub async fn macs(
     community: &str,
     timeout: Duration,
     tx: &Tx,
-) {
+) -> bool {
     let security = || Security::V2c {
         community: Zeroizing::new(community.to_string()),
     };
     let mut forwarding: Vec<SocketAddr> = Vec::new();
+    let mut answered = false;
     let mut set = JoinSet::new();
     let mut queue = devices.iter().copied();
     loop {
@@ -258,10 +269,15 @@ pub async fn macs(
             continue;
         }
         asked.push(peer);
-        for (ip, m) in trusted(router_arp(peer, security(), timeout).await, known) {
+        let Some(rows) = router_arp_answer(peer, security(), timeout).await else {
+            continue;
+        };
+        answered = true;
+        for (ip, m) in trusted(rows, known) {
             let _ = tx.send((ip, Finding::Mac(m, MacSource::RouterArp))).await;
         }
     }
+    answered
 }
 
 /// What a device's SNMP says for the MAC lookups.
@@ -332,18 +348,29 @@ pub async fn router_arp(
     security: Security,
     timeout: Duration,
 ) -> Vec<(Ipv4Addr, MacAddr)> {
-    let Ok(mut c) = Client::connect(peer, security, timeout).await else {
-        return Vec::new();
-    };
+    router_arp_answer(peer, security, timeout)
+        .await
+        .unwrap_or_default()
+}
+
+/// [`router_arp`], but `None` when the router gave no answer at all.
+async fn router_arp_answer(
+    peer: SocketAddr,
+    security: Security,
+    timeout: Duration,
+) -> Option<Vec<(Ipv4Addr, MacAddr)>> {
+    let mut c = Client::connect(peer, security, timeout).await.ok()?;
+    let mut answered = false;
     for root in [IP_NET_TO_PHYSICAL, IP_NET_TO_MEDIA] {
         if let Ok(w) = c.walk_at_most(root, MAX_ARP_ROWS).await {
+            answered = true;
             let rows = arp_rows(&w);
             if !rows.is_empty() {
-                return rows;
+                return Some(rows);
             }
         }
     }
-    Vec::new()
+    answered.then(Vec::new)
 }
 
 /// The IPv4 entries of an ARP table walk (either table), with a single

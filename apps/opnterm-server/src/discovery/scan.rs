@@ -449,7 +449,7 @@ async fn run(state: State, a: Access, scan: Arc<Scan>, plan: Plan, opts: ScanOpt
                 p.total = total as u32;
             }
             // Not drawn yet.
-            ScanEvent::Checked(_) | ScanEvent::Ports { .. } => {}
+            ScanEvent::Checked(_) | ScanEvent::Ports { .. } | ScanEvent::Asked { .. } => {}
             ScanEvent::Answered(d) | ScanEvent::Updated(d) => {
                 scan.update(from_scan(*d, now, &plan.ports));
             }
