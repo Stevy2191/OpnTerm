@@ -55,17 +55,19 @@ const MAX_PACKETS: usize = 8192;
 pub enum NameSource {
     Mdns,
     Upnp,
+    Windows,
     NetBios,
     Snmp,
     Dns,
 }
 
 impl NameSource {
-    /// For the dialog: "Bonjour", "UPnP", "NetBIOS", "SNMP", "DNS".
+    /// For the dialog: "Bonjour", "UPnP", "Windows", "NetBIOS", "SNMP", "DNS".
     pub fn label(self) -> &'static str {
         match self {
             NameSource::Mdns => "Bonjour",
             NameSource::Upnp => "UPnP",
+            NameSource::Windows => "Windows",
             NameSource::NetBios => "NetBIOS",
             NameSource::Snmp => "SNMP",
             NameSource::Dns => "DNS",
@@ -245,6 +247,9 @@ pub enum Finding {
     Mac(crate::MacAddr, crate::MacSource),
     /// Its SNMP says it forwards traffic (`ipForwarding` is 1).
     Forwards,
+    /// What its Windows file-sharing port said; its computer name is also
+    /// a name from [`NameSource::Windows`].
+    Smb(crate::smb::SmbInfo),
 }
 
 /// Applies a finding to `d`. Returns whether anything changed.
@@ -354,6 +359,16 @@ pub fn apply(d: &mut Device, f: Finding) -> bool {
             changed
         }
         Finding::Forwards => !std::mem::replace(&mut d.forwards, true),
+        Finding::Smb(info) => {
+            if info == crate::smb::SmbInfo::default() || d.smb.as_ref() == Some(&info) {
+                return false;
+            }
+            if let Some(n) = &info.computer {
+                apply(d, Finding::Names(NameSource::Windows, vec![n.clone()]));
+            }
+            d.smb = Some(info);
+            true
+        }
         Finding::Mac(mac, source) => {
             if !mac.is_unicast() {
                 return false;

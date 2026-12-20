@@ -33,6 +33,7 @@ pub mod names;
 pub mod neigh;
 pub mod netinfo;
 pub mod oui;
+pub mod smb;
 pub mod snmp;
 mod sweep;
 pub mod targets;
@@ -312,6 +313,8 @@ pub struct Device {
     pub gateway: bool,
     /// Its SNMP says it forwards traffic (`ipForwarding` is 1).
     pub forwards: bool,
+    /// What its Windows file-sharing port says about it.
+    pub smb: Option<smb::SmbInfo>,
 }
 
 impl Device {
@@ -340,6 +343,7 @@ impl Device {
             arp_only: false,
             gateway: false,
             forwards: false,
+            smb: None,
         }
     }
 
@@ -547,22 +551,40 @@ async fn identify<P, F>(
     sem: Arc<Semaphore>,
     probe: P,
     hits: mpsc::Sender<sweep::Hit>,
-) -> Vec<(Ipv4Addr, u16)>
+) -> Identified
 where
     P: Fn(SocketAddr) -> F + Sync,
     F: std::future::Future<Output = (PortState, Option<String>)> + Send + 'static,
 {
     let Some(tried) = sweep::try_ports(addr, &ports, &sem, &probe, &hits).await else {
-        return Vec::new();
+        return Identified::default();
     };
-    web_open
+    let smb = web_open
+        .iter()
+        .chain(&tried.open)
+        .any(|p| *p == SMB_PORT)
+        .then_some(addr);
+    let web = web_open
         .into_iter()
         .chain(tried.open)
         .filter(|p| banner::HTTP_PORTS.contains(p))
         .collect::<BTreeSet<u16>>()
         .into_iter()
         .map(|p| (addr, p))
-        .collect()
+        .collect();
+    Identified { web, smb }
+}
+
+/// The Windows file-sharing port.
+const SMB_PORT: u16 = 445;
+
+/// What identifying one device's ports found.
+#[derive(Default)]
+struct Identified {
+    /// Its open web ports, for the web stage.
+    web: Vec<(Ipv4Addr, u16)>,
+    /// Set when port 445 is open: ask Windows who it is.
+    smb: Option<Ipv4Addr>,
 }
 
 /// Web pages read at once, across the whole scan.
@@ -660,10 +682,13 @@ async fn scan_with<P, F, W, H>(
     let mut find_over = false;
 
     let ident_at_once = (limit / ident_ports.len().max(1)).max(1);
-    let mut idents: JoinSet<Vec<(Ipv4Addr, u16)>> = JoinSet::new();
+    let mut idents: JoinSet<Identified> = JoinSet::new();
     // Web pages to read, read by the scan-wide web stage.
     let mut web_queue: VecDeque<(Ipv4Addr, u16)> = VecDeque::new();
     let mut web_set: JoinSet<()> = JoinSet::new();
+    // Windows computers to ask, a few at a time.
+    let mut smb_queue: VecDeque<Ipv4Addr> = VecDeque::new();
+    let mut smb_set: JoinSet<()> = JoinSet::new();
     let mut web_deadline: Option<tokio::time::Instant> = None;
     // The system tool that lists them runs once, off the async threads.
     let gateways = tokio::task::spawn_blocking(netinfo::gateways)
@@ -777,11 +802,31 @@ async fn scan_with<P, F, W, H>(
                 }
             });
         }
+        // Port 445 open: ask the Windows computer who it is.
+        while smb_set.len() < WEB_AT_ONCE
+            && let Some(addr) = smb_queue.pop_front()
+        {
+            let (sem, tx) = (sem.clone(), found_tx.clone());
+            smb_set.spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return;
+                };
+                if let Some(info) = smb::ask(SocketAddr::new(addr.into(), SMB_PORT)).await {
+                    let _ = tx.send((addr, names::Finding::Smb(info))).await;
+                }
+            });
+        }
         let ports_over = table_over && run.queue.is_empty() && idents.is_empty();
         if ports_over && web_deadline.is_none() {
             web_deadline = Some(tokio::time::Instant::now() + WEB_STAGE);
         }
-        if ports_over && web_queue.is_empty() && web_set.is_empty() && names_lookup.is_none() {
+        if ports_over
+            && web_queue.is_empty()
+            && web_set.is_empty()
+            && smb_queue.is_empty()
+            && smb_set.is_empty()
+            && names_lookup.is_none()
+        {
             break;
         }
         tokio::select! {
@@ -887,16 +932,21 @@ async fn scan_with<P, F, W, H>(
                 names_lookup = None;
             }
             Some(r) = idents.join_next(), if !idents.is_empty() => {
-                if let Ok(web) = r {
-                    web_queue.extend(web);
+                if let Ok(found) = r {
+                    web_queue.extend(found.web);
+                    smb_queue.extend(found.smb);
                 }
             }
             _ = web_set.join_next(), if !web_set.is_empty() => {}
+            _ = smb_set.join_next(), if !smb_set.is_empty() => {}
             () = async { tokio::time::sleep_until(web_deadline.expect("polled only when set")).await },
-                if web_deadline.is_some() && !(web_queue.is_empty() && web_set.is_empty()) => {
+                if web_deadline.is_some()
+                    && !(web_queue.is_empty() && web_set.is_empty() && smb_queue.is_empty() && smb_set.is_empty()) => {
                 // Too slow: what has not been read is left out.
                 web_queue.clear();
                 web_set = JoinSet::new();
+                smb_queue.clear();
+                smb_set = JoinSet::new();
             }
             Some((addr, finding)) = found_rx.recv() => {
                 if let Some(d) = run.live.get_mut(&addr)
