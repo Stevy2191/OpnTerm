@@ -381,9 +381,15 @@ fn starting_needs_a_handoff_and_an_allowed_address() {
     assert_eq!(st, 400, "{v}");
 
     // A host that is not listening: a failed outcome, not an API error.
-    let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    // The port must be one the admin allows (1-60000), or the relay
+    // refuses before connecting; macOS hands out ports up to 65535.
+    let port = loop {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        if port <= 60000 {
+            break port;
+        }
+    };
     let h = hand_off(&s, &a, me, Uuid::new_v4(), &telnet(port));
     let (st, v) = start(&s, &a, &h, "terminal");
     assert_eq!((st, v["status"].as_str()), (200, Some("failed")), "{v}");
