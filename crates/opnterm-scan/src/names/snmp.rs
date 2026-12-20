@@ -18,7 +18,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -208,8 +207,11 @@ pub(crate) async fn lookup(
     // Findings pass through here, to learn which devices answered.
     let (fwd, mut rx) = mpsc::channel::<(Ipv4Addr, Finding)>(64);
     let mut answered: Vec<Ipv4Addr> = Vec::new();
-    // Devices that refused the whole request, asked again for less.
-    let refused: Mutex<Vec<Ipv4Addr>> = Mutex::default();
+    // Devices that refuse the whole request are asked again for less, at
+    // once and once each, inside the same window.
+    let (refused_tx, mut refused_rx) = mpsc::unbounded_channel::<Ipv4Addr>();
+    let names_id = request_id().wrapping_add(1) as i32 & 0x7fff_ffff;
+    let names_packet = get_request_names(community.as_bytes(), names_id);
     let parse_of = |id: i32| {
         move |b: &[u8]| {
             let info = parse_response(b, id)?;
@@ -227,26 +229,22 @@ pub(crate) async fn lookup(
         }
     };
     let ask = async {
-        ask_and_listen(&sock, &packet, addrs, known, port, &fwd, |b, from| {
+        let listen = ask_and_listen(&sock, &packet, addrs, known, port, &fwd, move |b, from| {
             if is_error_reply(b, id) {
-                refused.lock().unwrap_or_else(|e| e.into_inner()).push(from);
+                let _ = refused_tx.send(from);
             }
-            parse_of(id)(b)
-        })
-        .await;
-        // Agents that failed the whole request: only the names.
-        let again: Vec<Ipv4Addr> = take_refused(&refused)
-            .into_iter()
-            .filter(|a| known.contains(a))
-            .collect();
-        if !again.is_empty() {
-            let id = request_id() as i32;
-            let packet = get_request_names(community.as_bytes(), id);
-            ask_and_listen(&sock, &packet, &again, known, port, &fwd, |b, _| {
-                parse_of(id)(b)
-            })
-            .await;
-        }
+            parse_of(id)(b).or_else(|| parse_of(names_id)(b))
+        });
+        // Ends when the listener (and so its sender) is gone.
+        let retry = async {
+            let mut sent: HashSet<Ipv4Addr> = HashSet::new();
+            while let Some(a) = refused_rx.recv().await {
+                if sent.insert(a) {
+                    let _ = sock.send_to(&names_packet, (a, port)).await;
+                }
+            }
+        };
+        tokio::join!(listen, retry);
         drop(fwd);
     };
     let pass = async {
@@ -287,10 +285,6 @@ pub(crate) async fn lookup(
         ),
     )
     .await;
-}
-
-fn take_refused(m: &Mutex<Vec<Ipv4Addr>>) -> Vec<Ipv4Addr> {
-    std::mem::take(&mut *m.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// The MAC lookups: each of `devices` (its SNMP address and the address

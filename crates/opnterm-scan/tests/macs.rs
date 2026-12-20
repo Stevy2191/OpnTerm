@@ -668,3 +668,45 @@ async fn an_agent_that_rejects_the_uptimes_still_gives_its_name() {
         devices[0].names
     );
 }
+
+/// A device that refuses the uptimes is asked again at once, inside the
+/// first window: it adds no time before the router's table is read, so the
+/// table still arrives within `ask_snmp`'s 5 s.
+#[tokio::test]
+async fn a_picky_device_does_not_hold_up_the_router_table() {
+    use opnterm_scan::names::snmp::{HR_SYSTEM_UPTIME, SYS_NAME};
+    // The picky device is the router too; 127.0.0.2 never answers, so the
+    // first window runs its full length.
+    let router = odd_agent(
+        r#"
+.1.3.6.1.2.1.1.1.0 = STRING: "Tiny Router 1.0"
+.1.3.6.1.2.1.1.5.0 = STRING: "picky-gw"
+.1.3.6.1.2.1.4.35.1.4.4.1.4.127.0.0.2 = Hex-STRING: 24 A4 3C 0D 0E 0F
+"#,
+        |pdu| {
+            if pdu.tag != opnterm_scan::snmp::ber::GET_REQUEST {
+                Reply::Now
+            } else if asks_for(pdu, HR_SYSTEM_UPTIME) {
+                Reply::Error
+            } else if asks_for(pdu, SYS_NAME) {
+                Reply::Now
+            } else {
+                Reply::Silent
+            }
+        },
+    )
+    .await;
+    let (events, took) = asked(vec![found("127.0.0.1"), found("127.0.0.2")], router).await;
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    let n = events.len();
+    let opnterm_scan::ScanEvent::Finished { devices, .. } = &events[n - 1] else {
+        panic!("Finished comes last: {events:?}");
+    };
+    assert!(
+        devices[0].names.iter().any(|(_, name)| name == "picky-gw"),
+        "{:?}",
+        devices[0].names
+    );
+    assert_eq!(devices[1].mac, Some(mac("24:a4:3c:0d:0e:0f")), "{events:?}");
+    assert_eq!(devices[1].mac_source, Some(MacSource::RouterArp));
+}
