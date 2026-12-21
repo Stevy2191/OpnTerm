@@ -877,16 +877,32 @@ invites.
 **The Discovery tab** opens with **Scan network…** in a workspace's or a folder's
 menu (hosts added from it go there), for people allowed to scan:
 
-- **The scan bar:** the addresses, subnets or ranges to scan (or a network the
-  server remembers), **Scan**, the progress and **Stop**, and an SNMP community
-  for that scan only (it is not kept).
-- **The devices,** grouped by network: status (new, changed, gone), name, address,
-  MAC, manufacturer, type, OS, open services, first and last seen, with sorting and
-  a filter. A device that is already one of your hosts shows its name; that match
+- **The scan bar:** one box for the network, then **Scan**, **Options…** and a status
+  line. Nothing else needs filling in: press **Scan**. The box lists the server's own
+  networks and the ones it remembers, and takes anything typed (a network, a range or
+  an address), including a network the server is not on. A mistyped address gets a
+  plain message under the box.
+- **The address map:** one square for each address, filling in as the scan runs:
+  green answered, amber was found but ignores ping, grey nothing there. A larger scan
+  shows one labelled block for each 256 addresses. A click on a square selects that
+  device. Beside it, a chip for each type found; a click lists only that type. (On
+  the Map of the switches, this grid is called **Addresses**.)
+- **The devices,** grouped by network: type, name, system (the Windows version,
+  say), maker, address, group (the Windows domain) and what it offers, in plain
+  words such as Web page, File sharing, Remote Desktop and Printing. A device shows
+  "Identifying…" until the scan knows more. **Running for** appears only when a
+  device reports it. MAC, response time, first seen and last seen are there under
+  Columns. Status (new, changed, gone) sits beside the name. Sorting, a filter and
+  grouping stay. A device that is already one of your hosts shows its name; that match
   is made in the tab, since the server can't read the vault.
-- **The details:** everything known, the history, notes and the type (changed for
-  everyone who sees the network), where the device is plugged in when a switch
-  says so, and your hosts at that address.
+- **The details:** what the device is and why the scan thinks so, everything known,
+  the history, notes and the type (changed for everyone who sees the network),
+  where the device is plugged in when a switch says so, and your hosts at that
+  address. Open ports show with their numbers, and **Check all ports** checks that
+  one device on every port, with progress and **Stop**. A Windows device or file
+  server that still accepts the old file sharing (SMBv1) gets a small **Old file
+  sharing** label and a short explanation. It is the only security check, and it
+  says "is on", never "is vulnerable".
 - **Actions:** **Add as host** (into your vault, in the tab), **Connect** (SSH or
   Telnet through the relay, adding the host first if there is none), **Open in
   browser** for web ports, **Copy IP** and **Copy MAC**, **Wake** (a Wake-on-LAN
@@ -895,6 +911,40 @@ menu (hosts added from it go there), for people allowed to scan:
 - **Scheduled scans** are made, paused and removed in the tab, when an admin turned
   them on.
 - On Docker's network the tab says what scans can't find there (see below).
+
+**How a scan works.** It has two steps. First, **find**: every address is pinged and
+tried on a few common ports (22, 23, 80, 135, 443, 445, 3389, 8080, 9100), and the
+server's own neighbour table is read. Second, **identify**, as each device is found:
+only the devices that answered are tried on the rest of one list of about 40 useful
+ports (remote access, file sharing, web, printing, cameras, media, databases and
+management pages), and asked for names, web page titles and Windows details. The
+list and its plain words are the same on the desktop app and the web page. In
+**Options**, "My own ports" uses only the ports typed, in both steps; typing every
+port keeps the limit of 16 addresses. Anyone who had Custom ports keeps them.
+
+**Windows details.** A Windows computer answers the first step of a file-sharing
+sign-in before any login. The server asks, reads the answer (the computer's name,
+domain, build number and clock) and hangs up. No account is tried and no password is
+sent. A second short question finds out whether the old file sharing (SMBv1) is
+accepted. These questions go only to addresses the relay's rules allow, like the rest
+of the scan. Remote Desktop open on its own no longer makes a device a Windows PC.
+
+**Networks the server is not on.** Ping, ports, web pages and Windows details work
+if the firewalls in between allow them. The server reports `attached`, whether it
+is on the scanned network. When it is not, the tab says how many devices have no MAC
+address, and offers **Ask the router (SNMP)**. The tab asks for the community and
+keeps it until OpnTerm locks or the tab closes; it is never saved. The button calls:
+
+`POST /v1/discovery/scans/{id}/snmp` with `{ "snmp_community": "…" }`
+
+- Only the scan's owner may call it; anyone else gets 404, an admin or a member who
+  sees the scan through Shared inventory included.
+- It gets 400 while the scan is still running, and when the community is empty or
+  over 64 characters.
+- It asks the server's own gateways, but only those the relay's address rules
+  allow, and looks up the missing details. It does not scan again.
+- The community is used and dropped: never logged, never stored. The ask has its
+  own entry in the admin's scan log.
 
 **The map of the switches.** Where the network has managed switches, the tab's
 **Devices | Map** choice shows them: switches, routers, access points and phones as
@@ -931,7 +981,8 @@ port it is plugged into. Drawn in the page, in the skin's colours.
 - **On Docker's network** (the default) the server reaches your LAN through
   Docker's NAT: scans find addresses, open ports, ping, and the names DNS, NetBIOS,
   SNMP and UPnP give, but no MAC addresses or manufacturers, and Bonjour does not
-  cross the NAT. **With host networking** (`install.sh --discovery-network host`)
+  cross the NAT. The server sees only its container's networks, so it cannot tell
+  when a network is its own; the tab says so in a note. **With host networking** (`install.sh --discovery-network host`)
   the server is on the machine's own networks: it finds MAC addresses and
   manufacturers too, and listens for Bonjour announcements between scans, which
   mark remembered devices as heard. The server then listens on `OPNTERM_PORT` of

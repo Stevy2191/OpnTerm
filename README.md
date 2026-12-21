@@ -91,7 +91,7 @@ host once you're in.
   (a backup is made first, and `opnterm-server rollback` goes back; it only installs an
   image signed with OpnTerm's release key). A team can run
   it from the browser alone: import hosts, back up and restore, and discover the
-  network from the server, with a map of the managed switches.
+  network from the server (press Scan, nothing to fill in), with a map of the managed switches.
 - Forgot the master password? Reset it with the recovery key, in the app or the browser.
 - Optional admin account recovery (off by default): with it on, the server's admins can
   restore someone's access, and so can read the vaults of the accounts that take part.

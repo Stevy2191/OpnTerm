@@ -422,6 +422,24 @@ on, for admins and the members an admin allows.
   the community in the clear on the network, as it always does: prefer SNMPv3 with
   SHA and AES (MD5 and DES are not offered).
 
+- **The Windows questions send no login.** To name a Windows computer, discovery
+  starts a file-sharing sign-in and stops after the server's challenge: it reads the
+  computer's name, domain, build and clock, and hangs up. No account or password is
+  tried or sent. What a device answers is untrusted: its size and time are capped,
+  its text is cleaned, and it is never logged. These questions go only to addresses
+  the relay allows.
+- **SNMP strings for "Ask the router".** The community typed there is kept in memory
+  only: in the browser tab until OpnTerm locks or the tab closes (in the desktop app,
+  until it locks or quits), and in the server only for the ask. It is never stored or
+  logged; the ask's log entry holds no community. SNMPv2c sends it in the clear on the
+  network, to the devices found and to the server's gateways, so use a read-only
+  string that is not reused. Only the scan's owner may ask.
+- **What "Old file sharing" means.** The label says a device answered an SMBv1
+  question with "yes, I accept it". That protocol is old and has had serious flaws.
+  It does not say the device is vulnerable, and no exploit is tried. A missing label
+  does not make a device safe: the question may have gone unanswered or been blocked.
+  It is the only security check discovery makes.
+
 ## Updating the server
 
 - **The server can't act on its host.** "Update to X.Y.Z" on the web page only makes
