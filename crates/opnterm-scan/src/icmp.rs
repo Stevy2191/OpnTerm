@@ -6,15 +6,30 @@
 //! by their source address and type only, and the TTL a reply arrived with
 //! is known only where the IP header comes along (macOS).
 
-use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+#[cfg(not(windows))]
+use std::collections::HashMap;
+#[cfg(not(windows))]
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+#[cfg(not(windows))]
+use std::sync::{Arc, Mutex};
+#[cfg(not(windows))]
+use std::time::Instant;
+
+#[cfg(not(windows))]
 use socket2::{Domain, Protocol, Socket, Type};
+#[cfg(not(windows))]
 use tokio::net::UdpSocket;
 
+// Windows has no unprivileged ICMP datagram socket: it pings through the
+// system's echo function instead (see `icmp_windows`).
+#[cfg(windows)]
+pub use crate::icmp_windows::{ping_once, sweep};
+
+#[cfg(not(windows))]
 const ECHO_REQUEST: u8 = 8;
+#[cfg(not(windows))]
 const ECHO_REPLY: u8 = 0;
 
 /// A device's first ping reply.
@@ -25,6 +40,7 @@ pub struct Reply {
     pub ttl: Option<u8>,
 }
 
+#[cfg(not(windows))]
 /// Pings every address, adding those that reply to `replied` with their
 /// first reply. Returns false when ping is not available here (the socket
 /// could not be made).
@@ -82,6 +98,7 @@ pub async fn sweep(
     true
 }
 
+#[cfg(not(windows))]
 /// Aborts its task when dropped.
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
 
@@ -91,6 +108,7 @@ impl Drop for AbortOnDrop {
     }
 }
 
+#[cfg(not(windows))]
 /// Pings `addr` once: the round-trip time, `Ok(None)` when no reply came
 /// within `timeout`, or an error when ping is not available here.
 pub async fn ping_once(
@@ -119,6 +137,7 @@ pub async fn ping_once(
     }
 }
 
+#[cfg(not(windows))]
 fn socket() -> std::io::Result<UdpSocket> {
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::ICMPV4))?;
     s.set_nonblocking(true)?;
@@ -126,6 +145,7 @@ fn socket() -> std::io::Result<UdpSocket> {
     UdpSocket::from_std(std::net::UdpSocket::from(s))
 }
 
+#[cfg(not(windows))]
 /// An ICMP echo request with an 8-byte payload.
 pub fn echo_request(id: u16, seq: u16) -> Vec<u8> {
     let mut p = vec![ECHO_REQUEST, 0, 0, 0];
@@ -137,6 +157,7 @@ pub fn echo_request(id: u16, seq: u16) -> Vec<u8> {
     p
 }
 
+#[cfg(not(windows))]
 /// The ICMP type of a received datagram, skipping an IPv4 header if the
 /// system included one.
 pub fn icmp_type(pkt: &[u8]) -> Option<u8> {
@@ -150,6 +171,7 @@ pub fn icmp_type(pkt: &[u8]) -> Option<u8> {
     icmp.first().copied()
 }
 
+#[cfg(not(windows))]
 /// The TTL in a received datagram's IPv4 header, when the system included
 /// one (macOS does; Linux hands over the ICMP message only).
 pub fn ip_ttl(pkt: &[u8]) -> Option<u8> {
@@ -160,6 +182,7 @@ pub fn ip_ttl(pkt: &[u8]) -> Option<u8> {
     pkt.get(8).copied().filter(|t| *t > 0)
 }
 
+#[cfg(not(windows))]
 /// The Internet checksum (RFC 1071).
 pub fn checksum(data: &[u8]) -> u16 {
     let mut sum: u32 = data
@@ -172,7 +195,7 @@ pub fn checksum(data: &[u8]) -> u16 {
     !(sum as u16)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 mod tests {
     use super::*;
 

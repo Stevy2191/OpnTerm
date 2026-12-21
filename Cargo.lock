@@ -5599,6 +5599,7 @@ dependencies = [
  "sha2 0.11.3",
  "socket2",
  "tokio",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 

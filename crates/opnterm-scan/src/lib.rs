@@ -28,6 +28,8 @@
 
 pub mod banner;
 mod icmp;
+#[cfg(windows)]
+mod icmp_windows;
 pub mod mac;
 pub mod names;
 pub mod neigh;

@@ -42,6 +42,10 @@ required-features = ["agent"]
 # The routing sysctl that holds the neighbour (ARP/NDP) table.
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+# Ping without administrator rights: IcmpSendEcho2 (iphlpapi).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_IO"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "test-util"] }
 # The pretend switch (tests/topology.rs).
