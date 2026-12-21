@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Discovery tab: scan networks for devices and act on them.
 //!
-//! - **Scan setup** at the top: this computer's networks (picked from a
-//!   list), typed addresses, subnets and ranges, saved address lists, the
-//!   ports to try (the useful ones or your own list), SNMP (off unless turned on,
-//!   with its community masked and never saved) and the parallel limit.
+//! - **The top** ([`setup`]): one network box (type any network, range or
+//!   address, or pick this computer's networks, remembered networks and
+//!   saved lists from its list), Scan, a status line, Options (ports, SNMP
+//!   with its community masked and never saved, checks at once, keeping
+//!   earlier results), the filter, Columns and Export. A network this
+//!   computer is not on gets a notice and "Ask the router (SNMP)".
 //! - **Table**: devices stream in as they answer and fill in as names
 //!   arrive. Columns can be chosen and reordered (remembered in the
 //!   settings), any column sorts (the IP numerically), and a filter box
@@ -22,11 +24,11 @@
 //!   scan of one network this computer is on is saved to that network's
 //!   device inventory, recognised by its subnet and gateway MAC. Rows get
 //!   New, Changed and Gone badges, a bar above the table shows the network
-//!   and a summary ("3 new, 1 gone"), and the details pane its history.
-//!   The network can be renamed, and its history (or all of it) cleared.
+//!   and the status line a summary ("3 new, 1 gone"), and the details pane
+//!   its history. Networks are renamed and forgotten from the box's list.
 //! - **Actions** (row menu and details buttons): Connect, Add as host,
 //!   Open in browser, Copy IP / MAC, Wake-on-LAN, Rescan, Ping.
-//! - **Export** of the filtered table to CSV or JSON.
+//! - **Export** of the filtered table to CSV (a spreadsheet) or JSON (full details).
 //!
 //! Scans run on the app's runtime through the installed [`ScannerHandle`];
 //! the logic lives in `opnterm-state` ([`opnterm_state::discovery`]).
@@ -48,12 +50,11 @@ use gpui::{
     Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point,
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
     UniformListScrollHandle, Window, anchored, canvas, deferred, div, prelude::FluentBuilder, px,
-    relative, uniform_list,
+    uniform_list,
 };
 use opnterm_core::discovery_store::{DiscoveryDb, NetworkRow};
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
-use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_scan::{
     Community, Device, Interface, MacAddr, Network, ScanEvent, ScanOptions, Targets, interfaces,
     netinfo, reach,
@@ -68,7 +69,7 @@ use opnterm_state::discovery::{
 };
 use opnterm_state::inventory::{
     Change, DeviceStatus, Inventory, Remembered, ScanSummary, SeenNetwork, change_text,
-    clean_user_name, gone_row, network_label, remember_scan, rows_of, save_devices, seen_text,
+    clean_user_name, gone_row, remember_scan, rows_of, save_devices, seen_text,
 };
 use opnterm_state::page;
 use opnterm_state::ports::offers_text;
@@ -87,6 +88,8 @@ use crate::widgets::{
     ButtonKind, DropdownItem, backdrop, button, caption, checkbox, disabled, dropdown, error_text,
     field, modal_footer, modal_panel, segment, segments, tooltip,
 };
+
+mod setup;
 
 /// New results redraw the table at most this often.
 const REBUILD_EVERY: Duration = Duration::from_millis(250);
@@ -148,7 +151,8 @@ enum Action {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
     Columns,
-    Saved,
+    /// The Export choices.
+    Export,
     Connect,
     /// The details pane's type choice.
     Kind,
@@ -250,11 +254,31 @@ fn scan_network(
 struct ScanState {
     done: usize,
     total: usize,
+    /// A scan (or a question to the router) is running.
+    running: bool,
+    /// The run asks the router and devices over SNMP, nothing else.
+    asking: bool,
+    /// Addresses whose first look is over.
+    checked: usize,
+    /// Ports tried of all to try, when the scan reports them.
+    ports: Option<(usize, usize)>,
     /// Names are being looked up.
     naming: bool,
+    /// Devices that have had more said about them since the sweep.
+    identified: HashSet<Ipv4Addr>,
     /// How long the last finished scan took.
     took: Option<Duration>,
     stopped: bool,
+}
+
+/// What the running scan is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunKind {
+    /// A full scan.
+    Scan,
+    /// Only the router and devices asked over SNMP: its `Finished` is not a
+    /// scan's (nothing is settled, remembered or timed).
+    Ask,
 }
 
 pub struct DiscoveryView {
@@ -263,15 +287,22 @@ pub struct DiscoveryView {
     focus: FocusHandle,
     // Scan setup.
     interfaces: Vec<Interface>,
-    /// The networks picked from the list (`192.168.1.0/24`).
-    chosen: Vec<String>,
+    /// The network box: any network, range or address.
     targets: Entity<TextField>,
+    /// The box's list is open.
+    net_open: bool,
+    /// The row of the list whose "..." menu is open.
+    net_menu: Option<usize>,
+    /// The Options panel is open.
+    options_open: bool,
+    /// The scan is of a network this computer is not on.
+    away: bool,
+    /// What the last question to the router found out.
+    router_note: Option<String>,
     custom_ports: Entity<TextField>,
     parallel: Entity<TextField>,
     snmp: bool,
     community: Entity<TextField>,
-    /// The name field of "Save list", while it is shown.
-    save_name: Option<Entity<TextField>>,
     setup_error: Option<String>,
     /// Where Add as host puts new hosts first.
     dest: Option<(WorkspaceId, Option<FolderId>)>,
@@ -281,6 +312,7 @@ pub struct DiscoveryView {
     saved_addrs: HashSet<String>,
     // The scan.
     running: Option<ScanHandle>,
+    run_kind: RunKind,
     scan_id: u64,
     started: Option<Instant>,
     state: ScanState,
@@ -308,6 +340,8 @@ pub struct DiscoveryView {
     not_remembered: Option<String>,
     /// How many networks are remembered (`None`: not read yet).
     remembered: Option<usize>,
+    /// The remembered networks, for the network box's list.
+    known_nets: Vec<NetworkRow>,
     /// A finished scan is being compared and saved.
     remembering: Option<Task<()>>,
     /// Editing the notes of a device: its address, the field, and whether
@@ -403,17 +437,16 @@ impl DiscoveryView {
     ) -> Self {
         let prefs = AppSettings::get(cx).discovery;
         let interfaces = interfaces();
-        // The first interface's subnet (usually Wi-Fi or Ethernet).
-        let chosen: Vec<String> = interfaces
+        // Starts on the first interface's subnet (usually Wi-Fi or Ethernet).
+        let first = interfaces
             .iter()
             .find(|i| i.network.prefix() >= 16)
             .map(|i| i.network.to_string())
-            .into_iter()
-            .collect();
+            .unwrap_or_default();
         let targets = cx.new(|cx| {
-            TextField::new("", cx)
+            TextField::new(&first, cx)
                 .mono()
-                .placeholder("More: 10.1.1.0/24, 10.1.2.1-10.1.2.254, 127.0.0.1")
+                .placeholder("A network, range or address: 192.168.1.0/24")
         });
         let custom_ports = cx.new(|cx| {
             TextField::new(&prefs.custom_ports, cx)
@@ -428,7 +461,11 @@ impl DiscoveryView {
         let subs = vec![
             cx.subscribe(&targets, |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Submit => this.start(cx),
-                TextFieldEvent::Cancel => {}
+                TextFieldEvent::Cancel => {
+                    this.net_open = false;
+                    this.net_menu = None;
+                    cx.notify();
+                }
                 TextFieldEvent::Changed => {
                     this.setup_error = None;
                     this.refresh_summary(cx);
@@ -491,18 +528,22 @@ impl DiscoveryView {
             modals,
             focus: cx.focus_handle(),
             interfaces,
-            chosen,
             targets,
+            net_open: false,
+            net_menu: None,
+            options_open: false,
+            away: false,
+            router_note: None,
             custom_ports,
             parallel,
             snmp: false,
             community,
-            save_name: None,
             setup_error: None,
             dest: None,
             ticked: HashSet::new(),
             saved_addrs: HashSet::new(),
             running: None,
+            run_kind: RunKind::Scan,
             scan_id: 0,
             started: None,
             state: ScanState::default(),
@@ -516,6 +557,7 @@ impl DiscoveryView {
             scan_summary: None,
             not_remembered: None,
             remembered: None,
+            known_nets: Vec::new(),
             remembering: None,
             notes_edit: None,
             probing: Vec::new(),
@@ -555,19 +597,19 @@ impl DiscoveryView {
         self.stop(cx);
         self.rescan = None;
         self.ping = None;
+        // The community string is kept until OpnTerm locks or quits.
+        self.community.update(cx, |f, cx| f.set_text("", cx));
+        self.net_open = false;
+        self.net_menu = None;
+        self.menu = None;
+        self.row_menu = None;
         cx.notify();
     }
 
     /// Reads this computer's networks again (they change when Wi-Fi or a
-    /// VPN does); chosen networks that are gone are unticked.
+    /// VPN does).
     fn reload_interfaces(&mut self) {
         self.interfaces = interfaces();
-        let nets: Vec<String> = self
-            .interfaces
-            .iter()
-            .map(|i| i.network.to_string())
-            .collect();
-        self.chosen.retain(|n| nets.contains(n));
     }
 
     /// Works out what the setup would scan, for the line under it. Only
@@ -642,14 +684,9 @@ impl DiscoveryView {
 
     // --- Setup --------------------------------------------------------
 
-    /// What to scan, as text: the picked networks and the typed entries.
+    /// What to scan, as text: what the network box says.
     fn targets_text(&self, cx: &App) -> String {
-        let typed = self.targets.read(cx).text().trim().to_string();
-        let mut parts = self.chosen.clone();
-        if !typed.is_empty() {
-            parts.push(typed);
-        }
-        parts.join(", ")
+        self.targets.read(cx).text().trim().to_string()
     }
 
     fn ports(&self, cx: &App) -> Result<Vec<u16>, String> {
@@ -687,7 +724,7 @@ impl DiscoveryView {
             Some(n) if PARALLEL_RANGE.contains(&n) => n,
             _ => {
                 return Err(format!(
-                    "Parallel connections: enter a number from {} to {}.",
+                    "Checks at once: enter a number from {} to {}.",
                     PARALLEL_RANGE.start(),
                     PARALLEL_RANGE.end()
                 ));
@@ -734,6 +771,8 @@ impl DiscoveryView {
         if self.running.is_some() {
             return;
         }
+        self.net_open = false;
+        self.net_menu = None;
         // A rescan would add to the scan's parallel limit.
         self.rescan = None;
         // The networks may have changed since the tab opened.
@@ -796,9 +835,22 @@ impl DiscoveryView {
         self.remembering = None;
         self.state = ScanState {
             total: addrs.len(),
+            running: true,
             ..ScanState::default()
         };
         self.scanning = addrs.iter().copied().collect();
+        self.router_note = None;
+        self.net_open = false;
+        self.net_menu = None;
+        self.run_kind = RunKind::Scan;
+        self.away = matches!(
+            scan_network(
+                &self.scanning,
+                &self.interfaces,
+                &typed_networks(&self.targets_text(cx))
+            ),
+            Ok((_, true))
+        );
         self.added_now.clear();
         self.started = Some(Instant::now());
         self.scan_id += 1;
@@ -856,7 +908,13 @@ impl DiscoveryView {
     fn stop(&mut self, cx: &mut Context<Self>) {
         if self.running.take().is_some() {
             self.state.naming = false;
-            self.state.stopped = true;
+            self.state.running = false;
+            // Stopping a question to the router leaves the scan's words as
+            // they were.
+            if !self.state.asking {
+                self.state.stopped = true;
+            }
+            self.state.asking = false;
             self.scanning.clear();
             cx.notify();
         }
@@ -864,13 +922,19 @@ impl DiscoveryView {
 
     fn on_event(&mut self, ev: ScanEvent, cx: &mut Context<Self>) {
         let now = now_ms();
+        if self.run_kind == RunKind::Ask {
+            self.on_asked(ev, cx);
+            return;
+        }
         match ev {
             ScanEvent::Progress { done, total } => {
                 self.state.done = done;
                 self.state.total = total;
             }
-            // Not drawn yet.
-            ScanEvent::Checked(_) | ScanEvent::Ports { .. } | ScanEvent::Asked { .. } => {}
+            ScanEvent::Checked(addrs) => self.state.checked += addrs.len(),
+            ScanEvent::Ports { done, total } => self.state.ports = Some((done, total)),
+            // Only a question to the router sends it.
+            ScanEvent::Asked { .. } => {}
             ScanEvent::Answered(d) => {
                 let addr = d.addr;
                 if self.upsert(*d, now, false) {
@@ -879,10 +943,12 @@ impl DiscoveryView {
             }
             ScanEvent::Found { devices } => {
                 self.state.done = self.state.total;
+                self.state.checked = self.state.total;
                 self.state.naming = true;
                 self.settle(devices, now);
             }
             ScanEvent::Updated(d) => {
+                self.state.identified.insert(d.addr);
                 self.upsert(*d, now, true);
             }
             ScanEvent::Finished {
@@ -892,6 +958,7 @@ impl DiscoveryView {
             } => {
                 self.settle(devices, now);
                 self.running = None;
+                self.state.running = false;
                 self.state.naming = false;
                 self.state.done = self.state.total;
                 self.state.took = self.started.map(|s| s.elapsed());
@@ -913,6 +980,28 @@ impl DiscoveryView {
                     );
                 }
             }
+        }
+        self.request_rebuild(cx);
+    }
+
+    /// What a question to the router sends: the SNMP details are merged
+    /// into the devices listed, and nothing else changes (no last-seen
+    /// times, no remembering, no duration).
+    fn on_asked(&mut self, ev: ScanEvent, cx: &mut Context<Self>) {
+        match ev {
+            ScanEvent::Updated(d) => setup::merge_asked(self, *d),
+            ScanEvent::Asked { router_answered } => {
+                self.router_note = (!router_answered).then(|| setup::ROUTER_SILENT.to_string());
+            }
+            ScanEvent::Finished { devices, .. } => {
+                for d in devices {
+                    setup::merge_asked(self, d);
+                }
+                self.running = None;
+                self.state.running = false;
+                self.state.asking = false;
+            }
+            _ => return,
         }
         self.request_rebuild(cx);
     }
@@ -1073,8 +1162,13 @@ impl DiscoveryView {
     fn count_networks(&mut self, cx: &mut Context<Self>) {
         self.run_db(
             cx,
-            |db| db.networks().map(|n| n.len()).map_err(|e| e.to_string()),
-            |v, r, _| v.remembered = r.ok(),
+            |db| db.networks().map_err(|e| e.to_string()),
+            |v, r, _| {
+                v.remembered = r.as_ref().ok().map(Vec::len);
+                if let Ok(nets) = r {
+                    v.known_nets = nets;
+                }
+            },
         );
     }
 
@@ -1252,12 +1346,8 @@ impl DiscoveryView {
         );
     }
 
-    /// Asks for a new name for the remembered network.
-    fn rename_network(&mut self, cx: &mut Context<Self>) {
-        let Some((net, _, _)) = &self.network else {
-            return;
-        };
-        let (id, current) = (net.id, net.name.clone().unwrap_or_default());
+    /// Asks for a new name for remembered network `id`.
+    fn rename_network(&mut self, id: i64, current: String, cx: &mut Context<Self>) {
         let view = cx.weak_entity();
         let dialog = cx.new(|cx| {
             NameDialog::new(
@@ -1274,13 +1364,14 @@ impl DiscoveryView {
                                 db.rename_network(id, n.as_deref())
                                     .map_err(|e| e.to_string())
                             },
-                            move |v, r, _| match r {
+                            move |v, r, cx| match r {
                                 Ok(()) => {
                                     if let Some((net, _, _)) =
                                         v.network.as_mut().filter(|(n, _, _)| n.id == id)
                                     {
                                         net.name = name;
                                     }
+                                    v.count_networks(cx);
                                 }
                                 Err(e) => v.note = Some((format!("Could not rename: {e}"), true)),
                             },
@@ -1294,14 +1385,12 @@ impl DiscoveryView {
         self.modals.update(cx, |m, cx| m.show(dialog, cx));
     }
 
-    /// Asks, then forgets the remembered network (`all`: every network).
-    fn confirm_forget(&mut self, all: bool, cx: &mut Context<Self>) {
-        let current = self
-            .network
-            .as_ref()
-            .map(|(n, _, _)| (n.id, network_label(n)));
-        let (title, body, id) = match (all, current) {
-            (false, Some((id, label))) => (
+    /// Asks, then forgets a remembered network (`one`: its id and name;
+    /// `None`: every network).
+    fn confirm_forget(&mut self, one: Option<(i64, String)>, cx: &mut Context<Self>) {
+        let all = one.is_none();
+        let (title, body, id) = match one {
+            Some((id, label)) => (
                 "Forget this network?".to_string(),
                 format!(
                     "OpnTerm forgets \u{201c}{label}\u{201d} and everything seen on it: its \
@@ -1310,8 +1399,7 @@ impl DiscoveryView {
                 ),
                 Some(id),
             ),
-            (false, None) => return,
-            (true, _) => (
+            None => (
                 "Forget every network?".to_string(),
                 "OpnTerm forgets every remembered network and everything seen on them: \
                  devices, their history, and your names, types and notes for them. This \
@@ -2024,49 +2112,36 @@ impl DiscoveryView {
         .detach();
     }
 
+    /// Asks for a name, then keeps the box's text as a saved list.
     fn save_list(&mut self, cx: &mut Context<Self>) {
-        let Some(field) = self.save_name.take() else {
-            let field = cx.new(|cx| TextField::new("", cx).placeholder("Name of this list"));
-            let sub = cx.subscribe(&field, |this: &mut Self, _, ev, cx| match ev {
-                TextFieldEvent::Submit => this.save_list(cx),
-                TextFieldEvent::Cancel => {
-                    this.save_name = None;
-                    cx.notify();
-                }
-                TextFieldEvent::Changed => {}
-            });
-            self._subs.push(sub);
-            self.save_name = Some(field);
-            cx.notify();
-            return;
-        };
-        let name = field.read(cx).text().trim().to_string();
         let targets = self.targets_text(cx);
         if let Err(e) = parse_targets(&targets) {
             self.setup_error = Some(e);
-            self.save_name = Some(field);
             cx.notify();
             return;
         }
-        let mut prefs = self.prefs.clone();
-        if let Err(e) = prefs.save_targets(&name, &targets) {
-            self.setup_error = Some(e);
-            self.save_name = Some(field);
-            cx.notify();
-            return;
-        }
-        self.setup_error = None;
-        self.set_prefs(cx, |p| *p = prefs);
-        self.note = Some((format!("Saved the list \u{201c}{name}\u{201d}."), false));
-    }
-
-    fn load_list(&mut self, targets: String, cx: &mut Context<Self>) {
-        self.menu = None;
-        self.chosen.clear();
-        self.targets.update(cx, |f, cx| f.set_text(&targets, cx));
-        self.setup_error = None;
-        self.refresh_summary(cx);
-        cx.notify();
+        let view = cx.weak_entity();
+        let dialog = cx.new(|cx| {
+            NameDialog::new(
+                "Save this list",
+                "Save",
+                "",
+                move |name, cx| {
+                    let name = name.trim().to_string();
+                    view.update(cx, |v, cx| {
+                        let mut prefs = v.prefs.clone();
+                        prefs.save_targets(&name, &targets)?;
+                        v.set_prefs(cx, |p| *p = prefs);
+                        v.note = Some((format!("Saved the list \u{201c}{name}\u{201d}."), false));
+                        cx.notify();
+                        Ok(())
+                    })
+                    .unwrap_or(Ok(()))
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(dialog, cx));
     }
 }
 
@@ -2190,451 +2265,6 @@ fn cell(width: Option<f32>) -> gpui::Div {
 }
 
 impl DiscoveryView {
-    fn render_setup(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let running = self.running.is_some();
-        // This computer's networks: pick any number.
-        let mut nets = div().flex().flex_row().flex_wrap().gap(px(6.0));
-        if self.interfaces.is_empty() {
-            nets = nets.child(div().text_color(theme.warning).child(format!(
-                "{THIS_COMPUTER_TITLE} has no network connection. You can still type addresses."
-            )));
-        }
-        for (i, iface) in self.interfaces.iter().enumerate() {
-            let net = iface.network.to_string();
-            let on = self.chosen.contains(&net);
-            nets = nets.child(
-                checkbox(
-                    ("disc-iface", i),
-                    on,
-                    true,
-                    div().child(iface.label()),
-                    theme,
-                )
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(6.0))
-                .bg(theme.bg_input)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(p) = this.chosen.iter().position(|n| *n == net) {
-                        this.chosen.remove(p);
-                    } else {
-                        this.chosen.push(net.clone());
-                    }
-                    this.setup_error = None;
-                    this.refresh_summary(cx);
-                    cx.notify();
-                })),
-            );
-        }
-        let this = cx.entity().downgrade();
-        let saved_items: Vec<DropdownItem> = self
-            .prefs
-            .saved_targets
-            .iter()
-            .map(|s| {
-                let (t, targets) = (this.clone(), s.targets.clone());
-                DropdownItem::new(
-                    format!("{} \u{2014} {}", s.name, s.targets),
-                    false,
-                    move |_, _, cx| {
-                        let targets = targets.clone();
-                        let _ = t.update(cx, |v, cx| v.load_list(targets, cx));
-                    },
-                )
-            })
-            .collect();
-        let saved = if saved_items.is_empty() {
-            None
-        } else {
-            let (t, d) = (this.clone(), this.clone());
-            Some(div().w(px(170.0)).child(dropdown(
-                "disc-saved",
-                "Saved lists",
-                self.menu == Some(Menu::Saved),
-                !running,
-                saved_items,
-                move |_, _, cx| {
-                    let _ = t.update(cx, |v, cx| {
-                        v.menu = (v.menu != Some(Menu::Saved)).then_some(Menu::Saved);
-                        cx.notify();
-                    });
-                },
-                move |_, cx| {
-                    let _ = d.update(cx, |v, cx| {
-                        if v.menu == Some(Menu::Saved) {
-                            v.menu = None;
-                            cx.notify();
-                        }
-                    });
-                },
-                theme,
-            )))
-        };
-        // A saved list matching what is chosen now can be forgotten.
-        let current = self.targets_text(cx);
-        let matching = self
-            .prefs
-            .saved_targets
-            .iter()
-            .find(|s| s.targets == current)
-            .map(|s| s.name.clone());
-        let mut list_row = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .child(div().flex_1().min_w_0().child(self.targets.clone()))
-            .children(saved);
-        if let Some(field) = &self.save_name {
-            list_row = list_row
-                .child(div().w(px(180.0)).child(field.clone()))
-                .child(
-                    small("disc-save-ok", "Save", theme)
-                        .on_click(cx.listener(|this, _, _, cx| this.save_list(cx))),
-                );
-        } else if let Some(name) = matching {
-            list_row = list_row.child(
-                small("disc-forget", "Forget list", theme)
-                    .tooltip(tooltip(format!(
-                        "Forget the saved list \u{201c}{name}\u{201d}"
-                    )))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let name = name.clone();
-                        this.set_prefs(cx, |p| p.forget_targets(&name));
-                    })),
-            );
-        } else {
-            list_row = list_row.child(
-                small("disc-save", "Save list\u{2026}", theme)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_list(cx))),
-            );
-        }
-
-        // Ports, parallel connections, SNMP, Start / Stop.
-        let mut presets = segments(theme).flex_none();
-        for (i, p) in PortPreset::ALL.into_iter().enumerate() {
-            let (label, tip) = (p.label().to_string(), p.tip());
-            presets = presets.child(
-                segment(("disc-ports", i), label, self.prefs.ports == p, true, theme)
-                    .flex_none()
-                    .tooltip(tooltip(tip))
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose_ports(p, cx))),
-            );
-        }
-        let start = if running {
-            button("disc-stop", "Stop", ButtonKind::Secondary, theme)
-                .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
-        } else {
-            button("disc-start", "Start scan", ButtonKind::Primary, theme)
-                .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
-        };
-        let clear = button("disc-clear", "Clear", ButtonKind::Secondary, theme).tooltip(tooltip(
-            "Empty the table. Remembered networks and your names, types and notes stay.",
-        ));
-        let clear = if running || self.devices.is_empty() {
-            disabled(clear)
-        } else {
-            clear.on_click(cx.listener(|this, _, _, cx| this.clear(cx)))
-        };
-        let keep = checkbox(
-            "disc-keep",
-            self.prefs.keep_results,
-            !running,
-            div().child("Keep earlier results"),
-            theme,
-        )
-        .tooltip(tooltip(
-            "On: each scan adds to the devices already listed. Off: each scan starts with an \
-             empty table.",
-        ))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.set_prefs(cx, |p| p.keep_results = !p.keep_results);
-        }));
-        let options = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                caption("Ports to check", theme)
-                    .id("disc-ports-caption")
-                    .tooltip(tooltip(
-                        "Each address is pinged and these TCP ports are tried. A device that does \
-                     not answer ping is still found when one of them answers, and the open ones \
-                     are listed under Open ports. More ports make a slower scan.",
-                    )),
-            )
-            .child(presets)
-            .when(self.prefs.ports == PortPreset::Custom, |d| {
-                d.child(div().w(px(220.0)).child(self.custom_ports.clone()))
-            })
-            .child(caption("Parallel", theme))
-            .child(div().w(px(64.0)).child(self.parallel.clone()))
-            .child(
-                checkbox(
-                    "disc-snmp",
-                    self.snmp,
-                    true,
-                    div().child("Ask SNMP devices"),
-                    theme,
-                )
-                .tooltip(tooltip(
-                    "SNMP v2c sends the community in clear text to each device found, and to \
-                     this computer's gateway for a subnet behind a router. It gives names, and \
-                     MAC addresses across routers. It is used for this scan only and never \
-                     saved.",
-                ))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.snmp = !this.snmp;
-                    cx.notify();
-                })),
-            )
-            .when(self.snmp, |d| {
-                d.child(div().w(px(150.0)).child(self.community.clone()))
-            })
-            .child(div().flex_1())
-            .child(keep)
-            .child(clear)
-            .child(start);
-
-        // What would be scanned (worked out when the choice changed).
-        let summary = self.summary.clone().map(|(text, problem)| {
-            div()
-                .text_size(px(12.0))
-                .text_color(if problem {
-                    theme.danger
-                } else {
-                    theme.text_muted
-                })
-                .child(text)
-        });
-
-        div()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .gap(px(8.0))
-            .p(px(12.0))
-            .rounded(theme.radius)
-            .bg(theme.bg_panel)
-            .border_1()
-            .border_color(theme.border)
-            .child(crate::chrome::section_header("What to scan", theme))
-            .child(nets)
-            .child(list_row)
-            .child(options)
-            .children(summary)
-            .children(self.setup_error.clone().map(|e| error_text(e, theme)))
-    }
-
-    fn render_progress(&self, theme: &Theme) -> Option<gpui::Div> {
-        let s = &self.state;
-        if s.total == 0 {
-            return None;
-        }
-        let frac = if s.total == 0 {
-            1.0
-        } else {
-            s.done as f32 / s.total as f32
-        };
-        let answering = self.devices.iter().filter(|d| d.answering).count();
-        let found = match answering {
-            1 => "1 device answering".to_string(),
-            n => format!("{n} devices answering"),
-        };
-        let text = if self.running.is_some() {
-            let mut t = format!("Checked {} of {} addresses \u{b7} {found}", s.done, s.total);
-            if s.naming {
-                t.push_str(" \u{b7} looking up names\u{2026}");
-            }
-            t
-        } else if s.stopped {
-            format!(
-                "Stopped after {} of {} addresses \u{b7} {found}",
-                s.done, s.total
-            )
-        } else {
-            let took = s
-                .took
-                .map(|d| format!(" in {:.0} s", d.as_secs_f32().max(1.0)))
-                .unwrap_or_default();
-            format!("Scanned {} addresses{took} \u{b7} {found}", s.total)
-        };
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .flex_shrink_0()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.text_muted)
-                        .child(text),
-                )
-                .child(
-                    div()
-                        .id("disc-progress")
-                        .h(px(5.0))
-                        .w_full()
-                        .rounded(px(3.0))
-                        .bg(theme.bg_input)
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(frac.clamp(0.0, 1.0)))
-                                .rounded(px(3.0))
-                                .bg(theme.accent),
-                        ),
-                )
-                .children(self.notes.iter().map(|n| {
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.warning)
-                        .child(n.clone())
-                })),
-        )
-    }
-
-    /// The remembered network above the table: its name, how the last
-    /// scan compares, Rename and Forget; or why the scan was not
-    /// remembered; or how many networks are.
-    fn render_network_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let count = self.remembered.unwrap_or(0);
-        let bar = div()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(6.0))
-            .rounded(theme.radius)
-            .bg(theme.bg_panel)
-            .border_1()
-            .border_color(theme.border)
-            .text_size(px(12.0));
-        let forget_all = || {
-            small("disc-forget-all", "Forget all\u{2026}", theme)
-                .tooltip(tooltip("Forget every remembered network and its devices"))
-                .on_click(cx.listener(|this, _, _, cx| this.confirm_forget(true, cx)))
-        };
-        if let Some((net, subnet, _)) = &self.network {
-            let mut about = vec![net.subnet.clone()];
-            // The label is the Wi-Fi name when the user gave it no name.
-            if let Some(w) = net.wifi.as_ref().filter(|_| net.name.is_some()) {
-                about.push(format!("Wi-Fi {w}"));
-            }
-            if self.devices.iter().any(|d| !subnet.contains(d.ip())) {
-                about.push("the table also lists devices from other scans".into());
-            }
-            let summary = if self.remembering.is_some() {
-                "Comparing with the last scan\u{2026}".to_string()
-            } else {
-                self.scan_summary.map(|s| s.text()).unwrap_or_default()
-            };
-            return Some(
-                bar.child(crate::chrome::section_header("Network", theme))
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(network_label(net)),
-                    )
-                    .child(caption(about.join(" \u{b7} "), theme))
-                    .child(div().text_color(theme.accent).child(summary))
-                    .child(div().flex_1())
-                    .child(
-                        small("disc-net-rename", "Rename\u{2026}", theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.rename_network(cx))),
-                    )
-                    .child(
-                        small("disc-net-forget", "Forget network\u{2026}", theme)
-                            .tooltip(tooltip("Forget this network and its devices"))
-                            .on_click(cx.listener(|this, _, _, cx| this.confirm_forget(false, cx))),
-                    )
-                    .when(count > 1, |b| b.child(forget_all())),
-            );
-        }
-        let text = if self.remembering.is_some() {
-            Some(("Comparing with the last scan\u{2026}".to_string(), false))
-        } else if let Some(why) = &self.not_remembered {
-            Some((why.clone(), true))
-        } else if count > 0 {
-            Some((
-                match count {
-                    1 => "1 network remembered. Scan it again to see what is new, changed or gone."
-                        .to_string(),
-                    n => format!(
-                        "{n} networks remembered. Scan one again to see what is new, changed or gone."
-                    ),
-                },
-                false,
-            ))
-        } else {
-            None
-        }?;
-        Some(
-            bar.child(
-                div()
-                    .text_color(if text.1 {
-                        theme.warning
-                    } else {
-                        theme.text_muted
-                    })
-                    .child(text.0),
-            )
-            .child(div().flex_1())
-            .when(count > 0, |b| b.child(forget_all())),
-        )
-    }
-
-    fn render_toolbar(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
-        let columns = self.render_columns_button(theme, cx);
-        let shown = self.rows.len();
-        let count = if shown == self.devices.len() {
-            match shown {
-                1 => "1 device".to_string(),
-                n => format!("{n} devices"),
-            }
-        } else {
-            format!("{shown} of {}", self.devices.len())
-        };
-        let any = !self.rows.is_empty();
-        let export = |id: &'static str, label: &'static str, json: bool| {
-            let b = small(id, label, theme);
-            if any {
-                b.on_click(cx.listener(move |this, _, _, cx| this.export(json, cx)))
-            } else {
-                disabled(b)
-            }
-        };
-        div()
-            .flex()
-            .flex_row()
-            .flex_shrink_0()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(12.0))
-            .py(px(8.0))
-            .border_b_1()
-            .border_color(theme.border)
-            .child(crate::chrome::section_header("Devices", theme))
-            .child(caption(count, theme))
-            .child(div().flex_1())
-            .child(
-                div()
-                    .w(px(260.0))
-                    .min_w(px(90.0))
-                    .flex_shrink(1.0)
-                    .child(self.filter.clone()),
-            )
-            .child(columns)
-            .child(export("disc-csv", "Export CSV", false))
-            .child(export("disc-json", "Export JSON", true))
-    }
-
     /// "Columns ▾" and, when open, the list of columns: a tick to show
     /// or hide each, and arrows to move it earlier or later.
     fn render_columns_button(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
@@ -3805,7 +3435,7 @@ impl Render for DiscoveryView {
                 .child(if self.running.is_some() {
                     "Looking for devices\u{2026}"
                 } else {
-                    "Choose what to scan above, then Start scan. What is found stays on this computer."
+                    "Press Scan to look for devices. What is found stays on this computer."
                 })
                 .into_any_element()
         } else if self.rows.is_empty() {
@@ -3850,7 +3480,6 @@ impl Render for DiscoveryView {
             .border_1()
             .border_color(theme.border)
             .overflow_hidden()
-            .child(self.render_toolbar(&theme, cx))
             .relative()
             .child(measure)
             .child(self.render_header(&cols, &theme, cx))
@@ -3889,10 +3518,6 @@ impl Render for DiscoveryView {
                     .iter()
                     .any(|f| f.focus_handle(cx).is_focused(window))
                         || this
-                            .save_name
-                            .as_ref()
-                            .is_some_and(|f| f.focus_handle(cx).is_focused(window))
-                        || this
                             .rename
                             .as_ref()
                             .is_some_and(|(_, f, _)| f.focus_handle(cx).is_focused(window))
@@ -3919,9 +3544,12 @@ impl Render for DiscoveryView {
             .text_size(theme.ui_size)
             .children(crate::chrome::board(&theme, crate::chrome::PAGE_TRACES))
             .child(header)
-            .child(self.render_setup(&theme, cx))
-            .children(self.render_progress(&theme))
-            .children(self.render_network_bar(&theme, cx))
+            .child(self.render_bar(&theme, cx))
+            .children(self.render_messages(&theme))
+            .children(self.render_away(&theme, cx))
+            .when(self.options_open, |d| {
+                d.child(self.render_options(&theme, cx))
+            })
             .child(main)
             .children(menu)
     }

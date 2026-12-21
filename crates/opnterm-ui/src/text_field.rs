@@ -161,6 +161,12 @@ impl TextField {
         self.focus.focus(window, cx);
     }
 
+    /// Selects all the text.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.edit.select_all();
+        cx.notify();
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(TextFieldEvent::Changed);
         cx.notify();
