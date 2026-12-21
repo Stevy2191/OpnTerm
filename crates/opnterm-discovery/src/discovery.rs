@@ -1164,16 +1164,17 @@ pub fn matches(d: &DiscoveredDevice, filter: &str) -> bool {
         .all(|w| hay.iter().any(|h| h.contains(w.as_str())))
 }
 
-/// The rows to show: indexes into `devices` of those matching `filter`,
-/// sorted by `col`.
+/// The rows to show: indexes into `devices` of those matching `filter`
+/// and, when given, of type `kind`, sorted by `col`.
 pub fn view_rows(
     devices: &[DiscoveredDevice],
     filter: &str,
     col: Column,
     desc: bool,
+    kind: Option<DeviceKind>,
 ) -> Vec<usize> {
     let mut rows: Vec<usize> = (0..devices.len())
-        .filter(|i| matches(&devices[*i], filter))
+        .filter(|i| kind.is_none_or(|k| devices[*i].kind() == k) && matches(&devices[*i], filter))
         .collect();
     rows.sort_by(|a, b| compare(&devices[*a], &devices[*b], col, desc));
     rows

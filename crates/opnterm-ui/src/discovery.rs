@@ -55,24 +55,25 @@ use gpui::{
 use opnterm_core::discovery_store::{DiscoveryDb, NetworkRow};
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
+use opnterm_core::words::THIS_COMPUTER;
 use opnterm_scan::{
     Community, Device, Interface, MacAddr, Network, ScanEvent, ScanOptions, Targets, interfaces,
     netinfo, reach,
 };
 use opnterm_state::device_kind::{DeviceId, DeviceKind, DeviceOverrides};
 use opnterm_state::discovery::{
-    Column, ConnectKind, DiscoveredDevice, DiscoveryPrefs, PARALLEL_RANGE, PortPreset,
-    all_ports_confirm_text, all_ports_limit, apply_overrides, browser_urls, can_wake, connect_host,
-    device_id, export_csv, export_file_name, export_json, host_from_device, is_all_ports,
-    kind_text, mac_counts, parse_ports, parse_targets, port_list_text, rtt_text, service_name,
-    suggested_protocol, time_text, view_rows,
+    Column, ConnectKind, DiscoveredDevice, DiscoveryPrefs, PARALLEL_RANGE, PRIVATE_ADDRESS,
+    PortPreset, all_ports_confirm_text, all_ports_limit, apply_overrides, browser_urls, can_wake,
+    connect_host, device_id, export_csv, export_file_name, export_json, host_from_device,
+    is_all_ports, kind_text, mac_counts, parse_ports, parse_targets, port_list_text, rtt_text,
+    service_name, suggested_protocol, time_text, view_rows,
 };
 use opnterm_state::inventory::{
     Change, DeviceStatus, Inventory, Remembered, ScanSummary, SeenNetwork, change_text,
     clean_user_name, gone_row, remember_scan, rows_of, save_devices, seen_text,
 };
 use opnterm_state::page;
-use opnterm_state::ports::offers_text;
+use opnterm_state::ports::{offers_text, port_words};
 use opnterm_state::{AppData, TabId, Workbench, folder_choices, now_ms};
 
 use crate::device_icons::device_icon;
@@ -89,6 +90,7 @@ use crate::widgets::{
     field, modal_footer, modal_panel, segment, segments, tooltip,
 };
 
+mod map;
 mod setup;
 
 /// New results redraw the table at most this often.
@@ -126,6 +128,8 @@ fn col_width(c: Column) -> Option<f32> {
     })
 }
 const NAME_MIN: f32 = 140.0;
+/// The pill beside the name of a device with SMBv1 switched on.
+const OLD_FILE_SHARING: &str = "Old file sharing";
 const COL_GAP: f32 = 10.0;
 /// The tick box column and the trailing "Saved" / "Add host" column.
 const TICK_W: f32 = 18.0;
@@ -385,14 +389,26 @@ pub struct DiscoveryView {
     dialog_sub: Option<Subscription>,
     /// The table's width at the last layout (0 before the first).
     list_width: Rc<Cell<f32>>,
+    /// Only devices of this type are listed (on top of the text filter).
+    kind_filter: Option<DeviceKind>,
+    /// The map: a block for each /24 the last scan covers, the addresses
+    /// it has looked at, and the width it is drawn in (0 before the first
+    /// layout).
+    map_blocks: Rc<Vec<page::Block>>,
+    checked: HashSet<Ipv4Addr>,
+    map_width: Rc<Cell<f32>>,
+    /// Ports tried of all to try, in the rescan of one device.
+    rescan_ports: Option<(usize, usize)>,
     _subs: Vec<Subscription>,
 }
 
 impl EventEmitter<SidebarEvent> for DiscoveryView {}
 
 /// The chosen columns that fit `width`: the last optional ones are left
-/// out until the rest fit; status, name and IP address always stay.
-fn fit_columns(chosen: &[Column], width: f32) -> Vec<Column> {
+/// out until the rest fit; status, name and IP address always stay. With
+/// the details open (`details`), Group, Running for and What it offers go
+/// first.
+fn fit_columns(chosen: &[Column], width: f32, details: bool) -> Vec<Column> {
     let need = |cols: &[Column]| -> f32 {
         let fixed: f32 = cols.iter().filter_map(|c| col_width(*c)).sum();
         let name = if cols.contains(&Column::Name) {
@@ -409,11 +425,16 @@ fn fit_columns(chosen: &[Column], width: f32) -> Vec<Column> {
             + 2.0 * COL_GAP
     };
     let mut cols = chosen.to_vec();
+    let first = [Column::Group, Column::Uptime, Column::Ports];
     while width > 0.0 && need(&cols) > width {
-        let Some(i) = cols
-            .iter()
-            .rposition(|c| !matches!(c, Column::Status | Column::Name | Column::Ip))
-        else {
+        let i = details
+            .then(|| cols.iter().rposition(|c| first.contains(c)))
+            .flatten()
+            .or_else(|| {
+                cols.iter()
+                    .rposition(|c| !matches!(c, Column::Status | Column::Name | Column::Ip))
+            });
+        let Some(i) = i else {
             break;
         };
         cols.remove(i);
@@ -585,6 +606,11 @@ impl DiscoveryView {
             note: None,
             dialog_sub: None,
             list_width: Rc::new(Cell::new(0.0)),
+            kind_filter: None,
+            map_blocks: Rc::new(Vec::new()),
+            checked: HashSet::new(),
+            map_width: Rc::new(Cell::new(0.0)),
+            rescan_ports: None,
             _subs: subs,
         };
         view.refresh_summary(cx);
@@ -839,6 +865,8 @@ impl DiscoveryView {
             ..ScanState::default()
         };
         self.scanning = addrs.iter().copied().collect();
+        self.map_blocks = Rc::new(page::blocks(&addrs));
+        self.checked.clear();
         self.router_note = None;
         self.net_open = false;
         self.net_menu = None;
@@ -899,6 +927,9 @@ impl DiscoveryView {
         self.remembering = None;
         self.notes.clear();
         self.scanning.clear();
+        self.map_blocks = Rc::new(Vec::new());
+        self.checked.clear();
+        self.kind_filter = None;
         self.added_now.clear();
         self.started = None;
         self.state = ScanState::default();
@@ -931,7 +962,10 @@ impl DiscoveryView {
                 self.state.done = done;
                 self.state.total = total;
             }
-            ScanEvent::Checked(addrs) => self.state.checked += addrs.len(),
+            ScanEvent::Checked(addrs) => {
+                self.state.checked += addrs.len();
+                self.checked.extend(addrs);
+            }
             ScanEvent::Ports { done, total } => self.state.ports = Some((done, total)),
             // Only a question to the router sends it.
             ScanEvent::Asked { .. } => {}
@@ -944,6 +978,7 @@ impl DiscoveryView {
             ScanEvent::Found { devices } => {
                 self.state.done = self.state.total;
                 self.state.checked = self.state.total;
+                self.checked.extend(self.scanning.iter().copied());
                 self.state.naming = true;
                 self.settle(devices, now);
             }
@@ -961,6 +996,7 @@ impl DiscoveryView {
                 self.state.running = false;
                 self.state.naming = false;
                 self.state.done = self.state.total;
+                self.checked.extend(self.scanning.iter().copied());
                 self.state.took = self.started.map(|s| s.elapsed());
                 let scanned = std::mem::take(&mut self.scanning);
                 self.remember(scanned, cx);
@@ -1516,6 +1552,7 @@ impl DiscoveryView {
             &filter,
             self.prefs.sort,
             self.prefs.descending,
+            self.kind_filter,
         ));
         cx.notify();
     }
@@ -1889,6 +1926,49 @@ impl DiscoveryView {
     }
 
     fn rescan(&mut self, addr: Ipv4Addr, cx: &mut Context<Self>) {
+        self.rescan_with(addr, false, cx);
+    }
+
+    /// "Check all ports" of one device: asks first, then rescans it with
+    /// ports 1 to 65535.
+    fn check_all_ports(&mut self, addr: Ipv4Addr, cx: &mut Context<Self>) {
+        if self.running.is_some() || self.rescan.is_some() {
+            self.rescan_with(addr, true, cx);
+            return;
+        }
+        let parallel = match self.options(cx) {
+            Ok(o) => o.concurrency as u32,
+            Err(e) => {
+                self.note = Some((e, true));
+                cx.notify();
+                return;
+            }
+        };
+        let view = cx.weak_entity();
+        let dialog = cx.new(|cx| {
+            ConfirmDialog::new(
+                "Scan all ports?",
+                all_ports_confirm_text(1, parallel),
+                "Scan",
+                move |cx| {
+                    let _ = view.update(cx, |v, cx| v.rescan_with(addr, true, cx));
+                    Ok(())
+                },
+                cx,
+            )
+            .safe()
+        });
+        self.modals.update(cx, |m, cx| m.show(dialog, cx));
+    }
+
+    /// Stops the rescan of one device.
+    fn stop_rescan(&mut self, cx: &mut Context<Self>) {
+        self.rescan = None;
+        self.rescan_ports = None;
+        cx.notify();
+    }
+
+    fn rescan_with(&mut self, addr: Ipv4Addr, all: bool, cx: &mut Context<Self>) {
         // One at a time, and not during a scan: they share the parallel
         // limit.
         if self.running.is_some() {
@@ -1905,6 +1985,7 @@ impl DiscoveryView {
             return;
         }
         let opts = match self.options(cx) {
+            Ok(o) if all => o.with_ports((1..=u16::MAX).collect()),
             Ok(o) => o,
             Err(e) => {
                 self.note = Some((e, true));
@@ -1912,6 +1993,7 @@ impl DiscoveryView {
             }
         };
         self.probing = opts.ports.clone();
+        self.rescan_ports = None;
         let Some(scanner) = self.scanner(cx) else {
             return;
         };
@@ -1933,10 +2015,12 @@ impl DiscoveryView {
         }
         let now = now_ms();
         match ev {
-            ScanEvent::Progress { .. }
-            | ScanEvent::Checked(_)
-            | ScanEvent::Ports { .. }
-            | ScanEvent::Asked { .. } => {
+            ScanEvent::Ports { done, total } => {
+                self.rescan_ports = Some((done, total));
+                cx.notify();
+                return;
+            }
+            ScanEvent::Progress { .. } | ScanEvent::Checked(_) | ScanEvent::Asked { .. } => {
                 return;
             }
             ScanEvent::Answered(d) => {
@@ -1952,6 +2036,7 @@ impl DiscoveryView {
             }
             ScanEvent::Finished { devices, .. } => {
                 self.rescan = None;
+                self.rescan_ports = None;
                 let answered = devices.iter().any(|d| d.addr == addr);
                 for d in devices {
                     self.upsert(d, now, true);
@@ -2207,6 +2292,30 @@ fn status_color(d: &DiscoveredDevice, theme: &Theme) -> Hsla {
         theme.warning
     } else {
         theme.success
+    }
+}
+
+/// 12000 -> "12,000".
+fn thousands(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// How the device was found, for the details.
+fn found_by(d: &DiscoveredDevice) -> &'static str {
+    if d.arp_only {
+        "The network's address table; it ignores ping"
+    } else if d.ping {
+        "Ping"
+    } else {
+        "An open port"
     }
 }
 
@@ -2519,7 +2628,18 @@ impl DiscoveryView {
                             .text_ellipsis()
                             .child(muted(d.display_name().map(str::to_string))),
                     )
-                    .children(self.badges.get(&addr).map(|b| badge_pill(b, theme))),
+                    .children(self.badges.get(&addr).map(|b| badge_pill(b, theme)))
+                    .children((d.smb1 == Some(true)).then(|| {
+                        div()
+                            .flex_shrink_0()
+                            .px(px(6.0))
+                            .rounded(px(4.0))
+                            .text_size(px(10.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.warning)
+                            .bg(theme.warning.opacity(0.15))
+                            .child(OLD_FILE_SHARING)
+                    })),
                 Column::Ip => cell(w)
                     .font_family(theme.mono_font.clone())
                     .child(addr.to_string()),
@@ -2810,6 +2930,38 @@ impl DiscoveryView {
             body = body.child(what);
         }
         body = body.child(self.render_kind(d, theme, cx));
+        if d.smb1 == Some(true) {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .mt(px(4.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .border_1()
+                    .border_color(theme.warning)
+                    .bg(theme.warning.opacity(0.1))
+                    .text_size(px(12.0))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(theme.warning)
+                            .child("Old file sharing (SMBv1) is on"),
+                    )
+                    .child(div().whitespace_normal().child(
+                        "Attacks such as WannaCry spread through it. Turn it off unless \
+                         something old still needs it.",
+                    )),
+            );
+        }
+        if d.kind() == DeviceKind::Unknown && d.vendor.as_deref() == Some(PRIVATE_ADDRESS) {
+            body = body.child(caption(
+                "It hides its maker. Probably a phone or tablet.",
+                theme,
+            ));
+        }
 
         // Saved as: any host with this address.
         let saved: Vec<String> = {
@@ -2916,7 +3068,34 @@ impl DiscoveryView {
                 if pinging { "Stop ping" } else { "Ping" }.into(),
                 Action::Ping,
             ));
+        if !rescanning {
+            buttons = buttons.child(
+                small("disc-all-ports", "Check all ports", theme)
+                    .on_click(cx.listener(move |this, _, _, cx| this.check_all_ports(addr, cx)))
+                    .tooltip(tooltip("Try every port from 1 to 65,535 on this device")),
+            );
+        }
         body = body.child(buttons);
+        if let Some((done, total)) = self.rescan_ports.filter(|_| rescanning) {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .mt(px(6.0))
+                    .text_size(px(12.0))
+                    .child(div().flex_1().child(format!(
+                        "{} of {} ports",
+                        thousands(done.min(total)),
+                        thousands(total)
+                    )))
+                    .child(
+                        small("disc-rescan-stop", "Stop", theme)
+                            .on_click(cx.listener(|this, _, _, cx| this.stop_rescan(cx))),
+                    ),
+            );
+        }
 
         // Continuous ping.
         if let Some(p) = self.ping.as_ref().filter(|p| p.addr == addr) {
@@ -3045,6 +3224,24 @@ impl DiscoveryView {
             }
         }
 
+        // What it is.
+        body = body.child(section("About it"));
+        let none = || "\u{2014}".to_string();
+        body = body
+            .child(line("System", page::system_text(d).unwrap_or_else(none)))
+            .child(line("Group", page::group_text(d).unwrap_or_else(none)))
+            .child(line(
+                "Running for",
+                d.uptime_s.map(page::uptime_text).unwrap_or_else(none),
+            ))
+            .child(line(
+                "Its clock",
+                d.clock_skew_ms
+                    .map(|ms| page::clock_text(ms, THIS_COMPUTER))
+                    .unwrap_or_else(none),
+            ))
+            .child(line("Found by", found_by(d).to_string()));
+
         // What is known.
         body = body.child(section("Names"));
         if d.names.is_empty() {
@@ -3068,8 +3265,11 @@ impl DiscoveryView {
         }
         for p in &d.open_ports {
             body = body.child(line(
-                &p.to_string(),
-                service_name(*p).unwrap_or("").to_string(),
+                &format!("port {p}"),
+                port_words(*p)
+                    .or_else(|| service_name(*p))
+                    .unwrap_or("")
+                    .to_string(),
             ));
         }
         if !d.services.is_empty() || d.device_model.is_some() || d.os_version.is_some() {
@@ -3128,15 +3328,18 @@ impl DiscoveryView {
             .child(section("Hardware"))
             .child(line(
                 "MAC address",
-                match (&d.mac, &d.mac_source) {
-                    (Some(m), Some(from)) => format!("{m} ({from})"),
-                    (Some(m), None) => m.clone(),
+                match &d.mac {
+                    Some(m) => m.clone(),
                     // #54: across a router, SNMP or NetBIOS may tell.
-                    (None, _) => {
-                        "\u{2014} (across a router, only from SNMP, NetBIOS or UPnP)".into()
-                    }
+                    None => "\u{2014} (across a router, only from SNMP, NetBIOS or UPnP)".into(),
                 },
             ))
+            .children(
+                d.mac
+                    .as_ref()
+                    .and(d.mac_source.clone())
+                    .map(|from| line("MAC from", from)),
+            )
             .child(line(
                 "Manufacturer",
                 d.vendor.clone().unwrap_or_else(|| "\u{2014}".into()),
@@ -3371,6 +3574,7 @@ impl Render for DiscoveryView {
         let cols = fit_columns(
             &page::shown_columns(&self.prefs.visible(), &self.devices),
             self.list_width.get(),
+            self.selected.is_some(),
         );
         // Measures the table as laid out; a new width draws again.
         let measure = {
@@ -3550,6 +3754,7 @@ impl Render for DiscoveryView {
             .when(self.options_open, |d| {
                 d.child(self.render_options(&theme, cx))
             })
+            .children(self.render_overview(&theme, cx))
             .child(main)
             .children(menu)
     }
@@ -3849,18 +4054,79 @@ mod tests {
     #[test]
     fn columns_that_do_not_fit_are_left_out_from_the_end() {
         let all = Column::ALL.to_vec();
-        assert_eq!(fit_columns(&all, 2000.0), all);
+        assert_eq!(fit_columns(&all, 2000.0, false), all);
         // Not measured yet: everything.
-        assert_eq!(fit_columns(&all, 0.0), all);
-        let narrow = fit_columns(&all, 700.0);
+        assert_eq!(fit_columns(&all, 0.0, false), all);
+        let narrow = fit_columns(&all, 700.0, false);
         assert!(narrow.contains(&Column::Name) && narrow.contains(&Column::Ip));
         assert!(!narrow.contains(&Column::LastSeen));
         assert_eq!(narrow[..2], all[..2]);
         // Very narrow: the three that always stay.
         assert_eq!(
-            fit_columns(&all, 100.0),
+            fit_columns(&all, 100.0, false),
             vec![Column::Name, Column::Ip, Column::Status]
         );
+    }
+
+    #[test]
+    fn columns_with_details_open() {
+        let all = Column::ALL.to_vec();
+        // Room for everything: nothing is dropped.
+        assert_eq!(fit_columns(&all, 2000.0, true), all);
+        // One column too many: Group, Running for and What it offers go
+        // before the ones at the end, last of those first.
+        let need = |cols: &[Column]| {
+            (1..4000)
+                .find(|w| fit_columns(cols, *w as f32, false) == cols)
+                .unwrap() as f32
+        };
+        let tight = need(&all) - 5.0;
+        let cut = fit_columns(&all, tight, true);
+        assert!(!cut.contains(&Column::Ports));
+        assert!(cut.contains(&Column::LastSeen));
+        assert!(cut.contains(&Column::Group) && cut.contains(&Column::Uptime));
+        // Narrower still: all three, then from the end.
+        let narrow = fit_columns(&all, 700.0, true);
+        for c in [Column::Group, Column::Uptime, Column::Ports] {
+            assert!(!narrow.contains(&c));
+        }
+        assert!(narrow.contains(&Column::Name) && narrow.contains(&Column::Ip));
+        assert!(!narrow.contains(&Column::LastSeen));
+        // Without the details the end goes first.
+        assert!(fit_columns(&all, tight, false).contains(&Column::Ports));
+    }
+
+    #[test]
+    fn port_counts_have_commas() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(12_000), "12,000");
+        assert_eq!(thousands(65_535), "65,535");
+    }
+
+    #[test]
+    fn kind_and_text_filters_combine() {
+        let mk = |ip: &str, name: &str, kind: DeviceKind| DiscoveredDevice {
+            addr: Some(ip.parse().unwrap()),
+            name: Some(name.into()),
+            user_kind: Some(kind),
+            ..DiscoveredDevice::default()
+        };
+        let devices = vec![
+            mk("10.0.0.1", "office printer", DeviceKind::Printer),
+            mk("10.0.0.2", "office router", DeviceKind::Router),
+            mk("10.0.0.3", "lab printer", DeviceKind::Printer),
+        ];
+        let ips = |rows: Vec<usize>| -> Vec<String> {
+            rows.into_iter()
+                .map(|i| devices[i].ip().to_string())
+                .collect()
+        };
+        let all = |f: &str, k| ips(view_rows(&devices, f, Column::Ip, false, k));
+        assert_eq!(all("", None).len(), 3);
+        assert_eq!(all("", Some(DeviceKind::Printer)), ["10.0.0.1", "10.0.0.3"]);
+        assert_eq!(all("office", None), ["10.0.0.1", "10.0.0.2"]);
+        assert_eq!(all("office", Some(DeviceKind::Printer)), ["10.0.0.1"]);
+        assert!(all("lab", Some(DeviceKind::Router)).is_empty());
     }
 
     fn iface(name: &str, addr: [u8; 4], prefix: u8) -> Interface {

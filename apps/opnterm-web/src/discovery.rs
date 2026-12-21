@@ -484,7 +484,7 @@ fn rows(d: Disc) -> Vec<usize> {
     let filter = d.filter.get();
     d.items.with(|items| {
         let devs: Vec<_> = items.iter().map(|i| i.dev.clone()).collect();
-        disc::view_rows(&devs, &filter, col, desc)
+        disc::view_rows(&devs, &filter, col, desc, None)
     })
 }
 

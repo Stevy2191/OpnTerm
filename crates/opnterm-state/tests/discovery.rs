@@ -34,12 +34,12 @@ fn ip_sorts_numerically() {
         dev("10.0.0.100"),
         dev("9.255.255.255"),
     ];
-    let rows = view_rows(&devices, "", Column::Ip, false);
+    let rows = view_rows(&devices, "", Column::Ip, false, None);
     assert_eq!(
         ips(&devices, &rows),
         ["9.255.255.255", "10.0.0.3", "10.0.0.20", "10.0.0.100"]
     );
-    let rows = view_rows(&devices, "", Column::Ip, true);
+    let rows = view_rows(&devices, "", Column::Ip, true, None);
     assert_eq!(ips(&devices, &rows)[0], "10.0.0.100");
 }
 
@@ -55,15 +55,18 @@ fn unknown_values_sort_last_both_ways() {
     let devices = vec![a, b, c];
     // Names compare without case.
     assert_eq!(
-        ips(&devices, &view_rows(&devices, "", Column::Name, false)),
+        ips(
+            &devices,
+            &view_rows(&devices, "", Column::Name, false, None)
+        ),
         ["10.0.0.2", "10.0.0.1", "10.0.0.3"]
     );
     assert_eq!(
-        ips(&devices, &view_rows(&devices, "", Column::Name, true)),
+        ips(&devices, &view_rows(&devices, "", Column::Name, true, None)),
         ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
     );
     assert_eq!(
-        ips(&devices, &view_rows(&devices, "", Column::Rtt, true)),
+        ips(&devices, &view_rows(&devices, "", Column::Rtt, true, None)),
         ["10.0.0.2", "10.0.0.1", "10.0.0.3"]
     );
 }
@@ -79,12 +82,18 @@ fn sort_by_ports_status_and_ties() {
     let d = dev("10.0.0.4");
     let devices = vec![a, b, c, d];
     assert_eq!(
-        ips(&devices, &view_rows(&devices, "", Column::Ports, false)),
+        ips(
+            &devices,
+            &view_rows(&devices, "", Column::Ports, false, None)
+        ),
         ["10.0.0.6", "10.0.0.5", "10.0.0.4", "10.0.0.7"]
     );
     // Answering first; ties by IP.
     assert_eq!(
-        ips(&devices, &view_rows(&devices, "", Column::Status, false)),
+        ips(
+            &devices,
+            &view_rows(&devices, "", Column::Status, false, None)
+        ),
         ["10.0.0.4", "10.0.0.5", "10.0.0.6", "10.0.0.7"]
     );
 }
@@ -100,7 +109,7 @@ fn filter_matches_every_word_anywhere() {
     tv.names = vec![("Bonjour".into(), "Living Room".into())];
     tv.services = vec!["_airplay._tcp".into()];
     let devices = vec![nas, tv];
-    let f = |q: &str| ips(&devices, &view_rows(&devices, q, Column::Ip, false));
+    let f = |q: &str| ips(&devices, &view_rows(&devices, q, Column::Ip, false, None));
     assert_eq!(f(""), ["192.168.1.20", "192.168.1.31"]);
     assert_eq!(f("synology"), ["192.168.1.20"]);
     assert_eq!(f("ssh nas"), ["192.168.1.20"]);
@@ -457,7 +466,7 @@ fn export_csv_and_json_of_the_filtered_rows() {
     let mut b = dev("10.0.0.1");
     b.name = Some("hidden by filter".into());
     let devices = vec![a, b];
-    let rows = view_rows(&devices, "evil", Column::Ip, false);
+    let rows = view_rows(&devices, "evil", Column::Ip, false, None);
     let cols = [
         Column::Status,
         Column::Name,
@@ -832,11 +841,17 @@ fn new_columns_sort_and_export() {
     let c = dev("10.0.0.3");
     let devices = vec![a, b, c];
     assert_eq!(
-        ips(&devices, &view_rows(&devices, "", Column::Uptime, false)),
+        ips(
+            &devices,
+            &view_rows(&devices, "", Column::Uptime, false, None)
+        ),
         ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
     );
     assert_eq!(
-        ips(&devices, &view_rows(&devices, "", Column::Uptime, true)),
+        ips(
+            &devices,
+            &view_rows(&devices, "", Column::Uptime, true, None)
+        ),
         ["10.0.0.2", "10.0.0.1", "10.0.0.3"]
     );
     assert_eq!(cell_text(&devices[1], Column::Uptime), "2 h 0 min");
