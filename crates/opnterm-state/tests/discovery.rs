@@ -477,7 +477,7 @@ fn export_csv_and_json_of_the_filtered_rows() {
     let csv = export_csv(&devices, &rows, &cols);
     assert_eq!(
         csv,
-        "Status,Name,IP address,What it offers,Response (ms)\r\n\
+        "Status,Name,IP address,Open ports,Response (ms)\r\n\
          Answering,\"'=evil, \"\"box\"\"\",10.0.0.2,22 443,1.2\r\n"
     );
     let json: Value = serde_json::from_str(&export_json(&devices, &rows)).unwrap();

@@ -95,6 +95,8 @@ mod setup;
 
 /// New results redraw the table at most this often.
 const REBUILD_EVERY: Duration = Duration::from_millis(250);
+/// How often the status line's "scanned N min ago" is redrawn.
+const CLOCK_EVERY: Duration = Duration::from_secs(60);
 /// Column choices are saved this long after the last change.
 const SAVE_PREFS_AFTER: Duration = Duration::from_secs(2);
 /// Table row height.
@@ -211,6 +213,18 @@ fn typed_networks(text: &str) -> Vec<Network> {
         .collect()
 }
 
+/// The Type cell's words: "Identifying..." while a scan runs and the type
+/// is still unknown, else the type.
+fn type_label(d: &DiscoveredDevice, state: &ScanState) -> &'static str {
+    page::type_text(d, state.running && !state.asking)
+}
+
+/// "N of M" beside the filter while a filter or a type chip narrows the
+/// list.
+fn shown_count(shown: usize, all: usize, narrowed: bool) -> Option<String> {
+    narrowed.then(|| format!("{shown} of {all}"))
+}
+
 /// The network a scan of `scanned` ran on (loopback left out): the
 /// attached subnet holding all its addresses, else the network the user
 /// typed that holds them (the bool: this computer is not on it, it is
@@ -235,11 +249,15 @@ fn scan_network(
                     .map(|n| (*n, true))
             });
         let Some(found) = found else {
-            return Err(
+            // A typed range reaching past the network holding its start is
+            // more than one network.
+            return Err(if typed.is_empty() {
                 "Only scans of a network this computer is on, or one you typed, are \
-                        remembered."
-                    .into(),
-            );
+                 remembered."
+                    .into()
+            } else {
+                "Scans of more than one network are not remembered.".into()
+            });
         };
         match net {
             Some(n) if n != found => {
@@ -272,6 +290,9 @@ struct ScanState {
     identified: HashSet<Ipv4Addr>,
     /// How long the last finished scan took.
     took: Option<Duration>,
+    /// When the last scan finished (Unix milliseconds), for "scanned 5 min
+    /// ago".
+    finished_ms: Option<i64>,
     stopped: bool,
 }
 
@@ -346,6 +367,14 @@ pub struct DiscoveryView {
     remembered: Option<usize>,
     /// The remembered networks, for the network box's list.
     known_nets: Vec<NetworkRow>,
+    /// What is known of each network this computer is on (by subnet): its
+    /// router's MAC and Wi-Fi name, read off the UI thread.
+    here: HashMap<String, setup::HereNet>,
+    /// Redraws the status line once a minute ("scanned 5 min ago").
+    _clock: Option<Task<()>>,
+    /// The network and whether it is routed, worked out when the scan
+    /// started (what the box said then), or why it cannot be remembered.
+    scan_net: Option<Result<(Network, bool), String>>,
     /// A finished scan is being compared and saved.
     remembering: Option<Task<()>>,
     /// Editing the notes of a device: its address, the field, and whether
@@ -534,7 +563,7 @@ impl DiscoveryView {
                     this.visible = shown;
                     // Shown again: the networks may have changed.
                     if shown && this.running.is_none() {
-                        this.reload_interfaces();
+                        this.refresh_networks(cx);
                         this.summary = None;
                         this.refresh_summary(cx);
                     }
@@ -579,6 +608,9 @@ impl DiscoveryView {
             not_remembered: None,
             remembered: None,
             known_nets: Vec::new(),
+            here: HashMap::new(),
+            _clock: None,
+            scan_net: None,
             remembering: None,
             notes_edit: None,
             probing: Vec::new(),
@@ -615,7 +647,61 @@ impl DiscoveryView {
         };
         view.refresh_summary(cx);
         view.count_networks(cx);
+        view.read_here(cx);
+        view.start_clock(cx);
         view
+    }
+
+    /// Redraws once a minute while the tab is shown and a scan has
+    /// finished, so "scanned just now" moves on to "scanned 5 min ago".
+    fn start_clock(&mut self, cx: &mut Context<Self>) {
+        self._clock = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(CLOCK_EVERY).await;
+                let alive = this.update(cx, |v, cx| {
+                    if v.visible && v.state.finished_ms.is_some() && !v.state.running {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        }));
+    }
+
+    /// Reads each attached network's router and Wi-Fi name (system tools,
+    /// off the UI thread), to tell a remembered network of the same subnet
+    /// from the one this computer is on. Only where networks are
+    /// remembered.
+    pub(super) fn read_here(&mut self, cx: &mut Context<Self>) {
+        if self.db_path.is_none() {
+            return;
+        }
+        let nets: Vec<Network> = self.interfaces.iter().map(|i| i.network).collect();
+        let rx = offload(cx, move || {
+            nets.into_iter()
+                .filter_map(|n| {
+                    let id = netinfo::current(n)?;
+                    Some((
+                        n.to_string(),
+                        setup::HereNet {
+                            gateway_mac: id.gateway_mac.map(|m| m.to_string()),
+                            wifi: id.wifi,
+                        },
+                    ))
+                })
+                .collect::<HashMap<_, _>>()
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(here) = rx.recv().await {
+                let _ = this.update(cx, |v, cx| {
+                    v.here = here;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// The vaults were locked: scans, rescans and continuous ping stop.
@@ -636,6 +722,12 @@ impl DiscoveryView {
     /// VPN does).
     fn reload_interfaces(&mut self) {
         self.interfaces = interfaces();
+    }
+
+    /// [`Self::reload_interfaces`], and the routers read again.
+    fn refresh_networks(&mut self, cx: &mut Context<Self>) {
+        self.reload_interfaces();
+        self.read_here(cx);
     }
 
     /// Works out what the setup would scan, for the line under it. Only
@@ -744,7 +836,17 @@ impl DiscoveryView {
     }
 
     fn options(&self, cx: &App) -> Result<ScanOptions, String> {
-        let ports = self.ports(cx)?;
+        self.options_with(cx, None)
+    }
+
+    /// [`Self::options`]; `only`: the ports to try instead of the chosen
+    /// ones (which are then not read, so a bad list of one's own ports does
+    /// not stop a scan that does not use it).
+    fn options_with(&self, cx: &App, only: Option<Vec<u16>>) -> Result<ScanOptions, String> {
+        let ports = match &only {
+            Some(p) => p.clone(),
+            None => self.ports(cx)?,
+        };
         let parallel = self.parallel.read(cx).text().trim().parse::<u32>().ok();
         let parallel = match parallel {
             Some(n) if PARALLEL_RANGE.contains(&n) => n,
@@ -770,11 +872,13 @@ impl DiscoveryView {
         };
         // The default list is looked at in two steps; the user's own ports
         // are the only ones tried, on every address.
-        Ok(if self.prefs.ports == PortPreset::Custom {
-            opts.with_ports(ports)
-        } else {
-            opts
-        })
+        Ok(
+            if only.is_some() || self.prefs.ports == PortPreset::Custom {
+                opts.with_ports(ports)
+            } else {
+                opts
+            },
+        )
     }
 
     fn scanner(&mut self, cx: &mut Context<Self>) -> Option<ScannerHandle> {
@@ -871,14 +975,13 @@ impl DiscoveryView {
         self.net_open = false;
         self.net_menu = None;
         self.run_kind = RunKind::Scan;
-        self.away = matches!(
-            scan_network(
-                &self.scanning,
-                &self.interfaces,
-                &typed_networks(&self.targets_text(cx))
-            ),
-            Ok((_, true))
+        let net = scan_network(
+            &self.scanning,
+            &self.interfaces,
+            &typed_networks(&self.targets_text(cx)),
         );
+        self.away = matches!(net, Ok((_, true)));
+        self.scan_net = Some(net);
         self.added_now.clear();
         self.started = Some(Instant::now());
         self.scan_id += 1;
@@ -998,6 +1101,7 @@ impl DiscoveryView {
                 self.state.done = self.state.total;
                 self.checked.extend(self.scanning.iter().copied());
                 self.state.took = self.started.map(|s| s.elapsed());
+                self.state.finished_ms = Some(now);
                 let scanned = std::mem::take(&mut self.scanning);
                 self.remember(scanned, cx);
                 if !ping_available {
@@ -1024,20 +1128,20 @@ impl DiscoveryView {
     /// into the devices listed, and nothing else changes (no last-seen
     /// times, no remembering, no duration).
     fn on_asked(&mut self, ev: ScanEvent, cx: &mut Context<Self>) {
-        match ev {
-            ScanEvent::Updated(d) => setup::merge_asked(self, *d),
-            ScanEvent::Asked { router_answered } => {
-                self.router_note = (!router_answered).then(|| setup::ROUTER_SILENT.to_string());
-            }
-            ScanEvent::Finished { devices, .. } => {
-                for d in devices {
-                    setup::merge_asked(self, d);
-                }
-                self.running = None;
-                self.state.running = false;
-                self.state.asking = false;
-            }
-            _ => return,
+        let step = setup::ask_step(ev);
+        if step.merge.is_empty() && step.router_answered.is_none() && !step.finished {
+            return;
+        }
+        for d in step.merge {
+            setup::merge_asked(self, d);
+        }
+        if let Some(answered) = step.router_answered {
+            self.router_note = (!answered).then(|| setup::ROUTER_SILENT.to_string());
+        }
+        if step.finished {
+            self.running = None;
+            self.state.running = false;
+            self.state.asking = false;
         }
         self.request_rebuild(cx);
     }
@@ -1214,8 +1318,16 @@ impl DiscoveryView {
         if self.db_path.is_none() {
             return;
         }
-        let typed = typed_networks(&self.targets_text(cx));
-        let (subnet, not_attached) = match scan_network(&scanned, &self.interfaces, &typed) {
+        // Worked out when the scan started: text edited since does not change
+        // which network this was.
+        let net = self.scan_net.take().unwrap_or_else(|| {
+            scan_network(
+                &scanned,
+                &self.interfaces,
+                &typed_networks(&self.targets_text(cx)),
+            )
+        });
+        let (subnet, not_attached) = match net {
             Ok(n) => n,
             Err(why) => {
                 self.not_remembered = Some(why);
@@ -1936,7 +2048,7 @@ impl DiscoveryView {
             self.rescan_with(addr, true, cx);
             return;
         }
-        let parallel = match self.options(cx) {
+        let parallel = match self.options_with(cx, Some(Vec::new())) {
             Ok(o) => o.concurrency as u32,
             Err(e) => {
                 self.note = Some((e, true));
@@ -1973,6 +2085,7 @@ impl DiscoveryView {
         // limit.
         if self.running.is_some() {
             self.note = Some(("Wait for the scan to finish, then rescan.".into(), true));
+            cx.notify();
             return;
         }
         if let Some((other, _)) = &self.rescan {
@@ -1981,14 +2094,15 @@ impl DiscoveryView {
                     format!("Rescanning {other}; try again when it is done."),
                     true,
                 ));
+                cx.notify();
             }
             return;
         }
-        let opts = match self.options(cx) {
-            Ok(o) if all => o.with_ports((1..=u16::MAX).collect()),
+        let opts = match self.options_with(cx, all.then(|| (1..=u16::MAX).collect())) {
             Ok(o) => o,
             Err(e) => {
                 self.note = Some((e, true));
+                cx.notify();
                 return;
             }
         };
@@ -2586,11 +2700,7 @@ impl DiscoveryView {
                     )),
                 Column::Type => {
                     let kind = d.kind();
-                    let label = if kind == DeviceKind::Unknown {
-                        "Unknown device".to_string()
-                    } else {
-                        kind.label().to_string()
-                    };
+                    let label = type_label(d, &self.state).to_string();
                     cell(w)
                         .flex()
                         .flex_row()
@@ -2963,6 +3073,54 @@ impl DiscoveryView {
             ));
         }
 
+        // What it is and what it offers: right under the type, where it is seen
+        // without scrolling.
+        body = body.child(section("About it"));
+        let none = || "\u{2014}".to_string();
+        body = body
+            .child(line("System", page::system_text(d).unwrap_or_else(none)))
+            .child(line("Group", page::group_text(d).unwrap_or_else(none)))
+            .child(line(
+                "Running for",
+                d.uptime_s.map(page::uptime_text).unwrap_or_else(none),
+            ))
+            .child(line(
+                "Its clock",
+                d.clock_skew_ms
+                    .map(|ms| page::clock_text(ms, THIS_COMPUTER))
+                    .unwrap_or_else(none),
+            ))
+            .child(line("Found by", found_by(d).to_string()))
+            .children(
+                d.mac
+                    .as_ref()
+                    .and(d.mac_source.clone())
+                    .map(|from| line("MAC from", from)),
+            );
+
+        body = body.child(section("Open ports"));
+        if d.open_ports.is_empty() {
+            body = body.child(caption(
+                if d.ping {
+                    "None of the ports tried; it answered ping"
+                } else if d.arp_only {
+                    "None; it answered only ARP"
+                } else {
+                    "None of the ports tried"
+                },
+                theme,
+            ));
+        }
+        for p in &d.open_ports {
+            body = body.child(line(
+                &format!("port {p}"),
+                port_words(*p)
+                    .or_else(|| service_name(*p))
+                    .unwrap_or("")
+                    .to_string(),
+            ));
+        }
+
         // Saved as: any host with this address.
         let saved: Vec<String> = {
             let data = self.data.read(cx);
@@ -3068,7 +3226,7 @@ impl DiscoveryView {
                 if pinging { "Stop ping" } else { "Ping" }.into(),
                 Action::Ping,
             ));
-        if !rescanning {
+        if !rescanning && self.running.is_none() {
             buttons = buttons.child(
                 small("disc-all-ports", "Check all ports", theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.check_all_ports(addr, cx)))
@@ -3224,24 +3382,6 @@ impl DiscoveryView {
             }
         }
 
-        // What it is.
-        body = body.child(section("About it"));
-        let none = || "\u{2014}".to_string();
-        body = body
-            .child(line("System", page::system_text(d).unwrap_or_else(none)))
-            .child(line("Group", page::group_text(d).unwrap_or_else(none)))
-            .child(line(
-                "Running for",
-                d.uptime_s.map(page::uptime_text).unwrap_or_else(none),
-            ))
-            .child(line(
-                "Its clock",
-                d.clock_skew_ms
-                    .map(|ms| page::clock_text(ms, THIS_COMPUTER))
-                    .unwrap_or_else(none),
-            ))
-            .child(line("Found by", found_by(d).to_string()));
-
         // What is known.
         body = body.child(section("Names"));
         if d.names.is_empty() {
@@ -3249,28 +3389,6 @@ impl DiscoveryView {
         }
         for (source, name) in &d.names {
             body = body.child(line(source, name.clone()));
-        }
-        body = body.child(section("Open ports"));
-        if d.open_ports.is_empty() {
-            body = body.child(caption(
-                if d.ping {
-                    "None of the ports tried; it answered ping"
-                } else if d.arp_only {
-                    "None; it answered only ARP"
-                } else {
-                    "None of the ports tried"
-                },
-                theme,
-            ));
-        }
-        for p in &d.open_ports {
-            body = body.child(line(
-                &format!("port {p}"),
-                port_words(*p)
-                    .or_else(|| service_name(*p))
-                    .unwrap_or("")
-                    .to_string(),
-            ));
         }
         if !d.services.is_empty() || d.device_model.is_some() || d.os_version.is_some() {
             body = body.child(section("Bonjour services"));
@@ -3334,12 +3452,6 @@ impl DiscoveryView {
                     None => "\u{2014} (across a router, only from SNMP, NetBIOS or UPnP)".into(),
                 },
             ))
-            .children(
-                d.mac
-                    .as_ref()
-                    .and(d.mac_source.clone())
-                    .map(|from| line("MAC from", from)),
-            )
             .child(line(
                 "Manufacturer",
                 d.vendor.clone().unwrap_or_else(|| "\u{2014}".into()),
@@ -4244,5 +4356,48 @@ mod tests {
             opnterm_discovery::inventory::match_network(&rows, &seen("02:00:00:00:00:09")),
             opnterm_discovery::inventory::NetworkMatch::New
         );
+    }
+
+    #[test]
+    fn a_typed_range_across_networks_says_so() {
+        let ifs = [iface("en0", [192, 168, 1, 23], 24)];
+        let range = typed(&["10.1.20.200-10.1.21.40"]);
+        assert_eq!(
+            scan_network(&addrs(&[[10, 1, 20, 201], [10, 1, 21, 3]]), &ifs, &range),
+            Err("Scans of more than one network are not remembered.".into())
+        );
+        // Nothing typed at all keeps the other words.
+        assert!(
+            scan_network(&addrs(&[[10, 1, 20, 1]]), &ifs, &[])
+                .unwrap_err()
+                .starts_with("Only scans of a network")
+        );
+    }
+
+    #[test]
+    fn an_unknown_type_reads_identifying_only_while_scanning() {
+        let d = opnterm_discovery::discovery::from_scan(
+            Device::new(Ipv4Addr::new(10, 0, 0, 9)),
+            0,
+            &[],
+        );
+        let scanning = ScanState {
+            running: true,
+            ..ScanState::default()
+        };
+        assert_eq!(type_label(&d, &scanning), "Identifying...");
+        let asking = ScanState {
+            running: true,
+            asking: true,
+            ..ScanState::default()
+        };
+        assert_eq!(type_label(&d, &asking), "Unknown device");
+        assert_eq!(type_label(&d, &ScanState::default()), "Unknown device");
+    }
+
+    #[test]
+    fn counts_beside_the_filter_only_when_one_is_set() {
+        assert_eq!(shown_count(3, 17, false), None);
+        assert_eq!(shown_count(3, 17, true).as_deref(), Some("3 of 17"));
     }
 }

@@ -2,6 +2,8 @@
 //! The top of the Discovery page: the network box, the status line, the
 //! Options panel, the away notice and the Export menu.
 
+use std::collections::HashMap;
+
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement, IntoElement, MouseButton, ParentElement, StatefulInteractiveElement,
@@ -10,7 +12,7 @@ use gpui::{
 use opnterm_core::discovery_store::NetworkRow;
 use opnterm_core::words::{THIS_COMPUTER, THIS_COMPUTER_TITLE};
 use opnterm_discovery::discovery::{DiscoveredDevice, SavedTargets};
-use opnterm_scan::{Community, Device, Interface};
+use opnterm_scan::{Community, Device, Interface, ScanEvent};
 use opnterm_state::account::ago_text;
 use opnterm_state::inventory::{ScanSummary, network_label};
 use opnterm_state::page;
@@ -28,6 +30,15 @@ use crate::widgets::{
 /// Said when no router answered the question.
 pub(super) const ROUTER_SILENT: &str =
     "The router did not answer. Check that SNMP is on there and the community string is right.";
+
+/// What is known of a network this computer is on right now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct HereNet {
+    /// Its router's MAC address, when the neighbour table has it.
+    pub gateway_mac: Option<String>,
+    /// The Wi-Fi network's name, when it is one.
+    pub wifi: Option<String>,
+}
 
 /// What a row of the network box is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,12 +65,14 @@ pub(super) struct BoxItem {
 
 /// The status line, in order of use: looking, identifying, done, stopped.
 /// `found`: devices listed as answering; `identified`: how many of them
-/// have been looked at in full.
+/// have been looked at in full; `now`: Unix milliseconds, for how long ago
+/// the scan finished.
 pub(super) fn status_line(
     state: &ScanState,
     found: usize,
     identified: usize,
     summary: Option<&ScanSummary>,
+    now: i64,
 ) -> String {
     let devices = |n: usize| match n {
         1 => "1 device".to_string(),
@@ -95,33 +108,53 @@ pub(super) fn status_line(
             }
         }
     }
-    parts.push("scanned just now".into());
+    // "just now" under a minute, then "N min ago", "N h ago", "N days ago".
+    let then = state.finished_ms.unwrap_or(now);
+    parts.push(format!("scanned {}", ago_text(now / 1000, then / 1000)));
     parts.join(", ")
 }
 
 /// The rows of the network box's list: this computer's networks, then
 /// remembered networks (newest first), then saved lists. A remembered
-/// network this computer is on is the one row of that network. `now`: Unix
-/// milliseconds.
+/// network this computer is on is the one row of that network, found by
+/// its subnet and its router (`here`, by subnet; or `current`, the id of the
+/// network the last scan was saved to): two sites with the same subnet stay
+/// two rows. `now`: Unix milliseconds.
 pub(super) fn box_items(
     interfaces: &[Interface],
     remembered: &[NetworkRow],
     saved: &[SavedTargets],
     now: i64,
+    here: &HashMap<String, HereNet>,
+    current: Option<i64>,
 ) -> Vec<BoxItem> {
     let mut rows: Vec<&NetworkRow> = remembered.iter().collect();
     rows.sort_by_key(|r| std::cmp::Reverse(r.last_seen));
     let mut out = Vec::new();
-    let mut here: Vec<String> = Vec::new();
+    let mut listed: Vec<String> = Vec::new();
+    let mut here_ids: Vec<i64> = Vec::new();
     for i in interfaces {
         let subnet = i.network.to_string();
-        if here.contains(&subnet) {
+        if listed.contains(&subnet) {
             continue;
         }
-        let row = rows.iter().find(|r| r.subnet == subnet);
+        let info = here.get(&subnet);
+        let mac = info.and_then(|h| h.gateway_mac.as_deref());
+        // The same subnet and the same router (or the network the last scan
+        // was saved to): never the subnet alone.
+        let row = rows.iter().find(|r| {
+            r.subnet == subnet
+                && (Some(r.id) == current
+                    || mac.is_some_and(|m| {
+                        r.gateway_mac
+                            .as_deref()
+                            .is_some_and(|g| g.eq_ignore_ascii_case(m))
+                    }))
+        });
         let name = row
             .map(|r| network_label(r))
             .filter(|n| *n != subnet)
+            .or_else(|| info.and_then(|h| h.wifi.clone()))
             .unwrap_or_else(|| i.name.clone());
         out.push(BoxItem {
             kind: ItemKind::Here(row.map(|r| r.id)),
@@ -129,9 +162,10 @@ pub(super) fn box_items(
             note: format!("{name}, {THIS_COMPUTER} is on it"),
             target: subnet.clone(),
         });
-        here.push(subnet);
+        here_ids.extend(row.map(|r| r.id));
+        listed.push(subnet);
     }
-    for r in rows.iter().filter(|r| !here.contains(&r.subnet)) {
+    for r in rows.iter().filter(|r| !here_ids.contains(&r.id)) {
         let ago = format!("scanned {}", ago_text(now / 1000, r.last_seen / 1000));
         let label = network_label(r);
         out.push(BoxItem {
@@ -159,7 +193,8 @@ pub(super) fn box_items(
 /// Takes what a question to the router found out into the device it is
 /// about: names, MAC address, what it says it is, how long it has been
 /// running, whether it routes. Ports, ping and last-seen times stay as
-/// they were (the question checked none of them).
+/// they were (the question checked none of them), and only what is empty is
+/// filled.
 pub(super) fn merge_asked(view: &mut DiscoveryView, d: Device) {
     if let Some(&i) = view.index.get(&d.addr) {
         merge_asked_into(&mut view.devices[i], d);
@@ -181,15 +216,54 @@ fn merge_asked_into(old: &mut DiscoveredDevice, d: Device) {
         old.mac_source = new.mac_source;
         old.vendor = new.vendor;
     }
-    if new.sys_descr.is_some() {
+    if old.sys_descr.is_none() {
         old.sys_descr = new.sys_descr;
     }
-    if new.uptime_s.is_some() {
+    if old.uptime_s.is_none() {
         old.uptime_s = new.uptime_s;
     }
     old.gateway |= new.gateway;
     old.forwards |= new.forwards;
     old.refresh_guess();
+}
+
+/// What a question to the router makes of one event. It has no outcome for
+/// settling, remembering or timing a scan: those are a scan's alone.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct AskStep {
+    /// Devices whose SNMP details are merged into the listed ones.
+    pub merge: Vec<Device>,
+    /// Whether a router answered, when this event says.
+    pub router_answered: Option<bool>,
+    /// The question is over.
+    pub finished: bool,
+}
+
+/// What an event of a question to the router does; events a scan sends and
+/// a question does not use do nothing.
+pub(super) fn ask_step(ev: ScanEvent) -> AskStep {
+    match ev {
+        ScanEvent::Updated(d) => AskStep {
+            merge: vec![*d],
+            ..AskStep::default()
+        },
+        ScanEvent::Asked { router_answered } => AskStep {
+            router_answered: Some(router_answered),
+            ..AskStep::default()
+        },
+        ScanEvent::Finished { devices, .. } => AskStep {
+            merge: devices,
+            finished: true,
+            ..AskStep::default()
+        },
+        _ => AskStep::default(),
+    }
+}
+
+/// Whether the question asks this device: one answering that has no MAC
+/// address yet, or a router.
+pub(super) fn worth_asking(d: &DiscoveredDevice) -> bool {
+    d.answering && (d.mac.is_none() || d.gateway || d.forwards)
 }
 
 type Ask = Box<dyn Fn(String, &mut App)>;
@@ -299,7 +373,6 @@ impl DiscoveryView {
                     move |community, cx| {
                         let _ = view.update(cx, |v, cx| {
                             v.community.update(cx, |f, cx| f.set_text(&community, cx));
-                            v.snmp = true;
                             v.ask_router_now(cx);
                         });
                     },
@@ -314,11 +387,14 @@ impl DiscoveryView {
 
     /// Asks the router and the devices listed over SNMP, nothing else.
     fn ask_router_now(&mut self, cx: &mut Context<Self>) {
+        if self.running.is_some() {
+            return;
+        }
         let community = self.community.read(cx).text().trim().to_string();
         let devices: Vec<Device> = self
             .devices
             .iter()
-            .filter(|d| d.answering)
+            .filter(|d| worth_asking(d))
             .filter_map(|d| d.addr.map(Device::new))
             .collect();
         let Some(scanner) = self.scanner(cx) else {
@@ -369,6 +445,7 @@ impl DiscoveryView {
             found,
             self.state.identified.len(),
             self.scan_summary.as_ref(),
+            opnterm_state::now_ms(),
         );
         let mut status = div()
             .id("disc-status")
@@ -418,6 +495,20 @@ impl DiscoveryView {
                 })),
             )
             .child(status)
+            .children(
+                super::shown_count(
+                    self.rows.len(),
+                    self.devices.len(),
+                    !self.filter.read(cx).text().trim().is_empty() || self.kind_filter.is_some(),
+                )
+                .map(|t| {
+                    div()
+                        .flex_shrink_0()
+                        .whitespace_nowrap()
+                        .text_color(theme.text_muted)
+                        .child(t)
+                }),
+            )
             .child(
                 div()
                     .w(px(220.0))
@@ -492,6 +583,7 @@ impl DiscoveryView {
                 let fresh = !this.targets.focus_handle(cx).is_focused(window);
                 cx.defer_in(window, move |this, window, cx| {
                     this.net_open = true;
+                    this.read_here(cx);
                     this.targets.update(cx, |f, cx| {
                         f.focus(window, cx);
                         if fresh {
@@ -510,6 +602,8 @@ impl DiscoveryView {
             &self.known_nets,
             &self.prefs.saved_targets,
             opnterm_state::now_ms(),
+            &self.here,
+            self.network.as_ref().map(|(n, ..)| n.id),
         );
         let mut list = div()
             .id("disc-net-list")
@@ -916,7 +1010,7 @@ mod tests {
     #[test]
     fn looking_counts_the_addresses_checked() {
         assert_eq!(
-            status_line(&running(254, 120), 5, 0, None),
+            status_line(&running(254, 120), 5, 0, None, 0),
             "Looking for devices: 120 of 254 addresses"
         );
     }
@@ -927,13 +1021,13 @@ mod tests {
         let mut s = running(254, 0);
         s.ports = Some((3, 10));
         assert_eq!(
-            status_line(&s, 0, 0, None),
+            status_line(&s, 0, 0, None, 0),
             "Looking for devices: 76 of 254 addresses"
         );
         // The addresses checked count when they are ahead.
         s.checked = 200;
         assert_eq!(
-            status_line(&s, 0, 0, None),
+            status_line(&s, 0, 0, None, 0),
             "Looking for devices: 200 of 254 addresses"
         );
     }
@@ -943,7 +1037,7 @@ mod tests {
         let mut s = running(254, 254);
         s.naming = true;
         assert_eq!(
-            status_line(&s, 17, 12, None),
+            status_line(&s, 17, 12, None, 0),
             "Identifying 12 of 17 devices"
         );
     }
@@ -953,6 +1047,7 @@ mod tests {
         let s = ScanState {
             total: 254,
             took: Some(std::time::Duration::from_secs(4)),
+            finished_ms: Some(0),
             ..ScanState::default()
         };
         let sum = ScanSummary {
@@ -962,23 +1057,39 @@ mod tests {
             first_scan: false,
         };
         assert_eq!(
-            status_line(&s, 17, 17, Some(&sum)),
+            status_line(&s, 17, 17, Some(&sum), 0),
             "17 devices, 3 new, 1 gone, scanned just now"
         );
         assert_eq!(
-            status_line(&s, 17, 17, None),
+            status_line(&s, 17, 17, None, 0),
             "17 devices, scanned just now"
         );
-        assert_eq!(status_line(&s, 1, 1, None), "1 device, scanned just now");
+        assert_eq!(status_line(&s, 1, 1, None, 0), "1 device, scanned just now");
         let first = ScanSummary {
             new: 17,
             first_scan: true,
             ..ScanSummary::default()
         };
         assert_eq!(
-            status_line(&s, 17, 17, Some(&first)),
+            status_line(&s, 17, 17, Some(&first), 0),
             "17 devices, scanned just now"
         );
+    }
+
+    #[test]
+    fn the_age_of_the_scan_is_said_and_moves_on() {
+        let s = ScanState {
+            took: Some(std::time::Duration::from_secs(4)),
+            finished_ms: Some(1_000_000),
+            ..ScanState::default()
+        };
+        let at = |later_ms: i64| status_line(&s, 3, 3, None, 1_000_000 + later_ms);
+        assert_eq!(at(0), "3 devices, scanned just now");
+        assert_eq!(at(59_000), "3 devices, scanned just now");
+        assert_eq!(at(60_000), "3 devices, scanned 1 min ago");
+        assert_eq!(at(5 * 60_000), "3 devices, scanned 5 min ago");
+        assert_eq!(at(2 * 3_600_000), "3 devices, scanned 2 h ago");
+        assert_eq!(at(3 * 86_400_000), "3 devices, scanned 3 days ago");
     }
 
     #[test]
@@ -988,13 +1099,13 @@ mod tests {
             total: 254,
             ..ScanState::default()
         };
-        assert_eq!(status_line(&s, 9, 0, None), "Stopped. 9 devices so far");
-        assert_eq!(status_line(&s, 1, 0, None), "Stopped. 1 device so far");
+        assert_eq!(status_line(&s, 9, 0, None, 0), "Stopped. 9 devices so far");
+        assert_eq!(status_line(&s, 1, 0, None, 0), "Stopped. 1 device so far");
     }
 
     #[test]
     fn nothing_is_said_before_the_first_scan() {
-        assert_eq!(status_line(&ScanState::default(), 0, 0, None), "");
+        assert_eq!(status_line(&ScanState::default(), 0, 0, None, 0), "");
     }
 
     #[test]
@@ -1005,9 +1116,73 @@ mod tests {
             ..ScanState::default()
         };
         assert_eq!(
-            status_line(&s, 17, 0, None),
+            status_line(&s, 17, 0, None, 0),
             "Asking the router and devices (SNMP)"
         );
+    }
+
+    fn gw(list: &[(&str, &str)]) -> HashMap<String, HereNet> {
+        list.iter()
+            .map(|(s, m)| {
+                (
+                    s.to_string(),
+                    HereNet {
+                        gateway_mac: Some(m.to_string()),
+                        wifi: None,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn row_via(id: i64, mac: &str, name: &str, last_seen: i64) -> NetworkRow {
+        let mut r = row(id, "192.168.1.0/24", Some(name), last_seen);
+        r.gateway_mac = Some(mac.into());
+        r
+    }
+
+    #[test]
+    fn the_same_subnet_at_two_sites_is_two_rows() {
+        let ifaces = [iface("en0", [192, 168, 1, 20], 24)];
+        let home = row_via(1, "aa:aa:aa:00:00:01", "Home", 100);
+        // The office was scanned more recently.
+        let office = row_via(2, "bb:bb:bb:00:00:02", "Office", 200);
+        let rows = [home, office];
+        let items = box_items(
+            &ifaces,
+            &rows,
+            &[],
+            1_000,
+            &gw(&[("192.168.1.0/24", "aa:aa:aa:00:00:01")]),
+            None,
+        );
+        assert_eq!(items.len(), 2, "{items:?}");
+        assert_eq!(items[0].kind, ItemKind::Here(Some(1)));
+        assert_eq!(items[0].note, format!("Home, {THIS_COMPUTER} is on it"));
+        assert_eq!(items[1].kind, ItemKind::Remembered(2));
+        assert!(items[1].note.starts_with("Office, scanned"));
+        // At the office the other way round.
+        let items = box_items(
+            &ifaces,
+            &rows,
+            &[],
+            1_000,
+            &gw(&[("192.168.1.0/24", "bb:bb:bb:00:00:02")]),
+            None,
+        );
+        assert_eq!(items[0].kind, ItemKind::Here(Some(2)));
+        assert_eq!(items[1].kind, ItemKind::Remembered(1));
+        // On a network with another router: neither is this one.
+        let items = box_items(
+            &ifaces,
+            &rows,
+            &[],
+            1_000,
+            &gw(&[("192.168.1.0/24", "cc:cc:cc:00:00:03")]),
+            None,
+        );
+        assert_eq!(items[0].kind, ItemKind::Here(None));
+        assert_eq!(items.len(), 3);
     }
 
     #[test]
@@ -1021,7 +1196,14 @@ mod tests {
             targets: "10.2.0.1-20".into(),
         }];
         let now = 1_000_000_000;
-        let items = box_items(&ifaces, &[away.clone(), here], &saved, now);
+        let items = box_items(
+            &ifaces,
+            &[away.clone(), here],
+            &saved,
+            now,
+            &gw(&[]),
+            Some(1),
+        );
         assert_eq!(items.len(), 3, "{items:?}");
         assert_eq!(items[0].kind, ItemKind::Here(Some(1)));
         assert_eq!(items[0].target, "192.168.1.0/24");
@@ -1042,6 +1224,8 @@ mod tests {
             &[row(1, "192.168.1.0/24", None, 0)],
             &[],
             1_000_000,
+            &gw(&[]),
+            Some(1),
         );
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].kind, ItemKind::Here(Some(1)));
@@ -1058,6 +1242,8 @@ mod tests {
             ],
             &[],
             30,
+            &gw(&[]),
+            None,
         );
         let ids: Vec<_> = items.iter().map(|i| i.kind.clone()).collect();
         assert_eq!(ids, [ItemKind::Remembered(2), ItemKind::Remembered(1)]);
@@ -1075,7 +1261,7 @@ mod tests {
         asked.sys_descr = Some("Switch".into());
         asked.uptime_s = Some(90);
         asked.forwards = true;
-        merge_asked_into(&mut old, asked);
+        merge_asked_into(&mut old, asked.clone());
         assert_eq!(old.mac.as_deref(), Some("a4:83:e7:01:02:03"));
         assert_eq!(old.sys_descr.as_deref(), Some("Switch"));
         assert_eq!(old.uptime_s, Some(90));
@@ -1084,5 +1270,51 @@ mod tests {
         assert!(old.ping);
         assert_eq!(old.open_ports, [22, 80]);
         assert_eq!(old.last_seen, 5);
+    }
+
+    #[test]
+    fn a_question_to_the_router_only_merges() {
+        let d = || Device::new(Ipv4Addr::new(10, 0, 0, 1));
+        assert_eq!(ask_step(ScanEvent::Updated(Box::new(d()))).merge.len(), 1);
+        let done = ask_step(ScanEvent::Finished {
+            devices: vec![d(), d()],
+            ping_available: true,
+            refusals_ignored: false,
+        });
+        assert_eq!(done.merge.len(), 2);
+        assert!(done.finished);
+        let asked = ask_step(ScanEvent::Asked {
+            router_answered: false,
+        });
+        assert_eq!(asked.router_answered, Some(false));
+        // Scan events do nothing at all: nothing settles, remembers or is
+        // timed (the step has no such outcome).
+        for ev in [
+            ScanEvent::Progress { done: 1, total: 2 },
+            ScanEvent::Checked(vec![]),
+            ScanEvent::Ports { done: 1, total: 2 },
+            ScanEvent::Answered(Box::new(d())),
+            ScanEvent::Found { devices: vec![d()] },
+        ] {
+            assert_eq!(ask_step(ev), AskStep::default());
+        }
+    }
+
+    #[test]
+    fn only_devices_missing_something_are_asked() {
+        let mut known = opnterm_discovery::discovery::from_scan(
+            Device::new(Ipv4Addr::new(10, 0, 0, 2)),
+            0,
+            &[],
+        );
+        known.answering = true;
+        known.mac = Some("a4:83:e7:01:02:03".into());
+        let mut bare = known.clone();
+        bare.mac = None;
+        let mut router = known.clone();
+        router.gateway = true;
+        assert!(!worth_asking(&known));
+        assert!(worth_asking(&bare));
+        assert!(worth_asking(&router));
     }
 }

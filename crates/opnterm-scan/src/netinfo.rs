@@ -211,6 +211,12 @@ pub fn current(scanned: Network) -> Option<NetworkIdentity> {
 /// on an attached network, there is no default route, or the router's MAC
 /// is not in the neighbour table (nothing then tells two networks with
 /// the same addresses apart). The Wi-Fi name is left out.
+///
+/// Limit: the route used is the first default route, not the route the
+/// system would pick for `to`. A network reached through a split-tunnel VPN
+/// or a more specific route is therefore remembered under the default
+/// router's MAC; that is right only for traffic that follows the default
+/// route.
 pub fn route_identity(
     subnet: Network,
     to: Ipv4Addr,

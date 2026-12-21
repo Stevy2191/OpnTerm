@@ -407,8 +407,8 @@ pub fn dropdown(
     wrap.into_any_element()
 }
 
-/// A hover tooltip with one line of text.
-pub struct Tooltip(SharedString);
+/// A hover tooltip with one or more lines of text.
+pub struct Tooltip(Vec<SharedString>);
 
 impl gpui::Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
@@ -423,12 +423,20 @@ impl gpui::Render for Tooltip {
             .text_color(theme.text)
             .font_family(theme.ui_font.clone())
             .text_size(px(12.0))
-            .child(self.0.clone())
+            .flex()
+            .flex_col()
+            .children(self.0.iter().cloned().map(|l| div().child(l)))
     }
 }
 
 /// For `.tooltip(...)`: shows `text` on hover.
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
     let text = text.into();
-    move |_, cx| gpui::AppContext::new(cx, |_| Tooltip(text.clone())).into()
+    move |_, cx| gpui::AppContext::new(cx, |_| Tooltip(vec![text.clone()])).into()
+}
+
+/// [`tooltip`] with each of `lines` on a line of its own.
+pub fn tooltip_lines(lines: Vec<String>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
+    let lines: Vec<SharedString> = lines.into_iter().map(SharedString::from).collect();
+    move |_, cx| gpui::AppContext::new(cx, |_| Tooltip(lines.clone())).into()
 }

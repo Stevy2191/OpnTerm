@@ -1556,6 +1556,8 @@ fn stamp(ms: i64) -> String {
 pub fn export_csv(devices: &[DiscoveredDevice], rows: &[usize], columns: &[Column]) -> String {
     let header = |c: &Column| match c {
         Column::Rtt => "Response (ms)".to_string(),
+        // The cells are port numbers, not the words of "What it offers".
+        Column::Ports => "Open ports".to_string(),
         c => c.title().to_string(),
     };
     let mut out = columns

@@ -13,7 +13,7 @@ use opnterm_state::page::{self, Square};
 use super::DiscoveryView;
 use crate::device_icons::device_icon;
 use crate::theme::Theme;
-use crate::widgets::{caption, tooltip};
+use crate::widgets::{caption, tooltip_lines};
 
 /// Squares in a row of the map.
 const PER_ROW: usize = 43;
@@ -98,20 +98,23 @@ impl DiscoveryView {
                     let words = square_words(sq);
                     el = match d {
                         Some(d) => {
-                            let tip = match d.display_name() {
-                                Some(n) => format!("{ip} \u{b7} {n}\n{words}"),
-                                None => format!("{ip}\n{words}"),
-                            };
+                            let tip = vec![
+                                match d.display_name() {
+                                    Some(n) => format!("{ip} \u{b7} {n}"),
+                                    None => ip.to_string(),
+                                },
+                                words.to_string(),
+                            ];
                             el.cursor_pointer()
                                 .when(self.selected == Some(ip), |s| {
                                     s.border_2().border_color(theme.text)
                                 })
-                                .tooltip(tooltip(tip))
+                                .tooltip(tooltip_lines(tip))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.select_from_map(ip, cx);
                                 }))
                         }
-                        None => el.tooltip(tooltip(format!("{ip}\n{words}"))),
+                        None => el.tooltip(tooltip_lines(vec![ip.to_string(), words.to_string()])),
                     };
                     line = line.child(el);
                 }
@@ -259,7 +262,14 @@ impl DiscoveryView {
                     .items_center(),
             );
         }
-        div().flex_1().min_w_0().child(row)
+        // Takes the room beside the map, or goes under it when there is
+        // none.
+        div()
+            .flex_grow(1.0)
+            .flex_basis(px(280.0))
+            .min_w_0()
+            .max_w_full()
+            .child(row)
     }
 
     /// The map and the chips, side by side; nothing before a scan.
@@ -275,8 +285,10 @@ impl DiscoveryView {
             div()
                 .flex()
                 .flex_row()
+                .flex_wrap()
                 .flex_shrink_0()
-                .gap(px(24.0))
+                .gap_x(px(24.0))
+                .gap_y(px(10.0))
                 .when(!self.map_blocks.is_empty(), |d| {
                     d.child(self.render_map(theme, cx))
                 })
