@@ -348,8 +348,16 @@ pub fn read_table() -> Vec<Neighbour> {
 }
 
 /// How long a table tool may run before it is stopped.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", target_os = "android")),
+    allow(dead_code)
+)]
 const RUN_DEADLINE: Duration = Duration::from_secs(2);
 /// The most output read from it.
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", target_os = "android")),
+    allow(dead_code)
+)]
 const RUN_MAX_OUTPUT: u64 = 1 << 20;
 
 /// The output of the first of `programs` that runs and succeeds within
@@ -363,6 +371,10 @@ pub(crate) fn run(programs: &[&str], args: &[&str]) -> Option<String> {
     programs.iter().find_map(|p| run_one(p, args, RUN_DEADLINE))
 }
 
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", target_os = "android")),
+    allow(dead_code)
+)]
 fn run_one(program: &str, args: &[&str], deadline: Duration) -> Option<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
