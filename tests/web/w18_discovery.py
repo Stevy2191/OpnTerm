@@ -177,8 +177,11 @@ with Browser(1400, 950) as b:
     path = downloaded(before)
     with open(path, newline="") as f:
         rows = list(csv.reader(f))
-    assert rows[0][:4] == ["Status", "Type", "Name", "IP address"], rows[0]
-    assert any(r[2] == "Fixture box" and r[3] == "127.0.0.1" for r in rows[1:]), rows
+    head = rows[0]
+    assert head[:5] == ["Type", "Name", "System", "Maker", "IP address"], head
+    assert "Open ports" in head and "Status" in head, head
+    name, ip = head.index("Name"), head.index("IP address")
+    assert any(r[name] == "Fixture box" and r[ip] == "127.0.0.1" for r in rows[1:]), rows
     before = glob.glob(os.path.join(downloads, "*"))
     b.js("document.querySelector('#disc-export-json').click()")
     with open(downloaded(before)) as f:
