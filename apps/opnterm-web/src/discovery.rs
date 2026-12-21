@@ -106,6 +106,8 @@ pub(crate) struct Disc {
     ask_open: RwSignal<bool>,
     /// The list of networks under the network box is open.
     nets_open: RwSignal<bool>,
+    /// The entry of that list the arrow keys are on.
+    nets_active: RwSignal<Option<usize>>,
     /// The type chip chosen (`None`: all).
     kind: RwSignal<Option<disc::DeviceKind>>,
     /// The addresses of the last scan that were checked, as ranges.
@@ -158,6 +160,7 @@ impl Disc {
             export_open: RwSignal::new(false),
             ask_open: RwSignal::new(false),
             nets_open: RwSignal::new(false),
+            nets_active: RwSignal::new(None),
             kind: RwSignal::new(None),
             checked_ranges: RwSignal::new(String::new()),
             map_targets: RwSignal::new(String::new()),
@@ -200,6 +203,7 @@ impl Disc {
         self.export_open.set(false);
         self.ask_open.set(false);
         self.nets_open.set(false);
+        self.nets_active.set(None);
         self.kind.set(None);
         self.checked_ranges.set(String::new());
         self.map_targets.set(String::new());
@@ -1014,7 +1018,7 @@ fn ScanBar(status: Status) -> impl IntoView {
         })
     };
     // The server's networks, then the remembered ones it is not on.
-    let nets = move || {
+    let nets = Memo::new(move |_| {
         let mut out: Vec<(String, String)> = interfaces
             .iter()
             .filter(|i| i.allowed)
@@ -1032,7 +1036,7 @@ fn ScanBar(status: Status) -> impl IntoView {
             out.push((n.subnet.clone(), label));
         }
         out
-    };
+    });
     view! {
         <section class="card disc-scan">
             {bridge.then(|| view! { <p class="banner warn small bridge-note">{BRIDGE_NOTE}</p> })}
@@ -1050,10 +1054,19 @@ fn ScanBar(status: Status) -> impl IntoView {
                         role="combobox"
                         aria-controls="disc-nets"
                         aria-expanded=move || d.nets_open.get().to_string()
+                        aria-activedescendant=move || {
+                            d.nets_active
+                                .get()
+                                .filter(|_| d.nets_open.get())
+                                .map(|i| format!("disc-net-{i}"))
+                        }
                         placeholder="192.168.1.0/24, 10.0.0.5-20"
                         autocomplete="off"
                         prop:value=move || d.targets.get()
-                        on:input=move |ev| d.targets.set(event_target_value(&ev))
+                        on:input=move |ev| {
+                            d.targets.set(event_target_value(&ev));
+                            d.nets_active.set(None);
+                        }
                         on:focus=move |ev| {
                             // Select the text, so a click on an entry (or
                             // typing) replaces it.
@@ -1067,28 +1080,65 @@ fn ScanBar(status: Status) -> impl IntoView {
                         }
                         on:click=move |_| d.nets_open.set(true)
                         on:blur=move |_| d.nets_open.set(false)
-                        on:keydown=move |ev: web_sys::KeyboardEvent| match ev.key().as_str() {
-                            "Escape" if d.nets_open.get_untracked() => {
-                                ev.stop_propagation();
-                                d.nets_open.set(false);
+                        on:keydown=move |ev: web_sys::KeyboardEvent| {
+                            let list = nets.get_untracked();
+                            let open = d.nets_open.get_untracked();
+                            let active = d.nets_active.get_untracked();
+                            match ev.key().as_str() {
+                                "Escape" if open => {
+                                    ev.stop_propagation();
+                                    d.nets_open.set(false);
+                                    d.nets_active.set(None);
+                                }
+                                "ArrowDown" | "ArrowUp" if !list.is_empty() => {
+                                    ev.prevent_default();
+                                    let n = list.len();
+                                    let next = match (ev.key().as_str(), active) {
+                                        ("ArrowDown", None) => 0,
+                                        (_, None) => n - 1,
+                                        ("ArrowDown", Some(i)) => (i + 1) % n,
+                                        (_, Some(i)) => (i + n - 1) % n,
+                                    };
+                                    d.nets_open.set(true);
+                                    d.nets_active.set(Some(next));
+                                }
+                                // Return on a highlighted entry picks it;
+                                // otherwise it scans, as ever.
+                                "Enter" => {
+                                    if let Some((v, _)) = active
+                                        .filter(|_| open)
+                                        .and_then(|i| list.get(i).cloned())
+                                    {
+                                        ev.prevent_default();
+                                        d.targets.set(v);
+                                    }
+                                    d.nets_open.set(false);
+                                    d.nets_active.set(None);
+                                }
+                                _ => {
+                                    d.nets_open.set(true);
+                                    d.nets_active.set(None);
+                                }
                             }
-                            "Enter" => d.nets_open.set(false),
-                            _ => d.nets_open.set(true),
                         }
                     />
                     {move || {
-                        let list = if d.nets_open.get() { nets() } else { Vec::new() };
+                        let list = if d.nets_open.get() { nets.get() } else { Vec::new() };
                         (!list.is_empty()).then(|| view! {
                             <ul class="disc-nets" id="disc-nets" role="listbox">
                                 {list
                                     .into_iter()
-                                    .map(|(v, l)| {
+                                    .enumerate()
+                                    .map(|(n, (v, l))| {
                                         let pick = v.clone();
                                         let shown = v.clone();
                                         view! {
                                             <li
                                                 role="option"
+                                                id=format!("disc-net-{n}")
                                                 class="disc-net"
+                                                class:active=move || d.nets_active.get() == Some(n)
+                                                aria-selected=move || (d.nets_active.get() == Some(n)).to_string()
                                                 data-net=v.clone()
                                                 // Keeps the focus in the box, so its blur
                                                 // does not close the list before the click.

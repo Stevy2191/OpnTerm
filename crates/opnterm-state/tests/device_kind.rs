@@ -221,6 +221,20 @@ fn remote_desktop_alone_is_not_windows() {
         "{:?}",
         d.guess
     );
+    // A Linux VM on Hyper-V (a Microsoft network card) running xrdp.
+    let d = device(Rec {
+        vendor: Some("Microsoft Corporation"),
+        ports: &[22, 3389],
+        ssh: Some("SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3"),
+        ttl: Some(64),
+        ..Rec::default()
+    });
+    assert_ne!(d.guess.kind, DeviceKind::WindowsPc, "{:?}", d.guess);
+    assert!(
+        !d.guess.os.as_deref().is_some_and(|o| o.contains("Windows")),
+        "{:?}",
+        d.guess
+    );
     // With Windows services beside it, it is a Windows PC.
     let d = device(Rec {
         ports: &[135, 3389],

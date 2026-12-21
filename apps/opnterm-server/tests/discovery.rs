@@ -12,10 +12,12 @@ use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
 const ALLOW_HERE: (&str, &str) = ("OPNTERM_RELAY_ALLOW", "127.0.0.1/32");
+#[cfg(debug_assertions)]
 /// The server asks no gateway (a test seam: the machine's own gateways are
 /// never asked by a test, nothing here sends SNMP to a real router).
 const NO_ROUTERS: (&str, &str) = ("OPNTERM_TEST_DISCOVERY_ROUTERS", "");
 
+#[cfg(debug_assertions)]
 /// A fake SNMP agent on loopback answering `walk` to the community
 /// "public"; its port. It runs until the test ends.
 fn snmp_agent(walk: &'static str) -> u16 {
@@ -38,6 +40,7 @@ fn snmp_agent(walk: &'static str) -> u16 {
     port
 }
 
+#[cfg(debug_assertions)]
 /// A router that answers, forwards, and knows the scanned address.
 const ROUTER_WALK: &str = r#"
 .1.3.6.1.2.1.1.1.0 = STRING: "Test router"
@@ -529,6 +532,7 @@ fn checked_addresses_reach_the_page() {
 }
 
 /// Asking the router again is for the scan's owner, on a finished scan.
+#[cfg(debug_assertions)]
 #[test]
 fn asking_the_router_is_for_the_scans_owner() {
     let dir = tempfile::tempdir().unwrap();
@@ -595,6 +599,7 @@ fn asking_the_router_is_for_the_scans_owner() {
 /// The server asks its own gateways when the relay allows them: the
 /// router answers, so the page is told so, and its table fills in the MAC.
 /// The ask is in the admin's log.
+#[cfg(debug_assertions)]
 #[test]
 fn an_allowed_gateway_answers() {
     let dir = tempfile::tempdir().unwrap();
@@ -640,6 +645,7 @@ fn an_allowed_gateway_answers() {
 
 /// A gateway the relay refuses is not asked, and nothing is said about a
 /// router; the same silent gateway, allowed, is asked and did not answer.
+#[cfg(debug_assertions)]
 #[test]
 fn a_refused_gateway_is_not_asked() {
     // Bound and silent: it never answers.
@@ -676,6 +682,35 @@ fn a_refused_gateway_is_not_asked() {
 }
 
 /// The community string is used and forgotten.
+/// The scan's own router step uses the seam too: with this machine as the
+/// only gateway, 127.0.0.1 is a Router; with none, it is not. So the scan
+/// never reads the real gateways while the seam is set.
+#[cfg(debug_assertions)]
+#[test]
+fn the_scan_uses_the_routers_seam() {
+    let kind_with = |routers: &str| -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _admin, reg) = with_admin_env(
+            dir.path(),
+            &[ALLOW_HERE, ("OPNTERM_TEST_DISCOVERY_ROUTERS", routers)],
+        );
+        let a = access(&reg);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = l.local_addr().unwrap().port().to_string();
+        let (st, v) = s.post_auth(
+            "/v1/discovery/scans",
+            &a,
+            &json!({"targets": "127.0.0.1", "ports": tcp, "snmp_community": "zz-seam"}),
+        );
+        assert_eq!(st, 200, "{v}");
+        let (end, _) = follow(&s, &a, v["id"].as_str().unwrap());
+        here(&end)["kind"].clone()
+    };
+    assert_eq!(kind_with("127.0.0.1"), "router");
+    assert_ne!(kind_with(""), "router");
+}
+
+#[cfg(debug_assertions)]
 #[test]
 fn the_community_is_not_in_the_answer_or_the_log() {
     let dir = tempfile::tempdir().unwrap();

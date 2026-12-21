@@ -222,6 +222,10 @@ pub struct ScanOptions {
     /// Ask SNMP devices for their names, with this community string. Off
     /// (`None`) unless the user turns it on for a scan.
     pub snmp: Option<Community>,
+    /// Use these as this computer's gateways instead of reading them from
+    /// the system (`None`: read them). For tests, so none reaches the real
+    /// router.
+    pub routers: Option<Vec<Ipv4Addr>>,
 }
 
 /// An SNMP community string. It works like a password, so it is never
@@ -247,6 +251,7 @@ impl Default for ScanOptions {
             ping_interval: Duration::from_millis(2),
             resolve_names: true,
             snmp: None,
+            routers: None,
         }
     }
 }
@@ -815,10 +820,15 @@ async fn scan_with<P, F, W, H, S, A>(
     let mut smb_set: JoinSet<()> = JoinSet::new();
     let mut web_deadline: Option<tokio::time::Instant> = None;
     // The system tool that lists them runs once, off the async threads.
-    let gateways = tokio::task::spawn_blocking(netinfo::gateways)
-        .await
-        .unwrap_or_default();
-    let gateway_addrs: Vec<Ipv4Addr> = gateways.iter().map(|g| g.addr).collect();
+    let gateway_addrs: Vec<Ipv4Addr> = match &opts.routers {
+        Some(list) => list.clone(),
+        None => tokio::task::spawn_blocking(netinfo::gateways)
+            .await
+            .unwrap_or_default()
+            .iter()
+            .map(|g| g.addr)
+            .collect(),
+    };
     let mut run = Run {
         gateways: gateway_addrs.iter().copied().collect(),
         ..Run::default()

@@ -213,6 +213,19 @@ with Browser(1400, 950) as b:
     b.js("document.querySelector('#disc-nets .disc-net[data-net=\"127.0.0.0/24\"]').click()")
     b.wait("document.querySelector('#disc-targets').value == '127.0.0.0/24'", "the entry in the box")
     assert not b.js("!!document.querySelector('#disc-nets')")
+    # From the keyboard: Down highlights an entry, Return picks it.
+    key = lambda k: b.js("document.querySelector('#disc-targets').dispatchEvent("
+                         "new KeyboardEvent('keydown', {key: %s, bubbles: true, cancelable: true}))" % json.dumps(k))
+    b.js("document.querySelector('#disc-targets').click()")
+    b.wait("!!document.querySelector('#disc-nets')", "the list reopened")
+    fill(b, "#disc-targets", "127.0.0.1")
+    key("ArrowDown")
+    b.wait("document.querySelector('#disc-targets').getAttribute('aria-activedescendant') == 'disc-net-0'",
+           "the first entry highlighted")
+    first = b.js("document.querySelector('#disc-net-0').dataset.net")
+    key("Enter")
+    b.wait("document.querySelector('#disc-targets').value == %s" % json.dumps(first), "the entry picked")
+    assert not b.js("!!document.querySelector('#disc-nets')")
     fill(b, "#disc-targets", "127.0.0.1")
     print("4b the network box lists the remembered networks; an entry fills it")
 

@@ -337,11 +337,12 @@ pub(crate) struct Plan {
 
 /// The scan's options for a plan; the user's own ports wait as long for a
 /// connection as they always did.
-fn options(p: &Plan, snmp: Option<Community>) -> ScanOptions {
+fn options(p: &Plan, snmp: Option<Community>, routers: Option<Vec<Ipv4Addr>>) -> ScanOptions {
     let mut o = ScanOptions {
         ports: p.ports.clone(),
         find_ports: p.find_ports.clone(),
         snmp,
+        routers,
         ..Default::default()
     };
     if p.own_list {
@@ -499,7 +500,11 @@ pub(crate) async fn start(
         total: p.addresses.len() as u32,
         left_out: p.left_out,
     };
-    let opts = options(&p, community.map(Community));
+    let opts = options(
+        &p,
+        community.map(Community),
+        state.discovery.config.test_routers.clone(),
+    );
     tracing::info!(
         "discovery scan started: {} addresses{}",
         p.addresses.len(),
@@ -980,7 +985,7 @@ mod tests {
         let refuse = |port: u16| port != 445;
         for typed in [None, Some("22, 445, 80")] {
             let p = plan(&req("127.0.0.1", typed), 1024, |_| false, refuse).unwrap();
-            let o = options(&p, None);
+            let o = options(&p, None, None);
             assert!(!o.ports.contains(&445) && !o.find_ports.contains(&445));
             let (tx, mut rx) = tokio::sync::mpsc::channel(256);
             tokio::spawn(opnterm_scan::scan(p.addresses.clone(), o, tx));
@@ -1030,10 +1035,10 @@ mod tests {
     #[test]
     fn own_ports_keep_the_connect_timeout() {
         let p = plan(&req("10.0.0.1", Some("22")), 1024, |_| false, |_| true).unwrap();
-        let o = options(&p, None);
+        let o = options(&p, None, None);
         assert_eq!(o.find_timeout, o.connect_timeout);
         let p = plan(&req("10.0.0.1", None), 1024, |_| false, |_| true).unwrap();
-        let o = options(&p, None);
+        let o = options(&p, None, None);
         assert!(o.find_timeout < o.connect_timeout);
     }
 

@@ -2421,7 +2421,7 @@ table th.col-add, table td.col-add { width: 96px; text-align: right; white-space
   background: var(--card); border: 1px solid var(--border); border-radius: 6px;
 }
 .disc-net { display: flex; justify-content: space-between; gap: 12px; padding: 6px 10px; cursor: pointer; color: var(--text); }
-.disc-net:hover { background: var(--hover); }
+.disc-net:hover, .disc-net.active { background: var(--hover); }
 .disc-blocks.many { max-height: 180px; overflow-y: auto; }
 .disc-block { display: flex; flex-direction: column; gap: 4px; }
 .disc-grid { display: grid; grid-template-columns: repeat(43, minmax(8px, 11px)); gap: 3px; max-width: 100%; }
