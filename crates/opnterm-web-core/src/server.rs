@@ -682,6 +682,14 @@ pub mod discovery {
             .map_err(text)
     }
 
+    /// Asks the finished scan's devices and router over SNMP; the scan runs
+    /// again until done. The community is used once, never kept.
+    pub async fn ask_snmp(net: &Net, id: Uuid, community: &str) -> Result<(), String> {
+        d::ask_snmp(&net.client, &net.shared, id, community)
+            .await
+            .map_err(text)
+    }
+
     pub async fn networks(net: &Net) -> Result<Vec<Network>, String> {
         d::networks(&net.client, &net.shared)
             .await

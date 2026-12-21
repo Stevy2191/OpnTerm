@@ -7,8 +7,8 @@
 
 use opnterm_proto::discovery::{
     Device, DeviceEdit, LogResponse, Network, NetworkDevices, NetworkEdit, NetworkList, ScanEvents,
-    ScanList, ScanRequest, ScanStarted, Schedule, ScheduleList, ScheduleRequest, Status, Switch,
-    SwitchList, SwitchRequest, Topology,
+    ScanList, ScanRequest, ScanStarted, Schedule, ScheduleList, ScheduleRequest, SnmpRequest,
+    Status, Switch, SwitchList, SwitchRequest, Topology,
 };
 use opnterm_proto::server_sessions::AllowRequest;
 use opnterm_proto::{Empty, paths};
@@ -92,6 +92,29 @@ pub async fn stop_scan<T: Transport>(
         Method::Delete,
         &paths::discovery_scan(id),
         NO_BODY,
+    )
+    .await?;
+    Ok(())
+}
+
+/// Asks the finished scan `id`'s devices and the router over SNMP, with
+/// `community` (used once, never stored). The scan runs again until the
+/// questions are done: follow it as before.
+pub async fn ask_snmp<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    id: Uuid,
+    community: &str,
+) -> Result<(), SyncError> {
+    let body = SnmpRequest {
+        snmp_community: community.to_string(),
+    };
+    let _: Empty = call(
+        client,
+        shared,
+        Method::Post,
+        &paths::discovery_scan_snmp(id),
+        Some(&body),
     )
     .await?;
     Ok(())

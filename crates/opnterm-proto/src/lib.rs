@@ -216,6 +216,12 @@ pub mod paths {
         format!("/v1/discovery/scans/{id}")
     }
 
+    /// `POST` a [`super::discovery::SnmpRequest`]: ask the finished scan's
+    /// devices and router over SNMP.
+    pub fn discovery_scan_snmp(id: impl std::fmt::Display) -> String {
+        format!("/v1/discovery/scans/{id}/snmp")
+    }
+
     /// `GET` its devices; `PUT` a name; `DELETE`: forget it.
     pub fn discovery_network(id: i64) -> String {
         format!("/v1/discovery/networks/{id}")

@@ -217,6 +217,10 @@ pub fn router(state: State) -> Router {
             "/v1/discovery/scans/{id}",
             get(discovery::scan::events).delete(discovery::scan::stop),
         )
+        .route(
+            "/v1/discovery/scans/{id}/snmp",
+            axum::routing::post(discovery::scan::ask_router),
+        )
         .route(paths::DISCOVERY_NETWORKS, get(discovery::store::list))
         .route(
             "/v1/discovery/networks/{id}",

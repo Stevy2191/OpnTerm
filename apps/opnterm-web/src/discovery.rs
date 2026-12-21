@@ -399,6 +399,7 @@ fn begin_scan(ctx: Ctx, req: ScanRequest) {
                     scheduled: false,
                     email: None,
                     mine: true,
+                    attached: false,
                 }));
                 d.ticket.update_value(|t| *t = t.wrapping_add(1));
                 follow(ctx, started.id, d.ticket.get_value());

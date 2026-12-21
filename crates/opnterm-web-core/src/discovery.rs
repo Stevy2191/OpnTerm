@@ -615,6 +615,7 @@ mod tests {
             scheduled: false,
             email: None,
             mine: true,
+            attached: false,
         };
         assert_eq!(
             progress_text(&info),
@@ -631,6 +632,7 @@ mod tests {
             networks: vec![],
             gone: vec![],
             error: None,
+            router_answered: None,
         };
         assert_eq!(result_lines(&r).len(), 2);
         let s = ScanStarted {

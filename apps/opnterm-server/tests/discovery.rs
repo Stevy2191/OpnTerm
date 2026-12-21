@@ -483,6 +483,123 @@ fn a_scan_is_followed_and_remembered() {
 
 /// Networks belong to their scanner; admins see everyone's; with Shared
 /// inventory on, everyone allowed sees and adds to all of them.
+/// The addresses checked reach the page as ranges, with the scan.
+#[test]
+fn checked_addresses_reach_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _admin, reg) = with_admin_env(dir.path(), &[ALLOW_HERE]);
+    let a = access(&reg);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port().to_string();
+    let end = scan(&s, &a, &port);
+    assert_eq!(end["checked"], "127.0.0.1", "{end}");
+    assert!(end["info"]["attached"].is_boolean(), "{end}");
+}
+
+/// Asking the router again is for the scan's owner, on a finished scan.
+#[test]
+fn asking_the_router_is_for_the_scans_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _admin, reg) = with_admin_env(dir.path(), &[ALLOW_HERE]);
+    let a = access(&reg);
+    let (m1, id1) = member(&s, dir.path(), "one@example.com");
+    let (m2, id2) = member(&s, dir.path(), "two@example.com");
+    allow(&s, &a, &id1, true);
+    allow(&s, &a, &id2, true);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port().to_string();
+    // A port that accepts and says nothing keeps the scan running a while.
+    let (st, v) = start(&s, &m1, "127.0.0.1", &port);
+    assert_eq!(st, 200, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let path = format!("/v1/discovery/scans/{id}/snmp");
+    let body = json!({"snmp_community": "public"});
+    let (st, v) = s.post_auth(&path, &m1, &body);
+    assert_eq!(st, 400, "a running scan is refused: {v}");
+    let (end, _) = follow(&s, &m1, &id);
+    assert_eq!(end["info"]["state"], "finished", "{end}");
+    assert!(end["result"]["router_answered"].is_null(), "{end}");
+
+    // Another account: not found, also with Shared inventory and an admin.
+    let (st, _) = s.post_auth(&path, &m2, &body);
+    assert_eq!(st, 404);
+    settings(&s, &a, true, true, false);
+    let (st, _) = s.post_auth(&path, &m2, &body);
+    assert_eq!(st, 404);
+    let (st, _) = s.post_auth(&path, &a, &body);
+    assert_eq!(st, 404);
+    // Unknown scans and a community too long or empty.
+    let nil = "00000000-0000-0000-0000-000000000000";
+    let (st, _) = s.post_auth(&format!("/v1/discovery/scans/{nil}/snmp"), &m1, &body);
+    assert_eq!(st, 404);
+    let (st, _) = s.post_auth(&path, &m1, &json!({"snmp_community": "x".repeat(65)}));
+    assert_eq!(st, 400);
+    let (st, _) = s.post_auth(&path, &m1, &json!({"snmp_community": "  "}));
+    assert_eq!(st, 400);
+
+    // The owner asks: the scan runs again, then finishes with an answer
+    // about the router (none is among these addresses), and is not made
+    // new: it was seen at the same times.
+    let (_, first) = s.get_auth(&format!("/v1/discovery/scans/{id}"), &m1);
+    let before = first.clone();
+    let (st, v) = s.post_auth(&path, &m1, &body);
+    assert_eq!((st, &v), (200, &json!({})), "{v}");
+    let (end, _) = follow(&s, &m1, &id);
+    assert_eq!(end["info"]["state"], "finished", "{end}");
+    assert_eq!(end["result"]["router_answered"], false, "{end}");
+    let (_, full) = s.get_auth(&format!("/v1/discovery/scans/{id}"), &m1);
+    let (before, after) = (here(&before), here(&full));
+    assert!(after["last_seen_ms"].as_i64() >= before["last_seen_ms"].as_i64());
+    assert_eq!(after["first_seen_ms"], before["first_seen_ms"]);
+    assert_eq!(after["status"], before["status"]);
+    assert_eq!(after["network"], before["network"]);
+    assert_eq!(end["result"]["summary"], first["result"]["summary"]);
+    // Still the owner's, once more.
+    let (st, _) = s.post_auth(&path, &m1, &body);
+    assert_eq!(st, 200);
+    follow(&s, &m1, &id);
+}
+
+/// The community string is used and forgotten.
+#[test]
+fn the_community_is_not_in_the_answer_or_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _admin, reg) = with_admin_env(dir.path(), &[ALLOW_HERE]);
+    let a = access(&reg);
+    let secret = "zz-community-9f3a1c";
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port().to_string();
+    let (st, v) = s.post_auth(
+        "/v1/discovery/scans",
+        &a,
+        &json!({"targets": "127.0.0.1", "ports": port, "snmp_community": secret}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let mut said = vec![v.to_string()];
+    let (end, seen) = follow(&s, &a, &id);
+    said.push(end.to_string());
+    said.extend(seen.iter().map(Value::to_string));
+    let path = format!("/v1/discovery/scans/{id}/snmp");
+    let (st, v) = s.post_auth(&path, &a, &json!({"snmp_community": secret}));
+    assert_eq!(st, 200, "{v}");
+    said.push(v.to_string());
+    let (end, _) = follow(&s, &a, &id);
+    said.push(end.to_string());
+    let (st, v) = s.post_auth(&path, &a, &json!({"snmp_community": secret.repeat(8)}));
+    assert_eq!(st, 400);
+    said.push(v.to_string());
+    let (_, list) = s.get_auth("/v1/discovery/scans", &a);
+    said.push(list.to_string());
+    let (_, log) = s.get_auth("/v1/admin/discovery/log", &a);
+    said.push(log.to_string());
+    said.extend(s.output());
+    assert!(
+        said.iter().all(|t| !t.contains(secret)),
+        "the community leaked: {said:?}"
+    );
+}
+
 #[test]
 fn shared_inventory() {
     let dir = tempfile::tempdir().unwrap();

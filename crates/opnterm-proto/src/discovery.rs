@@ -122,6 +122,10 @@ pub struct ScanInfo {
     /// The scan's own account.
     #[serde(default)]
     pub mine: bool,
+    /// The server is on the network that was scanned (it can read its
+    /// neighbour table, so MAC addresses are known).
+    #[serde(default)]
+    pub attached: bool,
 }
 
 /// `GET /v1/discovery/scans`.
@@ -142,6 +146,25 @@ pub struct ScanEvents {
     /// Once the scan is over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<ScanResult>,
+    /// Every address checked so far, as ranges (`10.0.0.1-20, 10.0.0.30`);
+    /// empty until the first check.
+    #[serde(default)]
+    pub checked: String,
+}
+
+/// `POST /v1/discovery/scans/{id}/snmp`: ask the finished scan's devices
+/// and the router again, over SNMP. The answer is `Empty`; the scan goes
+/// back to running until the questions are done. The community string is
+/// used for this once, never stored or logged.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnmpRequest {
+    pub snmp_community: String,
+}
+
+impl std::fmt::Debug for SnmpRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SnmpRequest { snmp_community: \u{2026} }")
+    }
 }
 
 /// How a finished scan went.
@@ -161,6 +184,9 @@ pub struct ScanResult {
     /// What went wrong, for a failed scan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// After asking the router over SNMP: whether a router answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub router_answered: Option<bool>,
 }
 
 /// What a device's web server on one port says.

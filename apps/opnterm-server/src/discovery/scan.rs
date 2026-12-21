@@ -13,9 +13,11 @@ use axum::extract::{Path, Query, State as S};
 use opnterm_discovery::discovery::{
     DiscoveredDevice, all_ports_limit, from_scan, parse_scan_ports, parse_targets,
 };
+use opnterm_discovery::page::ranges_text;
 use opnterm_discovery::wire::to_wire;
 use opnterm_proto::discovery::{
     Device, ScanEvents, ScanInfo, ScanList, ScanRequest, ScanResult, ScanStarted, ScanState,
+    SnmpRequest,
 };
 use opnterm_proto::{Empty, ErrorCode};
 use opnterm_scan::{Community, Network, ScanEvent, ScanOptions};
@@ -30,6 +32,8 @@ const KEEP_FINISHED_MS: i64 = 60 * 60 * 1000;
 const KEEP_PER_ACCOUNT: usize = 10;
 /// An SNMP community string longer than this is refused.
 const MAX_COMMUNITY: usize = 64;
+/// How long asking over SNMP may take.
+const ASK_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -56,6 +60,10 @@ struct Progress {
     result: Option<ScanResult>,
     /// Why it was stopped, when it was.
     stopped: Option<&'static str>,
+    /// The addresses checked so far.
+    checked: Vec<Ipv4Addr>,
+    /// The scanner's last list, kept for asking the router afterwards.
+    last: Option<Vec<opnterm_scan::Device>>,
 }
 
 /// One scan.
@@ -67,6 +75,8 @@ pub struct Scan {
     pub targets: String,
     pub scheduled: bool,
     pub started_ms: i64,
+    /// The server is on the network that was scanned.
+    attached: bool,
     progress: Mutex<Progress>,
     /// Told when it is to stop.
     stopping: tokio::sync::Notify,
@@ -91,6 +101,7 @@ impl Scan {
             scheduled: self.scheduled,
             email: (self.owner != a.uid).then(|| self.email.clone()),
             mine: self.owner == a.uid,
+            attached: self.attached,
         }
     }
 
@@ -113,6 +124,7 @@ impl Scan {
                 .map(|(ip, (_, d))| Self::wire(&p, *ip, d))
                 .collect(),
             result: p.result.clone(),
+            checked: ranges_text(&p.checked),
         }
     }
 
@@ -131,6 +143,43 @@ impl Scan {
                 d.refresh_guess();
                 p.devices.insert(ip, (seq, d));
             }
+        }
+    }
+
+    /// Merges what asking said into the device, keeping what it was
+    /// remembered as and when it was seen.
+    fn learn(&self, d: DiscoveredDevice) {
+        let mut p = lock(&self.progress);
+        let ip = d.ip();
+        let Some((_, old)) = p.devices.get_mut(&ip) else {
+            return;
+        };
+        let (first, last) = (old.first_seen, old.last_seen);
+        old.merge(d, last);
+        old.first_seen = first;
+        let merged = to_wire(old);
+        p.seq += 1;
+        let seq = p.seq;
+        if let Some((s, _)) = p.devices.get_mut(&ip) {
+            *s = seq;
+        }
+        if let Some(r) = p.remembered.get_mut(&ip) {
+            // What the inventory knows stays; what was learned is added.
+            *r = Device {
+                key: r.key.take(),
+                network: r.network,
+                first_seen_ms: r.first_seen_ms,
+                last_seen_ms: r.last_seen_ms,
+                status: std::mem::take(&mut r.status),
+                user_name: r.user_name.take(),
+                user_kind: r.user_kind.take(),
+                user_notes: r.user_notes.take(),
+                heard: std::mem::take(&mut r.heard),
+                addresses: std::mem::take(&mut r.addresses),
+                other_names: std::mem::take(&mut r.other_names),
+                kinds_seen: std::mem::take(&mut r.kinds_seen),
+                ..merged
+            };
         }
     }
 
@@ -218,6 +267,31 @@ impl Scans {
             );
         }
         m.insert(scan.id, scan);
+        Ok(())
+    }
+}
+
+impl Scans {
+    /// Sets a finished scan running again, under the same limits as a new
+    /// one: its account runs no other, and the server not too many.
+    fn resume(&self, scan: &Arc<Scan>) -> Result<(), &'static str> {
+        let m = lock(&self.map);
+        let running: Vec<&Arc<Scan>> = m.values().filter(|s| s.running()).collect();
+        if running.iter().any(|s| s.owner == scan.owner) {
+            return Err("a scan of yours is already running: stop it or wait for it to finish");
+        }
+        if running.len() >= MAX_RUNNING {
+            return Err(
+                "the server is running as many scans as it allows: try again in a few minutes",
+            );
+        }
+        let mut p = lock(&scan.progress);
+        if p.state != ScanState::Finished || p.last.is_none() {
+            return Err("this scan is not finished, or is no longer kept: scan again");
+        }
+        p.state = ScanState::Running;
+        p.ended_ms = None;
+        p.stopped = None;
         Ok(())
     }
 }
@@ -378,6 +452,11 @@ pub(crate) async fn start(
         targets: req.targets.trim().to_string(),
         scheduled,
         started_ms: now_ms(),
+        attached: p.addresses.first().is_some_and(|ip| {
+            opnterm_scan::interfaces()
+                .iter()
+                .any(|i| i.network.contains(*ip))
+        }),
         progress: Mutex::new(Progress {
             state: ScanState::Running,
             ended_ms: None,
@@ -388,6 +467,8 @@ pub(crate) async fn start(
             remembered: HashMap::new(),
             result: None,
             stopped: None,
+            checked: Vec::new(),
+            last: None,
         }),
         stopping: tokio::sync::Notify::new(),
     });
@@ -448,8 +529,9 @@ async fn run(state: State, a: Access, scan: Arc<Scan>, plan: Plan, opts: ScanOpt
                 p.done = done as u32;
                 p.total = total as u32;
             }
+            ScanEvent::Checked(addrs) => lock(&scan.progress).checked.extend(addrs),
             // Not drawn yet.
-            ScanEvent::Checked(_) | ScanEvent::Ports { .. } | ScanEvent::Asked { .. } => {}
+            ScanEvent::Ports { .. } | ScanEvent::Asked { .. } => {}
             ScanEvent::Answered(d) | ScanEvent::Updated(d) => {
                 scan.update(from_scan(*d, now, &plan.ports));
             }
@@ -467,6 +549,7 @@ async fn run(state: State, a: Access, scan: Arc<Scan>, plan: Plan, opts: ScanOpt
                     scan.update(from_scan(d, now, &plan.ports));
                 }
                 let found: HashSet<Ipv4Addr> = devices.iter().map(|d| d.addr).collect();
+                lock(&scan.progress).last = Some(devices);
                 finished = Some((found, ping_available, refusals_ignored));
                 break;
             }
@@ -520,6 +603,7 @@ async fn run(state: State, a: Access, scan: Arc<Scan>, plan: Plan, opts: ScanOpt
                 networks: r.networks,
                 gone: r.gone,
                 error: None,
+                router_answered: None,
             },
             "finished",
             r.devices,
@@ -536,6 +620,7 @@ async fn run(state: State, a: Access, scan: Arc<Scan>, plan: Plan, opts: ScanOpt
                     networks: Vec::new(),
                     gone: Vec::new(),
                     error: Some("the server could not save the scan".into()),
+                    router_answered: None,
                 },
                 "not remembered",
                 Vec::new(),
@@ -632,6 +717,94 @@ pub async fn stop(
     Ok(Json(Empty {}))
 }
 
+/// Asks the finished scan's devices, and the routers among them, over
+/// SNMP. Only what the scan covered is asked.
+async fn ask(scan: Arc<Scan>, community: Community) {
+    let devices = lock(&scan.progress).last.clone().unwrap_or_default();
+    let covered: HashSet<Ipv4Addr> = devices.iter().map(|d| d.addr).collect();
+    let routers: Vec<Ipv4Addr> = tokio::task::spawn_blocking(opnterm_scan::netinfo::gateways)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|g| g.addr)
+        .filter(|a| covered.contains(a))
+        .collect();
+    // A stop asked for before this began is not for this.
+    let _ = tokio::time::timeout(std::time::Duration::ZERO, scan.stopping.notified()).await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let task = tokio::spawn(async move {
+        opnterm_scan::ask_snmp_at(
+            devices,
+            community,
+            &routers,
+            opnterm_scan::names::snmp::PORT,
+            ASK_LIMIT,
+            tx,
+        )
+        .await;
+    });
+    let mut answered = false;
+    loop {
+        let ev = tokio::select! {
+            ev = rx.recv() => ev,
+            () = scan.stopping.notified() => None,
+        };
+        match ev {
+            Some(ScanEvent::Updated(d)) => {
+                scan.learn(from_scan(*d, now_ms(), &[]));
+            }
+            Some(ScanEvent::Asked { router_answered }) => answered = router_answered,
+            Some(ScanEvent::Finished { .. }) | None => break,
+            Some(_) => {}
+        }
+    }
+    task.abort();
+    let mut p = lock(&scan.progress);
+    p.seq += 1;
+    p.state = if p.stopped.is_some() {
+        ScanState::Stopped
+    } else {
+        ScanState::Finished
+    };
+    p.ended_ms = Some(now_ms());
+    if let Some(r) = p.result.as_mut() {
+        r.router_answered = Some(answered);
+    }
+    drop(p);
+    tracing::info!("discovery scan asked over SNMP");
+}
+
+/// `POST /v1/discovery/scans/{id}/snmp`: the scan's owner asks its devices
+/// and router over SNMP; the scan runs again until done.
+pub async fn ask_router(
+    S(state): S<State>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    ApiJson(req): ApiJson<SnmpRequest>,
+) -> Result<Json<Empty>, AppError> {
+    let a = access(&state, &user).await?;
+    // Only the owner: seeing a scan (Shared inventory, an admin) is not it.
+    let scan = state
+        .discovery
+        .scans
+        .get(scan_id(&id)?, &a)
+        .filter(|s| s.owner == a.uid)
+        .ok_or(AppError::code(ErrorCode::NotFound))?;
+    let community = req.snmp_community.trim();
+    if community.is_empty() || community.len() > MAX_COMMUNITY {
+        return Err(AppError::bad_request(
+            "the SNMP community is empty or too long",
+        ));
+    }
+    state
+        .discovery
+        .scans
+        .resume(&scan)
+        .map_err(|e| AppError::Api(ErrorCode::BadRequest, e))?;
+    tokio::spawn(ask(scan, Community(community.to_string())));
+    Ok(Json(Empty {}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -712,6 +885,74 @@ mod tests {
         // Their own ports are the only ones tried.
         let p = plan(&req("10.0.0.1", Some("22, 80")), 1024, |_| false, |_| true).unwrap();
         assert_eq!((p.find_ports, p.ports), (vec![22, 80], vec![22, 80]));
+    }
+
+    /// No ports typed: the useful list, looked at in two steps.
+    #[test]
+    fn no_ports_means_the_useful_list() {
+        let p = plan(&req("10.0.0.1", None), 1024, |_| false, |_| true).unwrap();
+        assert_eq!(p.ports, opnterm_scan::USEFUL_PORTS);
+        assert_eq!(p.find_ports, opnterm_scan::FIND_PORTS);
+        assert!(!p.own_list);
+        // Allowed ports only, and when the rules leave no usual first-look
+        // port, the first look tries the allowed ports (ping alone would
+        // miss devices that ignore it).
+        let only = |port: u16| port == 21 || port == 25;
+        let p = plan(&req("10.0.0.1", Some("  ")), 1024, |_| false, only).unwrap();
+        assert_eq!(
+            (p.ports.clone(), p.find_ports),
+            (vec![21, 25], vec![21, 25])
+        );
+        // None of the useful list allowed: refused, as before.
+        let e = plan(&req("10.0.0.1", None), 1024, |_| false, |p| p == 7).unwrap_err();
+        assert!(matches!(e, AppError::Api(ErrorCode::RelayRefused, _)));
+    }
+
+    /// The relay's port rules hold for the first look and the rest.
+    #[test]
+    fn port_rules_apply_to_finding() {
+        let p = plan(&req("10.0.0.1", None), 1024, |_| false, |port| port == 22).unwrap();
+        assert_eq!((p.ports, p.find_ports), (vec![22], vec![22]));
+        let p = plan(
+            &req("10.0.0.1", Some("22, 80, 445")),
+            1024,
+            |_| false,
+            |port| port == 22,
+        )
+        .unwrap();
+        assert_eq!((p.ports, p.find_ports), (vec![22], vec![22]));
+    }
+
+    /// With 445 not allowed, no scan option has it, so the Windows
+    /// questions (asked only of an open 445 in the scan's ports) never
+    /// run; nothing connects to a loopback 445 either.
+    #[tokio::test]
+    async fn without_445_windows_is_not_asked() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:445").ok();
+        if let Some(l) = &listener {
+            l.set_nonblocking(true).unwrap();
+        }
+        let refuse = |port: u16| port != 445;
+        for typed in [None, Some("22, 445, 80")] {
+            let p = plan(&req("127.0.0.1", typed), 1024, |_| false, refuse).unwrap();
+            let o = options(&p, None);
+            assert!(!o.ports.contains(&445) && !o.find_ports.contains(&445));
+            let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+            tokio::spawn(opnterm_scan::scan(p.addresses.clone(), o, tx));
+            let mut end = None;
+            while let Some(ev) = rx.recv().await {
+                if let ScanEvent::Finished { devices, .. } = ev {
+                    end = Some(devices);
+                    break;
+                }
+            }
+            let devices = end.expect("the scan finished");
+            assert!(devices.iter().all(|d| d.smb.is_none()), "{devices:?}");
+        }
+        if let Some(l) = listener {
+            // Nothing even connected to it.
+            assert!(l.accept().is_err());
+        }
     }
 
     /// Their own ports wait as long as they always did.
