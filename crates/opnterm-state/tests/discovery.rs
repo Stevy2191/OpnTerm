@@ -10,6 +10,7 @@ use opnterm_core::order::OrderKey;
 use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_state::device_kind::DeviceKind;
 use opnterm_state::discovery::*;
+use opnterm_state::page::*;
 use opnterm_state::ports;
 use serde_json::{Value, json};
 
@@ -115,12 +116,13 @@ fn filter_matches_every_word_anywhere() {
 fn column_prefs_round_trip_and_repair() {
     let mut p = DiscoveryPrefs::default();
     assert!(p.is_shown(Column::Type), "type is shown by default");
-    assert_eq!(p.visible()[0], Column::Status);
+    assert_eq!(p.visible()[0], Column::Type);
+    assert!(!p.is_shown(Column::Status), "status is hidden by default");
     p.toggle(Column::Mac);
     p.toggle(Column::Type);
     p.toggle(Column::Name); // cannot be hidden
     p.move_column(Column::Vendor, -1);
-    p.move_column(Column::Status, -1); // already first
+    p.move_column(Column::Type, -1); // already first
     p.sort_by(Column::Rtt);
     p.sort_by(Column::Rtt);
     p.ports = PortPreset::Custom;
@@ -136,11 +138,11 @@ fn column_prefs_round_trip_and_repair() {
     assert!(p.set_custom_ports(&"2".repeat(2001)).is_err());
     assert_eq!(p.saved_targets[0].name, "Office");
     assert_eq!(p.saved_targets.len(), 2);
-    assert!(!p.is_shown(Column::Mac));
+    assert!(p.is_shown(Column::Mac));
     assert!(!p.is_shown(Column::Type));
     assert!(p.is_shown(Column::Name));
     let i = p.columns.iter().position(|c| *c == Column::Vendor).unwrap();
-    assert_eq!(p.columns[i + 1], Column::Mac);
+    assert_eq!(p.columns[i + 1], Column::System);
     assert_eq!((p.sort, p.descending), (Column::Rtt, true));
 
     p.keep_results = true;
@@ -159,7 +161,10 @@ fn column_prefs_round_trip_and_repair() {
     let p = DiscoveryPrefs::from_json(Some(&v));
     assert_eq!(p.columns.len(), Column::ALL.len());
     assert_eq!(&p.columns[..2], &[Column::Ip, Column::Name]);
-    assert_eq!(p.hidden, vec![Column::Rtt]);
+    assert_eq!(
+        p.hidden,
+        vec![Column::Rtt, Column::System, Column::Group, Column::Uptime]
+    );
     assert_eq!(p.sort, Column::Ip);
     assert_eq!(p.parallel, 1024);
     assert_eq!(p.saved_targets.len(), 1);
@@ -170,9 +175,9 @@ fn column_prefs_round_trip_and_repair() {
     let old = serde_json::json!({"hidden": ["type", "mac"]});
     assert_eq!(
         DiscoveryPrefs::from_json(Some(&old)).hidden,
-        vec![Column::Mac]
+        vec![Column::Mac, Column::System, Column::Group, Column::Uptime]
     );
-    let new = serde_json::json!({"v": 2, "hidden": ["type", "mac"]});
+    let new = serde_json::json!({"v": 3, "hidden": ["type", "mac"]});
     assert_eq!(
         DiscoveryPrefs::from_json(Some(&new)).hidden,
         vec![Column::Type, Column::Mac]
@@ -463,7 +468,7 @@ fn export_csv_and_json_of_the_filtered_rows() {
     let csv = export_csv(&devices, &rows, &cols);
     assert_eq!(
         csv,
-        "Status,Name,IP address,Open ports,Response (ms)\r\n\
+        "Status,Name,IP address,What it offers,Response (ms)\r\n\
          Answering,\"'=evil, \"\"box\"\"\",10.0.0.2,22 443,1.2\r\n"
     );
     let json: Value = serde_json::from_str(&export_json(&devices, &rows)).unwrap();
@@ -678,4 +683,241 @@ fn a_pc_that_leaves_its_domain_loses_it() {
     d.domain = Some("EXAMPLE".into());
     d.merge(dev("10.0.0.9"), 7);
     assert_eq!(d.domain.as_deref(), Some("EXAMPLE"));
+}
+
+// --- What both pages share ------------------------------------------------
+
+fn kinded(ip: &str, kind: DeviceKind) -> DiscoveredDevice {
+    let mut d = dev(ip);
+    d.user_kind = Some(kind);
+    d
+}
+
+#[test]
+fn page_texts() {
+    assert_eq!(uptime_text(41 * 86400 + 6 * 3600), "41 d 6 h");
+    assert_eq!(uptime_text(5 * 3600 + 120), "5 h 2 min");
+    assert_eq!(uptime_text(125), "2 min");
+    assert_eq!(clock_text(240_000, "this Mac"), "4 min ahead of this Mac");
+    assert_eq!(
+        clock_text(-7_200_000, "the server"),
+        "2 h behind the server"
+    );
+    assert_eq!(
+        clock_text(-3 * 86_400_000, "the server"),
+        "3 d behind the server"
+    );
+    assert_eq!(clock_text(30_000, "this Mac"), "30 s ahead of this Mac");
+    assert_eq!(clock_text(-900, "this Mac"), "Same as this Mac");
+    assert_eq!(clock_text(1999, "this Mac"), "Same as this Mac");
+    assert_eq!(
+        away_text("This Mac", 0),
+        "This Mac is not on this network. It is reached through your router."
+    );
+    assert_eq!(
+        away_text("This Mac", 6),
+        "This Mac is not on this network, so 6 devices have no MAC address. Your router may know them."
+    );
+}
+
+#[test]
+fn system_prefers_what_file_sharing_says() {
+    let mut d = dev("10.0.0.5");
+    assert_eq!(system_text(&d), None);
+    d.guess.os = Some("Windows".into());
+    assert_eq!(system_text(&d).as_deref(), Some("Windows"));
+    d.smb_os = Some("Windows 11 (22631)".into());
+    assert_eq!(system_text(&d).as_deref(), Some("Windows 11 (22631)"));
+}
+
+#[test]
+fn groups() {
+    let mut d = dev("10.0.0.5");
+    assert_eq!(group_text(&d), None);
+    d.workgroup = Some("WORKGROUP".into());
+    assert_eq!(group_text(&d).as_deref(), Some("WORKGROUP"));
+    d.domain = Some("OFFICE".into());
+    assert_eq!(group_text(&d).as_deref(), Some("OFFICE (domain)"));
+}
+
+#[test]
+fn chips_count_types_and_identifying() {
+    let mut devices = vec![
+        kinded("10.0.0.1", DeviceKind::Router),
+        kinded("10.0.0.2", DeviceKind::Printer),
+        kinded("10.0.0.3", DeviceKind::Printer),
+        dev("10.0.0.4"),
+    ];
+    let (chips, identifying) = chips(&devices, true);
+    assert_eq!(identifying, 1);
+    assert_eq!(chips[0].kind, DeviceKind::Printer);
+    assert_eq!(chips[0].count, 2);
+    assert!(chips.iter().all(|c| c.kind != DeviceKind::Unknown));
+    assert_eq!(type_text(&devices[3], true), "Identifying...");
+    assert_eq!(type_text(&devices[3], false), "Unknown device");
+    assert_eq!(type_text(&devices[0], true), "Router");
+    let (chips, identifying) = self::chips(&devices, false);
+    assert_eq!(identifying, 0);
+    assert!(
+        chips
+            .iter()
+            .any(|c| c.kind == DeviceKind::Unknown && c.count == 1)
+    );
+    devices.clear();
+    assert_eq!(self::chips(&devices, true), (vec![], 0));
+}
+
+#[test]
+fn blocks_by_256() {
+    let t = parse_targets("10.0.0.0/22").unwrap();
+    let b = blocks(&t);
+    assert_eq!(b.len(), 4);
+    assert_eq!(b[0].label, "10.0.0.x");
+    assert_eq!(b[3].label, "10.0.3.x");
+    assert!(
+        b.iter()
+            .all(|b| b.cells.iter().all(|(_, on)| *on) || b.cells.len() >= 254)
+    );
+
+    let t = parse_targets("10.0.0.1-40").unwrap();
+    let b = blocks(&t);
+    assert_eq!(b.len(), 1);
+    assert_eq!(b[0].cells.len(), 254);
+    assert_eq!(b[0].cells.iter().filter(|(_, on)| *on).count(), 40);
+    assert_eq!(
+        b[0].cells[0].0,
+        "10.0.0.1".parse::<std::net::Ipv4Addr>().unwrap()
+    );
+
+    let t = parse_targets("10.0.0.0, 10.0.0.255, 10.0.0.7").unwrap();
+    let b = blocks(&t);
+    assert_eq!(b[0].cells.len(), 256);
+    assert_eq!(b[0].cells[0], ("10.0.0.0".parse().unwrap(), true));
+    assert_eq!(b[0].cells[255], ("10.0.0.255".parse().unwrap(), true));
+    assert!(!b[0].cells[1].1 && b[0].cells[7].1);
+}
+
+#[test]
+fn squares() {
+    let mut d = dev("10.0.0.5");
+    assert_eq!(square(false, true, Some(&d)), Square::Left);
+    assert_eq!(square(true, false, None), Square::Waiting);
+    assert_eq!(square(true, true, None), Square::Nothing);
+    d.arp_only = true;
+    assert_eq!(square(true, true, Some(&d)), Square::Quiet);
+    d.arp_only = false;
+    assert_eq!(square(true, true, Some(&d)), Square::Answered);
+    d.answering = false;
+    assert_eq!(square(true, true, Some(&d)), Square::Nothing);
+}
+
+#[test]
+fn ranges_round_trip() {
+    let a = parse_targets("10.0.0.1-20, 10.0.0.30, 10.0.1.250-10.0.2.5, 192.168.1.9").unwrap();
+    let text = ranges_text(&a);
+    assert_eq!(
+        text,
+        "10.0.0.1-20, 10.0.0.30, 10.0.1.250-10.0.2.5, 192.168.1.9"
+    );
+    assert_eq!(parse_targets(&text).unwrap(), a);
+    assert_eq!(ranges_text(&[]), "");
+}
+
+#[test]
+fn new_columns_sort_and_export() {
+    let mut a = dev("10.0.0.1");
+    a.uptime_s = Some(90);
+    let mut b = dev("10.0.0.2");
+    b.uptime_s = Some(7200);
+    let c = dev("10.0.0.3");
+    let devices = vec![a, b, c];
+    assert_eq!(
+        ips(&devices, &view_rows(&devices, "", Column::Uptime, false)),
+        ["10.0.0.1", "10.0.0.2", "10.0.0.3"]
+    );
+    assert_eq!(
+        ips(&devices, &view_rows(&devices, "", Column::Uptime, true)),
+        ["10.0.0.2", "10.0.0.1", "10.0.0.3"]
+    );
+    assert_eq!(cell_text(&devices[1], Column::Uptime), "2 h 0 min");
+    assert_eq!(Column::Vendor.label(), "Maker");
+    assert_eq!(Column::Ports.label(), "What it offers");
+}
+
+#[test]
+fn uptime_column_waits_for_an_uptime() {
+    let mut d = dev("10.0.0.1");
+    let all = Column::ALL.to_vec();
+    assert!(!shown_columns(&all, std::slice::from_ref(&d)).contains(&Column::Uptime));
+    d.uptime_s = Some(5);
+    assert!(shown_columns(&all, std::slice::from_ref(&d)).contains(&Column::Uptime));
+}
+
+#[test]
+fn old_default_columns_become_the_new_default() {
+    let old = json!({
+        "v": 2,
+        "columns": ["status", "type", "name", "ip", "mac", "vendor", "ports", "rtt", "first_seen", "last_seen"],
+        "hidden": [],
+        "sort": "rtt",
+    });
+    let p = DiscoveryPrefs::from_json(Some(&old));
+    let d = DiscoveryPrefs::default();
+    assert_eq!(p.columns, d.columns);
+    assert_eq!(p.hidden, d.hidden);
+    assert_eq!(p.sort, Column::Rtt);
+    assert_eq!(
+        d.visible(),
+        [
+            Column::Type,
+            Column::Name,
+            Column::System,
+            Column::Vendor,
+            Column::Ip,
+            Column::Group,
+            Column::Uptime,
+            Column::Ports
+        ]
+    );
+    assert_eq!(d.to_json()["v"], 3);
+}
+
+#[test]
+fn chosen_columns_are_kept() {
+    let old = json!({
+        "v": 2,
+        "columns": ["name", "ip", "status", "type", "mac", "vendor", "ports", "rtt", "first_seen", "last_seen"],
+        "hidden": ["mac", "rtt"],
+    });
+    let p = DiscoveryPrefs::from_json(Some(&old));
+    assert_eq!(
+        &p.columns[..4],
+        &[Column::Name, Column::Ip, Column::Status, Column::Type]
+    );
+    assert_eq!(p.columns.len(), Column::ALL.len());
+    assert_eq!(
+        p.hidden,
+        vec![
+            Column::Mac,
+            Column::Rtt,
+            Column::System,
+            Column::Group,
+            Column::Uptime
+        ]
+    );
+    assert_eq!(
+        p.visible(),
+        [
+            Column::Name,
+            Column::Ip,
+            Column::Status,
+            Column::Type,
+            Column::Vendor,
+            Column::Ports,
+            Column::FirstSeen,
+            Column::LastSeen
+        ]
+    );
+    // Saved again, it is the same.
+    assert_eq!(DiscoveryPrefs::from_json(Some(&p.to_json())), p);
 }

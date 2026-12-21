@@ -1100,12 +1100,24 @@ fn cell(ctx: Ctx, item: &Item, c: Column) -> AnyView {
         Column::Mac => {
             view! { <td class="col-mac mono">{dev.mac.clone().unwrap_or_default()}</td> }.into_any()
         }
+        Column::System => {
+            view! { <td class="col-system">{disc::page::system_text(dev).unwrap_or_default()}</td> }
+                .into_any()
+        }
+        Column::Group => {
+            view! { <td class="col-group">{disc::page::group_text(dev).unwrap_or_default()}</td> }
+                .into_any()
+        }
+        Column::Uptime => view! {
+            <td class="col-uptime">{dev.uptime_s.map(disc::page::uptime_text).unwrap_or_default()}</td>
+        }
+        .into_any(),
         Column::Vendor => {
             view! { <td class="col-vendor">{dev.vendor.clone().unwrap_or_default()}</td> }
                 .into_any()
         }
         Column::Ports => {
-            let text = disc::port_list_text(&dev.open_ports);
+            let text = disc::offers_text(&dev.open_ports);
             view! { <td class="col-ports" title=disc::ports_text(dev)>{text}</td> }.into_any()
         }
         Column::Rtt => view! {
@@ -1157,6 +1169,11 @@ fn DeviceTable() -> impl IntoView {
                 return view! { <p class="muted disc-empty">{empty()}</p> }.into_any();
             }
             let selected = d.selected.get();
+            let cols = d.items.with(|items| {
+                let devs: Vec<_> = items.iter().map(|i| i.dev.clone()).collect();
+                disc::page::shown_columns(&COLUMNS, &devs)
+            });
+            let cols_n = cols.len();
             view! {
                 <div class="table-wrap">
                     <table class="disc-table">
@@ -1182,7 +1199,7 @@ fn DeviceTable() -> impl IntoView {
                                         }
                                     />
                                 </th>
-                                {COLUMNS.into_iter().map(|c| header(d, c)).collect_view()}
+                                {cols.iter().map(|c| header(d, *c)).collect_view()}
                                 <th class="col-add"></th>
                             </tr>
                         </thead>
@@ -1194,7 +1211,7 @@ fn DeviceTable() -> impl IntoView {
                             view! {
                                 <tbody>
                                     <tr class="disc-group">
-                                        <th colspan=(COLUMNS.len() + 2).to_string()>
+                                        <th colspan=(cols_n + 2).to_string()>
                                             {format!("{} \u{b7} {count}", group.label)}
                                         </th>
                                     </tr>
@@ -1237,7 +1254,7 @@ fn DeviceTable() -> impl IntoView {
                                                         }
                                                     />
                                                 </td>
-                                                {COLUMNS.into_iter().map(|c| cell(ctx, &item, c)).collect_view()}
+                                                {cols.iter().map(|c| cell(ctx, &item, *c)).collect_view()}
                                                 <td class="col-add" on:click=move |ev| ev.stop_propagation()>
                                                     {if is_saved {
                                                         view! { <span class="muted small disc-saved">"\u{2713} Saved"</span> }.into_any()

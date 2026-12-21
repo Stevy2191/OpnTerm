@@ -27,6 +27,8 @@ pub use opnterm_discovery::discovery::{
     DEFAULT_PARALLEL, PortPreset, all_ports_confirm_text, all_ports_limit, is_all_ports,
     parse_scan_ports, parse_targets,
 };
+pub use opnterm_discovery::page;
+pub use opnterm_discovery::ports::offers_text;
 pub use opnterm_discovery::scan_import::{
     ScanRow, add_label, added_text, hosts_from_rows, scan_rows,
 };
@@ -44,14 +46,17 @@ pub const BRIDGE_NOTE: &str = "This server is on Docker's bridge network, so sca
     addresses, ports and some names, but no MAC addresses, manufacturers or Bonjour names.";
 
 /// The columns the table shows, in order.
-pub const COLUMNS: [Column; 9] = [
-    Column::Status,
+pub const COLUMNS: [Column; 12] = [
     Column::Type,
     Column::Name,
-    Column::Ip,
-    Column::Mac,
+    Column::System,
     Column::Vendor,
+    Column::Ip,
+    Column::Group,
+    Column::Uptime,
     Column::Ports,
+    Column::Status,
+    Column::Mac,
     Column::FirstSeen,
     Column::LastSeen,
 ];

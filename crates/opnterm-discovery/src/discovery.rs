@@ -32,6 +32,7 @@ use serde_json::{Map, Value, json};
 use crate::device_kind::{
     DeviceId, DeviceKind, DeviceOverride, DeviceOverrides, Guess, Signals, identify,
 };
+use crate::page;
 use crate::scan_import::{FoundDevice, ScanRow, hosts_from_rows};
 
 /// The most addresses one scan probes (a /22), as in the scanner.
@@ -536,9 +537,17 @@ pub enum Column {
     /// The device type: an icon, the type and the confidence.
     Type,
     Name,
+    /// The operating system ([`page::system_text`]).
+    System,
     Ip,
+    /// The domain or workgroup ([`page::group_text`]).
+    Group,
+    /// How long it has been running.
+    Uptime,
     Mac,
+    /// The maker of its network card.
     Vendor,
+    /// What its open ports offer ([`ports::offers_text`]).
     Ports,
     Rtt,
     FirstSeen,
@@ -546,8 +555,36 @@ pub enum Column {
 }
 
 impl Column {
-    /// Every column, in the default order.
-    pub const ALL: [Column; 10] = [
+    /// Every column, in the default order: the shown ones, then the
+    /// hidden ones ([`Column::HIDDEN`]).
+    pub const ALL: [Column; 13] = [
+        Column::Type,
+        Column::Name,
+        Column::System,
+        Column::Vendor,
+        Column::Ip,
+        Column::Group,
+        Column::Uptime,
+        Column::Ports,
+        Column::Status,
+        Column::Mac,
+        Column::Rtt,
+        Column::FirstSeen,
+        Column::LastSeen,
+    ];
+
+    /// Hidden until chosen.
+    pub const HIDDEN: [Column; 5] = [
+        Column::Status,
+        Column::Mac,
+        Column::Rtt,
+        Column::FirstSeen,
+        Column::LastSeen,
+    ];
+
+    /// Every column before version 3 of the stored choices, in the order
+    /// they were then.
+    const BEFORE_V3: [Column; 10] = [
         Column::Status,
         Column::Type,
         Column::Name,
@@ -560,12 +597,18 @@ impl Column {
         Column::LastSeen,
     ];
 
+    /// The columns version 3 added.
+    const NEW_IN_V3: [Column; 3] = [Column::System, Column::Group, Column::Uptime];
+
     pub fn key(self) -> &'static str {
         match self {
             Column::Status => "status",
             Column::Type => "type",
             Column::Name => "name",
+            Column::System => "system",
             Column::Ip => "ip",
+            Column::Group => "group",
+            Column::Uptime => "uptime",
             Column::Mac => "mac",
             Column::Vendor => "vendor",
             Column::Ports => "ports",
@@ -585,10 +628,13 @@ impl Column {
             Column::Status => "",
             Column::Type => "Type",
             Column::Name => "Name",
+            Column::System => "System",
             Column::Ip => "IP address",
+            Column::Group => "Group",
+            Column::Uptime => "Running for",
             Column::Mac => "MAC address",
-            Column::Vendor => "Manufacturer",
-            Column::Ports => "Open ports",
+            Column::Vendor => "Maker",
+            Column::Ports => "What it offers",
             Column::Rtt => "Response",
             Column::FirstSeen => "First seen",
             Column::LastSeen => "Last seen",
@@ -740,7 +786,7 @@ pub fn all_ports_confirm_text(addresses: usize, parallel: u32) -> String {
 }
 
 /// The version of the stored [`DiscoveryPrefs`].
-const PREFS_VERSION: u64 = 2;
+const PREFS_VERSION: u64 = 3;
 
 /// A named address list the user saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -772,7 +818,7 @@ impl Default for DiscoveryPrefs {
     fn default() -> Self {
         DiscoveryPrefs {
             columns: Column::ALL.to_vec(),
-            hidden: Vec::new(),
+            hidden: Column::HIDDEN.to_vec(),
             sort: Column::Ip,
             descending: false,
             ports: PortPreset::Useful,
@@ -899,22 +945,39 @@ impl DiscoveryPrefs {
                 out
             })
         };
-        let mut columns = cols("columns").unwrap_or_else(|| d.columns.clone());
+        let version = o.get("v").and_then(Value::as_u64).unwrap_or(1);
+        let stored_columns = cols("columns");
+        // Before version 2 the type column was an empty placeholder,
+        // hidden by default: it is shown now that it has content.
+        let stored_hidden = cols("hidden").map(|h| {
+            h.into_iter()
+                .filter(|c| c.can_hide() && !(version < 2 && *c == Column::Type))
+                .collect::<Vec<_>>()
+        });
+        // Before version 3: the old default (or nothing stored) becomes
+        // the new default; any other choice stays as it was, with the
+        // three new columns added, hidden.
+        let (mut columns, hidden) = if version < 3 {
+            let old_columns = stored_columns.unwrap_or_else(|| Column::BEFORE_V3.to_vec());
+            let old_hidden = stored_hidden.unwrap_or_default();
+            if old_columns == Column::BEFORE_V3 && old_hidden.is_empty() {
+                (d.columns.clone(), d.hidden.clone())
+            } else {
+                let mut hidden = old_hidden;
+                hidden.extend(Column::NEW_IN_V3);
+                (old_columns, hidden)
+            }
+        } else {
+            (
+                stored_columns.unwrap_or_else(|| d.columns.clone()),
+                stored_hidden.unwrap_or_else(|| d.hidden.clone()),
+            )
+        };
         for c in Column::ALL {
             if !columns.contains(&c) {
                 columns.push(c);
             }
         }
-        // Before version 2 the type column was an empty placeholder,
-        // hidden by default: it is shown now that it has content.
-        let old = o.get("v").and_then(Value::as_u64).unwrap_or(1) < PREFS_VERSION;
-        let hidden = cols("hidden")
-            .map(|h| {
-                h.into_iter()
-                    .filter(|c| c.can_hide() && !(old && *c == Column::Type))
-                    .collect()
-            })
-            .unwrap_or_else(|| d.hidden.clone());
         let text = |k: &str, max: usize| {
             o.get(k)
                 .and_then(Value::as_str)
@@ -1040,7 +1103,18 @@ pub fn compare(a: &DiscoveredDevice, b: &DiscoveredDevice, col: Column, desc: bo
             b.display_name().map(str::to_lowercase),
             desc,
         ),
+        Column::System => opt_cmp(
+            page::system_text(a).map(|t| t.to_lowercase()),
+            page::system_text(b).map(|t| t.to_lowercase()),
+            desc,
+        ),
         Column::Ip => opt_cmp(Some(u32::from(a.ip())), Some(u32::from(b.ip())), desc),
+        Column::Group => opt_cmp(
+            page::group_text(a).map(|t| t.to_lowercase()),
+            page::group_text(b).map(|t| t.to_lowercase()),
+            desc,
+        ),
+        Column::Uptime => opt_cmp(a.uptime_s, b.uptime_s, desc),
         Column::Mac => opt_cmp(lower(&a.mac), lower(&b.mac), desc),
         Column::Vendor => opt_cmp(lower(&a.vendor), lower(&b.vendor), desc),
         // Fewest open ports first, then by the ports themselves.
@@ -1447,7 +1521,10 @@ pub fn cell_text(d: &DiscoveredDevice, col: Column) -> String {
             k => k.label().to_string(),
         },
         Column::Name => d.display_name().unwrap_or_default().to_string(),
+        Column::System => page::system_text(d).unwrap_or_default(),
         Column::Ip => d.ip().to_string(),
+        Column::Group => page::group_text(d).unwrap_or_default(),
+        Column::Uptime => d.uptime_s.map(page::uptime_text).unwrap_or_default(),
         Column::Mac => d.mac.clone().unwrap_or_default(),
         Column::Vendor => d.vendor.clone().unwrap_or_default(),
         Column::Ports => d

@@ -63,13 +63,15 @@ use opnterm_state::discovery::{
     Column, ConnectKind, DiscoveredDevice, DiscoveryPrefs, PARALLEL_RANGE, PortPreset,
     all_ports_confirm_text, all_ports_limit, apply_overrides, browser_urls, can_wake, connect_host,
     device_id, export_csv, export_file_name, export_json, host_from_device, is_all_ports,
-    kind_text, mac_counts, parse_ports, parse_targets, port_list_text, ports_text, rtt_text,
-    service_name, suggested_protocol, time_text, view_rows,
+    kind_text, mac_counts, parse_ports, parse_targets, port_list_text, rtt_text, service_name,
+    suggested_protocol, time_text, view_rows,
 };
 use opnterm_state::inventory::{
     Change, DeviceStatus, Inventory, Remembered, ScanSummary, SeenNetwork, change_text,
     clean_user_name, gone_row, network_label, remember_scan, rows_of, save_devices, seen_text,
 };
+use opnterm_state::page;
+use opnterm_state::ports::offers_text;
 use opnterm_state::{AppData, TabId, Workbench, folder_choices, now_ms};
 
 use crate::device_icons::device_icon;
@@ -108,7 +110,10 @@ fn col_width(c: Column) -> Option<f32> {
         Column::Status => 18.0,
         Column::Type => 150.0,
         Column::Name => return None,
+        Column::System => 150.0,
         Column::Ip => 118.0,
+        Column::Group => 120.0,
+        Column::Uptime => 84.0,
         Column::Mac => 136.0,
         Column::Vendor => 170.0,
         Column::Ports => 170.0,
@@ -2844,17 +2849,22 @@ impl DiscoveryView {
                 Column::Mac => cell(w)
                     .font_family(theme.mono_font.clone())
                     .child(muted(d.mac.clone())),
+                Column::System => cell(w).child(muted(page::system_text(d))),
+                Column::Group => cell(w).child(muted(page::group_text(d))),
+                Column::Uptime => cell(w).child(muted(d.uptime_s.map(page::uptime_text))),
                 Column::Vendor => cell(w).child(muted(d.vendor.clone())),
                 Column::Ports => cell(w).child(muted(
-                    Some(ports_text(d)).filter(|t| !t.is_empty()).or_else(|| {
-                        if d.ping {
-                            None
-                        } else if d.arp_only {
-                            Some("ARP only".into())
-                        } else {
-                            None
-                        }
-                    }),
+                    Some(offers_text(&d.open_ports))
+                        .filter(|t| !t.is_empty())
+                        .or_else(|| {
+                            if d.ping {
+                                None
+                            } else if d.arp_only {
+                                Some("ARP only".into())
+                            } else {
+                                None
+                            }
+                        }),
                 )),
                 Column::Rtt => cell(w).child(muted(d.rtt_us.map(rtt_text))),
                 Column::FirstSeen => cell(w)
@@ -3681,7 +3691,10 @@ impl Render for DiscoveryView {
             self.notes_edit = None;
         }
         self.refresh_saved(cx);
-        let cols = fit_columns(&self.prefs.visible(), self.list_width.get());
+        let cols = fit_columns(
+            &page::shown_columns(&self.prefs.visible(), &self.devices),
+            self.list_width.get(),
+        );
         // Measures the table as laid out; a new width draws again.
         let measure = {
             let cell = self.list_width.clone();
@@ -4167,11 +4180,11 @@ mod tests {
         let narrow = fit_columns(&all, 700.0);
         assert!(narrow.contains(&Column::Name) && narrow.contains(&Column::Ip));
         assert!(!narrow.contains(&Column::LastSeen));
-        assert_eq!(narrow[..3], all[..3]);
+        assert_eq!(narrow[..2], all[..2]);
         // Very narrow: the three that always stay.
         assert_eq!(
             fit_columns(&all, 100.0),
-            vec![Column::Status, Column::Name, Column::Ip]
+            vec![Column::Name, Column::Ip, Column::Status]
         );
     }
 
