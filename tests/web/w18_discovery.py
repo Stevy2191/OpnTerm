@@ -80,10 +80,17 @@ with Browser(1400, 950) as b:
     b.wait("!!document.querySelector('#disc-targets')", "the scan bar")
     note = b.js("document.querySelector('.bridge-note')?.innerText || ''")
     assert "bridge network" in note, note
-    print("1 Scan network… opens the Discovery tab, with the bridge note")
+    # Nothing to fill in: no port field, no squares and no chips before a scan.
+    assert not b.js("!!document.querySelector('#disc-ports')"), "a port field shows"
+    assert not b.js("!!document.querySelector('#disc-squares, #disc-chips')")
+    assert b.js("!!document.querySelector('#disc-options')")
+    print("1 Scan network… opens the Discovery tab, with the bridge note and no port field")
 
-    # The port choices, the same as the app's: Everything useful (the
-    # default) and My own ports.
+    # Options reveals the port choices, the same as the app's: Everything
+    # useful (the default) and My own ports, whose field shows only then.
+    b.js("document.querySelector('#disc-options').click()")
+    b.wait("!!document.querySelector('.disc-presets')", "the options")
+    assert not b.js("!!document.querySelector('#disc-ports')"), "a port field shows"
     labels = b.js("[...document.querySelectorAll('.disc-presets .seg')].map(x => x.innerText.trim())")
     assert labels == ["Everything useful", "My own ports"], labels
     on = lambda: b.js("[...document.querySelectorAll('.disc-presets .seg.on')].map(x => x.dataset.preset)")
@@ -97,6 +104,8 @@ with Browser(1400, 950) as b:
     assert on() == ["useful"], on()
     # All ports, typed as own ports: more than 16 addresses is refused,
     # inline, and nothing starts.
+    preset("custom")
+    b.wait("!!document.querySelector('#disc-ports')", "the port field")
     fill(b, "#disc-ports", "1-65535")
     assert on() == ["custom"], on()
     fill(b, "#disc-targets", "10.0.0.0/24")
@@ -126,11 +135,26 @@ with Browser(1400, 950) as b:
     fill(b, "#disc-targets", "127.0.0.1")
     fill(b, "#disc-ports", "2222, 2323")
     b.js("document.querySelector('#disc-scan').click()")
-    b.wait("(document.querySelector('#disc-progress-text')?.innerText || '').startsWith('Finished')",
+    b.wait("/scanned/.test(document.querySelector('#disc-progress-text')?.innerText || '')",
            "the scan to finish", 90)
     b.wait(f"!!{ROW}", "this machine in the table")
     row = b.js(f"{ROW}.innerText")
-    assert "2222" in row and "2323" in row, row
+    assert "port 2222" in row and "port 2323" in row, row
+    # A green square for it, a chip for its type, and words (not numbers)
+    # in What it offers.
+    assert b.js("!!document.querySelector('#disc-squares .sq.answered[data-addr=\"127.0.0.1\"]')"), "no green square"
+    chips = b.js("[...document.querySelectorAll('#disc-chips .chip')].map(x => x.innerText.trim())")
+    assert len(chips) >= 2 and chips[0].startswith("All"), chips
+    status = b.js("document.querySelector('#disc-progress-text').innerText")
+    assert status.startswith("1 device") and "scanned" in status, status
+    # A chip lists only its type and dims the other squares; again clears.
+    chip = "document.querySelectorAll('#disc-chips .chip')[1]"
+    b.js(f"{chip}.click()")
+    b.wait(f"{chip}.classList.contains('on')", "the chip chosen")
+    assert b.js("document.querySelectorAll('#disc-squares .sq.dim').length") > 0
+    assert b.js(f"!!{ROW}")
+    b.js(f"{chip}.click()")
+    b.wait("document.querySelectorAll('#disc-squares .sq.dim').length == 0", "the chip cleared")
     assert "Saved as kbd-only" in row, row
     lines = b.js("document.querySelector('.disc-lines')?.innerText || ''")
     assert "First scan of this network" in lines, lines
@@ -146,6 +170,8 @@ with Browser(1400, 950) as b:
     assert known == ["kbd-only (Lab)", "modern (Lab)", "modern-key (Lab)", "telnet-direct (Lab)",
                      "tmux-box (Lab)"], known
     assert "Open ports" in b.js(f"{DETAILS}.innerText")
+    assert "port 2222" in b.js(f"{DETAILS}.innerText")
+    assert b.js("!!document.querySelector('#disc-all-ports')")
     print("3 the details name the saved hosts it is:", ", ".join(known))
 
     # The person's own name, type and notes, kept by the server.
@@ -173,6 +199,9 @@ with Browser(1400, 950) as b:
     # Export, made in the tab.
     b.call("Browser.setDownloadBehavior", behavior="allowAndName", downloadPath=downloads)
     before = glob.glob(os.path.join(downloads, "*"))
+    b.js("document.querySelector('#disc-export').click()")
+    b.wait("!!document.querySelector('#disc-export-csv') && !!document.querySelector('#disc-export-json')",
+           "both export files")
     b.js("document.querySelector('#disc-export-csv').click()")
     path = downloaded(before)
     with open(path, newline="") as f:
@@ -182,7 +211,12 @@ with Browser(1400, 950) as b:
     assert "Open ports" in head and "Status" in head, head
     name, ip = head.index("Name"), head.index("IP address")
     assert any(r[name] == "Fixture box" and r[ip] == "127.0.0.1" for r in rows[1:]), rows
+    # The Open ports column holds numbers, not the words of What it offers.
+    ports = head.index("Open ports")
+    assert any("2222" in r[ports] for r in rows[1:]), rows
     before = glob.glob(os.path.join(downloads, "*"))
+    b.js("document.querySelector('#disc-export').click()")
+    b.wait("!!document.querySelector('#disc-export-json')", "the export menu")
     b.js("document.querySelector('#disc-export-json').click()")
     with open(downloaded(before)) as f:
         devices = json.load(f)

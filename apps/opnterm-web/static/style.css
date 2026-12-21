@@ -1429,7 +1429,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .disc-scan .bridge-note { margin: 0; }
 .disc-scan-form {
   display: grid; gap: 10px; align-items: end;
-  grid-template-columns: minmax(180px, 1fr) minmax(200px, 1.4fr) minmax(120px, 0.8fr) minmax(140px, 0.8fr) auto;
+  grid-template-columns: minmax(220px, 1fr) auto;
 }
 .disc-go { flex-wrap: nowrap; }
 .disc-progress { display: flex; align-items: center; gap: 8px; }
@@ -1493,7 +1493,6 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .disc-schedules select { width: auto; }
 .disc-schedule-list .row { flex-direction: row; align-items: center; gap: 10px; flex-wrap: wrap; }
 @media (max-width: 1100px) {
-  .disc-scan-form { grid-template-columns: 1fr 1fr; }
   .disc-main { grid-template-columns: 1fr; }
   .disc-details { position: static; }
 }
@@ -2398,3 +2397,67 @@ table th.col-add, table td.col-add { width: 96px; text-align: right; white-space
 .disc-presets .segs { display: flex; gap: 0; }
 .disc-sub { margin-left: 10px; }
 .library-tabs { margin-bottom: 8px; }
+
+/* The Discovery tab's new top: options, the address squares, the type chips
+   and the export menu. Colours are the skin's. */
+.disc-net-hint, .disc-away { margin: 0; }
+.disc-options {
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px;
+  padding-top: 10px; border-top: 1px solid var(--border);
+}
+.disc-options .check { display: flex; align-items: center; gap: 6px; min-height: 32px; }
+.disc-options .disc-ports { min-width: 200px; }
+.disc-options .disc-snmp { min-width: 220px; }
+.disc-router-ask { display: flex; flex-direction: column; gap: 6px; max-width: 360px; }
+.disc-router-ask p { margin: 0; }
+.disc-squares { display: flex; flex-direction: column; gap: 10px; }
+.disc-squares h2 { margin: 0; }
+.disc-blocks { display: flex; flex-direction: column; gap: 9px; }
+.disc-blocks.many { max-height: 180px; overflow-y: auto; }
+.disc-block { display: flex; flex-direction: column; gap: 4px; }
+.disc-grid { display: grid; grid-template-columns: repeat(43, minmax(8px, 11px)); gap: 3px; max-width: 100%; }
+.sq {
+  display: inline-block; aspect-ratio: 1; border-radius: 2.5px; box-sizing: border-box;
+  background: var(--border);
+}
+.sq.answered { background: var(--ok); }
+.sq.quiet { background: var(--warn); }
+.sq.nothing { background: var(--border); }
+.sq.waiting { background: var(--border); opacity: 0.45; }
+.sq.left { background: var(--border); opacity: 0.2; }
+.sq.has { cursor: pointer; }
+.sq.dim { opacity: 0.25; }
+.sq.sel { border: 2px solid var(--text); }
+.disc-key { display: flex; flex-wrap: wrap; gap: 14px; }
+.disc-key .key { display: inline-flex; align-items: center; gap: 5px; }
+.disc-key .sq { width: 9px; height: 9px; aspect-ratio: auto; }
+.disc-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.disc-chips .chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px;
+  border: 1px solid var(--border); border-radius: 7px; background: var(--input);
+  color: var(--text); font-size: calc(12px * var(--z)); cursor: pointer;
+}
+.disc-chips .chip:hover { background: var(--hover); }
+.disc-chips .chip.on { border-color: var(--accent); background: var(--selected); }
+.disc-export { position: relative; }
+.disc-export-menu {
+  position: absolute; right: 0; top: 100%; z-index: 5; margin-top: 4px; min-width: 190px;
+  display: flex; flex-direction: column; padding: 4px;
+  background: var(--card); border: 1px solid var(--border); border-radius: 8px;
+}
+.disc-warn {
+  display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; font-size: calc(12px * var(--z));
+  border: 1px solid var(--warn); border-radius: 6px;
+}
+.disc-warn strong { color: var(--warn); }
+.disc-badge.old { color: var(--warn); }
+@media (max-width: 1500px) {
+  .disc-main.open .disc-table .col-group, .disc-main.open .disc-table .col-uptime,
+  .disc-main.open .disc-table .col-ports { display: none; }
+}
+@media (max-width: 720px) {
+  /* The squares and the chips stack above the table, the squares as
+     small as they go. */
+  .disc-grid { grid-template-columns: repeat(43, minmax(8px, 1fr)); }
+  .disc-inventory { flex-direction: column; align-items: stretch; }
+}

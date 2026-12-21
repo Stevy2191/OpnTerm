@@ -5,12 +5,14 @@
 //!
 //! - Opened with **Scan network…** in a workspace's or folder's menu, a
 //!   page tab like a host's Metrics; Add as host puts hosts there first.
-//! - The scan bar: the server's networks or typed addresses, ports, an
-//!   SNMP community for this scan only, **Scan**, progress, **Stop**.
-//! - The table: status (New, Changed, Gone), type, name, address, MAC,
-//!   manufacturer, open ports, first and last seen; sorted by any column,
-//!   filtered, grouped by subnet. A device that is already one of the
-//!   person's hosts (in any workspace) shows that host's name: matched
+//! - The scan bar: one box for the network (the server's networks and the
+//!   remembered ones, or anything typed), **Scan**, **Options** (what to
+//!   look for, SNMP) and a status line. Nothing else to fill in.
+//! - Under it: a square for each address scanned, a chip for each type
+//!   found (a click lists only that type), and the table: type, name,
+//!   system, maker, address, what it offers and more; sorted by any
+//!   column, filtered, grouped by subnet. A device that is already one of
+//!   the person's hosts (in any workspace) shows that host's name: matched
 //!   here, since the server cannot read the vault.
 //! - The details: everything known, the history, and the person's own
 //!   name, type and notes; Add as host, Connect, Open in browser, Copy,
@@ -25,8 +27,8 @@ use opnterm_web_core::core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_web_core::core::model::Protocol;
 use opnterm_web_core::discovery::{
     self as disc, BRIDGE_NOTE, COLUMNS, Column, ConnectKind, Item, Network, NetworkMode,
-    PortPreset, ScanInfo, ScanRequest, ScanState, Schedule, ScheduleRequest, Status, Switch,
-    Topology, browser_urls, can_wake, known_hosts,
+    PortPreset, ScanInfo, ScanRequest, ScanState, Schedule, ScheduleRequest, Square, Status,
+    Switch, Topology, browser_urls, can_wake, known_hosts,
 };
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::editing::folder_paths;
@@ -34,6 +36,8 @@ use opnterm_web_core::metrics::age_text;
 use opnterm_web_core::server::discovery as api;
 use opnterm_web_core::session::Net;
 use opnterm_web_core::transfer::save_bytes;
+use std::collections::{HashMap, HashSet};
+use std::net::Ipv4Addr;
 use std::rc::Rc;
 
 use crate::app::{Ctx, Pane};
@@ -85,7 +89,28 @@ pub(crate) struct Disc {
     lines: RwSignal<Vec<String>>,
     targets: RwSignal<String>,
     ports: RwSignal<String>,
+    /// "My own ports" is chosen (otherwise the server looks for everything
+    /// useful).
+    own_ports: RwSignal<bool>,
+    /// "Ask routers, switches and printers (SNMP)" is ticked.
+    snmp_on: RwSignal<bool>,
+    /// The SNMP community: kept in this tab only, cleared when the vault
+    /// locks.
     snmp: RwSignal<String>,
+    /// Options are open.
+    options: RwSignal<bool>,
+    /// The Export menu is open.
+    export_open: RwSignal<bool>,
+    /// Asking for the community to ask the router with.
+    ask_open: RwSignal<bool>,
+    /// The type chip chosen (`None`: all).
+    kind: RwSignal<Option<disc::DeviceKind>>,
+    /// The addresses of the last scan that were checked, as ranges.
+    checked_ranges: RwSignal<String>,
+    /// What the map draws: the targets of the last full scan.
+    map_targets: RwSignal<String>,
+    /// The address "Check all ports" is running on.
+    all_ports: RwSignal<Option<String>>,
     filter: RwSignal<String>,
     sort: RwSignal<(Column, bool)>,
     /// The selected device's address.
@@ -123,7 +148,16 @@ impl Disc {
             lines: RwSignal::new(Vec::new()),
             targets: RwSignal::new(String::new()),
             ports: RwSignal::new(String::new()),
+            own_ports: RwSignal::new(false),
+            snmp_on: RwSignal::new(false),
             snmp: RwSignal::new(String::new()),
+            options: RwSignal::new(false),
+            export_open: RwSignal::new(false),
+            ask_open: RwSignal::new(false),
+            kind: RwSignal::new(None),
+            checked_ranges: RwSignal::new(String::new()),
+            map_targets: RwSignal::new(String::new()),
+            all_ports: RwSignal::new(None),
             filter: RwSignal::new(String::new()),
             sort: RwSignal::new((Column::Ip, false)),
             selected: RwSignal::new(None),
@@ -155,7 +189,16 @@ impl Disc {
         self.lines.set(Vec::new());
         self.targets.set(String::new());
         self.ports.set(String::new());
+        self.own_ports.set(false);
+        self.snmp_on.set(false);
         self.snmp.set(String::new());
+        self.options.set(false);
+        self.export_open.set(false);
+        self.ask_open.set(false);
+        self.kind.set(None);
+        self.checked_ranges.set(String::new());
+        self.map_targets.set(String::new());
+        self.all_ports.set(None);
         self.filter.set(String::new());
         self.selected.set(None);
         self.error.set(None);
@@ -326,13 +369,29 @@ fn start_scan(ctx: Ctx) {
     }
     let targets = d.targets.get_untracked().trim().to_string();
     if targets.is_empty() {
+        d.error
+            .set(Some("Type a network, range or address to scan.".into()));
+        return;
+    }
+    // Nothing chosen: the server looks for everything useful, in two steps.
+    let ports = d
+        .own_ports
+        .get_untracked()
+        .then(|| d.ports.get_untracked().trim().to_string());
+    if ports.as_deref() == Some("") {
         d.error.set(Some(
-            "Type the addresses, subnets or ranges to scan.".into(),
+            "Type the ports to try, or choose Everything useful.".into(),
         ));
         return;
     }
-    let ports = Some(d.ports.get_untracked().trim().to_string()).filter(|p| !p.is_empty());
-    let snmp = Some(d.snmp.get_untracked().trim().to_string()).filter(|p| !p.is_empty());
+    let snmp = d.snmp_on.get_untracked().then(|| {
+        let c = d.snmp.get_untracked().trim().to_string();
+        if c.is_empty() {
+            "public".to_string()
+        } else {
+            c
+        }
+    });
     let req = ScanRequest {
         targets: targets.clone(),
         ports,
@@ -358,14 +417,37 @@ fn start_scan(ctx: Ctx) {
             "Scan",
             false,
         );
-        ask_then(q, move || begin_scan(ctx, req));
+        ask_then(q, move || begin_scan(ctx, req, None));
         return;
     }
-    begin_scan(ctx, req);
+    begin_scan(ctx, req, None);
 }
 
-/// Starts the scan `req` on the server and follows it.
-fn begin_scan(ctx: Ctx, req: ScanRequest) {
+/// "Check all ports" of one device: asks first, then scans that address
+/// with ports 1 to 65535.
+fn check_all_ports(ctx: Ctx, ip: String) {
+    let d = ctx.disc;
+    if d.busy.get_untracked() || scanning(d) {
+        return;
+    }
+    let q = Ask::new(
+        "Scan all ports?",
+        &disc::all_ports_confirm_text(1, disc::DEFAULT_PARALLEL),
+        "Scan",
+        false,
+    );
+    let req = ScanRequest {
+        targets: ip.clone(),
+        ports: Some("1-65535".into()),
+        snmp_community: None,
+    };
+    ask_then(q, move || begin_scan(ctx, req.clone(), Some(ip.clone())));
+}
+
+/// Starts the scan `req` on the server and follows it. `all_ports`: the
+/// address of a "Check all ports", which adds to the list instead of
+/// starting it afresh.
+fn begin_scan(ctx: Ctx, req: ScanRequest, all_ports: Option<String>) {
     let d = ctx.disc;
     if d.busy.get_untracked() || scanning(d) {
         return;
@@ -384,8 +466,15 @@ fn begin_scan(ctx: Ctx, req: ScanRequest) {
                 let _ = d
                     .lines
                     .try_set(disc::left_out_text(&started).into_iter().collect());
-                let _ = d.items.try_set(Vec::new());
-                let _ = d.selected.try_set(None);
+                if all_ports.is_none() {
+                    let _ = d.items.try_set(Vec::new());
+                    let _ = d.selected.try_set(None);
+                    let _ = d.kind.try_set(None);
+                    let _ = d.map_targets.try_set(targets.clone());
+                }
+                let _ = d.all_ports.try_set(all_ports);
+                let _ = d.checked_ranges.try_set(String::new());
+                let _ = d.ask_open.try_set(false);
                 let _ = d.shown.try_set(Shown::Scan);
                 let _ = d.scan.try_set(Some(ScanInfo {
                     id: started.id,
@@ -429,6 +518,7 @@ fn follow(ctx: Ctx, id: uuid::Uuid, ticket: u32) {
                         return;
                     }
                     after = ev.next;
+                    let _ = d.checked_ranges.try_set(ev.checked);
                     let _ = d.items.try_update(|items| {
                         for dev in ev.devices {
                             disc::upsert(items, dev);
@@ -445,6 +535,7 @@ fn follow(ctx: Ctx, id: uuid::Uuid, ticket: u32) {
                             });
                             let _ = d.lines.try_update(|l| l.extend(disc::result_lines(&r)));
                         }
+                        let _ = d.all_ports.try_set(None);
                         load_networks(ctx);
                         return;
                     }
@@ -479,13 +570,74 @@ fn stop_scan(ctx: Ctx) {
     });
 }
 
+/// "Ask the router (SNMP)": asks for the community when there is none.
+fn ask_router(ctx: Ctx) {
+    let d = ctx.disc;
+    if d.busy.get_untracked() || scanning(d) {
+        return;
+    }
+    let community = d.snmp.get_untracked().trim().to_string();
+    if community.is_empty() {
+        if d.ask_open.get_untracked() {
+            d.error.set(Some("Enter the SNMP community.".into()));
+        }
+        d.ask_open.set(true);
+        return;
+    }
+    let Some(id) = d.scan.with_untracked(|s| s.as_ref().map(|s| s.id)) else {
+        return;
+    };
+    d.error.set(None);
+    d.busy.set(true);
+    leptos::task::spawn_local(async move {
+        let Some(n) = net_when_free(ctx).await else {
+            let _ = d.busy.try_set(false);
+            return;
+        };
+        let r = api::ask_snmp(&n, id, &community).await;
+        let _ = d.busy.try_set(false);
+        match r {
+            Ok(()) => {
+                let _ = d.ask_open.try_set(false);
+                let _ = d.lines.try_set(Vec::new());
+                let _ = d.scan.try_update(|s| {
+                    if let Some(s) = s {
+                        s.state = ScanState::Running;
+                        s.ended_ms = None;
+                    }
+                });
+                d.ticket.update_value(|t| *t = t.wrapping_add(1));
+                follow(ctx, id, d.ticket.get_value());
+            }
+            Err(e) => {
+                let _ = d.error.try_set(Some(e));
+            }
+        }
+    });
+}
+
+/// Scrolls the table to a device's row, once the row is there.
+fn show_row(addr: String) {
+    leptos::task::spawn_local(async move {
+        browser::sleep_ms(60).await;
+        let sel = format!(".disc-row[data-addr=\"{addr}\"]");
+        if let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|doc| doc.query_selector(&sel).ok().flatten())
+        {
+            el.scroll_into_view();
+        }
+    });
+}
+
 /// The rows shown: indexes into the items, filtered and sorted.
 fn rows(d: Disc) -> Vec<usize> {
     let (col, desc) = d.sort.get();
     let filter = d.filter.get();
+    let kind = d.kind.get();
     d.items.with(|items| {
         let devs: Vec<_> = items.iter().map(|i| i.dev.clone()).collect();
-        disc::view_rows(&devs, &filter, col, desc, None)
+        disc::view_rows(&devs, &filter, col, desc, kind)
     })
 }
 
@@ -742,8 +894,10 @@ pub(crate) fn DiscoveryPage() -> impl IntoView {
         Some(Ok(_)) if d.view.get() == "map" => view! { <crate::topology::MapView /> }.into_any(),
         Some(Ok(s)) => view! {
             <ScanBar status=s.clone() />
+            <AddressMap />
+            <Chips />
             <Inventory />
-            <div class="disc-main">
+            <div class="disc-main" class:open=move || d.selected.with(Option::is_some)>
                 <section class="card disc-table-card">
                     <DeviceTable />
                 </section>
@@ -791,7 +945,7 @@ pub(crate) fn DiscoveryPage() -> impl IntoView {
     }
 }
 
-/// What to scan, Scan and Stop, and the progress.
+/// The network box, Scan and Stop, Options, and the status line.
 #[component]
 fn ScanBar(status: Status) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -810,10 +964,58 @@ fn ScanBar(status: Status) -> impl IntoView {
         d.scan
             .with(|s| s.as_ref().is_some_and(|s| s.state == ScanState::Running))
     };
+    // The status line and the share done; the progress bar only while the
+    // addresses are being looked at.
     let progress = move || {
-        d.scan
-            .get()
-            .map(|s| (disc::progress_text(&s), disc::progress_percent(&s)))
+        let info = d.scan.get()?;
+        let checked = disc::checked_count(&d.checked_ranges.get());
+        let checking_all = d.all_ports.get().is_some() && info.state == ScanState::Running;
+        let text = if checking_all {
+            "Checking all ports...".to_string()
+        } else {
+            d.items
+                .with(|items| disc::status_line(&info, checked, items, browser::unix_ms()))
+        };
+        let bar = (info.state == ScanState::Running && !checking_all).then(|| {
+            disc::progress_percent(&info)
+                .max((checked * 100 / info.total.max(1) as usize).min(100) as u32)
+        });
+        Some((text, bar))
+    };
+    let away = move || {
+        d.scan.get().and_then(|s| {
+            if d.shown.get() != Shown::Scan || d.all_ports.get().is_some() {
+                return None;
+            }
+            d.items.with(|items| disc::away_note(&s, items))
+        })
+    };
+    let can_ask = move || {
+        d.scan.with(|s| {
+            s.as_ref().is_some_and(|s| {
+                d.items.with(|items| disc::can_ask_router(s, items)) && d.all_ports.get().is_none()
+            })
+        })
+    };
+    // The server's networks, then the remembered ones it is not on.
+    let nets = move || {
+        let mut out: Vec<(String, String)> = interfaces
+            .iter()
+            .filter(|i| i.allowed)
+            .map(|i| (i.subnet.clone(), format!("{}, the server is on it", i.name)))
+            .collect();
+        let now = browser::unix_ms();
+        for n in d.networks.get() {
+            if out.iter().any(|(s, _)| *s == n.subnet) {
+                continue;
+            }
+            let label = match &n.name {
+                Some(name) => format!("{name}, scanned {}", age_text(now - n.last_seen_ms)),
+                None => format!("scanned {}", age_text(now - n.last_seen_ms)),
+            };
+            out.push((n.subnet.clone(), label));
+        }
+        out
     };
     view! {
         <section class="card disc-scan">
@@ -822,100 +1024,30 @@ fn ScanBar(status: Status) -> impl IntoView {
                 ev.prevent_default();
                 start_scan(ctx);
             }>
-                <label class="field disc-net">
-                    <span class="caption">"Network"</span>
-                    <select
-                        id="disc-network"
-                        on:change=move |ev| {
-                            let v = event_target_value(&ev);
-                            if !v.is_empty() {
-                                d.targets.set(v);
-                            }
-                        }
-                    >
-                        <option value="">"Choose one of the server\u{2019}s networks\u{2026}"</option>
-                        {interfaces
-                            .into_iter()
-                            .map(|i| {
-                                let label = if i.allowed {
-                                    format!("{} ({})", i.subnet, i.name)
-                                } else {
-                                    format!("{} ({}, not allowed by the relay\u{2019}s rules)", i.subnet, i.name)
-                                };
-                                view! { <option value=i.subnet.clone() disabled=!i.allowed>{label}</option> }
-                            })
-                            .collect_view()}
-                    </select>
-                </label>
                 <label class="field disc-targets">
-                    <span class="caption">{format!("Addresses (at most {max} a scan)")}</span>
+                    <span class="caption">{format!("Network (at most {max} addresses a scan)")}</span>
                     <input
                         id="disc-targets"
                         type="text"
+                        list="disc-nets"
                         placeholder="192.168.1.0/24, 10.0.0.5-20"
                         autocomplete="off"
                         prop:value=move || d.targets.get()
                         on:input=move |ev| d.targets.set(event_target_value(&ev))
                     />
-                </label>
-                <div class="field disc-presets" role="group" aria-label="Ports to try">
-                    <span class="caption">"Port preset"</span>
-                    <div class="segs">
-                        {PortPreset::ALL
+                    <datalist id="disc-nets">
+                        {move || nets()
                             .into_iter()
-                            .map(|p| {
-                                let label = p.label();
-                                view! {
-                                    <button type="button" class="seg" title=p.tip()
-                                        data-preset=p.key()
-                                        class:on=move || PortPreset::of_text(&d.ports.get()) == p
-                                        on:click=move |_| match p.text() {
-                                            Some(t) => d.ports.set(t),
-                                            None => {
-                                                // Custom starts from a short list, or keeps the typed one.
-                                                if PortPreset::of_text(&d.ports.get_untracked()) != PortPreset::Custom {
-                                                    d.ports.set("22, 80, 443".into());
-                                                }
-                                            }
-                                        }>
-                                        {label}
-                                    </button>
-                                }
-                            })
+                            .map(|(v, l)| view! { <option value=v label=l></option> })
                             .collect_view()}
-                    </div>
-                </div>
-                <label class="field disc-ports">
-                    <span class="caption">"Ports"</span>
-                    <input
-                        id="disc-ports"
-                        type="text"
-                        placeholder="Default ports"
-                        autocomplete="off"
-                        prop:value=move || d.ports.get()
-                        on:input=move |ev| d.ports.set(event_target_value(&ev))
-                    />
-                </label>
-                <label
-                    class="field disc-snmp"
-                    title="Asks the devices found, and the server's gateway for a subnet behind a router, for names and MAC addresses"
-                >
-                    <span class="caption">"SNMP community (this scan only)"</span>
-                    <input
-                        id="disc-snmp"
-                        type="password"
-                        placeholder="Off"
-                        autocomplete="off"
-                        prop:value=move || d.snmp.get()
-                        on:input=move |ev| d.snmp.set(event_target_value(&ev))
-                    />
+                    </datalist>
                 </label>
                 <div class="actions disc-go">
                     <Show
                         when=running
                         fallback=move || view! {
                             <button type="submit" class="primary" id="disc-scan" disabled=move || d.busy.get()>
-                                "Scan"
+                                {move || if d.scan.with(Option::is_some) { "Scan again" } else { "Scan" }}
                             </button>
                         }
                     >
@@ -923,14 +1055,68 @@ fn ScanBar(status: Status) -> impl IntoView {
                             "Stop"
                         </button>
                     </Show>
+                    <button
+                        type="button"
+                        class="secondary"
+                        id="disc-options"
+                        aria-expanded=move || d.options.get().to_string()
+                        on:click=move |_| d.options.update(|o| *o = !*o)
+                    >
+                        "Options\u{2026}"
+                    </button>
                 </div>
             </form>
-            {move || progress().map(|(text, pct)| view! {
+            <p class="muted small disc-net-hint">
+                "Or type any network, range or address, then press Return."
+            </p>
+            <Show when=move || d.options.get()>
+                <Options />
+            </Show>
+            {move || progress().map(|(text, bar)| view! {
                 <div class="disc-progress" role="status">
-                    <span class="meter"><span class="fill ok" style:width=format!("{pct}%")></span></span>
+                    {bar.map(|pct| view! {
+                        <span class="meter"><span class="fill ok" style:width=format!("{pct}%")></span></span>
+                    })}
                     <span class="small" id="disc-progress-text">{text}</span>
                 </div>
             })}
+            {move || away().map(|t| view! {
+                <p class="muted small disc-away" id="disc-away">{t}</p>
+            })}
+            <Show when=can_ask>
+                <div class="actions disc-router">
+                    <button type="button" class="secondary" id="disc-ask-router" on:click=move |_| ask_router(ctx)>
+                        "Ask the router (SNMP)"
+                    </button>
+                </div>
+            </Show>
+            <Show when=move || d.ask_open.get()>
+                <form class="disc-router-ask" on:submit=move |ev| {
+                    ev.prevent_default();
+                    ask_router(ctx);
+                }>
+                    <label class="field">
+                        <span class="caption">"SNMP community"</span>
+                        <input
+                            id="disc-router-community"
+                            type="password"
+                            placeholder="public"
+                            autocomplete="off"
+                            prop:value=move || d.snmp.get()
+                            on:input=move |ev| d.snmp.set(event_target_value(&ev))
+                        />
+                    </label>
+                    <p class="muted small">"Sent unencrypted on the network. Kept until this tab locks or closes."</p>
+                    <div class="actions">
+                        <button type="submit" class="primary" id="disc-router-go" disabled=move || d.busy.get()>
+                            "Ask the router"
+                        </button>
+                        <button type="button" class="secondary" on:click=move |_| d.ask_open.set(false)>
+                            "Cancel"
+                        </button>
+                    </div>
+                </form>
+            </Show>
             <Show when=move || !d.lines.get().is_empty()>
                 <ul class="disc-lines small">
                     {move || d.lines.get().into_iter().map(|l| view! { <li>{l}</li> }).collect_view()}
@@ -938,6 +1124,251 @@ fn ScanBar(status: Status) -> impl IntoView {
             </Show>
             {passive.map(|p| view! { <p class="muted small">{p}</p> })}
         </section>
+    }
+}
+
+/// What to look for, and the SNMP question.
+#[component]
+fn Options() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let d = ctx.disc;
+    view! {
+        <div class="disc-options" id="disc-options-panel">
+            <div class="field disc-presets" role="group" aria-label="What to look for on each device">
+                <span class="caption">"What to look for on each device"</span>
+                <div class="segs">
+                    {PortPreset::ALL
+                        .into_iter()
+                        .map(|p| {
+                            let label = p.label();
+                            view! {
+                                <button type="button" class="seg" title=p.tip()
+                                    data-preset=p.key()
+                                    class:on=move || (p == PortPreset::Custom) == d.own_ports.get()
+                                    on:click=move |_| match p {
+                                        PortPreset::Useful => d.own_ports.set(false),
+                                        PortPreset::Custom => {
+                                            d.own_ports.set(true);
+                                            if d.ports.get_untracked().trim().is_empty() {
+                                                d.ports.set("22, 80, 443".into());
+                                            }
+                                        }
+                                    }>
+                                    {label}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+            </div>
+            <Show when=move || d.own_ports.get()>
+                <label class="field disc-ports">
+                    <span class="caption">"Ports"</span>
+                    <input
+                        id="disc-ports"
+                        type="text"
+                        placeholder="22, 80, 8000-8100"
+                        autocomplete="off"
+                        prop:value=move || d.ports.get()
+                        on:input=move |ev| d.ports.set(event_target_value(&ev))
+                    />
+                </label>
+            </Show>
+            <label
+                class="check disc-snmp-on"
+                title="SNMP v2c sends the community in clear text to each device found, and to the server's gateway for a network behind a router. It gives names, and MAC addresses across routers."
+            >
+                <input
+                    id="disc-snmp-on"
+                    type="checkbox"
+                    prop:checked=move || d.snmp_on.get()
+                    on:change=move |ev| d.snmp_on.set(event_target_checked(&ev))
+                />
+                <span>"Ask routers, switches and printers (SNMP)"</span>
+            </label>
+            <Show when=move || d.snmp_on.get()>
+                <label class="field disc-snmp">
+                    <span class="caption">"SNMP community"</span>
+                    <input
+                        id="disc-snmp"
+                        type="password"
+                        placeholder="public"
+                        autocomplete="off"
+                        prop:value=move || d.snmp.get()
+                        on:input=move |ev| d.snmp.set(event_target_value(&ev))
+                    />
+                    <span class="muted small">
+                        "Sent unencrypted on the network. Kept until this tab locks or closes."
+                    </span>
+                </label>
+            </Show>
+        </div>
+    }
+}
+
+/// A square for each address of the last scan, a block for each /24.
+#[component]
+fn AddressMap() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let d = ctx.disc;
+    let blocks = Memo::new(move |_| {
+        let targets = d.map_targets.get();
+        disc::parse_targets(&targets)
+            .map(|a| disc::page::blocks(&a))
+            .unwrap_or_default()
+    });
+    let checked = Memo::new(move |_| -> HashSet<Ipv4Addr> {
+        disc::parse_targets(&d.checked_ranges.get())
+            .map(|a| a.into_iter().collect())
+            .unwrap_or_default()
+    });
+    let pick = move |addr: Ipv4Addr| {
+        let a = addr.to_string();
+        // A type chosen that would hide it is cleared.
+        let hidden = d.kind.get_untracked().is_some_and(|k| {
+            d.items.with_untracked(|items| {
+                items
+                    .iter()
+                    .find(|i| i.wire.addr == a)
+                    .is_some_and(|i| i.dev.kind() != k)
+            })
+        });
+        if hidden {
+            d.kind.set(None);
+        }
+        d.selected.set(Some(a.clone()));
+        show_row(a);
+    };
+    let body = move || {
+        let blocks = blocks.get();
+        if blocks.is_empty() || d.shown.get() != Shown::Scan {
+            return None;
+        }
+        let over = d
+            .scan
+            .with(|s| s.as_ref().is_some_and(|s| s.state == ScanState::Finished));
+        let chosen = d.kind.get();
+        let selected = d.selected.get();
+        let many = blocks.len() > 1;
+        let by_ip: HashMap<Ipv4Addr, Item> = d
+            .items
+            .with(|items| items.iter().map(|i| (i.dev.ip(), i.clone())).collect());
+        let checked = checked.get();
+        let grids = blocks
+            .into_iter()
+            .map(|block| {
+                let squares = block
+                    .cells
+                    .into_iter()
+                    .map(|(ip, in_scan)| {
+                        let item = by_ip.get(&ip);
+                        let sq = disc::page::square(
+                            in_scan,
+                            over || checked.contains(&ip),
+                            item.map(|i| &i.dev),
+                        );
+                        let has = item.is_some();
+                        let words = disc::square_words(sq);
+                        let title = match item.and_then(|i| i.dev.display_name()) {
+                            Some(n) => format!("{ip} \u{b7} {n}\n{words}"),
+                            None => format!("{ip}\n{words}"),
+                        };
+                        let dim = chosen.is_some_and(|k| item.is_none_or(|i| i.dev.kind() != k));
+                        let on = selected.as_deref() == Some(ip.to_string().as_str());
+                        let class = format!(
+                            "sq {}{}{}{}",
+                            disc::square_class(sq),
+                            if dim { " dim" } else { "" },
+                            if on { " sel" } else { "" },
+                            if has { " has" } else { "" },
+                        );
+                        view! {
+                            <span
+                                class=class
+                                data-addr=ip.to_string()
+                                title=title
+                                on:click=move |_| {
+                                    if has {
+                                        pick(ip);
+                                    }
+                                }
+                            ></span>
+                        }
+                    })
+                    .collect_view();
+                view! {
+                    <div class="disc-block">
+                        {many.then(|| view! { <span class="caption">{block.label.clone()}</span> })}
+                        <div class="disc-grid">{squares}</div>
+                    </div>
+                }
+            })
+            .collect_view();
+        Some(view! {
+            <div class=if many { "disc-blocks many" } else { "disc-blocks" }>{grids}</div>
+            <div class="disc-key small muted">
+                {[Square::Answered, Square::Quiet, Square::Nothing]
+                    .into_iter()
+                    .map(|q| view! {
+                        <span class="key"><span class=format!("sq {}", disc::square_class(q))></span>{disc::square_words(q)}</span>
+                    })
+                    .collect_view()}
+            </div>
+        })
+    };
+    view! {
+        {move || body().map(|b| view! {
+            <section class="card disc-squares" id="disc-squares">
+                <h2>"Addresses"</h2>
+                {b}
+            </section>
+        })}
+    }
+}
+
+/// What was found, by type; a click lists only that type, a second click
+/// lists all again.
+#[component]
+fn Chips() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let d = ctx.disc;
+    view! {
+        {move || {
+            let running = d
+                .scan
+                .with(|s| s.as_ref().is_some_and(|s| s.state == ScanState::Running));
+            let (chips, identifying, total) = d.items.with(|items| {
+                let devs: Vec<_> = items.iter().map(|i| i.dev.clone()).collect();
+                let (c, i) = disc::page::chips(&devs, running);
+                (c, i, devs.len())
+            });
+            if total == 0 {
+                return None;
+            }
+            let chosen = d.kind.get();
+            Some(view! {
+                <div class="disc-chips" id="disc-chips" role="group" aria-label="Types found">
+                    <button type="button" class="chip" class:on=chosen.is_none()
+                        data-kind="all" on:click=move |_| d.kind.set(None)>
+                        "All "<span class="muted">{total}</span>
+                    </button>
+                    {chips.into_iter().map(|c| {
+                        let kind = c.kind;
+                        let label = if kind == disc::DeviceKind::Unknown { "Unknown" } else { kind.label() };
+                        view! {
+                            <button type="button" class="chip" class:on=chosen == Some(kind)
+                                data-kind=kind.key()
+                                on:click=move |_| d.kind.update(|k| *k = (*k != Some(kind)).then_some(kind))>
+                                {label}" "<span class="muted">{c.count}</span>
+                            </button>
+                        }
+                    }).collect_view()}
+                    {(identifying > 0).then(|| view! {
+                        <span class="muted small chip-note">{format!("{identifying} being identified\u{2026}")}</span>
+                    })}
+                </div>
+            })
+        }}
     }
 }
 
@@ -1018,9 +1449,29 @@ fn Inventory() -> impl IntoView {
                     on:input=move |ev| d.filter.set(event_target_value(&ev))
                 />
             </label>
-            <div class="actions">
-                <button type="button" class="secondary" id="disc-export-csv" on:click=move |_| export(ctx, false)>"Export CSV"</button>
-                <button type="button" class="secondary" id="disc-export-json" on:click=move |_| export(ctx, true)>"Export JSON"</button>
+            <div class="disc-export">
+                <button
+                    type="button"
+                    class="secondary"
+                    id="disc-export"
+                    aria-haspopup="true"
+                    aria-expanded=move || d.export_open.get().to_string()
+                    on:click=move |_| d.export_open.update(|o| *o = !*o)
+                >
+                    "Export\u{2026}"
+                </button>
+                <Show when=move || d.export_open.get()>
+                    <div class="disc-export-menu" role="menu">
+                        <button type="button" class="menu-item" role="menuitem" id="disc-export-csv"
+                            on:click=move |_| { d.export_open.set(false); export(ctx, false) }>
+                            "Spreadsheet (CSV)"
+                        </button>
+                        <button type="button" class="menu-item" role="menuitem" id="disc-export-json"
+                            on:click=move |_| { d.export_open.set(false); export(ctx, true) }>
+                            "Full details (JSON)"
+                        </button>
+                    </div>
+                </Show>
             </div>
         </section>
     }
@@ -1060,7 +1511,7 @@ fn header(d: Disc, c: Column) -> impl IntoView {
     }
 }
 
-fn cell(ctx: Ctx, item: &Item, c: Column) -> AnyView {
+fn cell(ctx: Ctx, item: &Item, c: Column, running: bool) -> AnyView {
     let dev = &item.dev;
     let now = browser::unix_ms();
     match c {
@@ -1078,12 +1529,7 @@ fn cell(ctx: Ctx, item: &Item, c: Column) -> AnyView {
             .into_any()
         }
         Column::Type => {
-            let k = dev.kind();
-            let text = if k == disc::DeviceKind::Unknown {
-                String::new()
-            } else {
-                k.label().to_string()
-            };
+            let text = disc::page::type_text(dev, running);
             view! { <td class="col-type" title=disc::kind_text(dev)>{text}</td> }.into_any()
         }
         Column::Name => {
@@ -1092,6 +1538,9 @@ fn cell(ctx: Ctx, item: &Item, c: Column) -> AnyView {
             view! {
                 <td class="col-name">
                     <span class="disc-title">{dev.display_name().unwrap_or_default().to_string()}</span>
+                    {(dev.smb1 == Some(true)).then(|| view! {
+                        <span class="pill disc-badge old" title="Old file sharing (SMBv1) is on">"Old file sharing"</span>
+                    })}
                     {saved.map(|s| view! { <span class="muted small known">{s}</span> })}
                 </td>
             }
@@ -1170,6 +1619,9 @@ fn DeviceTable() -> impl IntoView {
                 return view! { <p class="muted disc-empty">{empty()}</p> }.into_any();
             }
             let selected = d.selected.get();
+            let running = d
+                .scan
+                .with(|s| s.as_ref().is_some_and(|s| s.state == ScanState::Running));
             let cols = d.items.with(|items| {
                 let devs: Vec<_> = items.iter().map(|i| i.dev.clone()).collect();
                 disc::page::shown_columns(&COLUMNS, &devs)
@@ -1255,7 +1707,7 @@ fn DeviceTable() -> impl IntoView {
                                                         }
                                                     />
                                                 </td>
-                                                {cols.iter().map(|c| cell(ctx, &item, *c)).collect_view()}
+                                                {cols.iter().map(|c| cell(ctx, &item, *c, running)).collect_view()}
                                                 <td class="col-add" on:click=move |ev| ev.stop_propagation()>
                                                     {if is_saved {
                                                         view! { <span class="muted small disc-saved">"\u{2713} Saved"</span> }.into_any()
@@ -1483,6 +1935,29 @@ fn Details() -> impl IntoView {
             lines.insert(1, ("Plugged into", at));
         }
         let ip = dev.ip().to_string();
+        let ip_all = ip.clone();
+        let smb1 = dev.smb1 == Some(true);
+        let hides_maker = dev.kind() == disc::DeviceKind::Unknown
+            && dev.vendor.as_deref() == Some(disc::PRIVATE_ADDRESS);
+        let port_lines: Vec<(String, String)> = ports
+            .iter()
+            .map(|p| {
+                (
+                    format!("port {p}"),
+                    disc::port_words(*p)
+                        .or_else(|| disc::service_name(*p))
+                        .unwrap_or("")
+                        .to_string(),
+                )
+            })
+            .collect();
+        let no_ports = if dev.ping {
+            "None of the ports tried; it answered ping"
+        } else if dev.arp_only {
+            "None; it answered only ARP"
+        } else {
+            "None of the ports tried"
+        };
         let mac = dev.mac.clone();
         let it = StoredValue::new(item.clone());
         let connect_kinds: Vec<ConnectKind> = [(22, ConnectKind::Ssh), (23, ConnectKind::Telnet)]
@@ -1552,9 +2027,60 @@ fn Details() -> impl IntoView {
                         </button>
                     })}
                 </div>
+                {smb1.then(|| view! {
+                    <div class="disc-warn" id="disc-smb1">
+                        <strong>"Old file sharing (SMBv1) is on"</strong>
+                        <span>
+                            "Attacks such as WannaCry spread through it. Turn it off unless something old still needs it."
+                        </span>
+                    </div>
+                })}
+                {hides_maker.then(|| view! {
+                    <p class="muted small">"It hides its maker. Probably a phone or tablet."</p>
+                })}
                 <dl class="disc-lines-list">
                     {lines.into_iter().map(|(k, v)| view! { <dt>{k}</dt><dd>{v}</dd> }).collect_view()}
                 </dl>
+                <span class="caption-head">"Open ports"</span>
+                {if port_lines.is_empty() {
+                    view! { <p class="muted small">{no_ports}</p> }.into_any()
+                } else {
+                    view! {
+                        <dl class="disc-lines-list disc-ports-list">
+                            {port_lines.into_iter().map(|(k, v)| view! { <dt>{k}</dt><dd>{v}</dd> }).collect_view()}
+                        </dl>
+                    }
+                    .into_any()
+                }}
+                {move || {
+                    let mine = d.all_ports.get().as_deref() == Some(ip_all.as_str());
+                    let on = d.scan.with(|s| s.as_ref().is_some_and(|s| s.state == ScanState::Running));
+                    if mine && on {
+                        view! {
+                            <div class="actions">
+                                <span class="small" id="disc-all-ports-text">"Checking all ports..."</span>
+                                <button type="button" class="secondary" id="disc-all-stop" on:click=move |_| stop_scan(ctx)>
+                                    "Stop"
+                                </button>
+                            </div>
+                        }
+                        .into_any()
+                    } else if on {
+                        ().into_any()
+                    } else {
+                        let ip = ip_all.clone();
+                        view! {
+                            <div class="actions">
+                                <button type="button" class="secondary" id="disc-all-ports"
+                                    title="Try every port from 1 to 65,535 on this device"
+                                    on:click=move |_| check_all_ports(ctx, ip.clone())>
+                                    "Check all ports"
+                                </button>
+                            </div>
+                        }
+                        .into_any()
+                    }
+                }}
                 {if remembered {
                     view! {
                         <form class="disc-edit" on:submit=move |ev| {
@@ -1631,7 +2157,11 @@ fn Schedules() -> impl IntoView {
         }
         let req = ScheduleRequest {
             targets,
-            ports: Some(d.ports.get_untracked().trim().to_string()).filter(|p| !p.is_empty()),
+            ports: d
+                .own_ports
+                .get_untracked()
+                .then(|| d.ports.get_untracked().trim().to_string())
+                .filter(|p| !p.is_empty()),
             every_minutes: d.every.get_untracked().parse().unwrap_or(60),
             enabled: true,
         };

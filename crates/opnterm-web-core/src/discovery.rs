@@ -17,6 +17,7 @@ use std::net::Ipv4Addr;
 
 use opnterm_core::ids::{HostId, WorkspaceId};
 pub use opnterm_discovery::device_kind::{DeviceKind, confidence_label};
+pub use opnterm_discovery::discovery::PRIVATE_ADDRESS;
 pub use opnterm_discovery::discovery::device_profile_hint;
 pub use opnterm_discovery::discovery::{
     Column, ConnectKind, DiscoveredDevice, browser_urls, can_wake, cell_text, export_csv,
@@ -28,7 +29,8 @@ pub use opnterm_discovery::discovery::{
     parse_scan_ports, parse_targets,
 };
 pub use opnterm_discovery::page;
-pub use opnterm_discovery::ports::offers_text;
+pub use opnterm_discovery::page::Square;
+pub use opnterm_discovery::ports::{offers_text, port_words};
 pub use opnterm_discovery::scan_import::{
     ScanRow, add_label, added_text, hosts_from_rows, scan_rows,
 };
@@ -39,6 +41,7 @@ pub use opnterm_proto::discovery::{
     Schedule, ScheduleRequest, SnmpVersion, Status, Switch, SwitchRequest, Topology,
 };
 
+use crate::metrics::age_text;
 use crate::view::VaultView;
 
 /// What the tab says on Docker's bridge network.
@@ -233,20 +236,140 @@ pub fn default_targets(status: &Status) -> String {
         .unwrap_or_default()
 }
 
-/// "Scanning 120 of 254 addresses, 7 found", or how it ended.
-pub fn progress_text(info: &ScanInfo) -> String {
-    let found = match info.found {
-        1 => "1 device found".to_string(),
-        n => format!("{n} devices found"),
-    };
+/// What the router answer lacks: said when no router answered the question.
+pub const ROUTER_SILENT: &str =
+    "The router did not answer. Check that SNMP is on there and the community string is right.";
+
+/// `1 device`, `17 devices`.
+fn devices_text(n: usize) -> String {
+    match n {
+        1 => "1 device".to_string(),
+        n => format!("{n} devices"),
+    }
+}
+
+/// How many addresses `ranges` (a scan's `checked`) names.
+pub fn checked_count(ranges: &str) -> usize {
+    parse_targets(ranges).map_or(0, |a| a.len())
+}
+
+/// The status line, as the app's: `Looking for devices: 120 of 254
+/// addresses`, `Identifying 12 of 17 devices`, `17 devices, 3 new, 1 gone,
+/// scanned just now`, `Stopped. 9 devices so far`. `checked`: the addresses
+/// checked so far; `now_ms`: Unix milliseconds.
+pub fn status_line(info: &ScanInfo, checked: usize, items: &[Item], now_ms: i64) -> String {
+    let found = items
+        .iter()
+        .filter(|i| !matches!(i.wire.status, DeviceStatus::Gone))
+        .count();
+    let total = info.total as usize;
     match info.state {
-        ScanState::Running => format!(
-            "Scanning\u{2026} {} of {} addresses, {found}",
-            info.done, info.total
-        ),
-        ScanState::Finished => format!("Finished: {found}."),
-        ScanState::Stopped => format!("Stopped: {found}."),
+        ScanState::Running => {
+            let looked = checked.max(info.done as usize).min(total);
+            if looked < total {
+                return format!("Looking for devices: {looked} of {total} addresses");
+            }
+            let identified = items
+                .iter()
+                .filter(|i| i.dev.kind() != DeviceKind::Unknown)
+                .count();
+            format!("Identifying {} of {found} devices", identified.min(found))
+        }
+        ScanState::Stopped => format!("Stopped. {} so far", devices_text(found)),
         ScanState::Failed => "The scan failed.".into(),
+        ScanState::Finished => {
+            let mut parts = vec![devices_text(found)];
+            let count =
+                |f: fn(&DeviceStatus) -> bool| items.iter().filter(|i| f(&i.wire.status)).count();
+            for (n, word) in [
+                (count(|s| matches!(s, DeviceStatus::New)), "new"),
+                (count(|s| matches!(s, DeviceStatus::Changed(_))), "changed"),
+                (count(|s| matches!(s, DeviceStatus::Gone)), "gone"),
+            ] {
+                if n > 0 {
+                    parts.push(format!("{n} {word}"));
+                }
+            }
+            let at = info.ended_ms.unwrap_or(now_ms);
+            parts.push(format!("scanned {}", age_text(now_ms - at)));
+            parts.join(", ")
+        }
+    }
+}
+
+/// The addresses of a scan that answered with no MAC address (the server
+/// is not on that network, so it cannot read them).
+pub fn missing_macs(items: &[Item]) -> usize {
+    items
+        .iter()
+        .filter(|i| i.dev.answering && i.dev.mac.is_none() && !i.dev.ip().is_loopback())
+        .count()
+}
+
+/// What to say of a network the server is not on, once scanned: `None`
+/// when it is on it, or nothing was scanned.
+pub fn away_note(info: &ScanInfo, items: &[Item]) -> Option<String> {
+    if info.attached || info.total == 0 {
+        return None;
+    }
+    let missing = if info.state == ScanState::Running {
+        0
+    } else {
+        missing_macs(items)
+    };
+    Some(page::away_text("The server", missing))
+}
+
+/// "Ask the router (SNMP)" is offered: the scan is done, the server is not
+/// on its network and a MAC address is missing.
+pub fn can_ask_router(info: &ScanInfo, items: &[Item]) -> bool {
+    !info.attached && info.state == ScanState::Finished && missing_macs(items) > 0
+}
+
+/// "12,000 of 65,535".
+pub fn thousands(n: u32) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// How the device was found, for the details.
+pub fn found_by(d: &DiscoveredDevice) -> &'static str {
+    if d.arp_only {
+        "The network's address table; it ignores ping"
+    } else if d.ping {
+        "Ping"
+    } else {
+        "An open port"
+    }
+}
+
+/// The words of an address square, in the key and its tooltip.
+pub fn square_words(s: page::Square) -> &'static str {
+    match s {
+        page::Square::Answered => "Answered",
+        page::Square::Quiet => "Found, but ignores ping",
+        page::Square::Nothing => "Nothing there",
+        page::Square::Waiting => "Not checked yet",
+        page::Square::Left => "Not in this scan",
+    }
+}
+
+/// The class of an address square (`answered`, `quiet`, `nothing`,
+/// `waiting`, `left`).
+pub fn square_class(s: page::Square) -> &'static str {
+    match s {
+        page::Square::Answered => "answered",
+        page::Square::Quiet => "quiet",
+        page::Square::Nothing => "nothing",
+        page::Square::Waiting => "waiting",
+        page::Square::Left => "left",
     }
 }
 
@@ -271,6 +394,9 @@ pub fn result_lines(r: &ScanResult) -> Vec<String> {
              refusals were not counted as devices."
                 .into(),
         );
+    }
+    if r.router_answered == Some(false) {
+        out.push(ROUTER_SILENT.into());
     }
     if let Some(e) = &r.error {
         out.push(format!("The scan failed: {e}"));
@@ -348,21 +474,28 @@ pub fn detail_lines(item: &Item) -> Vec<(&'static str, String)> {
     let d = &item.dev;
     let w = &item.wire;
     let mut out = vec![("Type", kind_text(d))];
-    if let Some(os) = d.guess.os_text() {
-        out.push(("OS", os));
+    if let Some(os) = page::system_text(d) {
+        out.push(("System", os));
     }
+    if let Some(g) = page::group_text(d) {
+        out.push(("Group", g));
+    }
+    if let Some(s) = d.uptime_s {
+        out.push(("Running for", page::uptime_text(s)));
+    }
+    if let Some(ms) = d.clock_skew_ms {
+        out.push(("Its clock", page::clock_text(ms, "the server")));
+    }
+    out.push(("Found by", found_by(d).to_string()));
     if !d.guess.why.is_empty() {
         out.push(("Why", d.guess.why.join(", ")));
     }
     out.push(("IP address", d.ip().to_string()));
     if let Some(m) = &d.mac {
-        out.push((
-            "MAC address",
-            match &d.mac_source {
-                Some(from) => format!("{m} ({from})"),
-                None => m.clone(),
-            },
-        ));
+        out.push(("MAC address", m.clone()));
+        if let Some(from) = &d.mac_source {
+            out.push(("MAC from", from.clone()));
+        }
     }
     if let Some(v) = &d.vendor {
         out.push(("Manufacturer", v.clone()));
@@ -372,9 +505,6 @@ pub fn detail_lines(item: &Item) -> Vec<(&'static str, String)> {
     }
     if !d.host_names.is_empty() {
         out.push(("Host names", d.host_names.join(", ")));
-    }
-    if !d.open_ports.is_empty() {
-        out.push(("Open ports", ports_text(d)));
     }
     if !d.services.is_empty() {
         out.push(("Bonjour", d.services.join(", ")));
@@ -601,30 +731,100 @@ mod tests {
         assert!(known_hosts(&v, &none.dev).is_empty());
     }
 
-    #[test]
-    fn progress_and_result_texts() {
-        let mut info = ScanInfo {
+    fn info(state: ScanState, done: u32, total: u32) -> ScanInfo {
+        ScanInfo {
             id: uuid::Uuid::nil(),
             targets: "10.0.0.0/24".into(),
-            state: ScanState::Running,
+            state,
             started_ms: 0,
             ended_ms: None,
-            done: 127,
-            total: 254,
-            found: 1,
+            done,
+            total,
+            found: 0,
             scheduled: false,
             email: None,
             mine: true,
             attached: false,
-        };
+        }
+    }
+
+    #[test]
+    fn the_status_line_follows_the_scan() {
+        let mut typed = dev("10.0.0.5");
+        typed.kind = "nas".into();
+        let mut fresh = dev("10.0.0.6");
+        fresh.status = DeviceStatus::New;
+        let mut gone = dev("10.0.0.7");
+        gone.status = DeviceStatus::Gone;
+        let items: Vec<Item> = [typed, fresh, gone]
+            .into_iter()
+            .filter_map(Item::new)
+            .collect();
+        let running = info(ScanState::Running, 120, 254);
         assert_eq!(
-            progress_text(&info),
-            "Scanning\u{2026} 127 of 254 addresses, 1 device found"
+            status_line(&running, 120, &[], 0),
+            "Looking for devices: 120 of 254 addresses"
         );
+        // The checked ranges are ahead of the count.
+        assert_eq!(
+            status_line(&running, 200, &[], 0),
+            "Looking for devices: 200 of 254 addresses"
+        );
+        let all = info(ScanState::Running, 254, 254);
+        assert_eq!(
+            status_line(&all, 254, &items, 0),
+            "Identifying 1 of 2 devices"
+        );
+        let mut done = info(ScanState::Finished, 254, 254);
+        done.ended_ms = Some(1000);
+        assert_eq!(
+            status_line(&done, 254, &items, 2000),
+            "2 devices, 1 new, 1 gone, scanned just now"
+        );
+        let stopped = info(ScanState::Stopped, 9, 254);
+        assert_eq!(
+            status_line(&stopped, 9, &items, 0),
+            "Stopped. 2 devices so far"
+        );
+        assert_eq!(checked_count("10.0.0.1-20, 10.0.0.30"), 21);
+        assert_eq!(checked_count(""), 0);
+        assert_eq!(progress_percent(&running), 47);
+    }
+
+    #[test]
+    fn asking_the_router_is_for_networks_the_server_is_not_on() {
+        let mut quiet = dev("10.0.0.5");
+        quiet.answering = true;
+        let items = vec![Item::new(quiet).unwrap()];
+        let done = info(ScanState::Finished, 254, 254);
+        assert_eq!(missing_macs(&items), 1);
+        assert!(can_ask_router(&done, &items));
+        assert!(
+            away_note(&done, &items)
+                .unwrap()
+                .contains("1 device has no MAC")
+        );
+        let mut here = done.clone();
+        here.attached = true;
+        assert!(!can_ask_router(&here, &items));
+        assert_eq!(away_note(&here, &items), None);
+        assert!(!can_ask_router(&info(ScanState::Running, 5, 254), &items));
+        let silent = ScanResult {
+            ping_available: true,
+            refusals_ignored: false,
+            summary: vec![],
+            networks: vec![],
+            gone: vec![],
+            error: None,
+            router_answered: Some(false),
+        };
+        assert_eq!(result_lines(&silent), vec![ROUTER_SILENT.to_string()]);
+    }
+
+    #[test]
+    fn progress_and_result_texts() {
+        let info = info(ScanState::Running, 127, 254);
         assert_eq!(progress_percent(&info), 50);
-        info.state = ScanState::Finished;
-        info.found = 3;
-        assert_eq!(progress_text(&info), "Finished: 3 devices found.");
         let r = ScanResult {
             ping_available: false,
             refusals_ignored: false,
@@ -641,6 +841,8 @@ mod tests {
             left_out: 2,
         };
         assert!(left_out_text(&s).unwrap().starts_with("2 addresses"));
+        assert_eq!(thousands(65535), "65,535");
+        assert_eq!(thousands(12), "12");
     }
 
     #[test]
