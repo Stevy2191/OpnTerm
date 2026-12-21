@@ -483,9 +483,10 @@ pub async fn ask_snmp(devices: Vec<Device>, community: Community, events: mpsc::
     .await;
 }
 
-/// [`ask_snmp`] with the routers, the SNMP port and the time limit given
-/// (for tests).
-#[doc(hidden)]
+/// [`ask_snmp`] with the routers, the SNMP port and the time limit given.
+/// The server uses it with its own gateways (those its relay allows); tests
+/// use it with an agent on loopback. Routers may only tell about the
+/// addresses of `devices`.
 pub async fn ask_snmp_at(
     mut devices: Vec<Device>,
     community: Community,
