@@ -133,7 +133,13 @@ async fn ports_open_refused() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap()
     };
-    assert_eq!(probe_port(closed, t).await, PortState::Refused);
+    // Windows retries a refused connection for about 2 s before giving up.
+    let refused_wait = if cfg!(windows) {
+        Duration::from_secs(4)
+    } else {
+        t
+    };
+    assert_eq!(probe_port(closed, refused_wait).await, PortState::Refused);
     // TEST-NET-1 has no devices: silent on a normal network, or refused by a
     // firewall on the way (as in some CI sandboxes), never open.
     let none = SocketAddr::from((ip("192.0.2.1"), 22));
