@@ -32,7 +32,7 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-use super::Reply;
+use crate::icmp::Reply;
 
 /// The most echoes waiting for an answer at once.
 const IN_FLIGHT: usize = 256;
