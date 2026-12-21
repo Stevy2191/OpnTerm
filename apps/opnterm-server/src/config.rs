@@ -76,6 +76,13 @@ pub struct DiscoveryConfig {
     /// `OPNTERM_DISCOVERY_CAPTURE`: run the passive ARP and DHCP capture
     /// (host networking, and the capture helper needs `NET_RAW`).
     pub capture: bool,
+    /// Debug builds only (`OPNTERM_TEST_DISCOVERY_ROUTERS=<ip>,<ip>`): the
+    /// gateways "Ask the router" uses instead of the machine's own, so a
+    /// test never sends SNMP to a real router.
+    pub test_routers: Option<Vec<std::net::Ipv4Addr>>,
+    /// Debug builds only (`OPNTERM_TEST_DISCOVERY_SNMP_PORT`): the port
+    /// SNMP goes to instead of 161 (a test agent's own).
+    pub test_snmp_port: Option<u16>,
 }
 
 impl Default for DiscoveryConfig {
@@ -85,8 +92,46 @@ impl Default for DiscoveryConfig {
             network: opnterm_proto::discovery::NetworkMode::Bridge,
             max_addresses: 1024,
             capture: false,
+            test_routers: None,
+            test_snmp_port: None,
         }
     }
+}
+
+/// Debug builds only: the test seams for "Ask the router".
+#[cfg(debug_assertions)]
+fn test_asking(
+    get: &impl Fn(&str) -> Option<String>,
+) -> Result<(Option<Vec<std::net::Ipv4Addr>>, Option<u16>), String> {
+    let routers = match get("OPNTERM_TEST_DISCOVERY_ROUTERS") {
+        None => None,
+        Some(v) => Some(
+            v.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    s.parse().map_err(|_| {
+                        format!("OPNTERM_TEST_DISCOVERY_ROUTERS must be addresses, got {v:?}")
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+    };
+    let port =
+        match get("OPNTERM_TEST_DISCOVERY_SNMP_PORT") {
+            None => None,
+            Some(v) => Some(v.trim().parse().map_err(|_| {
+                format!("OPNTERM_TEST_DISCOVERY_SNMP_PORT must be a port, got {v:?}")
+            })?),
+        };
+    Ok((routers, port))
+}
+
+#[cfg(not(debug_assertions))]
+fn test_asking(
+    _get: &impl Fn(&str) -> Option<String>,
+) -> Result<(Option<Vec<std::net::Ipv4Addr>>, Option<u16>), String> {
+    Ok((None, None))
 }
 
 /// `true`/`false` (and 1/0, yes/no, on/off); `None` when not set.
@@ -130,11 +175,14 @@ impl DiscoveryConfig {
                     )
                 })?,
         };
+        let (test_routers, test_snmp_port) = test_asking(get)?;
         Ok(DiscoveryConfig {
             enabled: flag(get, "OPNTERM_DISCOVERY")?.unwrap_or(d.enabled),
             network,
             max_addresses,
             capture: flag(get, "OPNTERM_DISCOVERY_CAPTURE")?.unwrap_or(d.capture),
+            test_routers,
+            test_snmp_port,
         })
     }
 }

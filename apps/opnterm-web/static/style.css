@@ -2412,7 +2412,16 @@ table th.col-add, table td.col-add { width: 96px; text-align: right; white-space
 .disc-router-ask p { margin: 0; }
 .disc-squares { display: flex; flex-direction: column; gap: 10px; }
 .disc-squares h2 { margin: 0; }
-.disc-blocks { display: flex; flex-direction: column; gap: 9px; }
+.disc-blocks { display: flex; flex-direction: column; gap: 9px; overflow-x: auto; }
+/* The network box and its list of networks. */
+.disc-targets { position: relative; }
+.disc-nets {
+  position: absolute; top: 100%; left: 0; right: 0; z-index: 20; margin: 2px 0 0; padding: 4px 0;
+  list-style: none; max-height: 240px; overflow-y: auto;
+  background: var(--card); border: 1px solid var(--border); border-radius: 6px;
+}
+.disc-net { display: flex; justify-content: space-between; gap: 12px; padding: 6px 10px; cursor: pointer; color: var(--text); }
+.disc-net:hover { background: var(--hover); }
 .disc-blocks.many { max-height: 180px; overflow-y: auto; }
 .disc-block { display: flex; flex-direction: column; gap: 4px; }
 .disc-grid { display: grid; grid-template-columns: repeat(43, minmax(8px, 11px)); gap: 3px; max-width: 100%; }

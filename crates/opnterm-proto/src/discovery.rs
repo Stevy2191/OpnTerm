@@ -185,6 +185,8 @@ pub struct ScanResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     /// After asking the router over SNMP: whether a router answered.
+    /// `None` when no router was asked (none the server may reach) or the
+    /// ask was stopped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub router_answered: Option<bool>,
 }

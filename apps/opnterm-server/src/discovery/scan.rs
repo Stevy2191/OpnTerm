@@ -430,11 +430,14 @@ pub(crate) async fn start(
     req: ScanRequest,
     scheduled: bool,
 ) -> Result<ScanStarted, AppError> {
-    if req
+    // The community counts trimmed, here and in `ask_router`.
+    let community = req
         .snmp_community
-        .as_ref()
-        .is_some_and(|c| c.len() > MAX_COMMUNITY)
-    {
+        .as_deref()
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .map(str::to_string);
+    if community.as_ref().is_some_and(|c| c.len() > MAX_COMMUNITY) {
         return Err(AppError::bad_request("the SNMP community is too long"));
     }
     let relay = state.relay.clone();
@@ -496,12 +499,7 @@ pub(crate) async fn start(
         total: p.addresses.len() as u32,
         left_out: p.left_out,
     };
-    let opts = options(
-        &p,
-        req.snmp_community
-            .filter(|c| !c.trim().is_empty())
-            .map(Community),
-    );
+    let opts = options(&p, community.map(Community));
     tracing::info!(
         "discovery scan started: {} addresses{}",
         p.addresses.len(),
@@ -717,33 +715,49 @@ pub async fn stop(
     Ok(Json(Empty {}))
 }
 
-/// Asks the finished scan's devices, and the routers among them, over
-/// SNMP. Only what the scan covered is asked.
-async fn ask(scan: Arc<Scan>, community: Community) {
+/// The gateways the server may ask: each one the relay's address rules
+/// allow, and no other (a gateway is on the server's own network, not
+/// among the scanned addresses, and the relay's rules cover what the
+/// server may talk to).
+fn routers_to_ask(gateways: Vec<Ipv4Addr>, refuses: impl Fn(Ipv4Addr) -> bool) -> Vec<Ipv4Addr> {
+    let mut v: Vec<Ipv4Addr> = gateways.into_iter().filter(|g| !refuses(*g)).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// What a finished ask says about the routers: `Some(true)` when a router
+/// answered, `Some(false)` when routers were asked and none did, and
+/// `None` when no router was asked (the relay refused every gateway, or
+/// there is none) or the ask was stopped before it said.
+fn router_answer(asked: Option<bool>, routers_asked: usize) -> Option<bool> {
+    match asked {
+        Some(true) => Some(true),
+        Some(false) if routers_asked > 0 => Some(false),
+        _ => None,
+    }
+}
+
+/// Asks the finished scan's devices, and `routers` (the server's own
+/// gateways the relay allows), over SNMP, on `port`. Routers may only
+/// tell about what the scan covered. The community is used and dropped,
+/// never logged or stored.
+async fn ask(scan: Arc<Scan>, community: Community, routers: Vec<Ipv4Addr>, port: u16) {
     let devices = lock(&scan.progress).last.clone().unwrap_or_default();
-    let covered: HashSet<Ipv4Addr> = devices.iter().map(|d| d.addr).collect();
-    let routers: Vec<Ipv4Addr> = tokio::task::spawn_blocking(opnterm_scan::netinfo::gateways)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|g| g.addr)
-        .filter(|a| covered.contains(a))
-        .collect();
-    // A stop asked for before this began is not for this.
+    // A stop asked for before this began is not for this (`resume` clears
+    // `stopped`); one that came after `resume` has set `stopped`, and the
+    // ask does not begin.
     let _ = tokio::time::timeout(std::time::Duration::ZERO, scan.stopping.notified()).await;
+    let routers_asked = routers.len();
     let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let already_stopped = lock(&scan.progress).stopped.is_some();
     let task = tokio::spawn(async move {
-        opnterm_scan::ask_snmp_at(
-            devices,
-            community,
-            &routers,
-            opnterm_scan::names::snmp::PORT,
-            ASK_LIMIT,
-            tx,
-        )
-        .await;
+        if !already_stopped {
+            opnterm_scan::ask_snmp_at(devices, community, &routers, port, ASK_LIMIT, tx).await;
+        }
     });
-    let mut answered = false;
+    // Set only by the scanner saying so; a stop leaves it `None`.
+    let mut answered: Option<bool> = None;
     loop {
         let ev = tokio::select! {
             ev = rx.recv() => ev,
@@ -753,7 +767,7 @@ async fn ask(scan: Arc<Scan>, community: Community) {
             Some(ScanEvent::Updated(d)) => {
                 scan.learn(from_scan(*d, now_ms(), &[]));
             }
-            Some(ScanEvent::Asked { router_answered }) => answered = router_answered,
+            Some(ScanEvent::Asked { router_answered }) => answered = Some(router_answered),
             Some(ScanEvent::Finished { .. }) | None => break,
             Some(_) => {}
         }
@@ -768,7 +782,7 @@ async fn ask(scan: Arc<Scan>, community: Community) {
     };
     p.ended_ms = Some(now_ms());
     if let Some(r) = p.result.as_mut() {
-        r.router_answered = Some(answered);
+        r.router_answered = router_answer(answered, routers_asked);
     }
     drop(p);
     tracing::info!("discovery scan asked over SNMP");
@@ -801,7 +815,36 @@ pub async fn ask_router(
         .scans
         .resume(&scan)
         .map_err(|e| AppError::Api(ErrorCode::BadRequest, e))?;
-    tokio::spawn(ask(scan, Community(community.to_string())));
+    // The server's own gateways, each kept only if the relay lets it
+    // reach that address.
+    let cfg = &state.discovery.config;
+    let gateways: Vec<Ipv4Addr> = match &cfg.test_routers {
+        Some(l) => l.clone(),
+        None => tokio::task::spawn_blocking(opnterm_scan::netinfo::gateways)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|g| g.addr)
+            .collect(),
+    };
+    let relay = state.relay.clone();
+    let routers = routers_to_ask(gateways, |ip| relay.refuses(IpAddr::V4(ip)).is_some());
+    let port = cfg
+        .test_snmp_port
+        .unwrap_or(opnterm_scan::names::snmp::PORT);
+    // The audit trail: who asked which scan's devices (never the community).
+    let (id, who, targets, now) = (
+        scan.id.to_string(),
+        a.clone(),
+        scan.targets.clone(),
+        now_ms(),
+    );
+    let found = scan.info(&a).found;
+    let _ = state
+        .db
+        .call(move |c| super::log_ask(c, &id, &who, &targets, now, found))
+        .await;
+    tokio::spawn(ask(scan, Community(community.to_string()), routers, port));
     Ok(Json(Empty {}))
 }
 
@@ -925,7 +968,9 @@ mod tests {
 
     /// With 445 not allowed, no scan option has it, so the Windows
     /// questions (asked only of an open 445 in the scan's ports) never
-    /// run; nothing connects to a loopback 445 either.
+    /// run. The assertions on the options carry this test: binding a
+    /// loopback 445 needs privileges (or is taken by file sharing), so
+    /// the scan half often has nothing to connect to.
     #[tokio::test]
     async fn without_445_windows_is_not_asked() {
         let listener = std::net::TcpListener::bind("127.0.0.1:445").ok();
@@ -953,6 +998,32 @@ mod tests {
             // Nothing even connected to it.
             assert!(l.accept().is_err());
         }
+    }
+
+    /// Only gateways the relay allows are asked; none left, none asked.
+    #[test]
+    fn a_refused_gateway_is_not_asked() {
+        let ip = |s: &str| s.parse::<Ipv4Addr>().unwrap();
+        let refuses = |a: Ipv4Addr| a == ip("10.9.9.1");
+        assert_eq!(
+            routers_to_ask(
+                vec![ip("10.9.9.1"), ip("10.9.8.1"), ip("10.9.8.1")],
+                refuses
+            ),
+            vec![ip("10.9.8.1")]
+        );
+        assert!(routers_to_ask(vec![ip("10.9.9.1")], refuses).is_empty());
+    }
+
+    /// What the page is told about the routers.
+    #[test]
+    fn the_router_answer_is_none_unless_a_router_was_asked() {
+        assert_eq!(router_answer(Some(true), 1), Some(true));
+        assert_eq!(router_answer(Some(false), 2), Some(false));
+        // No router was asked: nothing to say about one.
+        assert_eq!(router_answer(Some(false), 0), None);
+        // A stop before the ask said anything.
+        assert_eq!(router_answer(None, 2), None);
     }
 
     /// Their own ports wait as long as they always did.

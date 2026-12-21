@@ -196,6 +196,26 @@ with Browser(1400, 950) as b:
     assert b.js("document.querySelector('#disc-kind').value") == "linux_server"
     print("4 a name, type and notes for the device, kept by the server")
 
+    # The network box opens a list of the networks on focus, with the
+    # remembered ones (this machine's scan), selects its text, closes on
+    # Escape, and an entry fills the box.
+    b.js("document.querySelector('#disc-targets').focus()")
+    b.wait("!!document.querySelector('#disc-nets .disc-net')", "the list of networks")
+    assert b.js("(() => { const i = document.querySelector('#disc-targets');"
+                " return i.selectionStart === 0 && i.selectionEnd === i.value.length && i.value.length > 0; })()"), \
+        "the box's text is not selected"
+    listed = b.js("[...document.querySelectorAll('#disc-nets .disc-net')].map(x => x.dataset.net)")
+    assert "127.0.0.0/24" in listed, listed
+    b.js("document.querySelector('#disc-targets').dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
+    b.wait("!document.querySelector('#disc-nets')", "the list closed on Escape")
+    b.js("document.querySelector('#disc-targets').click()")
+    b.wait("!!document.querySelector('#disc-nets .disc-net[data-net=\"127.0.0.0/24\"]')", "the list opened on click")
+    b.js("document.querySelector('#disc-nets .disc-net[data-net=\"127.0.0.0/24\"]').click()")
+    b.wait("document.querySelector('#disc-targets').value == '127.0.0.0/24'", "the entry in the box")
+    assert not b.js("!!document.querySelector('#disc-nets')")
+    fill(b, "#disc-targets", "127.0.0.1")
+    print("4b the network box lists the remembered networks; an entry fills it")
+
     # Export, made in the tab.
     b.call("Browser.setDownloadBehavior", behavior="allowAndName", downloadPath=downloads)
     before = glob.glob(os.path.join(downloads, "*"))

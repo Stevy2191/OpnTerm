@@ -46,7 +46,8 @@ use crate::view::VaultView;
 
 /// What the tab says on Docker's bridge network.
 pub const BRIDGE_NOTE: &str = "This server is on Docker's bridge network, so scans find \
-    addresses, ports and some names, but no MAC addresses, manufacturers or Bonjour names.";
+    addresses, ports and some names, but no MAC addresses, manufacturers or Bonjour names. \
+    It also cannot tell when a network is its own.";
 
 /// The columns the table shows, in order.
 pub const COLUMNS: [Column; 12] = [

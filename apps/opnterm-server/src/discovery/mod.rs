@@ -361,6 +361,25 @@ pub(crate) fn log_end(
     Ok(())
 }
 
+/// A scan's devices were asked over SNMP: its line in the log. The
+/// community is not here, nor anywhere stored.
+pub(crate) fn log_ask(
+    c: &rusqlite::Connection,
+    scan: &str,
+    a: &Access,
+    targets: &str,
+    at_ms: i64,
+    found: u32,
+) -> Result<(), AppError> {
+    c.execute(
+        "INSERT INTO discovery_log
+         (scan, user_id, email, targets, started, ended, found, outcome, scheduled)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, 'asked over SNMP', 0)",
+        params![scan, a.uid, a.email, targets, at_ms, found],
+    )?;
+    Ok(())
+}
+
 /// `GET /v1/admin/discovery/log`: the newest scans, newest first.
 pub async fn read_log(
     S(state): S<State>,

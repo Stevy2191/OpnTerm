@@ -12,6 +12,38 @@ use std::net::TcpListener;
 use std::time::{Duration, Instant};
 
 const ALLOW_HERE: (&str, &str) = ("OPNTERM_RELAY_ALLOW", "127.0.0.1/32");
+/// The server asks no gateway (a test seam: the machine's own gateways are
+/// never asked by a test, nothing here sends SNMP to a real router).
+const NO_ROUTERS: (&str, &str) = ("OPNTERM_TEST_DISCOVERY_ROUTERS", "");
+
+/// A fake SNMP agent on loopback answering `walk` to the community
+/// "public"; its port. It runs until the test ends.
+fn snmp_agent(walk: &'static str) -> u16 {
+    use opnterm_scan::snmp::{agent::Agent, parse_walk_text};
+    let sock = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_nonblocking(true).unwrap();
+    let port = sock.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let sock = tokio::net::UdpSocket::from_std(sock).unwrap();
+            Agent::new(parse_walk_text(walk), Some("public".into()), None)
+                .serve(sock)
+                .await;
+        });
+    });
+    port
+}
+
+/// A router that answers, forwards, and knows the scanned address.
+const ROUTER_WALK: &str = r#"
+.1.3.6.1.2.1.1.1.0 = STRING: "Test router"
+.1.3.6.1.2.1.4.1.0 = INTEGER: forwarding(1)
+.1.3.6.1.2.1.4.35.1.4.4.1.4.127.0.0.1 = Hex-STRING: 24 A4 3C 0D 0E 0F
+"#;
 
 fn user_id(reg: &Value) -> String {
     reg["user"]["id"].as_str().unwrap().to_string()
@@ -481,8 +513,6 @@ fn a_scan_is_followed_and_remembered() {
     assert!(!text.contains("This server"), "names stay out of the log");
 }
 
-/// Networks belong to their scanner; admins see everyone's; with Shared
-/// inventory on, everyone allowed sees and adds to all of them.
 /// The addresses checked reach the page as ranges, with the scan.
 #[test]
 fn checked_addresses_reach_the_page() {
@@ -493,14 +523,16 @@ fn checked_addresses_reach_the_page() {
     let port = l.local_addr().unwrap().port().to_string();
     let end = scan(&s, &a, &port);
     assert_eq!(end["checked"], "127.0.0.1", "{end}");
-    assert!(end["info"]["attached"].is_boolean(), "{end}");
+    // Loopback is no interface's network, so the server is not "on" it
+    // (the page then offers the router ask).
+    assert_eq!(end["info"]["attached"], false, "{end}");
 }
 
 /// Asking the router again is for the scan's owner, on a finished scan.
 #[test]
 fn asking_the_router_is_for_the_scans_owner() {
     let dir = tempfile::tempdir().unwrap();
-    let (s, _admin, reg) = with_admin_env(dir.path(), &[ALLOW_HERE]);
+    let (s, _admin, reg) = with_admin_env(dir.path(), &[ALLOW_HERE, NO_ROUTERS]);
     let a = access(&reg);
     let (m1, id1) = member(&s, dir.path(), "one@example.com");
     let (m2, id2) = member(&s, dir.path(), "two@example.com");
@@ -537,16 +569,16 @@ fn asking_the_router_is_for_the_scans_owner() {
     let (st, _) = s.post_auth(&path, &m1, &json!({"snmp_community": "  "}));
     assert_eq!(st, 400);
 
-    // The owner asks: the scan runs again, then finishes with an answer
-    // about the router (none is among these addresses), and is not made
-    // new: it was seen at the same times.
+    // The owner asks: the scan runs again, then finishes. No router was
+    // asked (the server's gateways are set to none), so there is no answer
+    // about one; and the scan is not made new: it was seen at the same times.
     let (_, first) = s.get_auth(&format!("/v1/discovery/scans/{id}"), &m1);
     let before = first.clone();
     let (st, v) = s.post_auth(&path, &m1, &body);
     assert_eq!((st, &v), (200, &json!({})), "{v}");
     let (end, _) = follow(&s, &m1, &id);
     assert_eq!(end["info"]["state"], "finished", "{end}");
-    assert_eq!(end["result"]["router_answered"], false, "{end}");
+    assert!(end["result"]["router_answered"].is_null(), "{end}");
     let (_, full) = s.get_auth(&format!("/v1/discovery/scans/{id}"), &m1);
     let (before, after) = (here(&before), here(&full));
     assert!(after["last_seen_ms"].as_i64() >= before["last_seen_ms"].as_i64());
@@ -560,11 +592,94 @@ fn asking_the_router_is_for_the_scans_owner() {
     follow(&s, &m1, &id);
 }
 
+/// The server asks its own gateways when the relay allows them: the
+/// router answers, so the page is told so, and its table fills in the MAC.
+/// The ask is in the admin's log.
+#[test]
+fn an_allowed_gateway_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = snmp_agent(ROUTER_WALK).to_string();
+    let (s, _admin, reg) = with_admin_env(
+        dir.path(),
+        &[
+            ALLOW_HERE,
+            ("OPNTERM_TEST_DISCOVERY_ROUTERS", "127.0.0.1"),
+            ("OPNTERM_TEST_DISCOVERY_SNMP_PORT", &port),
+        ],
+    );
+    let a = access(&reg);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let tcp = l.local_addr().unwrap().port().to_string();
+    let end = scan(&s, &a, &tcp);
+    let id = end["info"]["id"].as_str().unwrap().to_string();
+    let (st, v) = s.post_auth(
+        &format!("/v1/discovery/scans/{id}/snmp"),
+        &a,
+        &json!({"snmp_community": "public"}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let (end, _) = follow(&s, &a, &id);
+    assert_eq!(end["info"]["state"], "finished", "{end}");
+    assert_eq!(end["result"]["router_answered"], true, "{end}");
+    let (_, full) = s.get_auth(&format!("/v1/discovery/scans/{id}"), &a);
+    let d = here(&full);
+    // Whatever this machine told about itself (Bonjour, say), the router's
+    // table is the better source.
+    assert_eq!(d["mac"], "24:a4:3c:0d:0e:0f", "{d}");
+    assert_eq!(d["mac_source"], "from the router's ARP table", "{d}");
+    let (_, log) = s.get_auth("/v1/admin/discovery/log", &a);
+    let outcomes: Vec<&str> = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["outcome"].as_str())
+        .collect();
+    assert!(outcomes.contains(&"asked over SNMP"), "{log}");
+    assert!(!log.to_string().contains("public"), "{log}");
+}
+
+/// A gateway the relay refuses is not asked, and nothing is said about a
+/// router; the same silent gateway, allowed, is asked and did not answer.
+#[test]
+fn a_refused_gateway_is_not_asked() {
+    // Bound and silent: it never answers.
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port().to_string();
+    let run = |routers: &str| -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, _admin, reg) = with_admin_env(
+            dir.path(),
+            &[
+                ALLOW_HERE,
+                ("OPNTERM_TEST_DISCOVERY_ROUTERS", routers),
+                ("OPNTERM_TEST_DISCOVERY_SNMP_PORT", &port),
+            ],
+        );
+        let a = access(&reg);
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let tcp = l.local_addr().unwrap().port().to_string();
+        let end = scan(&s, &a, &tcp);
+        let id = end["info"]["id"].as_str().unwrap().to_string();
+        let (st, v) = s.post_auth(
+            &format!("/v1/discovery/scans/{id}/snmp"),
+            &a,
+            &json!({"snmp_community": "public"}),
+        );
+        assert_eq!(st, 200, "{v}");
+        follow(&s, &a, &id).0
+    };
+    // 127.0.0.2 is not in the relay's allow list.
+    let refused = run("127.0.0.2");
+    assert!(refused["result"]["router_answered"].is_null(), "{refused}");
+    let allowed = run("127.0.0.1");
+    assert_eq!(allowed["result"]["router_answered"], false, "{allowed}");
+}
+
 /// The community string is used and forgotten.
 #[test]
 fn the_community_is_not_in_the_answer_or_the_log() {
     let dir = tempfile::tempdir().unwrap();
-    let (s, _admin, reg) = with_admin_env(dir.path(), &[ALLOW_HERE]);
+    let (s, _admin, reg) = with_admin_env(dir.path(), &[ALLOW_HERE, NO_ROUTERS]);
     let a = access(&reg);
     let secret = "zz-community-9f3a1c";
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
