@@ -204,6 +204,54 @@ pub fn current(scanned: Network) -> Option<NetworkIdentity> {
     Some(id)
 }
 
+/// The identity of a network this computer reaches through its router,
+/// not one it is on: `subnet` itself, with the interface, gateway and
+/// gateway MAC of the first default route (the one the system prefers),
+/// the local network the traffic to `to` leaves from. `None` when `to` is
+/// on an attached network, there is no default route, or the router's MAC
+/// is not in the neighbour table (nothing then tells two networks with
+/// the same addresses apart). The Wi-Fi name is left out.
+pub fn route_identity(
+    subnet: Network,
+    to: Ipv4Addr,
+    interfaces: &[Interface],
+    gateways: &[Gateway],
+    table: &[Neighbour],
+) -> Option<NetworkIdentity> {
+    if interfaces.iter().any(|i| i.network.contains(to)) {
+        return None;
+    }
+    let (gateway, iface) = gateways.iter().find_map(|g| {
+        let i = interfaces
+            .iter()
+            .find(|i| i.name == g.interface && i.network.contains(g.addr))?;
+        Some((g.addr, i))
+    })?;
+    let mac = gateway_mac(gateway, &iface.name, table)?;
+    Some(NetworkIdentity {
+        subnet,
+        interface: iface.name.clone(),
+        gateway: Some(gateway),
+        gateway_mac: Some(mac),
+        wifi: None,
+    })
+}
+
+/// [`route_identity`] with this computer's interfaces, gateways and
+/// neighbour table, and the Wi-Fi name of the network the route leaves
+/// from. Runs system tools: call it off the UI thread.
+pub fn routed(subnet: Network, to: Ipv4Addr) -> Option<NetworkIdentity> {
+    let mut id = route_identity(
+        subnet,
+        to,
+        &interfaces(),
+        &gateways(),
+        &crate::neigh::read_table(),
+    )?;
+    id.wifi = wifi_name(&id.interface);
+    Some(id)
+}
+
 /// A Wi-Fi name as a tool printed it, made safe to show: hidden
 /// characters removed and cut to [`MAX_WIFI_CHARS`].
 pub fn clean_wifi(raw: &str) -> Option<String> {

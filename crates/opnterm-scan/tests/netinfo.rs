@@ -228,3 +228,28 @@ fn this_computer() {
         println!("{}: {:?}", i.label(), current(i.network));
     }
 }
+
+#[test]
+fn a_routed_network_takes_the_gateway_it_leaves_by() {
+    let (ifs, gws) = machine();
+    let table = parse_ip_neigh("192.168.1.1 dev wlan0 lladdr a4:83:e7:01:02:03 STALE\n");
+    let got = route_identity(net("10.1.20.0/24"), v4("10.1.20.5"), &ifs, &gws, &table).unwrap();
+    assert_eq!(got.subnet, net("10.1.20.0/24"));
+    assert_eq!(got.interface, "wlan0");
+    assert_eq!(got.gateway, Some(v4("192.168.1.1")));
+    assert_eq!(got.gateway_mac, Some(mac("a4:83:e7:01:02:03")));
+    // Another router, another identity for the same subnet.
+    let other = parse_ip_neigh("192.168.1.1 dev wlan0 lladdr 02:00:00:00:00:09 STALE\n");
+    let got2 = route_identity(net("10.1.20.0/24"), v4("10.1.20.5"), &ifs, &gws, &other).unwrap();
+    assert_ne!(got.gateway_mac, got2.gateway_mac);
+}
+
+#[test]
+fn a_routed_network_without_a_known_router_is_not_identified() {
+    let (ifs, gws) = machine();
+    // No MAC in the neighbour table, no gateway at all, or an attached network.
+    assert!(route_identity(net("10.1.20.0/24"), v4("10.1.20.5"), &ifs, &gws, &[]).is_none());
+    assert!(route_identity(net("10.1.20.0/24"), v4("10.1.20.5"), &ifs, &[], &[]).is_none());
+    let table = parse_ip_neigh("192.168.1.1 dev wlan0 lladdr a4:83:e7:01:02:03 STALE\n");
+    assert!(route_identity(net("192.168.1.0/24"), v4("192.168.1.5"), &ifs, &gws, &table).is_none());
+}

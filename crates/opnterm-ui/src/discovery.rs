@@ -55,8 +55,8 @@ use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
 use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_scan::{
-    Community, Device, Interface, MacAddr, Network, ScanEvent, ScanOptions, interfaces, netinfo,
-    reach,
+    Community, Device, Interface, MacAddr, Network, ScanEvent, ScanOptions, Targets, interfaces,
+    netinfo, reach,
 };
 use opnterm_state::device_kind::{DeviceId, DeviceKind, DeviceOverrides};
 use opnterm_state::discovery::{
@@ -189,27 +189,60 @@ impl Badge {
     }
 }
 
-/// The network a scan of `scanned` ran on: the attached subnet holding
-/// all its addresses (loopback left out). An error says why it cannot be
-/// remembered.
-fn scan_network(scanned: &HashSet<Ipv4Addr>, interfaces: &[Interface]) -> Result<Network, String> {
-    let mut net: Option<Network> = None;
+/// The networks the user typed in the target box: a network as it is, a
+/// range or an address as the /24 holding its first address. Entries that
+/// do not parse are left out.
+fn typed_networks(text: &str) -> Vec<Network> {
+    text.split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+        .filter(|e| !e.trim().is_empty())
+        .filter_map(|e| match Targets::parse(e) {
+            Ok(Targets::Network(n)) => Some(n),
+            Ok(Targets::Range(a, _) | Targets::Single(a)) => Network::new(a, 24),
+            Err(_) => None,
+        })
+        .collect()
+}
+
+/// The network a scan of `scanned` ran on (loopback left out): the
+/// attached subnet holding all its addresses, else the network the user
+/// typed that holds them (the bool: this computer is not on it, it is
+/// reached through a router). An error says why it cannot be remembered.
+fn scan_network(
+    scanned: &HashSet<Ipv4Addr>,
+    interfaces: &[Interface],
+    typed: &[Network],
+) -> Result<(Network, bool), String> {
+    let mut net: Option<(Network, bool)> = None;
     for a in scanned.iter().filter(|a| !a.is_loopback()) {
-        let Some(i) = interfaces
+        let found = interfaces
             .iter()
             .filter(|i| i.network.contains(*a))
             .max_by_key(|i| i.network.prefix())
-        else {
-            return Err("Only scans of a network this computer is on are remembered.".into());
+            .map(|i| (i.network, false))
+            .or_else(|| {
+                typed
+                    .iter()
+                    .filter(|n| n.contains(*a))
+                    .max_by_key(|n| n.prefix())
+                    .map(|n| (*n, true))
+            });
+        let Some(found) = found else {
+            return Err(
+                "Only scans of a network this computer is on, or one you typed, are \
+                        remembered."
+                    .into(),
+            );
         };
         match net {
-            Some(n) if n != i.network => {
+            Some(n) if n != found => {
                 return Err("Scans of more than one network are not remembered.".into());
             }
-            _ => net = Some(i.network),
+            _ => net = Some(found),
         }
     }
-    net.ok_or_else(|| "Only scans of a network this computer is on are remembered.".into())
+    net.ok_or_else(|| {
+        "Only scans of a network this computer is on, or one you typed, are remembered.".into()
+    })
 }
 
 /// How the current or last scan went.
@@ -1051,7 +1084,8 @@ impl DiscoveryView {
         if self.db_path.is_none() {
             return;
         }
-        let subnet = match scan_network(&scanned, &self.interfaces) {
+        let typed = typed_networks(&self.targets_text(cx));
+        let (subnet, not_attached) = match scan_network(&scanned, &self.interfaces, &typed) {
             Ok(n) => n,
             Err(why) => {
                 self.not_remembered = Some(why);
@@ -1068,12 +1102,25 @@ impl DiscoveryView {
         let ips: Vec<Ipv4Addr> = found.iter().map(DiscoveredDevice::ip).collect();
         let probed = self.probing.clone();
         let now = now_ms();
+        let via = scanned
+            .iter()
+            .filter(|a| !a.is_loopback())
+            .min()
+            .copied()
+            .unwrap_or(Ipv4Addr::UNSPECIFIED);
         self.remembering = self.with_db(
             cx,
             move |db| {
                 // Runs system tools: the gateway, its MAC, the Wi-Fi name.
-                let id = netinfo::current(subnet)
-                    .ok_or_else(|| "this computer is no longer on that network".to_string())?;
+                let id = if not_attached {
+                    netinfo::routed(subnet, via).ok_or_else(|| {
+                        "the router this network is reached through could not be identified"
+                            .to_string()
+                    })?
+                } else {
+                    netinfo::current(subnet)
+                        .ok_or_else(|| "this computer is no longer on that network".to_string())?
+                };
                 let subnet_text = id.subnet.to_string();
                 let mac = id.gateway_mac.map(|m| m.to_string());
                 let seen = SeenNetwork {
@@ -4211,22 +4258,97 @@ mod tests {
         let home = Network::new(Ipv4Addr::new(192, 168, 1, 0), 24).unwrap();
         // The whole subnet, part of it, one address; loopback is ignored.
         assert_eq!(
-            scan_network(&addrs(&[[192, 168, 1, 1], [192, 168, 1, 254]]), &ifs),
-            Ok(home)
+            scan_network(&addrs(&[[192, 168, 1, 1], [192, 168, 1, 254]]), &ifs, &[]),
+            Ok((home, false))
         );
         assert_eq!(
-            scan_network(&addrs(&[[192, 168, 1, 7], [127, 0, 0, 1]]), &ifs),
-            Ok(home)
+            scan_network(&addrs(&[[192, 168, 1, 7], [127, 0, 0, 1]]), &ifs, &[]),
+            Ok((home, false))
         );
         // The narrowest interface holding the address.
         assert_eq!(
-            scan_network(&addrs(&[[10, 1, 2, 9]]), &ifs),
-            Ok(Network::new(Ipv4Addr::new(10, 1, 2, 0), 24).unwrap())
+            scan_network(&addrs(&[[10, 1, 2, 9]]), &ifs, &[]),
+            Ok((Network::new(Ipv4Addr::new(10, 1, 2, 0), 24).unwrap(), false))
         );
         // Two networks, a network this computer is not on, nothing.
-        assert!(scan_network(&addrs(&[[192, 168, 1, 1], [10, 1, 2, 9]]), &ifs).is_err());
-        assert!(scan_network(&addrs(&[[172, 16, 0, 1]]), &ifs).is_err());
-        assert!(scan_network(&addrs(&[[127, 0, 0, 1]]), &ifs).is_err());
-        assert!(scan_network(&HashSet::new(), &ifs).is_err());
+        assert!(scan_network(&addrs(&[[192, 168, 1, 1], [10, 1, 2, 9]]), &ifs, &[]).is_err());
+        assert!(scan_network(&addrs(&[[172, 16, 0, 1]]), &ifs, &[]).is_err());
+        assert!(scan_network(&addrs(&[[127, 0, 0, 1]]), &ifs, &[]).is_err());
+        assert!(scan_network(&HashSet::new(), &ifs, &[]).is_err());
+    }
+
+    fn typed(texts: &[&str]) -> Vec<Network> {
+        typed_networks(&texts.join(", "))
+    }
+
+    #[test]
+    fn a_typed_network_elsewhere_is_remembered() {
+        let ifs = [iface("en0", [192, 168, 1, 23], 24)];
+        let there = Network::new(Ipv4Addr::new(10, 1, 20, 0), 24).unwrap();
+        assert_eq!(
+            scan_network(
+                &addrs(&[[10, 1, 20, 1], [10, 1, 20, 9]]),
+                &ifs,
+                &typed(&["10.1.20.0/24"])
+            ),
+            Ok((there, true))
+        );
+        // Nothing typed covers it: still not remembered.
+        assert!(scan_network(&addrs(&[[10, 1, 20, 1]]), &ifs, &typed(&["10.1.30.0/24"])).is_err());
+    }
+
+    #[test]
+    fn a_range_elsewhere_is_its_24() {
+        let ifs = [iface("en0", [192, 168, 1, 23], 24)];
+        let there = Network::new(Ipv4Addr::new(10, 1, 20, 0), 24).unwrap();
+        assert_eq!(typed(&["10.1.20.1-40"]), vec![there]);
+        assert_eq!(typed(&["10.1.20.7"]), vec![there]);
+        assert_eq!(typed(&["10.1.20.1-10.1.20.40"]), vec![there]);
+        assert_eq!(
+            scan_network(&addrs(&[[10, 1, 20, 1]]), &ifs, &typed(&["10.1.20.1-40"])),
+            Ok((there, true))
+        );
+    }
+
+    #[test]
+    fn two_networks_at_once_are_not_remembered() {
+        let ifs = [iface("en0", [192, 168, 1, 23], 24)];
+        let both = typed(&["10.1.20.0/24", "10.1.21.0/24"]);
+        assert_eq!(
+            scan_network(&addrs(&[[10, 1, 20, 1], [10, 1, 21, 1]]), &ifs, &both),
+            Err("Scans of more than one network are not remembered.".into())
+        );
+        // One attached, one elsewhere.
+        assert_eq!(
+            scan_network(&addrs(&[[192, 168, 1, 1], [10, 1, 20, 1]]), &ifs, &both),
+            Err("Scans of more than one network are not remembered.".into())
+        );
+    }
+
+    #[test]
+    fn the_same_subnet_from_two_places_stays_two() {
+        let rows = [NetworkRow {
+            id: 1,
+            subnet: "10.1.20.0/24".into(),
+            gateway_mac: Some("a4:83:e7:01:02:03".into()),
+            wifi: None,
+            name: None,
+            first_seen: 0,
+            last_seen: 0,
+            devices: 0,
+        }];
+        let seen = |mac| SeenNetwork {
+            subnet: "10.1.20.0/24",
+            gateway_mac: Some(mac),
+            wifi: None,
+        };
+        assert_eq!(
+            opnterm_discovery::inventory::match_network(&rows, &seen("a4:83:e7:01:02:03")),
+            opnterm_discovery::inventory::NetworkMatch::Known(1)
+        );
+        assert_eq!(
+            opnterm_discovery::inventory::match_network(&rows, &seen("02:00:00:00:00:09")),
+            opnterm_discovery::inventory::NetworkMatch::New
+        );
     }
 }
