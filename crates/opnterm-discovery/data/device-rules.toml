@@ -191,7 +191,13 @@ rule = [
   { port = 554, type = 'camera', weight = 35 },
   { port = 37777, type = 'camera', weight = 45 },
   { port = 135, type = 'windows_pc', weight = 35, os = 'Windows', os_weight = 40 },
-  { port = 3389, type = 'windows_pc', weight = 30, os = 'Windows', os_weight = 35 },
+  # Remote Desktop (3389) says nothing alone: xrdp serves it on Linux. It
+  # counts toward a Windows PC only with other Windows evidence (Windows
+  # services, a Windows SMB name, a Microsoft maker). 139/445 are left out
+  # on purpose: Samba opens them on Linux too.
+  { port = 3389, any_port = [135, 5357, 5985], type = 'windows_pc', weight = 30, os = 'Windows', os_weight = 35 },
+  { port = 3389, smb = '(?i)windows', type = 'windows_pc', weight = 30, os = 'Windows', os_weight = 35 },
+  { port = 3389, vendor = '(?i)microsoft', type = 'windows_pc', weight = 30, os = 'Windows', os_weight = 35 },
   { port = 5357, type = 'windows_pc', weight = 25, os = 'Windows', os_weight = 25 },
   { port = 1433, type = 'windows_pc', weight = 20, os = 'Windows', os_weight = 20 },
   { ports = [139, 445], type = 'windows_pc', weight = 15 },

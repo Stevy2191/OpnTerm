@@ -181,6 +181,54 @@ fn windows_pc() {
     assert!(d.guess.confidence >= 75, "{:?}", d.guess);
 }
 
+/// A Debian machine running xrdp (a made-up one) is not a Windows PC: Remote
+/// Desktop alone gives no Windows type and no OS, whatever else is open.
+#[test]
+fn remote_desktop_alone_is_not_windows() {
+    let d = device(Rec {
+        ports: &[22, 3389],
+        ssh: Some("SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3"),
+        ttl: Some(64),
+        ..Rec::default()
+    });
+    assert_ne!(d.guess.kind, DeviceKind::WindowsPc, "{:?}", d.guess);
+    assert!(
+        !d.guess.os.as_deref().is_some_and(|o| o.contains("Windows")),
+        "{:?}",
+        d.guess
+    );
+    assert!(
+        !d.guess.os_why.iter().any(|w| w.contains("3389")),
+        "{:?}",
+        d.guess
+    );
+    // 3389 alone, nothing else known: no OS and no Windows type.
+    let d = device(Rec {
+        ports: &[3389],
+        ..Rec::default()
+    });
+    assert_ne!(d.guess.kind, DeviceKind::WindowsPc, "{:?}", d.guess);
+    assert_eq!(d.guess.os, None, "{:?}", d.guess);
+    // Samba's file sharing beside it does not make it Windows either.
+    let d = device(Rec {
+        ports: &[22, 139, 445, 3389],
+        ssh: Some("SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3"),
+        ttl: Some(64),
+        ..Rec::default()
+    });
+    assert!(
+        !d.guess.os.as_deref().is_some_and(|o| o.contains("Windows")),
+        "{:?}",
+        d.guess
+    );
+    // With Windows services beside it, it is a Windows PC.
+    let d = device(Rec {
+        ports: &[135, 3389],
+        ..Rec::default()
+    });
+    check(&d, DeviceKind::WindowsPc, Some("Windows"));
+}
+
 #[test]
 fn iphone_with_private_mac() {
     let d = device(Rec {
