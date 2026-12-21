@@ -462,6 +462,28 @@ fn chosen_columns_are_kept()   // a moved column and a hidden one, before and af
 - [ ] **Step 4:** Run the wasm clippy from Global Constraints, `cargo test -p opnterm-web-core`, and `apps/opnterm-web/build.sh` for the size budget. Expected: pass and under 3584 KiB.
 - [ ] **Step 5:** Commit `feat(web): the new Discovery page`.
 
+### Task 14: Ping on Windows (runs before Task 13)
+
+Added 2026-12-20 at Sean's request. Windows has no unprivileged ICMP datagram socket, so `icmp::socket()` fails there and every scan says "Ping is not available here". Windows' own `ping.exe` uses `IcmpSendEcho2` from `iphlpapi.dll`, which needs no administrator rights.
+
+**Files:** Modify `crates/opnterm-scan/src/icmp.rs` (or a new `crates/opnterm-scan/src/icmp_windows.rs` behind `#[cfg(windows)]`) and `crates/opnterm-scan/Cargo.toml`. Test: `crates/opnterm-scan/tests/ping.rs` (new) or the existing ICMP tests.
+
+**Interfaces:** None change. `ping`, `sweep` and `Reply { rtt, ttl }` keep their signatures on every platform; only the Windows body differs. `ScanResult.ping_available` becomes true on Windows.
+
+**Decisions:**
+- Dependency: `windows-sys` 0.61 (already in `Cargo.lock` through other crates, so nothing new is downloaded), as a `[target.'cfg(windows)'.dependencies]` entry of `opnterm-scan` only, with the features `Win32_Foundation`, `Win32_NetworkManagement_IpHelper` and `Win32_Networking_WinSock`. Sean approved this one dependency.
+- One `IcmpCreateFile` handle per sweep, closed with `IcmpCloseHandle` when the sweep ends or is dropped. Each echo is `IcmpSendEcho2` with no event (synchronous) on `spawn_blocking`, at most 64 at once, with the same timeout as today. Reply buffer: `size_of::<ICMP_ECHO_REPLY>() + 8 + 8` bytes. A reply counts only when `Status == IP_SUCCESS` and `Address` equals the address asked.
+- `ttl` comes from the reply's `Options.Ttl`. `rtt` from `RoundTripTime` (milliseconds).
+- If `IcmpCreateFile` fails, report ping unavailable as today. Stopping a scan must not wait for more than one timeout.
+- `unsafe` only in the few FFI calls, each with a `// SAFETY:` comment.
+- macOS and Linux code is unchanged.
+
+- [ ] **Step 1: Write the failing test:** `#[cfg(windows)] async fn windows_pings_this_computer()` pings `127.0.0.1` and expects `Some(reply)` within 2 s, and `ping_available` true for a scan of `127.0.0.1`. On other systems the test is not compiled.
+- [ ] **Step 2:** It cannot run on the Mac. Check that it compiles for Windows with `cargo check -p opnterm-scan --tests --target x86_64-pc-windows-msvc` if that target is installed; otherwise CI's `test-windows` job is the red and green.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run `cargo test -p opnterm-scan` on the Mac (unchanged behaviour) and the usual checks. Push; `test-windows` must pass.
+- [ ] **Step 5:** Commit `feat(discovery): ping on Windows without administrator rights`.
+
 ### Task 13: Documents and a last look
 
 **Files:** Modify `docs/SERVER.md`, `docs/SECURITY-MODEL.md`, `README.md`, and the header comments of both `discovery.rs` files. Retake the Discovery screenshot only if `docs/screenshots` has one, with made-up devices.
