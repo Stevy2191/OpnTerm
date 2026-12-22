@@ -300,6 +300,7 @@ pub async fn delete(
         })
         .await?;
     state.hub_keys.forget(&user.uid, ws);
+    state.hub_opened.forget(&user.uid, ws);
     tracing::info!("workspace {ws} of {} deleted", user.uid);
     Ok(Json(Empty {}))
 }

@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! Reading a moved workspace: its items opened with its key and put
+//! together as the apps do, so a host's address, login and jump hosts are
+//! worked out by the same code. What is read stays in memory, is never
+//! logged, and is dropped when the account's items change.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use opnterm_core::hub_target::{TargetUse, target_for};
+use opnterm_core::ids::{HostId, WorkspaceId};
+use opnterm_core::model::Host;
+use opnterm_core::repo::workspace_info_id;
+use opnterm_proto::ErrorCode;
+use opnterm_proto::hub::NOT_MOVED;
+use opnterm_proto::server_sessions::Target;
+use opnterm_sync::envelope::{ItemKey, open_with};
+use opnterm_sync::snapshot::{OpenedWorkspace, workspaces_from};
+use opnterm_vault::WorkspaceKey;
+use rusqlite::{Connection, OptionalExtension, params};
+use uuid::Uuid;
+
+use crate::api::State;
+use crate::api::sync::SEAL_WORKSPACE;
+use crate::error::AppError;
+
+/// By account and workspace: the account's revision it was read at.
+type Kept = HashMap<(String, Uuid), (i64, Arc<OpenedWorkspace>)>;
+
+/// The workspaces the server has read, in memory only.
+#[derive(Default)]
+pub struct Opened {
+    kept: Mutex<Kept>,
+}
+
+impl Opened {
+    fn get(&self, slot: &(String, Uuid), revision: i64) -> Option<Arc<OpenedWorkspace>> {
+        let mut kept = self.kept.lock().expect("opened workspaces lock");
+        match kept.get(slot) {
+            Some((at, w)) if *at == revision => return Some(w.clone()),
+            Some(_) => kept.remove(slot),
+            None => None,
+        };
+        None
+    }
+
+    fn put(&self, slot: (String, Uuid), revision: i64, w: Arc<OpenedWorkspace>) {
+        self.kept
+            .lock()
+            .expect("opened workspaces lock")
+            .insert(slot, (revision, w));
+    }
+
+    /// Forgets a deleted workspace.
+    pub fn forget(&self, uid: &str, ws: Uuid) {
+        self.kept
+            .lock()
+            .expect("opened workspaces lock")
+            .remove(&(uid.to_owned(), ws));
+    }
+}
+
+fn not_moved() -> AppError {
+    AppError::Api(ErrorCode::NotMoved, NOT_MOVED)
+}
+
+fn revision_of(c: &Connection, uid: &str) -> Result<i64, AppError> {
+    Ok(c.query_row(
+        "SELECT sync_revision FROM users WHERE id = ?1",
+        [uid],
+        |r| r.get(0),
+    )?)
+}
+
+/// One sealed item: its id, version and ciphertext.
+struct Sealed {
+    id: Uuid,
+    version: u64,
+    ciphertext: Vec<u8>,
+}
+
+/// `uid`'s workspace `ws`, readable. `NotMoved` when the server has no key
+/// for it (or has not all of it yet), `NotFound` when it was deleted.
+pub(crate) async fn workspace(
+    state: &State,
+    uid: &str,
+    ws: Uuid,
+) -> Result<Arc<OpenedWorkspace>, AppError> {
+    // Asked each time: without the key, what was read before is closed too.
+    let key = state.hub_keys.get(state, uid, ws).await?;
+    let slot = (uid.to_owned(), ws);
+    let id = uid.to_owned();
+    let revision = state.db.call(move |c| revision_of(c, &id)).await?;
+    if let Some(w) = state.hub_opened.get(&slot, revision) {
+        return Ok(w);
+    }
+    let id = uid.to_owned();
+    let (revision, items) = state.db.call(move |c| sealed_items(c, &id, ws)).await?;
+    let url = state.public_url.clone();
+    // Opening a large workspace takes a while; not on the async threads.
+    let opened = tokio::task::spawn_blocking(move || open_items(&key, ws, items, &url))
+        .await
+        .map_err(AppError::internal)?
+        .ok_or_else(|| AppError::code(ErrorCode::NotFound))?;
+    let opened = Arc::new(opened);
+    state.hub_opened.put(slot, revision, opened.clone());
+    Ok(opened)
+}
+
+/// The items of `ws` sealed with its key, and the account's revision they
+/// are from. A deleted workspace has only its marker, which the account's
+/// key seals: just that it is there counts.
+fn sealed_items(c: &mut Connection, uid: &str, ws: Uuid) -> Result<(i64, Vec<Sealed>), AppError> {
+    let tx = c.transaction()?;
+    let revision = revision_of(&tx, uid)?;
+    let state: Option<String> = tx
+        .query_row(
+            "SELECT state FROM workspaces WHERE user_id = ?1 AND id = ?2",
+            params![uid, &ws.as_bytes()[..]],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if state.as_deref() != Some("moved") {
+        return Err(not_moved());
+    }
+    let info = workspace_info_id(WorkspaceId(ws));
+    let deleted: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM items WHERE user_id = ?1 AND id = ?2 AND deleted = 1)",
+        params![uid, &info.as_bytes()[..]],
+        |r| r.get(0),
+    )?;
+    if deleted {
+        return Err(AppError::code(ErrorCode::NotFound));
+    }
+    let mut q = tx.prepare(
+        "SELECT id, version, ciphertext FROM items
+         WHERE user_id = ?1 AND workspace = ?2 AND seal = ?3 AND deleted = 0",
+    )?;
+    let rows = q
+        .query_map(params![uid, &ws.as_bytes()[..], SEAL_WORKSPACE], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+            ))
+        })?
+        .map(|row| {
+            let (id, version, ciphertext) = row?;
+            Ok(Sealed {
+                id: Uuid::from_slice(&id).map_err(AppError::internal)?,
+                version: version as u64,
+                ciphertext,
+            })
+        })
+        .collect::<Result<Vec<_>, AppError>>()?;
+    Ok((revision, rows))
+}
+
+/// Opens and puts together what belongs to `ws`. An item that does not
+/// open, or says inside that it is another workspace's, is left out.
+fn open_items(
+    key: &WorkspaceKey,
+    ws: Uuid,
+    items: Vec<Sealed>,
+    url: &str,
+) -> Option<OpenedWorkspace> {
+    let all = items.len();
+    let envs: Vec<_> = items
+        .into_iter()
+        .filter_map(|i| open_with(ItemKey::Workspace(ws, key), i.id, i.version, &i.ciphertext).ok())
+        .collect();
+    let closed = all - envs.len();
+    let (mut found, unreadable) = workspaces_from(envs, url);
+    if closed + unreadable > 0 {
+        tracing::warn!("workspace {ws}: {} items left out", closed + unreadable);
+    }
+    found.pop()
+}
+
+/// The host `host` of a moved workspace of `uid`, and that workspace.
+pub(crate) async fn host(
+    state: &State,
+    uid: &str,
+    host: Uuid,
+) -> Result<(Arc<OpenedWorkspace>, Host), AppError> {
+    let id = uid.to_owned();
+    let moved: bool = state
+        .db
+        .call(move |c| {
+            Ok(c.query_row(
+                "SELECT hub_moved IS NOT NULL FROM users WHERE id = ?1",
+                [&id],
+                |r| r.get(0),
+            )?)
+        })
+        .await?;
+    if !moved {
+        return Err(not_moved());
+    }
+    // A workspace the server can't open may be the one it is in.
+    let mut missing = AppError::code(ErrorCode::NotFound);
+    for ws in moved_workspaces(state, uid).await? {
+        let w = match workspace(state, uid, ws).await {
+            Ok(w) => w,
+            Err(AppError::Api(ErrorCode::NotFound, _)) => continue,
+            Err(e @ AppError::Api(ErrorCode::NotMoved, _)) => {
+                missing = e;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        if let Some(h) = w.snap.hosts.iter().find(|h| h.id == HostId(host)) {
+            let h = h.clone();
+            return Ok((w, h));
+        }
+    }
+    Err(missing)
+}
+
+/// What the server connects to for `host`, or why it can't.
+pub(crate) async fn target(
+    state: &State,
+    uid: &str,
+    host: Uuid,
+    use_: TargetUse,
+) -> Result<Target, AppError> {
+    let (w, h) = self::host(state, uid, host).await?;
+    target_for(&h, &w.snap, &w.workspace, use_)
+        .map_err(|why| AppError::Told(ErrorCode::Forbidden, why))
+}
+
+/// The accounts whose every workspace moved.
+pub(crate) async fn moved_accounts(state: &State) -> Result<Vec<String>, AppError> {
+    state
+        .db
+        .call(|c| {
+            let mut q =
+                c.prepare("SELECT id FROM users WHERE hub_moved IS NOT NULL ORDER BY created, id")?;
+            let ids = q.query_map([], |r| r.get(0))?;
+            Ok(ids.collect::<Result<_, _>>()?)
+        })
+        .await
+}
+
+/// `uid`'s workspaces that moved.
+pub(crate) async fn moved_workspaces(state: &State, uid: &str) -> Result<Vec<Uuid>, AppError> {
+    let uid = uid.to_owned();
+    state
+        .db
+        .call(move |c| {
+            let mut q = c.prepare(
+                "SELECT id FROM workspaces WHERE user_id = ?1 AND state = 'moved'
+                 ORDER BY created, id",
+            )?;
+            let ids = q.query_map([&uid], |r| r.get::<_, Vec<u8>>(0))?;
+            ids.map(|id| Uuid::from_slice(&id?).map_err(AppError::internal))
+                .collect()
+        })
+        .await
+}
+
+/// `GET /v1/test/hub-target/{host}`, only in debug builds: where the server
+/// would connect. Goes away once sessions start by host id.
+#[cfg(debug_assertions)]
+pub async fn test_target(
+    axum::extract::State(state): axum::extract::State<State>,
+    user: crate::api::AuthUser,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> Result<axum::Json<serde_json::Value>, AppError> {
+    let t = target(&state, &user.uid, id, TargetUse::Session).await?;
+    Ok(axum::Json(
+        serde_json::json!({"address": t.address, "username": t.username}),
+    ))
+}

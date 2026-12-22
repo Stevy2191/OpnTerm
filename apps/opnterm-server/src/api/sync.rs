@@ -131,7 +131,7 @@ pub async fn push(
 /// account key or the workspace's.
 const SEAL_BEFORE: i64 = 0;
 const SEAL_ACCOUNT: i64 = 1;
-const SEAL_WORKSPACE: i64 = 2;
+pub(crate) const SEAL_WORKSPACE: i64 = 2;
 
 fn seal_from(n: i64) -> Seal {
     if n == SEAL_WORKSPACE {

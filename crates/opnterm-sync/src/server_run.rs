@@ -15,11 +15,10 @@
 //! the server keeps no credentials, it runs level 1 sessions instead (the
 //! credential handed over for that session only).
 
-use opnterm_core::algorithms::AlgorithmPolicy;
-use opnterm_core::repo::KnownHostEntry;
+pub use opnterm_core::hub_target::{algorithm_names, known_keys};
 use opnterm_proto::level2::{MonitorExtras, StoreRequest};
 use opnterm_proto::server_sessions::{
-    Kind, KnownKey, Level, Running, Size, StartRequest, StartResponse, Status, Target,
+    Kind, Level, Running, Size, StartRequest, StartResponse, Status, Target,
 };
 use uuid::Uuid;
 
@@ -242,32 +241,6 @@ pub fn fallback_note(why: &str) -> String {
     )
 }
 
-/// The trusted keys, as handed over.
-pub fn known_keys(entries: &[KnownHostEntry]) -> Vec<KnownKey> {
-    entries
-        .iter()
-        .map(|e| KnownKey {
-            host: e.host.clone(),
-            port: e.port,
-            algorithm: e.algorithm.clone(),
-            fingerprint_sha256: e.fingerprint_sha256.clone(),
-        })
-        .collect()
-}
-
-/// A host's SSH algorithms, by name, as handed over (the server reads
-/// them back with serde).
-pub fn algorithm_names(policy: &AlgorithmPolicy) -> Vec<String> {
-    policy
-        .enabled
-        .iter()
-        .filter_map(|a| match serde_json::to_value(a) {
-            Ok(serde_json::Value::String(s)) => Some(s),
-            _ => None,
-        })
-        .collect()
-}
-
 /// The line written into a terminal when its session on the server ended.
 pub fn ended_line(reason: &str) -> String {
     let reason = reason.trim().trim_end_matches('.');
@@ -277,6 +250,8 @@ pub fn ended_line(reason: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use opnterm_core::algorithms::AlgorithmPolicy;
+    use opnterm_core::repo::KnownHostEntry;
 
     #[test]
     fn notes_and_names() {

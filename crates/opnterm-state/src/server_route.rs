@@ -3,99 +3,11 @@
 //! itself (a sealed target), and a route that attaches to a session there
 //! (or starts one). Shared by the desktop and the phone.
 
-use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential};
-use opnterm_core::model::{CredentialKind, Host, Protocol};
-use opnterm_core::repo::KnownHostEntry;
+use opnterm_core::hub_target::{has_forwards, target_through};
 use opnterm_core::session::{SessionEvent, SessionHandle};
 use opnterm_proto::server_sessions as ss;
-use opnterm_sync::server_run::{algorithm_names, known_keys};
-use zeroize::Zeroizing;
 
 use crate::ConnectPlan;
-
-/// One hop of a server session's target.
-fn sealed_hop(
-    host: &Host,
-    settings: &EffectiveSettings,
-    known: &[KnownHostEntry],
-    jump: Option<ss::Target>,
-) -> Result<ss::Target, String> {
-    let name = &host.name;
-    let protocol = match host.protocol {
-        Protocol::Ssh => ss::Protocol::Ssh,
-        Protocol::Telnet => ss::Protocol::Telnet,
-        p => {
-            return Err(format!(
-                "{name} uses {p:?}, which the server doesn\u{2019}t run"
-            ));
-        }
-    };
-    let port = host
-        .effective_port()
-        .ok_or_else(|| format!("{name} has no port"))?;
-    let address = host.address.trim().to_string();
-    let (username, secret) = if protocol == ss::Protocol::Telnet {
-        (String::new(), ss::Secret::None)
-    } else {
-        let cred = match &settings.credential.value {
-            ResolvedCredential::Saved(c) | ResolvedCredential::Own(c) => c,
-            ResolvedCredential::AskEveryTime => {
-                return Err(format!(
-                    "{name} asks for its login when connecting, which the server can\u{2019}t do"
-                ));
-            }
-            ResolvedCredential::MissingSaved(_) => {
-                return Err(format!("the saved credential of {name} is missing"));
-            }
-        };
-        if cred.kind.secret_missing() {
-            return Err(format!(
-                "the credential of {name} has no password or key saved"
-            ));
-        }
-        let secret = match &cred.kind {
-            CredentialKind::VaultPassword { password } => ss::Secret::Password {
-                password: Zeroizing::new(password.expose().to_string()),
-            },
-            CredentialKind::VaultKey {
-                private_key,
-                passphrase,
-            } => ss::Secret::Key {
-                private_key: Zeroizing::new(private_key.expose().to_string()),
-                passphrase: passphrase
-                    .as_ref()
-                    .map(|p| Zeroizing::new(p.expose().to_string())),
-            },
-            CredentialKind::Agent { .. } => {
-                return Err(format!(
-                    "{name} signs in with the SSH agent on this computer, which the server \
-                     can\u{2019}t use"
-                ));
-            }
-            CredentialKind::AskEveryTime => {
-                return Err(format!(
-                    "{name} asks for its login when connecting, which the server can\u{2019}t do"
-                ));
-            }
-        };
-        (cred.username.clone(), secret)
-    };
-    let mine: Vec<KnownHostEntry> = known
-        .iter()
-        .filter(|k| k.port == port && k.host.eq_ignore_ascii_case(&address))
-        .cloned()
-        .collect();
-    Ok(ss::Target {
-        protocol,
-        address,
-        port,
-        username,
-        secret,
-        known_hosts: known_keys(&mine),
-        jump: jump.map(Box::new),
-        algorithms: algorithm_names(&settings.algorithms.value),
-    })
-}
 
 /// The server sessions level a host's setting asks for (the server may
 /// still fall back from level 2 to level 1).
@@ -110,41 +22,10 @@ pub fn level_of(s: opnterm_core::model::ServerSessions) -> ss::Level {
 /// sessions), or why it can't, in which case the app connects as usual.
 /// `forwards`: the host has port forwards, which run on this computer.
 pub fn server_target(plan: &ConnectPlan, forwards: bool) -> Result<ss::Target, String> {
-    let name = &plan.host.name;
     if forwards {
-        return Err(format!(
-            "{name} has port forwards, which run on this computer"
-        ));
+        return Err(has_forwards(&plan.host.name));
     }
-    let jumps = plan.jumps.as_ref().map_err(|e| e.to_string())?;
-    // Only the first connection runs a proxy command.
-    let first_proxy = match jumps.first() {
-        Some(j) => j
-            .settings
-            .proxy_command
-            .value
-            .is_some()
-            .then(|| j.host.name.clone()),
-        None => plan
-            .settings
-            .proxy_command
-            .value
-            .is_some()
-            .then(|| name.clone()),
-    };
-    if let Some(h) = first_proxy {
-        return Err(format!(
-            "{h} connects through a proxy command, which runs on this computer"
-        ));
-    }
-    let mut jump = None;
-    for j in jumps {
-        if j.host.protocol != Protocol::Ssh {
-            return Err(format!("the jump host {} is not an SSH host", j.host.name));
-        }
-        jump = Some(sealed_hop(&j.host, &j.settings, &plan.known_hosts, jump)?);
-    }
-    sealed_hop(&plan.host, &plan.settings, &plan.known_hosts, jump)
+    target_through(&plan.host, &plan.settings, &plan.jumps, &plan.known_hosts)
 }
 
 /// Why a tab doesn't run on the server.

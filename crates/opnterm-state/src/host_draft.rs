@@ -4,8 +4,7 @@
 
 use opnterm_core::ids::{FolderId, WorkspaceId};
 use opnterm_core::inherit::{
-    EffectiveSettings, ResolvedCredential, Source, folder_chain, resolve, source_label,
-    sudo_password_in,
+    EffectiveSettings, ResolvedCredential, Source, source_label, sudo_password_in,
 };
 use opnterm_core::jump::{JumpError, JumpHop, jump_chain};
 use opnterm_core::model::{CredentialChoice, Host, Inheritable, Protocol, Workspace};
@@ -70,10 +69,7 @@ pub fn preview_host(form: &HostForm, base: Option<&Host>, workspace: WorkspaceId
     }
 }
 
-pub fn effective(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> EffectiveSettings {
-    let chain = folder_chain(&snap.folders, host.folder);
-    resolve(host, &chain, ws, &snap.credentials)
-}
+pub use opnterm_core::hub_target::{effective, jump_hops};
 
 /// The card shown under "Inherit from folder".
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -264,24 +260,6 @@ pub fn jump_preview(
         effective(h, &with, ws).jump_host.value
     })?;
     Ok(chain.into_iter().map(|h| h.name.clone()).collect())
-}
-
-/// The hosts to go through to reach `host`, each with its own settings.
-pub fn jump_hops(
-    host: &Host,
-    snap: &WorkspaceSnapshot,
-    ws: &Workspace,
-) -> Result<Vec<JumpHop>, JumpError> {
-    let chain = jump_chain(host, &snap.hosts, |h| {
-        effective(h, snap, ws).jump_host.value
-    })?;
-    Ok(chain
-        .into_iter()
-        .map(|h| JumpHop {
-            host: h.clone(),
-            settings: effective(h, snap, ws),
-        })
-        .collect())
 }
 
 pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> ConnectPlan {

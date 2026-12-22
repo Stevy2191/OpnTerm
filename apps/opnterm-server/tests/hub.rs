@@ -485,3 +485,169 @@ fn an_unlocked_app_moves_an_account_end_to_end() {
     assert_eq!(h.list()["workspaces"], json!([]));
     assert_eq!(h.pull().len(), 1);
 }
+
+/// Hands `ws` over and files `envs` in it, sealed with its key. The server
+/// is told each belongs to `ws`, whatever it says inside.
+fn moved_with(h: &Hub, ws: Uuid, envs: &[(Uuid, opnterm_sync::Envelope)]) {
+    let k = WorkspaceKey::generate();
+    assert_eq!(h.register(ws, &k).0, 200);
+    let mut items = vec![key_item(ws)];
+    items.extend(envs.iter().map(|(id, e)| {
+        let ct = k.encrypt_item(*id, 1, ws, &serde_json::to_vec(e).unwrap());
+        json!({"id": id, "base_version": 0, "version": 1, "deleted": false,
+               "ciphertext": b64(&ct), "workspace": ws, "seal": "workspace"})
+    }));
+    h.push(items);
+    h.done(ws);
+}
+
+fn env(ws: Uuid, kind: &str, payload: impl serde::Serialize) -> opnterm_sync::Envelope {
+    opnterm_sync::Envelope {
+        workspace: ws,
+        kind: kind.into(),
+        format: opnterm_core::store::RECORD_FORMAT,
+        deleted: false,
+        updated_at_ms: 1,
+        payload: Some(serde_json::to_value(payload).unwrap()),
+    }
+}
+
+/// A workspace "Lab" with one SSH host, 192.0.2.10, that signs in as `ops`.
+fn lab(ws: Uuid) -> (Uuid, Vec<(Uuid, opnterm_sync::Envelope)>) {
+    use opnterm_core::model::*;
+    let w = WorkspaceId(ws);
+    let cred = Credential {
+        id: opnterm_core::ids::CredentialId::new(),
+        workspace: w,
+        name: "ops login".into(),
+        username: "ops".into(),
+        domain: None,
+        kind: CredentialKind::VaultPassword {
+            password: "pw-made-up-1".into(),
+        },
+        notes: String::new(),
+    };
+    let mut host = Host {
+        id: opnterm_core::ids::HostId::new(),
+        workspace: w,
+        folder: None,
+        name: "web".into(),
+        protocol: Protocol::Ssh,
+        address: "192.0.2.10".into(),
+        port: None,
+        order_key: opnterm_core::order::OrderKey::first(),
+        settings: HostSettings::default(),
+    };
+    host.settings.credential = CredentialChoice::Saved(cred.id);
+    let envs = vec![
+        (
+            workspace_info_id(w),
+            env(ws, "workspace_info", json!({"name": "Lab"})),
+        ),
+        (cred.id.0, env(ws, "credential", &cred)),
+        (host.id.0, env(ws, "host", &host)),
+    ];
+    (host.id.0, envs)
+}
+
+fn hub_target(h: &Hub, host: Uuid) -> (u16, Value) {
+    h.s.get_auth(&format!("/v1/test/hub-target/{host}"), &h.at)
+}
+
+#[test]
+fn the_server_reads_a_moved_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = random_secret();
+    let h = hub(dir.path(), &secret);
+    let (host, envs) = lab(W);
+    moved_with(&h, W, &envs);
+    let want = json!({"address": "192.0.2.10", "username": "ops"});
+    assert_eq!(hub_target(&h, host), (200, want.clone()));
+    let (st, v) = hub_target(&h, n(9));
+    assert_eq!((st, code(&v)), (404, "not_found"));
+
+    // What is kept in memory follows the account's changes.
+    let mut gone = item(host, W, "workspace", 1);
+    gone["deleted"] = json!(true);
+    let h = h.restart(dir.path(), &secret, &[]);
+    assert_eq!(hub_target(&h, host), (200, want));
+    h.push(vec![gone]);
+    assert_eq!(hub_target(&h, host).0, 404);
+}
+
+#[test]
+fn another_accounts_host_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = hub(dir.path(), &random_secret());
+    let (host, envs) = lab(W);
+    moved_with(&h, W, &envs);
+    set_setting(dir.path(), "registration_open", "true");
+    let b = Account::new("b@example.com");
+    let (_, v) = h.s.post("/v1/register", &b.register_body(None, None));
+    let path = format!("/v1/test/hub-target/{host}");
+    let (st, v) = h.s.get_auth(&path, &access(&v));
+    assert_eq!((st, code(&v)), (403, "not_moved"));
+}
+
+#[test]
+fn an_item_filed_under_another_workspace_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = hub(dir.path(), &random_secret());
+    let (host, mut envs) = lab(W);
+    let (stray, other) = lab(n(0xa2));
+    envs.extend(other);
+    moved_with(&h, W, &envs);
+    assert_eq!(hub_target(&h, host).0, 200);
+    let (st, v) = hub_target(&h, stray);
+    assert_eq!((st, code(&v)), (404, "not_found"));
+}
+
+#[test]
+fn an_unmoved_account_is_told_to_unlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = hub(dir.path(), &random_secret());
+    let (st, v) = hub_target(&h, n(1));
+    assert_eq!((st, code(&v)), (403, "not_moved"));
+    assert_eq!(v["message"], opnterm_proto::hub::NOT_MOVED);
+}
+
+#[test]
+fn a_host_the_server_cant_run_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = hub(dir.path(), &random_secret());
+    let (host, mut envs) = lab(W);
+    // Its credential is gone.
+    envs.remove(1);
+    moved_with(&h, W, &envs);
+    let (st, v) = hub_target(&h, host);
+    assert_eq!((st, code(&v)), (403, "forbidden"));
+    assert_eq!(v["message"], "the saved credential of web is missing");
+}
+
+#[test]
+fn nothing_readable_reaches_disk_or_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = hub(dir.path(), &random_secret());
+    let (host, envs) = lab(W);
+    moved_with(&h, W, &envs);
+    assert_eq!(hub_target(&h, host).0, 200);
+    let lines = h.s.lines.clone();
+    assert_eq!(h.s.stop().code(), Some(0));
+    let log = lines.lock().unwrap().join("\n");
+    assert!(log.contains("moved"), "the log is the server's: {log}");
+    for needle in ["pw-made-up-1", "192.0.2.10", "ops login"] {
+        assert!(!log.contains(needle), "{needle} is in the log");
+        for f in std::fs::read_dir(dir.path()).unwrap() {
+            let f = f.unwrap().path();
+            if f.is_dir() {
+                continue;
+            }
+            let data = std::fs::read(&f).unwrap();
+            assert!(
+                !data.windows(needle.len()).any(|w| w == needle.as_bytes()),
+                "{needle} found in clear in {}",
+                f.display()
+            );
+        }
+    }
+}

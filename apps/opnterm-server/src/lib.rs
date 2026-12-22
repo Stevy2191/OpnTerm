@@ -48,6 +48,8 @@ pub(crate) struct AppState {
     pub sessions_key: sessions::SessionsKey,
     /// The workspace keys the server opened, in memory only (#131).
     pub hub_keys: hub::keys::HubKeys,
+    /// The workspaces it read with them, in memory only.
+    pub hub_opened: hub::open::Opened,
     /// Server-session handoffs, in memory only.
     pub handoffs: sessions::Handoffs,
     /// Sessions running on the server.
@@ -126,6 +128,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         relay: Arc::new(relay::Relay::new(config.relay.clone(), stop_rx)),
         sessions_key: sessions::SessionsKey::new(config.sessions_key.clone()),
         hub_keys: hub::keys::HubKeys::default(),
+        hub_opened: hub::open::Opened::default(),
         handoffs: sessions::Handoffs::default(),
         live: sessions::live::Live::new(config.sessions.clone()),
         tickets: sessions::attach::Tickets::default(),

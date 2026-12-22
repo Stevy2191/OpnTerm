@@ -9,18 +9,16 @@ use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::{ResolvedCredential, folder_chain, resolve, source_label};
 use opnterm_core::main_layout::{CardHas, DRAWER, HostAction, card_actions};
 use opnterm_core::model::{
-    Credential, CredentialKind, Folder, Host, HostSettings, Protocol, Snippet, SortMode, Workspace,
-    WorkspaceKind,
+    Credential, CredentialKind, Folder, Host, Protocol, Snippet, SortMode, Workspace,
 };
 use opnterm_core::network::Network;
-use opnterm_core::order::{NodeRef, natural_cmp, sorted_children};
-use opnterm_core::repo::{KnownHostEntry, WorkspaceInfo, WorkspaceSnapshot};
+use opnterm_core::order::{NodeRef, sorted_children};
+use opnterm_core::repo::{KnownHostEntry, WorkspaceSnapshot};
 use opnterm_core::store::RecordKind;
 use opnterm_sync::SyncError;
+use opnterm_sync::snapshot::{OpenedWorkspace, parse, workspaces_from};
 use opnterm_vault::UnlockedVault;
-use serde::de::DeserializeOwned;
-use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -40,6 +38,23 @@ pub struct WorkspaceView {
     pub scripts: Vec<opnterm_core::scripts::Script>,
     /// Backup destinations (#21), by name.
     pub destinations: Vec<opnterm_core::destinations::Destination>,
+}
+
+impl From<OpenedWorkspace> for WorkspaceView {
+    fn from(o: OpenedWorkspace) -> WorkspaceView {
+        let s = o.snap;
+        WorkspaceView {
+            workspace: Some(o.workspace),
+            folders: s.folders,
+            hosts: s.hosts,
+            credentials: s.credentials,
+            known_hosts: s.known_hosts,
+            snippets: s.snippets,
+            networks: s.networks,
+            scripts: s.scripts,
+            destinations: s.destinations,
+        }
+    }
 }
 
 impl WorkspaceView {
@@ -134,41 +149,15 @@ pub struct VaultView {
     pub skins: Vec<opnterm_core::look::SyncedSkin>,
 }
 
-#[derive(Default)]
-struct Parts {
-    name: Option<String>,
-    info_deleted: bool,
-    defaults: Option<HostSettings>,
-    folders: Vec<Folder>,
-    hosts: Vec<Host>,
-    credentials: Vec<Credential>,
-    known_hosts: Vec<KnownHostEntry>,
-    snippets: Vec<Snippet>,
-    networks: Vec<Network>,
-    scripts: Vec<opnterm_core::scripts::Script>,
-    destinations: Vec<opnterm_core::destinations::Destination>,
-    live: usize,
-}
-
-fn parse<T: DeserializeOwned>(v: Value, unreadable: &mut usize) -> Option<T> {
-    match serde_json::from_value(v) {
-        Ok(t) => Some(t),
-        Err(_) => {
-            *unreadable += 1;
-            None
-        }
-    }
-}
-
 impl VaultView {
     /// Opens every cached item with the vault key. `server_url` is what the
     /// workspaces are on (this page's own origin).
     pub fn decrypt(vault: &UnlockedVault, cache: &ItemCache, server_url: &str) -> VaultView {
         let mut out = VaultView::default();
-        let mut parts: BTreeMap<Uuid, Parts> = BTreeMap::new();
         let keys: HashMap<_, _> = cache.workspace_keys(vault).into_iter().collect();
         let ids: std::collections::BTreeSet<&Uuid> =
             cache.items.keys().chain(cache.pending.keys()).collect();
+        let mut envs = Vec::with_capacity(ids.len());
         for id in ids {
             let item = cache.current(id).expect("listed above");
             let ws = WorkspaceId(item.workspace.unwrap_or_default());
@@ -180,7 +169,7 @@ impl VaultView {
                 item.version,
                 &item.ciphertext.0,
             );
-            let env = match opened {
+            let mut env = match opened {
                 Ok(e) => e,
                 Err(SyncError::NewerFormat { .. }) => {
                     out.newer += 1;
@@ -191,95 +180,25 @@ impl VaultView {
                     continue;
                 }
             };
-            let p = parts.entry(env.workspace).or_default();
-            let Some(kind) = RecordKind::parse(&env.kind) else {
-                continue;
-            };
-            let Some(payload) = env.payload else {
-                if kind == RecordKind::WorkspaceInfo {
-                    p.info_deleted = true;
+            // The account's look and skins (#112): not a workspace.
+            match (RecordKind::parse(&env.kind), env.payload.take()) {
+                (Some(RecordKind::Look), Some(p)) => {
+                    out.look = parse(p, &mut out.unreadable);
                 }
-                continue;
-            };
-            let u = &mut out.unreadable;
-            match kind {
-                RecordKind::WorkspaceInfo => {
-                    p.name = parse::<WorkspaceInfo>(payload, u).map(|i| i.name);
+                (Some(RecordKind::Skin), Some(p)) => {
+                    out.skins.extend(parse(p, &mut out.unreadable));
                 }
-                RecordKind::WorkspaceDefaults => p.defaults = parse(payload, u),
-                RecordKind::Folder => p.folders.extend(parse(payload, u)),
-                RecordKind::Host => p.hosts.extend(parse(payload, u)),
-                RecordKind::Credential => p.credentials.extend(parse(payload, u)),
-                RecordKind::KnownHost => p.known_hosts.extend(parse(payload, u)),
-                RecordKind::Snippet => p.snippets.extend(parse(payload, u)),
-                RecordKind::Script => p.scripts.extend(parse(payload, u)),
-                RecordKind::Destination => p.destinations.extend(parse(payload, u)),
-                RecordKind::Network => p.networks.extend(parse(payload, u)),
-                // The account's look and skins (#112): not a workspace.
-                RecordKind::Look => {
-                    out.look = parse(payload, u);
-                    continue;
-                }
-                RecordKind::Skin => {
-                    out.skins.extend(parse(payload, u));
-                    continue;
-                }
-                // Only for opening the workspace's items.
-                RecordKind::WorkspaceKey => continue,
-                // These never sync.
-                RecordKind::ServerSession | RecordKind::SyncConflict | RecordKind::NetworkKey => {
-                    continue;
+                (_, payload) => {
+                    env.payload = payload;
+                    envs.push(env);
                 }
             }
-            p.live += 1;
         }
-        for (id, p) in parts {
-            if p.info_deleted || p.live == 0 {
-                continue;
-            }
-            let ws = WorkspaceId(id);
-            // A record must belong to the workspace it was filed under.
-            let mut v = WorkspaceView {
-                workspace: Some(Workspace {
-                    id: ws,
-                    name: p.name.unwrap_or_else(|| "Workspace".into()),
-                    kind: WorkspaceKind::Server {
-                        url: server_url.to_string(),
-                    },
-                    defaults: p.defaults.unwrap_or_default(),
-                }),
-                folders: p.folders,
-                hosts: p.hosts,
-                credentials: p.credentials,
-                known_hosts: p.known_hosts,
-                snippets: p.snippets,
-                networks: p.networks,
-                scripts: p.scripts,
-                destinations: p.destinations,
-            };
-            v.folders.retain(|f| f.workspace == ws);
-            v.hosts.retain(|h| h.workspace == ws);
-            v.credentials.retain(|c| c.workspace == ws);
-            v.snippets.retain(|c| c.workspace == ws);
-            v.scripts.retain(|c| c.workspace == ws);
-            v.scripts
-                .sort_by(|a, b| opnterm_core::order::natural_cmp(&a.name, &b.name));
-            v.destinations.retain(|d| d.workspace == ws);
-            v.destinations
-                .sort_by(|a, b| opnterm_core::order::natural_cmp(&a.name, &b.name));
-            v.networks.retain(|n| n.workspace == ws);
-            v.networks
-                .sort_by(|a, b| natural_cmp(&a.name, &b.name).then(a.id.0.cmp(&b.id.0)));
-            v.snippets
-                .sort_by(|a, b| a.order_key.cmp(&b.order_key).then(a.id.0.cmp(&b.id.0)));
-            v.credentials
-                .sort_by(|a, b| natural_cmp(&a.name, &b.name).then(a.id.0.cmp(&b.id.0)));
-            out.workspaces.push(v);
-        }
+        let (workspaces, unreadable) = workspaces_from(envs, server_url);
+        out.unreadable += unreadable;
+        out.workspaces = workspaces.into_iter().map(WorkspaceView::from).collect();
         out.pending = cache.pending.len();
         out.notices = crate::edit::notices(vault, cache);
-        out.workspaces
-            .sort_by(|a, b| natural_cmp(a.name(), b.name()).then(a.id().0.cmp(&b.id().0)));
         out
     }
 
@@ -876,7 +795,9 @@ mod tests {
     use crate::cache::CachedItem;
     use opnterm_core::ids::CredentialId;
     use opnterm_core::model::CredentialChoice;
+    use opnterm_core::model::HostSettings;
     use opnterm_core::order::OrderKey;
+    use opnterm_core::repo::WorkspaceInfo;
     use opnterm_core::repo::workspace_info_id;
     use opnterm_core::store::RECORD_FORMAT;
     use opnterm_proto::B64;

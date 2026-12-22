@@ -32,6 +32,7 @@ mod recover;
 pub mod server_page;
 pub mod server_run;
 pub mod server_tabs;
+pub mod snapshot;
 #[cfg(feature = "test-util")]
 pub mod testing;
 mod transport;

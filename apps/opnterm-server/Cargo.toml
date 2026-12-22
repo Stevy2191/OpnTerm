@@ -50,6 +50,9 @@ russh-sftp = "=3.0.1"
 # Server sessions: the apps' SSH and Telnet clients (ring, as above), and a
 # terminal emulator that keeps each session's screen and scrollback.
 opnterm-core = { path = "../../crates/opnterm-core", default-features = false }
+# The apps' sync items: opening the ones of a workspace handed over (#131)
+# and putting them together, as the browser does.
+opnterm-sync = { path = "../../crates/opnterm-sync", default-features = false }
 opnterm-metrics = { path = "../../crates/opnterm-metrics" }
 # The installer's admin account: its temporary password's auth key, made
 # the way the apps make it.

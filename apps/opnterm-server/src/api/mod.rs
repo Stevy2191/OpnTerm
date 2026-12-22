@@ -10,7 +10,7 @@ pub(crate) mod history;
 mod info;
 pub(crate) mod passkey;
 mod recovery;
-mod sync;
+pub(crate) mod sync;
 mod totp;
 pub(crate) mod update;
 
@@ -33,7 +33,13 @@ pub const BODY_LIMIT: usize = 128 * 1024;
 pub(crate) type State = Arc<AppState>;
 
 pub fn router(state: State) -> Router {
-    Router::new()
+    let routes = Router::new();
+    #[cfg(debug_assertions)]
+    let routes = routes.route(
+        "/v1/test/hub-target/{host}",
+        get(crate::hub::open::test_target),
+    );
+    routes
         .route(paths::INFO, get(info::info))
         .route(paths::STATUS, get(info::status))
         .route(paths::PRELOGIN, post(auth::prelogin))

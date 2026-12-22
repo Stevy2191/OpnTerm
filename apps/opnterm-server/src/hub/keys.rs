@@ -32,8 +32,6 @@ pub struct HubKeys {
 impl HubKeys {
     /// The key of `uid`'s workspace `ws`. `NotMoved` when the server has
     /// none, or its copy is sealed to a sessions key it no longer has.
-    // Its first caller comes with resolving hosts on the server.
-    #[allow(dead_code)]
     pub async fn get(
         &self,
         state: &State,
