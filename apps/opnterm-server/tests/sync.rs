@@ -150,7 +150,7 @@ fn push_conflict_returns_current_and_writes_nothing() {
             "results": [{
                 "status": "conflict",
                 "current": {"id": id(1), "version": 1, "revision": 1,
-                            "ciphertext": b64(b"server copy")},
+                            "ciphertext": b64(b"server copy"), "seal": "account"},
             }],
             "server_revision": 1,
         })
