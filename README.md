@@ -11,7 +11,7 @@ open them in tabs and split panes next to a local shell.
 ![Status: pre-release](https://img.shields.io/badge/status-pre--release-orange)
 ![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)
 
-![OpnTerm with the host sidebar, a local shell and a split pane](docs/screenshots/main.png)
+![OpnTerm with two terminals side by side](docs/screenshots/main.png)
 
 Free and open source, for Apple Silicon Macs, Windows 10 and 11 (x86-64) and x86-64
 Linux (Debian, Ubuntu, Fedora, Arch), with an Android app. Your
@@ -55,13 +55,15 @@ host once you're in.
 **Terminal**
 - Tabs, scrollback and search, with clickable URLs and mouse support for tmux, vim and
   htop.
-- Split panes, up to four side by side: drag a tab onto the edge of a pane, or use the
-  **Split** buttons in the tab bar. Type into several panes at once with the shared
+- Split panes, up to four at once: drag a tab onto the edge of a pane, or use the
+  **Split** buttons in the tab bar, and pick a layout (side by side, stacked, grid, or
+  one big with the rest stacked). Type into several panes at once with the shared
   keyboard.
 - Local shell tabs: your login shell, or PowerShell on Windows.
 - Output coloured by device type (Cisco IOS, Junos, Linux), auto-detected per session.
 - Snippets: send the commands you use often to one tab or many, with `{placeholders}`.
-- Five skins, from Default Dark to Copper Circuit and Cursed, and you can make your own.
+- Five skins, from Default Dark to Copper Circuit and Cursed, 10 colour themes (Nord,
+  Dracula, Catppuccin and more), and you can make your own.
 
 **SSH and more**
 - Password, key, keyboard-interactive and agent sign-in (Bitwarden SSH agent too),
@@ -75,6 +77,9 @@ host once you're in.
 - Folders inside folders, with defaults that hosts inherit, and saved credentials.
 - A Dashboard with status, CPU, memory, disk and Docker for every host, kept on this
   computer only.
+- Network Discovery: scan a subnet and see each device's name, maker, system and open
+  ports, then tick the ones to add as hosts. Across a router it can ask SNMP devices for
+  their MAC addresses.
 - Import and export as `.opnterm` files, encrypted when they include secrets.
 
 **Security**
@@ -105,6 +110,9 @@ The full list is in **[docs/FEATURES.md](docs/FEATURES.md)**, and what's next is
 
 <table>
   <tr>
+    <td colspan="2"><a href="docs/screenshots/hosts.png"><img src="docs/screenshots/hosts.png" alt="The hosts list open beside two terminals, with folders and each host's buttons"></a><br><sub>Hosts list</sub></td>
+  </tr>
+  <tr>
     <td colspan="2"><a href="docs/screenshots/dashboard.png"><img src="docs/screenshots/dashboard.png" alt="The Dashboard with host status, CPU, memory, disk and Docker"></a><br><sub>Dashboard</sub></td>
   </tr>
   <tr>
@@ -112,7 +120,7 @@ The full list is in **[docs/FEATURES.md](docs/FEATURES.md)**, and what's next is
     <td width="50%"><a href="docs/screenshots/credentials.png"><img src="docs/screenshots/credentials.png" alt="Saved credentials and which folders use them"></a><br><sub>Saved credentials, shared by folders</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" alt="Appearance and font settings"></a><br><sub>Settings</sub></td>
+    <td width="50%"><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" alt="Appearance settings: skins, colour themes and accent colour"></a><br><sub>Settings</sub></td>
     <td width="50%"><a href="docs/screenshots/light.png"><img src="docs/screenshots/light.png" alt="The Default Light skin"></a><br><sub>Default Light skin</sub></td>
   </tr>
   <tr>
@@ -124,8 +132,8 @@ The full list is in **[docs/FEATURES.md](docs/FEATURES.md)**, and what's next is
   </tr>
 </table>
 
-<sub>Screenshots use sample hosts and were taken on Linux. On macOS the title bar shows
-the standard window buttons and shortcuts read ⌘.</sub>
+<sub>Screenshots use sample hosts and were taken on a Mac. On Linux and Windows the title
+bar has that system's window buttons and shortcuts use Ctrl+Shift.</sub>
 
 </details>
 
