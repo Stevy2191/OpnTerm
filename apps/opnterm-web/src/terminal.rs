@@ -1317,6 +1317,19 @@ impl Ask for PageAsk {
         Box::pin(save_known_host(self.ctx, self.workspace, entry))
     }
 
+    fn send_changes(&self) -> LocalBoxFuture<'static, ()> {
+        let ctx = self.ctx;
+        Box::pin(async move {
+            // Taken: a sync is under way, and this one follows it.
+            let waiting = ctx
+                .account
+                .with_value(|a| a.as_ref().is_none_or(|a| a.unsynced() > 0));
+            if waiting {
+                ctx.sync().await;
+            }
+        })
+    }
+
     fn trusted(&self, entry: KnownHostEntry) {
         let (ctx, terms, ws, tab) = (self.ctx, self.terms, self.workspace, self.tab);
         leptos::task::spawn_local(async move {
@@ -1885,8 +1898,11 @@ fn closed_on_server(sid: uuid::Uuid, tmux: bool, name: String, end: Option<bool>
         let Some(net) = crate::server_page::net(ctx) else {
             return;
         };
+        // Opening the host again must not offer the session as it ends.
+        crate::ending::closing(sid, true);
         leptos::task::spawn_local(async move {
             if let Err(e) = server::end(&net, sid).await {
+                crate::ending::closing(sid, false);
                 crate::toast::show(format!("The session couldn’t be ended: {e}"), None);
             }
             crate::server_page::load_running(ctx);
@@ -1978,7 +1994,11 @@ async fn open_somewhere(
     if server.is_none()
         && p.on_server
         && p.tmux_session.is_none()
-        && let Ok(list) = server::running(net).await
+        && let Ok(mut list) = server::running(net).await
+        && {
+            list.sessions.retain(|r| !crate::ending::is_ending(r.id));
+            true
+        }
         && let Some(r) = detached_for(&list, p.host.0)
     {
         let since = opnterm_web_core::browser::local_time(r.started * 1000);

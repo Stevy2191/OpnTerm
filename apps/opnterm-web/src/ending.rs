@@ -63,6 +63,21 @@ pub(crate) fn ends_with_undo(ctx: Ctx, ids: Vec<Uuid>, text: String) {
     );
 }
 
+thread_local! {
+    /// Sessions a closed tab is ending: the server lists them until it did.
+    static CLOSING: RefCell<HashSet<Uuid>> = RefCell::default();
+}
+
+/// Marks a closed tab's session as ending, or (`false`) as still running.
+pub(crate) fn closing(id: Uuid, yes: bool) {
+    CLOSING.with_borrow_mut(|c| if yes { c.insert(id) } else { c.remove(&id) });
+}
+
+/// Whether the session is being ended from here: not one to attach to.
+pub(crate) fn is_ending(id: Uuid) -> bool {
+    CLOSING.with_borrow(|c| c.contains(&id)) || pending().contains(&id)
+}
+
 /// Asks the server to end `ids`; one it refuses comes back with the error.
 fn end_now(ctx: Ctx, ids: Vec<Uuid>) {
     let Some(net) = net(ctx) else { return };

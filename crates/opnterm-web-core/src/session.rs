@@ -70,6 +70,9 @@ pub trait Ask {
     /// Saves a key the user trusted and syncs it, for a session the server
     /// starts: done once the server has it.
     fn save_trusted(&self, entry: KnownHostEntry) -> LocalBoxFuture<'static, Result<(), String>>;
+    /// Sends the changes the server doesn't have yet, for a session it
+    /// starts: it reads the host from what it has.
+    fn send_changes(&self) -> LocalBoxFuture<'static, ()>;
 }
 
 /// What a session tells the page.

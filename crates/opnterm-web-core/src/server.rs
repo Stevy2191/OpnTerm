@@ -79,6 +79,13 @@ pub async fn start(
     ask: &Rc<dyn Ask>,
     approval: Option<Uuid>,
 ) -> Result<StartOutcome, String> {
+    // Asked first: a start that can't work would show as an error in the
+    // browser's console at every terminal.
+    let status = opnterm_sync::server_sessions(&net.client, &net.shared).await;
+    if status.is_ok_and(|s| !s.allowed || !(s.per_session || s.stored)) {
+        return Ok(StartOutcome::Off);
+    }
+    ask.send_changes().await;
     let mut asked = false;
     loop {
         let started = server_run::start(
@@ -101,16 +108,12 @@ pub async fn start(
             Err(StartError::Off) => return Ok(StartOutcome::Off),
             Err(StartError::AtLimit(why)) => return Ok(StartOutcome::AtLimit(why)),
             Err(StartError::Failed(m)) => return Err(m),
-            Err(StartError::HostKeyChanged {
-                host,
-                port,
-                expected,
-                got,
-            }) => {
-                return Err(ssh_error(
-                    &hop_name(plan, &host, port),
-                    SshError::HostKeyMismatch { expected, got },
-                ));
+            // Connecting from the page asks whether to replace the key.
+            Err(StartError::HostKeyChanged { host, port, .. }) => {
+                return Ok(StartOutcome::Unavailable(format!(
+                    "the host key of {} changed",
+                    hop_name(plan, &host, port)
+                )));
             }
             Err(StartError::HostKeyUnknown {
                 host,

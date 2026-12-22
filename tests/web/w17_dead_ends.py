@@ -10,6 +10,7 @@ tunnel."""
 import json
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import VISIBLE, Browser  # noqa: E402
@@ -236,7 +237,7 @@ with Browser(1300, 900) as b:
     # (one dot per host row: its status; nothing more),
     # Running sessions, Tunnels and Scheduled snippets.
     b.wait("!!document.querySelector('.server-toggle .server-count')", "the running count", 45)
-    assert b.js("document.querySelector('.server-toggle .server-count').innerText.trim()") == "1"
+    count = "document.querySelector('.server-toggle .server-count')?.innerText.trim() ?? '0'"
     assert not b.js("!!document.querySelector('.sidebar .running-list')"), "lists left in the sidebar"
     show(b, "cred-gone")
     assert not b.js("!!window.__row('cred-gone').querySelector('.on-server')"), "a second dot on the row"
@@ -251,7 +252,12 @@ with Browser(1300, 900) as b:
     b.wait(f"document.querySelector('{running}')?.innerText.includes('cred-gone')",
            "the running session", 30)
     card = "[...document.querySelectorAll('.server-card')].find(c => c.innerText.includes('{}'))"
-    assert "1 of 20 allowed" in b.js(card.format("Running sessions") + ".innerText")
+    # The terminals still open from above, once the list is up to date (it
+    # is fetched every 20 seconds).
+    time.sleep(21)
+    n = int(b.js(count))
+    assert n >= 1, n
+    assert f"{n} of 20 allowed" in b.js(card.format("Running sessions") + ".innerText")
     assert b.js(card.format("Running sessions") + ".classList.contains('chosen')")
     assert "A session nobody attaches to ends by itself after 8 h" in b.js(
         "document.querySelector('.server-page .server-list-head').innerText")
@@ -259,14 +265,15 @@ with Browser(1300, 900) as b:
     b.shot("w17-6-server.png")
     # End: the row and the count go at once; Undo brings them back, and
     # nothing reached the server.
-    b.js(f"[...document.querySelectorAll('{running} button')].find(x => x.innerText == 'End').click()")
-    b.wait(f"!document.querySelector('{running}')", "the row gone at once", 5)
-    b.wait("!document.querySelector('.server-toggle .server-count')", "the count gone at once", 5)
+    rows = f"[...document.querySelectorAll('{running} tr')].filter(r => r.innerText.includes('cred-gone'))"
+    had = b.js(rows + ".length")
+    b.js(f"[...{rows}[0].querySelectorAll('button')].find(x => x.innerText == 'End').click()")
+    b.wait(f"{rows}.length == {had - 1}", "the row gone at once", 5)
+    b.wait(f"({count}) == '{n - 1}'", "the count down at once", 5)
     b.wait("document.querySelector('.toast')?.innerText.includes('Ended cred-gone session')", "the note")
     b.js("[...document.querySelectorAll('.toast button')].find(x => x.innerText == 'Undo').click()")
-    b.wait(f"document.querySelector('{running}')?.innerText.includes('cred-gone')", "the row back", 30)
-    b.wait("document.querySelector('.server-toggle .server-count')?.innerText.trim() == '1'",
-           "the count back", 30)
+    b.wait(f"{rows}.length == {had}", "the row back", 30)
+    b.wait(f"({count}) == '{n}'", "the count back", 30)
     b.shot("w17-6a-undo.png")
     # The Tunnels card: every SSH host the server can sign in to, to add one
     # to; the choice is remembered.

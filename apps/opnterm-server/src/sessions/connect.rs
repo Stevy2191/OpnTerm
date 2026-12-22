@@ -203,7 +203,18 @@ async fn ssh(stream: Stream, hop: &Target) -> Result<SshClient, Failure> {
              can't answer questions the host asks while signing in)",
             hop.address
         ))),
-        Err(e) => Err(Failure::Failed(format!("{}: {e}", hop.address))),
+        Err(e) => Err(Failure::Failed(ssh_text(&hop.address, &e))),
+    }
+}
+
+/// Why the SSH connection to `address` failed, in the apps' words.
+fn ssh_text(address: &str, e: &SshError) -> String {
+    match e {
+        SshError::NoCommonAlgorithm(k) => format!(
+            "{address} and OpnTerm have no {k} algorithm in common. If it is an older device, \
+             edit the host and set SSH algorithms to Also older ones."
+        ),
+        e => format!("{address}: {e}"),
     }
 }
 
@@ -314,6 +325,17 @@ mod tests {
             jump: jump.map(Box::new),
             algorithms: vec![],
         }
+    }
+
+    #[test]
+    fn no_common_algorithm_says_what_to_change() {
+        let t = ssh_text("10.0.0.2", &SshError::NoCommonAlgorithm("Kex".into()));
+        assert!(t.starts_with("10.0.0.2 and OpnTerm have no Kex"), "{t}");
+        assert!(t.contains("Also older ones"), "{t}");
+        assert_eq!(
+            ssh_text("10.0.0.2", &SshError::Io("reset".into())),
+            format!("10.0.0.2: {}", SshError::Io("reset".into()))
+        );
     }
 
     #[test]

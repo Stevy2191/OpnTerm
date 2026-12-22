@@ -362,8 +362,15 @@ with Browser(1300, 900) as a:
         i.value = ''; i.dispatchEvent(new Event('input', {bubbles: true})); })()""")
     print("11b About: tags, colour, icon and Listed under saved and shown; a tag searches")
 
-    # The Dashboard: hosts the server does not check, each with a way to
-    # set it up.
+    # The Dashboard: hosts the server does not check; one with Collect
+    # metrics off has a way to set it up.
+    a.row_menu("modern", "Edit\u2026")
+    heading(a, "modern", "the host editor for metrics off")
+    a.js("window.__tab('Monitoring')")
+    a.js("window.__flip('Collect metrics')")
+    assert a.js("window.__switch('Collect metrics').checked") is False
+    submit(a)
+    closed(a, "metrics off saved")
     a.js("document.querySelector('.page-tab').click()")
     a.wait("!!document.querySelector('.dashboard-page')", "the dashboard")
     a.wait("!!document.querySelector('.unchecked-row')", "the hosts not checked", 20)
