@@ -527,6 +527,60 @@ fn an_old_schedule_without_its_snippet_turns_off() {
         (&all[0]["name"], &all[0]["body"]),
         (&json!("Disk"), &json!("df -h"))
     );
+    // Told, not only shown in the list.
+    let told =
+        "Scheduled snippet \u{201c}Disk\u{201d} is off. Pick its snippet again to turn it on.";
+    assert!(
+        titles(&s, &a).iter().any(|t| t == told),
+        "{:?}",
+        titles(&s, &a)
+    );
+}
+
+/// Its time passed while the account had not switched over: it waits for the
+/// next one, not run at whatever hour the person unlocks.
+#[test]
+fn an_overdue_old_schedule_waits_for_its_next_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path());
+    let m = moved::Moved::moving(&s, &a, me);
+    let host = m.telnet(&s, &a, closed_port());
+    m.snippet(&s, &a, "Disk", "df -h");
+    let id = old_schedule(dir.path(), me, host, "Disk", "df -h");
+    db(dir.path())
+        .execute(
+            "UPDATE scheduled_snippets SET next_run = ?1",
+            [now() - 5 * 3600],
+        )
+        .unwrap();
+    m.done(&s, &a);
+    three_ticks();
+    assert_eq!(runs_of(&s, &a, &id), Runs::new());
+    let all = schedules(&s, &a);
+    assert_eq!(all[0]["enabled"], true, "{all:?}");
+    let next = all[0]["next_run"].as_i64().unwrap();
+    assert!(next > now() + 3000, "{next}");
+}
+
+/// The account moved, but the server stopped before it linked the schedule.
+#[test]
+fn a_schedule_left_unlinked_is_linked_not_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path());
+    let m = moved::Moved::new(&s, &a, me);
+    let host = m.telnet(&s, &a, closed_port());
+    let disk = m.snippet(&s, &a, "Disk", "df -h");
+    old_schedule(dir.path(), me, host, "Disk", "df -h");
+    db(dir.path())
+        .execute("UPDATE scheduled_snippets SET next_run = ?1", [now() - 60])
+        .unwrap();
+    three_ticks();
+    let all = schedules(&s, &a);
+    assert_eq!(
+        (&all[0]["enabled"], &all[0]["snippet"]),
+        (&json!(true), &json!(disk)),
+        "{all:?}"
+    );
 }
 
 #[test]

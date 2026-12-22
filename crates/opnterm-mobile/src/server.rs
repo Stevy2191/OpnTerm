@@ -1275,5 +1275,9 @@ mod tests {
             let want = format!("{name} = \"{text}\"");
             assert!(kt.contains(&want), "{want}");
         }
+        let kt = include_str!(
+            "../../../apps/opnterm-android/app/src/main/java/io/github/stevy2191/opnterm/ui/OnServer.kt"
+        );
+        assert!(kt.contains(opnterm_proto::level2::OLD_COMMANDS));
     }
 }

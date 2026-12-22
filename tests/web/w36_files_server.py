@@ -105,4 +105,20 @@ with Browser(1300, 900) as b:
     print("5 extracted on the server; the folder selected; a missing tool said plainly")
     b.shot("w36-files-server.png")
     sh("rm -rf /home/opnterm/w36")
-    b.assert_clean("6")
+
+    # A change that does not reach the server: it would connect with the old
+    # address, so the tab connects from here and says why.
+    b.js("window.__fetch = window.fetch; window.fetch = (r, ...x) => String(r.url || r).includes('/v1/sync/items')"
+         " && (r.method || x[0]?.method) == 'POST' ? Promise.reject(new TypeError('cut off')) : window.__fetch(r, ...x)")
+    b.row_menu("modern", "Edit\u2026")
+    b.dialog("modern", "the host editor")
+    b.js("window.__set('Name', 'modern-b')")
+    b.save()
+    b.wait("!document.querySelector('.modal')", "the host saved")
+    b.js("window.__row('modern-b').querySelector('.term-btn').click()")
+    screen = "(document.querySelector('.tabview:not(.hidden) .xterm-rows')?.innerText || '').replace(/\\s+/g, ' ')"
+    b.wait(screen + ".includes('$')", "a prompt", 60)
+    assert "latest changes yet" in b.js(screen), b.js(screen)
+    b.js("window.fetch = window.__fetch")
+    print("6 a change the server does not have: connected from the page, and said so")
+    b.assert_clean("7")

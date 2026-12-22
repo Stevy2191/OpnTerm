@@ -7,7 +7,9 @@ use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::connect::places;
 use opnterm_web_core::core::server_work::Place;
-use opnterm_web_core::proto::level2::{Run, RunSummary, Schedule, ScheduleRequest, Scheduled};
+use opnterm_web_core::proto::level2::{
+    OLD_COMMANDS, Run, RunSummary, Schedule, ScheduleRequest, Scheduled,
+};
 use opnterm_web_core::server;
 use opnterm_web_core::sync::server_page::{
     NO_HOST, SCHEDULED_EMPTY_BODY, SCHEDULED_EMPTY_TITLE, SCHEDULED_NEEDS,
@@ -40,6 +42,8 @@ struct Draft {
     snippet: Option<Uuid>,
     when: String,
     enabled: bool,
+    /// What it ran, when its snippet was not found.
+    old_commands: Option<String>,
 }
 
 impl Draft {
@@ -51,6 +55,7 @@ impl Draft {
             when: s.schedule.text(),
             // One the server turned off is put right to turn it on again.
             enabled: s.enabled || s.off_reason.is_some(),
+            old_commands: s.old_commands().map(str::to_string),
         }
     }
 
@@ -274,6 +279,10 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
                             }).collect_view()}
                         </select>
                     </label>
+                    {d.old_commands.clone().map(|old| view! {
+                        <p class="muted small">{OLD_COMMANDS}</p>
+                        <pre class="run-output old-commands">{old}</pre>
+                    })}
                     <label>"When"
                         <input class="mono" placeholder="every 30m, every 2h or daily 03:30"
                             prop:value=d.when.clone() on:input=field(|d, v| d.when = v) />

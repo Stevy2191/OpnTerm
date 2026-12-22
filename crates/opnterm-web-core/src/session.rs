@@ -71,8 +71,9 @@ pub trait Ask {
     /// starts: done once the server has it.
     fn save_trusted(&self, entry: KnownHostEntry) -> LocalBoxFuture<'static, Result<(), String>>;
     /// Sends the changes the server doesn't have yet, for a session it
-    /// starts: it reads the host from what it has.
-    fn send_changes(&self) -> LocalBoxFuture<'static, ()>;
+    /// starts: it reads the host from what it has. False: it does not have
+    /// them all.
+    fn send_changes(&self) -> LocalBoxFuture<'static, bool>;
 }
 
 /// What a session tells the page.

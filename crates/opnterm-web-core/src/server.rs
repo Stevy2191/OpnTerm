@@ -85,7 +85,12 @@ pub async fn start(
     if status.is_ok_and(|s| !s.allowed || !s.on) {
         return Ok(StartOutcome::Off);
     }
-    ask.send_changes().await;
+    if !ask.send_changes().await {
+        // It would connect with the old address or login.
+        return Ok(StartOutcome::Unavailable(
+            "it doesn\u{2019}t have this browser\u{2019}s latest changes yet".into(),
+        ));
+    }
     let mut asked = false;
     loop {
         let started = server_run::start(

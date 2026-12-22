@@ -49,8 +49,13 @@ once in the app to switch over."
   otherwise. Set it to **This device** to connect directly. With the server down, the
   apps connect directly by themselves.
 - **One admin switch**, Server sessions, instead of two levels. A server that had either
-  level on has it on after the update. Existing tunnels, schedules and history go on
-  after you unlock.
+  level on has it on after the update. Existing tunnels and history go on after you
+  unlock.
+- **Check your scheduled snippets after you unlock.** A schedule now runs a snippet of
+  the workspace. One whose name and commands match a snippet exactly goes on by itself.
+  Any other is turned off, and you get a notice. Edit it to see the commands it ran, make
+  a snippet with them and choose it. A run missed during the update is not made up: the
+  schedule waits for its next time.
 - **Editing a snippet changes its schedule too:** a schedule now runs the snippet as it
   is in the workspace.
 

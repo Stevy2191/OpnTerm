@@ -14,7 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -384,6 +387,9 @@ fun ScheduledSnippets(state: AppState, modifier: Modifier = Modifier) {
     }
 }
 
+/** `opnterm_proto::level2::OLD_COMMANDS`; a test in opnterm-mobile keeps them the same. */
+private const val OLD_COMMANDS = "It ran the commands below. Make a snippet with them, then choose it here:"
+
 @Composable
 private fun ScheduledEditor(
     existing: ScheduledInfo?,
@@ -412,6 +418,18 @@ private fun ScheduledEditor(
                 }
                 Text("Snippet", style = MaterialTheme.typography.labelMedium)
                 Picker(snippet?.name ?: "Choose a snippet", (host?.snippets ?: emptyList()).map { it.name to it }) { snippet = it }
+                // From before 0.7.0, its snippet not found: what it ran.
+                if (existing != null && existing.snippetId == null && existing.body.isNotBlank()) {
+                    Text(OLD_COMMANDS, style = MaterialTheme.typography.bodySmall)
+                    SelectionContainer {
+                        Text(
+                            existing.body,
+                            Modifier.heightIn(max = 120.dp).verticalScroll(rememberScrollState()),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
                 OutlinedTextField(
                     every,
                     { every = it },

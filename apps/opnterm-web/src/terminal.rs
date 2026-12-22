@@ -1317,16 +1317,18 @@ impl Ask for PageAsk {
         Box::pin(save_known_host(self.ctx, self.workspace, entry))
     }
 
-    fn send_changes(&self) -> LocalBoxFuture<'static, ()> {
+    fn send_changes(&self) -> LocalBoxFuture<'static, bool> {
         let ctx = self.ctx;
         Box::pin(async move {
             // Taken: a sync is under way, and this one follows it.
-            let waiting = ctx
-                .account
-                .with_value(|a| a.as_ref().is_none_or(|a| a.unsynced() > 0));
-            if waiting {
+            let waiting = move || {
+                ctx.account
+                    .with_value(|a| a.as_ref().is_none_or(|a| a.unsynced() > 0))
+            };
+            if waiting() {
                 ctx.sync().await;
             }
+            !waiting()
         })
     }
 

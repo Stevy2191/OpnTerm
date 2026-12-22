@@ -700,3 +700,70 @@ async fn a_new_server_workspace_is_registered_before_its_first_push() {
     });
     assert!(register < pushed, "{register} {pushed}");
 }
+
+/// A workspace made after the account moved: the account stays "moved" on
+/// the server, so only the workspace's own state says the move did not end.
+#[tokio::test]
+async fn a_later_workspace_cut_off_anywhere_is_finished() {
+    let (v, _) = vault();
+    let mut steps = 0;
+    loop {
+        let server = SyncServer::new(USER);
+        account(&server, &v);
+        let first = drive(&mut Move::new(input(&[W1, W2])), &server, &v, true)
+            .await
+            .unwrap();
+        assert!(first.moved);
+        let w3 = WorkspaceId(Uuid::from_u128(0xa3));
+        let again = || MoveInput {
+            pinned: first.pin,
+            ..input(&[W1, W2, w3])
+        };
+        let mut left = steps;
+        let cut = drive_with(&mut Move::new(again()), &server, &v, true, |_| {
+            left -= 1;
+            left >= 0
+        })
+        .await
+        .unwrap();
+        let r = drive(&mut Move::new(again()), &server, &v, true)
+            .await
+            .unwrap();
+        assert!(r.moved, "after {steps} steps: {r:?}");
+        let state = server.state().workspaces[&w3.0].state;
+        assert_eq!(state, WorkspaceState::Moved, "after {steps} steps");
+        if cut.is_some() {
+            break;
+        }
+        steps += 1;
+    }
+    assert!(steps >= 4, "{steps}");
+}
+
+/// The server changed its key and can still open everything
+/// (`OPNTERM_SESSIONS_KEY_PREVIOUS`): the person is told all the same.
+#[tokio::test]
+async fn a_changed_key_is_told_when_nothing_is_left_to_hand_over() {
+    let (v, _) = vault();
+    let server = SyncServer::new(USER);
+    account(&server, &v);
+    let first = drive(&mut Move::new(input(&[W1, W2])), &server, &v, true)
+        .await
+        .unwrap();
+    let pinned = first.pin.unwrap();
+    server.state().secret = *WorkspaceKey::generate().as_bytes();
+    let next = MoveInput {
+        pinned: Some(pinned),
+        ..input(&[W1, W2])
+    };
+    let e = drive(&mut Move::new(next), &server, &v, true)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        e,
+        SyncError::SessionsKey(KeyProblem::Changed {
+            pinned: fingerprint(&pinned),
+            served: fingerprint(&served(&server)),
+        })
+    );
+}

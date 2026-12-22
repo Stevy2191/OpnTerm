@@ -247,7 +247,10 @@ pub async fn done(
         );
     }
     if res.account_moved {
-        super::link::account(&state, &user.uid).await;
+        // On its own: it goes on when the app hangs up before the answer.
+        let (state, uid) = (state.clone(), user.uid.clone());
+        let linked = tokio::spawn(async move { super::link::account(&state, &uid).await });
+        let _ = linked.await;
     }
     Ok(Json(res))
 }

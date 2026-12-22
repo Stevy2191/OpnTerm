@@ -393,7 +393,8 @@ class EndToEndTest {
         enter("Username", "deploy")
         enter("Password (blank: asked each time)", "test-secret")
         rule.onNodeWithText("Save").performClick()
-        waitForText("Deploy")
+        // The list's row, not the closing form's name field.
+        waitForText("Password \u00b7 Not used", substring = true)
         rule.onNodeWithText("Deploy").performClick()
         waitForText("Password sign-in")
         waitForText("Signs in with")

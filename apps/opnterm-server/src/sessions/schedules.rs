@@ -632,6 +632,8 @@ pub fn spawn(state: State) {
 /// Starts each due schedule (and sets its next run first, so a slow or
 /// failing run never runs again at once).
 pub async fn due(state: &State) -> Result<usize, AppError> {
+    // First what an account that just moved still has to have linked.
+    crate::hub::link::rest(state).await;
     let now = now();
     let rows: Vec<(Uuid, String, Uuid)> = state
         .db
@@ -641,7 +643,8 @@ pub async fn due(state: &State) -> Result<usize, AppError> {
                 let mut st = tx.prepare(
                     "SELECT s.id, s.user_id, s.host, s.schedule FROM scheduled_snippets s
                      JOIN users u ON u.id = s.user_id AND u.hub_moved IS NOT NULL
-                     WHERE s.enabled = 1 AND s.next_run IS NOT NULL AND s.next_run <= ?1",
+                     WHERE s.enabled = 1 AND s.next_run IS NOT NULL AND s.next_run <= ?1
+                       AND s.snippet IS NOT NULL",
                 )?;
                 st.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                     .collect::<Result<_, _>>()?
@@ -705,7 +708,14 @@ async fn snippet_of(state: &State, uid: &str, id: Uuid) -> Result<Option<Uuid>, 
 
 /// Turns schedule `id` off because it can't run any more, and tells the
 /// account once.
-async fn turn_off(state: &State, uid: &str, id: Uuid, host: Uuid, name: &str, why: &'static str) {
+pub(crate) async fn turn_off(
+    state: &State,
+    uid: &str,
+    id: Uuid,
+    host: Uuid,
+    name: &str,
+    why: &'static str,
+) {
     let i = id.to_string();
     let changed = state
         .db

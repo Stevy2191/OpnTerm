@@ -339,6 +339,13 @@ pub struct Scheduled {
 }
 
 impl Scheduled {
+    /// The commands of a schedule from before 0.7.0 whose snippet was not
+    /// found: shown where the snippet is picked, or nobody could tell what
+    /// it ran.
+    pub fn old_commands(&self) -> Option<&str> {
+        (self.snippet.is_none() && !self.body.trim().is_empty()).then_some(self.body.as_str())
+    }
+
     /// "every 30 minutes", "off", "off \u{b7} Its host was deleted."
     pub fn when_text(&self, utc_offset_minutes: i16) -> String {
         match (&self.off_reason, self.enabled) {
@@ -354,6 +361,10 @@ impl Scheduled {
 pub struct ScheduleList {
     pub schedules: Vec<Scheduled>,
 }
+
+/// Above [`Scheduled::old_commands`] in the form that changes a schedule.
+pub const OLD_COMMANDS: &str = "It ran the commands below. Make a snippet with them, then \
+    choose it here:";
 
 /// `GET /v1/server-sessions/schedules/{id}/runs`, newest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,6 +394,27 @@ pub struct ScheduledRunList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_schedule_without_its_snippet_shows_what_it_ran() {
+        let mut s = Scheduled {
+            id: Uuid::nil(),
+            host: Uuid::nil(),
+            snippet: None,
+            name: "Disk".into(),
+            body: "df -h".into(),
+            schedule: Schedule::Interval { minutes: 60 },
+            enabled: false,
+            next_run: None,
+            last: None,
+            off_reason: None,
+        };
+        assert_eq!(s.old_commands(), Some("df -h"));
+        s.snippet = Some(Uuid::nil());
+        assert_eq!(s.old_commands(), None);
+        (s.snippet, s.body) = (None, String::new());
+        assert_eq!(s.old_commands(), None);
+    }
 
     #[test]
     fn schedules() {

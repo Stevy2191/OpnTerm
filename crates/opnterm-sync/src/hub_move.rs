@@ -310,25 +310,33 @@ impl Move {
             .into_iter()
             .map(|r| (WorkspaceId(r.id), r))
             .collect();
+        let pinned = pin::check(self.pinned.as_ref(), Some(&l.sessions_key.0));
+        // Told even when the server can open everything (it sealed the keys
+        // again itself): the next hand-over would be refused.
+        if let PinState::Changed {
+            pinned,
+            fingerprint,
+            ..
+        } = pinned
+        {
+            return Err(SyncError::SessionsKey(KeyProblem::Changed {
+                pinned,
+                served: fingerprint,
+            }));
+        }
         if l.moved
             && self.rows.values().all(|r| r.server_can_open)
+            // One made after the account moved may have been cut off.
+            && self.all_rows_moved()
             && self.mine.iter().all(|ws| self.rows.contains_key(ws))
         {
             self.report.moved = true;
             self.phase = Phase::Over;
             return Ok(());
         }
-        let ask = match pin::check(self.pinned.as_ref(), Some(&l.sessions_key.0)) {
-            PinState::NoKey => return Err(SyncError::SessionsKey(KeyProblem::NoKey)),
-            PinState::Changed {
-                pinned,
-                fingerprint,
-                ..
-            } => {
-                return Err(SyncError::SessionsKey(KeyProblem::Changed {
-                    pinned,
-                    served: fingerprint,
-                }));
+        let ask = match pinned {
+            PinState::NoKey | PinState::Changed { .. } => {
+                return Err(SyncError::SessionsKey(KeyProblem::NoKey));
             }
             PinState::New { key, .. } => {
                 self.served = key;
@@ -603,6 +611,10 @@ impl Move {
         Ok((!items.is_empty()).then_some(MoveRequest::Push(PushRequest { items })))
     }
 
+    fn all_rows_moved(&self) -> bool {
+        self.rows.values().all(|r| r.state == WorkspaceState::Moved)
+    }
+
     /// Every workspace was asked about: again while items are left, else over.
     fn round_over(&mut self) -> Phase {
         let left = std::mem::take(&mut self.left);
@@ -612,7 +624,10 @@ impl Move {
             return Phase::Pull { since: 0 };
         }
         let nothing = self.targets.is_empty() && self.rows.is_empty();
-        self.report.moved = self.account_moved && self.report.dropped.is_empty();
+        self.report.moved = self.account_moved
+            && left == 0
+            && self.all_rows_moved()
+            && self.report.dropped.is_empty();
         self.report.note = (!self.report.moved && !nothing).then_some(NOT_FINISHED);
         Phase::Over
     }

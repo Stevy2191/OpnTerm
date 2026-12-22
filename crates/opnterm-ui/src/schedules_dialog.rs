@@ -66,6 +66,8 @@ pub struct ScheduleDialog {
     open: Option<List>,
     when: Entity<TextField>,
     enabled: bool,
+    /// What it ran, when its snippet was not found.
+    old_commands: Option<String>,
     error: Option<String>,
     saving: bool,
     on_saved: OnSaved,
@@ -113,6 +115,7 @@ impl ScheduleDialog {
             when,
             // One the server turned off is put right to turn it on again.
             enabled: e.is_none_or(|s| s.enabled || s.off_reason.is_some()),
+            old_commands: e.and_then(|s| s.old_commands()).map(str::to_string),
             error: None,
             saving: false,
             on_saved,
@@ -287,6 +290,25 @@ impl Render for ScheduleDialog {
                         }))
                         .child(field("Runs on", hosts, &theme))
                         .child(field("Snippet", snippets, &theme))
+                        .children(self.old_commands.clone().map(|old| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(caption(opnterm_proto::level2::OLD_COMMANDS, &theme))
+                                .child(
+                                    div()
+                                        .id("old-commands")
+                                        .max_h(px(120.0))
+                                        .overflow_y_scroll()
+                                        .p(px(8.0))
+                                        .rounded(px(6.0))
+                                        .bg(theme.bg_input)
+                                        .font_family(theme.mono_font.clone())
+                                        .text_size(px(12.0))
+                                        .child(old),
+                                )
+                        }))
                         .child(field("When", self.when.clone(), &theme))
                         .child(caption(
                             match &when {
