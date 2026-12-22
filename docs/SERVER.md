@@ -502,7 +502,7 @@ finds their way in the other:
 
 <table>
   <tr>
-    <td width="70%"><a href="screenshots/web.png"><img src="screenshots/web.png" alt="The web page: the sidebar with the hosts, two terminals side by side and the snippets panel"></a><br><sub>The web page, Default Dark</sub></td>
+    <td width="70%"><a href="screenshots/web.png"><img src="screenshots/web.png" alt="The web page: two terminals side by side and the snippets panel"></a><br><sub>The web page, Default Dark</sub></td>
     <td width="30%"><a href="screenshots/web-phone.png"><img src="screenshots/web-phone.png" alt="The web page on a phone: one terminal and the extra keys"></a><br><sub>On a phone</sub></td>
   </tr>
 </table>

@@ -113,7 +113,7 @@ The full list is in **[docs/FEATURES.md](docs/FEATURES.md)**, and what's next is
     <td colspan="2"><a href="docs/screenshots/hosts.png"><img src="docs/screenshots/hosts.png" alt="The hosts list open beside two terminals, with folders and each host's buttons"></a><br><sub>Hosts list</sub></td>
   </tr>
   <tr>
-    <td colspan="2"><a href="docs/screenshots/dashboard.png"><img src="docs/screenshots/dashboard.png" alt="The Dashboard with host status, CPU, memory, disk and Docker"></a><br><sub>Dashboard</sub></td>
+    <td colspan="2"><a href="docs/screenshots/host-metrics.png"><img src="docs/screenshots/host-metrics.png" alt="A host's metrics: CPU, memory, disks, uptime and Docker containers, with history charts"></a><br><sub>Host metrics, in the web page</sub></td>
   </tr>
   <tr>
     <td width="50%"><a href="docs/screenshots/host-editor.png"><img src="docs/screenshots/host-editor.png" alt="Host editor showing a credential inherited from its folder"></a><br><sub>Host editor: settings inherited from the folder</sub></td>
@@ -127,13 +127,14 @@ The full list is in **[docs/FEATURES.md](docs/FEATURES.md)**, and what's next is
     <td colspan="2"><a href="docs/screenshots/cursed.png"><img src="docs/screenshots/cursed.png" alt="The Cursed skin with the heartbeat status bar"></a><br><sub>Cursed skin</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/screenshots/tmux.png"><img src="docs/screenshots/tmux.png" alt="The tmux session browser with a live pane preview"></a><br><sub>tmux session browser</sub></td>
+    <td width="50%"><a href="docs/screenshots/tmux.png"><img src="docs/screenshots/tmux.png" alt="The tmux sessions running on a host, with Connect, Rename and End"></a><br><sub>tmux sessions, in the web page</sub></td>
     <td width="50%"><a href="docs/screenshots/highlighting.png"><img src="docs/screenshots/highlighting.png" alt="The highlighting profile editor with a live preview"></a><br><sub>Highlighting profile editor</sub></td>
   </tr>
 </table>
 
-<sub>Screenshots use sample hosts and were taken on a Mac. On Linux and Windows the title
-bar has that system's window buttons and shortcuts use Ctrl+Shift.</sub>
+<sub>Screenshots use sample hosts. The desktop ones were taken on a Mac (on Linux and
+Windows the title bar has that system's buttons and shortcuts use Ctrl+Shift); the web
+page ones come from the browser tests.</sub>
 
 </details>
 
