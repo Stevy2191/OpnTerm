@@ -24,8 +24,10 @@ for people who don't run a monitor.
   subfolder, such as "NAS" + `Switch Configs/ATS/Switches`. Like any other folder setting,
   it is passed down to the folder's hosts and subfolders, which can set their own. The host
   editor shows where the value comes from ("from folder ATS").
-- Each save writes `<subfolder>/<host> <date>_<time>.cfg`. If the config is the same as the
-  newest copy, nothing is written ("Unchanged since …").
+- Each save writes `<subfolder>/<file name>`. The file name format is part of the setting,
+  `{host} {date}_{time}.cfg` by default, and can be changed (for example `{host}.cfg` for a
+  git repository). If the config is the same as the newest copy, nothing is written
+  ("Unchanged since …").
 - The run shows in **Runs** like any other script run: progress, Cancel, each switch's
   result, history, Run again.
 
@@ -120,11 +122,18 @@ this device yet (it saves Cisco IOS and UniFi EdgeSwitch)."
 ### Save configs to (the setting)
 
 - Stored as `HostSettings.config_save: Inheritable<Option<ConfigSave>>`. `ConfigSave` is
-  `{ destination: DestinationId, folder: String }`. The setting works with the inheritance
+  `{ destination: DestinationId, folder: String, name: String }`. The setting works with the inheritance
   that the credential and the device type already use.
 - The subfolder is relative, uses `/` between folders, and may be empty. `..`, `{`, `}`, a
   leading `/` and empty parts are refused when the setting is saved.
-- The file path inside the destination becomes the pattern `<folder>/{host} {date}_{time}.cfg`.
+- **File name** (`name`): the same variables as destination patterns: `{host}`, `{folder}`
+  (the host's OpnTerm folders), `{date}`, `{time}`. The default is `{host} {date}_{time}.cfg`.
+  It must contain `{host}`, so two switches never write the same file, and may not contain
+  `/`, `..` or `{job}`/`{file}`. The editor shows an example under the field
+  ("core-sw-01 2026-12-21_10-40-38.cfg"), like the destination editor does. Without
+  `{date}` or `{time}` each save replaces the switch's one file, which suits a git
+  repository; "only save when it changed" still skips identical configs.
+- The file path inside the destination becomes the pattern `<folder>/<name>`.
   It always uses **only save when it changed**. The destination's own **Keeps** setting
   (every copy, last N, N days) applies, counted per switch.
 - **Folder** destinations stay on the computer that made them (as today). When the setting
@@ -151,7 +160,7 @@ this device yet (it saves Cisco IOS and UniFi EdgeSwitch)."
 - **Desktop:** saves to Folder, SMB and SFTP destinations, as Runs already do.
 - **Web page:** SFTP destinations are written through the server, as Runs already do. For
   SMB and Folder destinations, each config is offered as a download named
-  `<host> <date>_<time>.cfg`, as Runs already do for files. "Only save when it changed"
+  by the file name format (its last part, without folders), as Runs already do for files. "Only save when it changed"
   can't apply to a download, so every config is offered.
 
 ## Later, with hub piece 4 (#131)

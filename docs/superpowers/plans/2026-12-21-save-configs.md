@@ -8,7 +8,7 @@
 
 **Goal:** One click saves a Cisco IOS or UniFi EdgeSwitch config into the folder the host's OpnTerm folder points at, on the desktop app and the web page.
 
-**Architecture:** Device profiles learn how to enable and which command prints the config. Device scripts get two built-in functions, `enable()` and `config()`. A built-in script uses them in an ordinary run. A new inherited setting, **Save configs to** (destination + subfolder), becomes a per-host destination for that run, with the pattern `<folder>/{host} {date}_{time}.cfg` and "only save when it changed".
+**Architecture:** Device profiles learn how to enable and which command prints the config. Device scripts get two built-in functions, `enable()` and `config()`. A built-in script uses them in an ordinary run. A new inherited setting, **Save configs to** (destination + subfolder), becomes a per-host destination for that run, with the pattern `<folder>/<file name format>` (default `{host} {date}_{time}.cfg`) and "only save when it changed".
 
 **Tech Stack:** Rust, Rhai (device scripts), GPUI (desktop), Leptos/wasm (web), Chromium specs in `tests/web`.
 
@@ -31,7 +31,8 @@
 2. **A subfolder with `..`, braces or a leading `/`** must be refused before it reaches the destination's pattern. (Task 4)
 3. **A wrong or missing enable password** fails the host with the spec's sentence, and the password never shows in the log. (Task 3)
 4. **A host set to Auto that turns out to be Linux** fails with "OpnTerm can't save the config of this device yet…", and no file is written. (Task 3)
-5. **A setting that points at a Folder destination made on another computer** fails with the spec's sentence instead of writing somewhere else. (Task 6)
+5. **A file name format without `{host}`** must be refused, or every switch in the folder overwrites the same file. (Task 4)
+6. **A setting that points at a Folder destination made on another computer** fails with the spec's sentence instead of writing somewhere else. (Task 6)
 
 ---
 
@@ -114,17 +115,20 @@
 
 **Interfaces:**
 - Produces:
-  - `pub struct ConfigSave { pub destination: DestinationId, pub folder: String }` (serde, in `model.rs`).
+  - `pub struct ConfigSave { pub destination: DestinationId, pub folder: String, #[serde(default = "default_config_name")] pub name: String }` (serde, in `model.rs`), with `pub const DEFAULT_CONFIG_NAME: &str = "{host} {date}_{time}.cfg"`.
   - `HostSettings.config_save: Inheritable<Option<ConfigSave>>`, with `#[serde(default)]` so older files load, and the app default `Value(None)`.
   - `EffectiveSettings.config_save: Sourced<Option<ConfigSave>>`.
   - `destinations::check_config_folder(folder: &str) -> Result<String, String>`: trims, turns `\` into `/`, and returns the cleaned folder. It refuses `..`, `{`, `}`, a leading `/`, empty parts and more than `MAX_FIELD` characters, with "Give a folder inside the destination, like Switch Configs/ATS."
-  - `destinations::config_destination(d: &Destination, folder: &str) -> Result<Destination, String>`: a copy of `d` with `pattern = "<folder>/{host} {date}_{time}.cfg"` (no leading `/` when the folder is empty) and `only_changed = true`, keeping `keep`.
+  - `destinations::check_config_name(name: &str) -> Result<String, String>`: trims; refuses an empty name, `/`, `\`, `..`, `{job}`, `{file}`, unknown variables (through `expand` with `sample_vars()`) and a name without `{host}`, with "The file name needs {host}, so each switch gets its own file." for the last.
+  - `destinations::config_destination(d: &Destination, save: &ConfigSave) -> Result<Destination, String>`: a copy of `d` with `pattern = "<folder>/<name>"` (no leading `/` when the folder is empty) and `only_changed = true`, keeping `keep`.
 
 - [ ] **Step 1: Write the failing tests**
   - `folder_setting_is_inherited`: Network sets `NAS`/`Switch Configs`, and ATS inside it sets `NAS`/`Switch Configs/ATS/Switches`. A host in ATS resolves to the ATS value with `Source::Folder(ats)`. A host directly in Network gets Network's value.
   - `old_files_load_without_it`: a host-settings JSON without `config_save` deserialises to `Inherit`.
   - `bad_folders_are_refused`: `../x`, `/abs`, `a//b`, `a/{host}` and `a/..` all give `Err`. `Switch Configs\ATS` gives `Ok("Switch Configs/ATS")`.
-  - `config_destination_pattern`: with the folder `Switch Configs/ATS`, the `NameVars` host `core-sw-01`, the date `2026-12-21` and the time `10-40-38`, the expanded path is `Switch Configs/ATS/core-sw-01 2026-12-21_10-40-38.cfg`. `only_changed` is true, and `keep` is unchanged.
+  - `config_names`: `{host}.cfg` and `{folder}-{host} {date}.txt` are `Ok`; `{date}.cfg`, `a/{host}.cfg`, `{file}-{host}` and `{nope}-{host}` are `Err`. A `ConfigSave` JSON without `name` loads with `DEFAULT_CONFIG_NAME`.
+  - `fixed_name_replaces`: with the name `{host}.cfg`, two different configs saved in a row through a folder destination in a temp dir leave one file `core-sw-01.cfg` holding the second config (with `Keep::All`, the save overwrites since the name is the same).
+  - `config_destination_pattern`: with the folder `Switch Configs/ATS` and the default name, the `NameVars` host `core-sw-01`, the date `2026-12-21` and the time `10-40-38`, the expanded path is `Switch Configs/ATS/core-sw-01 2026-12-21_10-40-38.cfg`. `only_changed` is true, and `keep` is unchanged.
   - `copies_are_per_switch`: `Copies::of` for `core-sw-01` matches `core-sw-01 2026-12-14_09-02-11.cfg` and not `core-sw-02 2026-12-14_09-02-11.cfg`.
 - [ ] **Step 2: Run** `cargo test -p opnterm-core --test config_save`. Expected: FAIL.
 - [ ] **Step 3: Implement.** Also export and import it like the other settings (`export.rs`: the setting holds no secret, so it stays in plain exports).
@@ -158,7 +162,7 @@
 - Test: `crates/opnterm-ui/tests/runs_save.rs` (or the crate's existing run tests, if they hold the request type)
 
 **Interfaces:**
-- Consumes: `config_destination`, `check_config_folder` (Task 4); `save_config_script`, `SAVE_CONFIG_ID` (Task 3).
+- Consumes: `config_destination`, `check_config_folder`, `check_config_name` (Task 4); `save_config_script`, `SAVE_CONFIG_ID` (Task 3).
 - Produces: the run request carries `save: RunSave`, where `pub enum RunSave { None, One(DestinationId), PerHost(BTreeMap<HostId, Destination>) }`. Today's single destination becomes `One`. `PerHost` destinations are already rewritten by `config_destination`. A host missing from the map fails with the spec's "on another computer" sentence, which is set when the map is built.
 - The log line after a save is `Saved::describe()`, with the first letter capitalised: "Saved …" or "Unchanged since …, not saved again".
 
@@ -177,7 +181,7 @@
 
 **Interfaces:**
 - Consumes: Tasks 4–6.
-- The row is called **Save configs to**. It has a destination dropdown (the workspace's destinations), a **Folder in it** text field, and a source label such as "from folder ATS", exactly like the credential row. Errors from `check_config_folder` show under the field.
+- The row is called **Save configs to**. It has a destination dropdown (the workspace's destinations), a **Folder in it** text field, a **File name** text field (default `{host} {date}_{time}.cfg`, with an example of the result under it, as in the destination editor), and a source label such as "from folder ATS", exactly like the credential row. Errors from `check_config_folder` and `check_config_name` show under their fields.
 - **Save config** starts a run of `save_config_script` on that host. **Save configs** first shows the confirm sheet with the spec's words and the count from `folder_targets`, then starts one run on those hosts. When the setting isn't set, the message is "Choose where configs are saved first", with a button that opens the right editor at the row.
 
 - [ ] **Step 1:** Add the row, then check by hand in the test copy (`OPNTERM_DATA_DIR` sample data, never Sean's profile) that it inherits and shows its source.
@@ -195,7 +199,7 @@
 
 **Interfaces:**
 - Consumes: Tasks 3–5, and `RunSave` from Task 6 (mirrored in the web crate if it has its own request type).
-- SFTP destinations are written through the server, as Runs do now. For SMB and Folder destinations, each file is offered as a download named `<host> <date>_<time>.cfg`, and the log says "Offered as a download".
+- SFTP destinations are written through the server, as Runs do now. For SMB and Folder destinations, each file is offered as a download named by the file name format, and the log says "Offered as a download".
 
 - [ ] **Step 1: Write the failing web case** in `w31_runs.py`: set Save configs to on a folder (an SFTP destination to the test sshd), run **Save configs**, and wait for "Saved" in the host's log. Run it again and wait for "Unchanged since".
 - [ ] **Step 2: Run** `tests/web/run.sh w31_runs`. Expected: FAIL.
