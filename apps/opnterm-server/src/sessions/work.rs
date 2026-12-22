@@ -95,7 +95,7 @@ pub(crate) struct Ready {
 
 /// Works out how to reach `host` of account `uid`.
 pub(crate) async fn ready(state: &State, uid: &str, host: Uuid) -> Result<Ready, WorkError> {
-    if !super::permitted_any(state, uid).await.map_err(refused)? {
+    if !super::permitted(state, uid).await.map_err(refused)? {
         return Err(WorkError::Refused(
             "server sessions are not on for your account on this server".into(),
         ));
@@ -143,7 +143,7 @@ pub(crate) async fn ssh_to(
     if target.protocol != Protocol::Ssh {
         return Err(WorkError::Refused("this needs an SSH host".into()));
     }
-    let addrs = super::live::route(state, uid, host.id.0, None, &target)
+    let addrs = super::live::route(state, uid, host.id.0, &target)
         .await
         .map_err(refused)?;
     let opened = tokio::time::timeout(

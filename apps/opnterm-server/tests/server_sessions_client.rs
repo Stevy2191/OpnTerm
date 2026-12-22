@@ -156,33 +156,9 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
 
         // Off on the server (a new server starts with them on): the app
         // connects directly.
-        set_levels(&c, &shared, false, false).await;
+        switch(&c, &shared, false).await;
         assert!(matches!(go(host).await, Err(StartError::Off)));
-        admin_set_settings(
-            &c,
-            &shared,
-            &AdminSettings {
-                account_unlock: None,
-                history_days: None,
-                session_limits: None,
-                registration_open: false,
-                require_2fa: false,
-                web_client: None,
-                server_sessions: Some(Policy {
-                    per_session: true,
-                    stored: false,
-                }),
-                signin_animation: None,
-                update_check: None,
-                server_sessions_new_accounts: None,
-                discovery: None,
-                remember_days: None,
-                monitoring: None,
-                device_unlock: None,
-            },
-        )
-        .await
-        .unwrap();
+        switch(&c, &shared, true).await;
         admin_set_server_sessions(&c, &shared, me, true)
             .await
             .unwrap();
@@ -271,7 +247,8 @@ async fn sign_up(s: &Server) -> (Client, SharedSession, Uuid) {
     (c, SharedSession::new(admin.session), me)
 }
 
-async fn set_levels(c: &Client, shared: &SharedSession, per_session: bool, stored: bool) {
+/// The admin's "Server sessions" switch.
+async fn switch(c: &Client, shared: &SharedSession, on: bool) {
     admin_set_settings(
         c,
         shared,
@@ -282,10 +259,7 @@ async fn set_levels(c: &Client, shared: &SharedSession, per_session: bool, store
             registration_open: false,
             require_2fa: false,
             web_client: None,
-            server_sessions: Some(Policy {
-                per_session,
-                stored,
-            }),
+            server_sessions: Some(Policy { on }),
             signin_animation: None,
             update_check: None,
             server_sessions_new_accounts: None,
@@ -376,7 +350,7 @@ fn commands_run_on_a_files_session() {
     let port = line_server();
     runtime().block_on(async {
         let (c, shared, me) = sign_up(&s).await;
-        set_levels(&c, &shared, true, false).await;
+        switch(&c, &shared, true).await;
         admin_set_server_sessions(&c, &shared, me, true)
             .await
             .unwrap();
@@ -536,7 +510,7 @@ fn nothing_of_a_session_is_written_to_disk() {
     let port = line_server();
     runtime().block_on(async {
         let (c, shared, me) = sign_up(&s).await;
-        set_levels(&c, &shared, true, false).await;
+        switch(&c, &shared, true).await;
         admin_set_server_sessions(&c, &shared, me, true)
             .await
             .unwrap();

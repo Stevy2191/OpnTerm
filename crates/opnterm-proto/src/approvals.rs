@@ -7,7 +7,7 @@
 //!   for themselves. The apps check them, since only they know each host's
 //!   tags, folder and workspace; the server checks them only for what it runs
 //!   itself (scheduled snippets, server tunnels, server sessions), going by
-//!   the rules the apps said hold each kept host ([`HeldBy`]).
+//!   the rules the apps said hold each host ([`HeldBy`]).
 //! - A **request** says what would run in `sealed`, which the server cannot
 //!   open: the details are sealed under a random request key, and that key is
 //!   sealed with the account key for the asker's own devices (`own`) and to
@@ -258,7 +258,7 @@ pub struct NewRequest {
     pub kind: ActionKind,
     #[serde(default)]
     pub risky: bool,
-    /// The host, by the vault's id (the server matches it to a kept host).
+    /// The host, by the vault's id (the server matches it to a host of a workspace).
     #[serde(default)]
     pub host: Option<Uuid>,
     /// The details, sealed under the request key.
@@ -411,7 +411,7 @@ pub struct DoneRequest {
     pub ok: bool,
 }
 
-/// `PUT /v1/approvals/held/{host}`: the rules that hold a kept host (level 2),
+/// `PUT /v1/approvals/held/{host}`: the rules that hold a host,
 /// as the asker's apps matched them, so the server can hold what it runs on
 /// it. Rules with scope All need not be listed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -242,12 +242,11 @@ mod tests {
 
     #[test]
     fn the_newest_detached_terminal_of_the_host_is_offered() {
-        use opnterm_proto::server_sessions::{Kind, Level, Protocol, Running, RunningList};
+        use opnterm_proto::server_sessions::{Kind, Protocol, Running, RunningList};
         let host = uuid::Uuid::new_v4();
         let r = |host, kind, viewers, started| Running {
             id: uuid::Uuid::new_v4(),
             host,
-            level: Level::PerSession,
             kind,
             protocol: Protocol::Ssh,
             address: "h".into(),

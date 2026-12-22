@@ -662,6 +662,16 @@ DROP TABLE metrics_samples;
 ALTER TABLE metrics_samples_new RENAME TO metrics_samples;
 CREATE INDEX metrics_samples_host ON metrics_samples(user_id, host, at_ms);
 ",
+    // 27: the server keeps no credentials apart from the workspaces any
+    // more, and has one switch for server sessions. A server with only the
+    // level that kept them on goes on running its tunnels and checks.
+    "
+DROP TABLE stored_credentials;
+INSERT OR REPLACE INTO settings (key, value)
+    SELECT 'server_sessions_per_session', 'true' FROM settings
+    WHERE key = 'server_sessions_stored' AND value = 'true';
+DELETE FROM settings WHERE key = 'server_sessions_stored';
+",
 ];
 
 /// The newest schema version this server knows.

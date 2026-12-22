@@ -610,16 +610,6 @@ pub async fn server_session_exec<T: Transport>(
     shared.note(client.server_session_exec(access.expose(), id, &req).await)
 }
 
-/// Withdraws a handoff no session has used yet.
-pub async fn withdraw_handoff<T: Transport>(
-    client: &ServerClient<T>,
-    shared: &SharedSession,
-    id: uuid::Uuid,
-) -> Result<(), SyncError> {
-    let access = fresh_access(client, shared).await?;
-    shared.note(client.withdraw_handoff(access.expose(), id).await)
-}
-
 /// Lets an account use server sessions, or takes that away (admins).
 pub async fn admin_set_server_sessions<T: Transport>(
     client: &ServerClient<T>,

@@ -267,7 +267,7 @@ pub async fn round(state: &State) {
     };
     let mut all = Vec::new();
     for uid in accounts {
-        if super::permitted_any(state, &uid).await.unwrap_or(false) {
+        if super::permitted(state, &uid).await.unwrap_or(false) {
             // One the server can't open has nothing to check.
             all.extend(watched_of(state, &uid).await.unwrap_or_default());
         }
@@ -328,7 +328,7 @@ async fn check(state: &State, k: &Watched) -> Result<HostSample, Option<String>>
     // sign in to an SSH host either: it only checks that the host answers.
     let ready = work::ready(state, &k.user, k.host).await.map_err(refused)?;
     if k.protocol == Protocol::Telnet || k.scope.status_check_secs.is_none() {
-        let addrs = super::live::route(state, &k.user, k.host, None, &ready.target)
+        let addrs = super::live::route(state, &k.user, k.host, &ready.target)
             .await
             .map_err(|e| refused(work::refused(e)))?;
         drop(ready);
@@ -508,7 +508,7 @@ pub async fn prune(state: &State) -> Result<usize, AppError> {
 }
 
 /// Why the server checks none of `uid`'s hosts, if it doesn't: the same
-/// conditions as [`super::permitted_any`], said apart.
+/// conditions as [`super::permitted`], said apart.
 async fn not_checking(state: &State, uid: &str) -> Result<Option<NotChecking>, AppError> {
     let uid = uid.to_string();
     let (on, allowed) = state
@@ -522,11 +522,11 @@ async fn not_checking(state: &State, uid: &str) -> Result<Option<NotChecking>, A
                 )
                 .unwrap_or(false);
             let policy = super::read_policy(c)?;
-            Ok((policy.per_session || policy.stored, allowed))
+            Ok((policy.on, allowed))
         })
         .await?;
     Ok(if !on {
-        Some(NotChecking::KeptOff)
+        Some(NotChecking::SessionsOff)
     } else if !allowed {
         Some(NotChecking::NotAllowed)
     } else {

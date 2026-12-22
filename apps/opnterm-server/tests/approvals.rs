@@ -448,7 +448,7 @@ fn approving_your_own_from_another_device() {
 
 // ----- What the server holds itself -----
 
-/// The snippet "uname" that [`level2`] files beside `host`.
+/// The snippet "uname" that [`hub_server`] files beside `host`.
 fn uname_of(host: Uuid) -> Uuid {
     Uuid::from_u128(host.as_u128() ^ 1)
 }
@@ -456,7 +456,7 @@ fn uname_of(host: Uuid) -> Uuid {
 /// A server with server sessions on and the admin allowed: the admin's
 /// token, id, an SSH host of a handed over workspace at an address nothing
 /// answers on, and the admin.
-fn level2(dir: &Path) -> (Server, String, Uuid, Uuid, Account) {
+fn hub_server(dir: &Path) -> (Server, String, Uuid, Uuid, Account) {
     let key = b64(&SESSIONS_KEY);
     let s = Server::start_with(
         dir,
@@ -478,7 +478,7 @@ fn level2(dir: &Path) -> (Server, String, Uuid, Uuid, Account) {
         "/v1/admin/settings",
         &a,
         &json!({"registration_open": true, "require_2fa": false,
-                "server_sessions": {"per_session": true, "stored": true}}),
+                "server_sessions": {"on": true}}),
     );
     assert_eq!(st, 200, "{v}");
     let (st, v) = s.put_auth(
@@ -509,7 +509,7 @@ fn level2(dir: &Path) -> (Server, String, Uuid, Uuid, Account) {
 #[test]
 fn tunnels_on_a_held_host_need_an_approval() {
     let dir = tempfile::tempdir().unwrap();
-    let (s, a, me, host, admin) = level2(dir.path());
+    let (s, a, me, host, admin) = hub_server(dir.path());
     let tunnels = |approval: Option<&Value>, to: u16| {
         s.put_auth(
             &format!("/v1/server-sessions/tunnels/{host}"),
@@ -624,7 +624,7 @@ fn open_details(secret: &[u8; 32], q: &Value) -> Value {
 #[test]
 fn a_held_scheduled_run_waits_for_approval() {
     let dir = tempfile::tempdir().unwrap();
-    let (s, a, _, host, _) = level2(dir.path());
+    let (s, a, _, host, _) = hub_server(dir.path());
     let mut r = rule(&["schedule"], json!({"admins": true}), 1);
     r["self_ok"] = json!(true);
     ok_rule(&s, &a, &r);
@@ -719,7 +719,7 @@ fn db(dir: &Path) -> rusqlite::Connection {
 #[test]
 fn an_approval_not_used_in_time_expires() {
     let dir = tempfile::tempdir().unwrap();
-    let (s, a, _, host, _) = level2(dir.path());
+    let (s, a, _, host, _) = hub_server(dir.path());
     let mut r = rule(&["tunnel"], json!({"admins": true}), 1);
     r["self_ok"] = json!(true);
     let r = ok_rule(&s, &a, &r);
@@ -751,10 +751,10 @@ fn an_approval_not_used_in_time_expires() {
     );
 }
 
-/// A level 2 server with a schedule on its kept host and a rule holding
+/// A server with a schedule on its host and a rule holding
 /// scheduled runs: the server, admin token, the schedule's id and host.
 fn held_schedule(dir: &Path, approvers: Value, self_ok: bool) -> (Server, String, String, Uuid) {
-    let (s, a, _, host, _) = level2(dir);
+    let (s, a, _, host, _) = hub_server(dir);
     let mut r = rule(&["schedule"], approvers, 1);
     r["self_ok"] = json!(self_ok);
     ok_rule(&s, &a, &r);
@@ -789,7 +789,7 @@ fn a_held_run_is_approved_only_by_an_approver() {
     // The rule's only approver is Alice. Self-approval is on, but the
     // schedule's owner (the admin) is not an approver, so it does not let
     // them approve their own held run.
-    let (s, a, _, host, _) = level2(dir.path());
+    let (s, a, _, host, _) = hub_server(dir.path());
     let (_, alice, alice_id) = another(&s, dir.path(), "alice@example.com");
     identity(&s, &alice);
     identity(&s, &a);

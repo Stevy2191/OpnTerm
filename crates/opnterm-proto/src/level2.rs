@@ -1,97 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Level 2 of server sessions ("credential kept on the server"): the
-//! sealed credentials the server keeps, the tunnels it runs with them, and
-//! the snippets it runs on a schedule. (What it monitors is in
+//! What the server runs by itself on the hosts of its workspaces: tunnels,
+//! and snippets on a schedule. (What it monitors is in
 //! `opnterm_metrics::api`.)
-//!
-//! A kept credential is the [`SealedBundle`] the app sent, stored as it
-//! is: only the server's sessions key opens it, so the database and its
-//! backups hold nothing readable. Turning level 2 off, or taking server
-//! sessions away from an account, deletes all of it.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-use crate::server_sessions::{Protocol, SealedBundle};
-
-/// The Monitoring settings of a host beyond Collect metrics and the ignore
-/// list, as resolved on the device. Every field is optional and left out
-/// when `None`, so an older app (which sends none of them) changes nothing
-/// the server has kept, and an older server ignores them.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct MonitorExtras {
-    /// Container alerts. Left out: what the server has stays (on).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub containers: Option<bool>,
-    /// Scheduled job alerts: the server also checks the host for failed
-    /// cron jobs and timers. Left out: what the server has stays (off).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub job_alerts: Option<bool>,
-    /// The mount the Dashboard's DISK ring shows; an empty string is "the
-    /// fullest". Alerts do not use it: it travels so every device shows
-    /// the same ring for the server's samples.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub main_mount: Option<String>,
-    /// Extra paths whose usage the probe reports.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub watch_paths: Option<Vec<String>>,
-    /// Seconds between the server's status checks of the host (30 to
-    /// 3600); `0` is off: it only checks that the host answers, and never
-    /// signs in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status_check_secs: Option<u32>,
-}
-
-/// `PUT /v1/server-sessions/stored/{host}`: keep (or replace) the host's
-/// credential, sealed at level 2.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct StoreRequest {
-    pub bundle: SealedBundle,
-    /// Collect the host's status and metrics on the server.
-    #[serde(default)]
-    pub metrics: bool,
-    /// Mounts and filesystem types the host's disk alerts skip (the
-    /// resolved "ignore mounts" setting). `None` from an older app: what
-    /// the server has kept stays.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ignore_mounts: Option<Vec<String>>,
-    #[serde(flatten)]
-    pub monitor: MonitorExtras,
-}
-
-/// `PUT /v1/server-sessions/stored/{host}/scope`: changes only what the
-/// server alerts on for a host whose credential it already keeps, so a
-/// device without the credential at hand (or any device, without re-sealing
-/// it) can say "metrics off" or a new ignore list. A field left out stays.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct ScopeRequest {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metrics: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ignore_mounts: Option<Vec<String>>,
-    #[serde(flatten)]
-    pub monitor: MonitorExtras,
-}
-
-/// One kept credential, without anything secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Stored {
-    pub host: Uuid,
-    pub protocol: Protocol,
-    /// Where it connects (behind jump hosts: the host itself).
-    pub address: String,
-    pub port: u16,
-    pub metrics: bool,
-    /// Unix seconds.
-    pub created: i64,
-    pub updated: i64,
-}
-
-/// `GET /v1/server-sessions/stored`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StoredList {
-    pub credentials: Vec<Stored>,
-}
 
 // ----- Tunnels -----
 

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Sessions running on the server (phase S2).
+//! Sessions running on the server.
 //!
-//! A start names a host of a workspace the server was handed (#131), or
-//! uses up a handoff: the server checks the first hop against the relay's
-//! policy, connects with the apps' SSH or Telnet client and forgets
-//! the credential once signed in. A terminal keeps running with nobody
+//! A start names a host of a workspace the server was handed (#131): the
+//! server checks the first hop against the relay's policy, connects with the
+//! apps' SSH or Telnet client and forgets the credential once signed in. A terminal keeps running with nobody
 //! attached: its output goes into a [`Screen`] (screen and scrollback) and
 //! out to every attached device ([`super::attach`]). A Files session holds
 //! only the SSH connection, for SFTP, and ends shortly after its last
@@ -12,7 +11,7 @@
 //!
 //! A session ends when the host ends it, someone ends it, nobody has been
 //! attached for `OPNTERM_SESSIONS_IDLE_HOURS`, the account may no longer
-//! use server sessions (taken away, disabled, the level turned off), or
+//! use server sessions (taken away, disabled, turned off), or
 //! the server stops. Nothing about a session is written to disk except
 //! the metadata log.
 
@@ -27,8 +26,7 @@ use bytes::Bytes;
 use opnterm_core::hub_target::TargetUse;
 use opnterm_core::session::{CloseReason, SessionEvent, SessionInput, TermSize};
 use opnterm_proto::server_sessions::{
-    Kind, Level, Protocol, Running as RunningInfo, RunningList, Size, StartRequest, StartResponse,
-    Target,
+    Kind, Protocol, Running as RunningInfo, RunningList, Size, StartRequest, StartResponse, Target,
 };
 use opnterm_proto::{Empty, ErrorCode};
 use opnterm_ssh::client::SshClient;
@@ -37,7 +35,7 @@ use uuid::Uuid;
 
 use super::connect::{self, Failure, MAX_HOPS, OPEN_TIMEOUT};
 use super::screen::Screen;
-use super::{Handoff, log, permitted, permitted_any};
+use super::{log, permitted};
 use crate::api::{ApiJson, AuthUser, State};
 use crate::config::SessionsConfig;
 use crate::error::AppError;
@@ -119,9 +117,6 @@ pub struct Running {
     pub id: Uuid,
     pub user: String,
     pub host: Uuid,
-    pub level: Level,
-    /// Started by the host's id: no level decides whether it may run.
-    pub by_host: bool,
     pub kind: Kind,
     pub protocol: Protocol,
     pub address: String,
@@ -148,7 +143,6 @@ impl Running {
         RunningInfo {
             id: self.id,
             host: self.host,
-            level: self.level,
             kind: self.kind,
             protocol: self.protocol,
             address: self.address.clone(),
@@ -345,18 +339,9 @@ impl Live {
         }
     }
 
-    /// Ends every session at a level an admin turned off.
-    pub fn end_level(&self, level: Level, reason: &str) {
-        let at = |r: &Arc<Running>| !r.by_host && r.level == level;
-        for r in self.all().into_iter().filter(at) {
-            r.end(reason);
-        }
-    }
-
-    /// Ends every session started by its host's id (server sessions are
-    /// off altogether).
-    pub fn end_by_host(&self, reason: &str) {
-        for r in self.all().into_iter().filter(|r| r.by_host) {
+    /// Asks every session to end (server sessions were turned off).
+    pub fn end_every(&self, reason: &str) {
+        for r in self.all() {
             r.end(reason);
         }
     }
@@ -364,9 +349,7 @@ impl Live {
     /// Ends every session and waits (a few seconds at most) until they
     /// have, so their end is logged.
     pub async fn end_all(&self, reason: &str) {
-        for r in self.all() {
-            r.end(reason);
-        }
+        self.end_every(reason);
         let deadline = tokio::time::Instant::now() + END_GRACE + Duration::from_secs(1);
         while self.len() > 0 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -408,8 +391,8 @@ impl Live {
     }
 }
 
-/// Ends sessions whose account may no longer use server sessions at their
-/// level, and idle ones. Runs from the handoff sweeper.
+/// Ends sessions whose account may no longer use server sessions, and idle
+/// ones.
 pub async fn sweep(state: &State) {
     state.live.sweep_idle(now());
     let running = state.live.all();
@@ -432,12 +415,7 @@ pub async fn sweep(state: &State) {
         return;
     };
     for r in running {
-        let on = match r.level {
-            _ if r.by_host => policy.per_session || policy.stored,
-            Level::PerSession => policy.per_session,
-            Level::Stored => policy.stored,
-        };
-        if !on {
+        if !policy.on {
             r.end("an admin turned server sessions off");
         } else if !users.contains(&r.user) {
             r.end("your account may no longer use server sessions");
@@ -508,16 +486,7 @@ async fn finish(state: &State, r: &Arc<Running>, reason: String) {
     if let Some(ssh) = &r.ssh {
         let _ = tokio::time::timeout(END_GRACE, ssh.close()).await;
     }
-    let _ = log(
-        state,
-        &r.user,
-        r.host,
-        r.level,
-        "ended",
-        r.place(),
-        Some(reason),
-    )
-    .await;
+    let _ = log(state, &r.user, r.host, "ended", r.place(), Some(reason)).await;
     tracing::info!("server session ended");
 }
 
@@ -583,30 +552,22 @@ fn failure_note(f: &Failure) -> String {
 }
 
 /// Whether the account may connect to `target` from the server, and where
-/// its first connection goes: server sessions allowed (at `level`, or at
-/// all for a host of a workspace the server was handed), the hop
-/// count, Telnet, and the relay's port and address rules. A refusal is
-/// logged. Shared by sessions and the level 2 work (tunnels, monitoring,
-/// scheduled snippets).
+/// its first connection goes: server sessions allowed, the hop count, Telnet,
+/// and the relay's port and address rules. A refusal is logged. Shared by
+/// sessions, tunnels, monitoring and scheduled snippets.
 pub(crate) async fn route(
     state: &State,
     uid: &str,
     host: Uuid,
-    level: Option<Level>,
     target: &Target,
 ) -> Result<Vec<std::net::SocketAddr>, AppError> {
-    let logged = level.unwrap_or(Level::PerSession);
     let refuse = |why: String| {
         let place = super::place(target);
         async move {
-            let _ = log(state, uid, host, logged, "refused", place, Some(why)).await;
+            let _ = log(state, uid, host, "refused", place, Some(why)).await;
         }
     };
-    let allowed = match level {
-        Some(l) => permitted(state, uid, l).await?,
-        None => permitted_any(state, uid).await?,
-    };
-    if !allowed {
+    if !permitted(state, uid).await? {
         refuse("not allowed".into()).await;
         return Err(AppError::Api(
             ErrorCode::ServerSessionsOff,
@@ -653,40 +614,14 @@ pub async fn start(
     user: AuthUser,
     ApiJson(req): ApiJson<StartRequest>,
 ) -> Result<Json<StartResponse>, AppError> {
-    let by_host = req.host.is_some();
-    let (host, level, target) = match (req.host, req.handoff, req.stored) {
-        (Some(host), None, None) => {
-            // The device's port forwards can't move to the server; a Files
-            // tab has none.
-            let use_ = match req.no_forwards || req.kind == Kind::Files {
-                true => TargetUse::Unattended,
-                false => TargetUse::Session,
-            };
-            let target = hub::open::target(&state, &user.uid, host, use_).await?;
-            (host, Level::PerSession, target)
-        }
-        (None, Some(id), None) => {
-            let Handoff {
-                host,
-                level,
-                target,
-                ..
-            } = state.handoffs.withdraw(&user.uid, id).ok_or(AppError::Api(
-                ErrorCode::NotFound,
-                "that handoff is unknown, used or expired: hand the host over again",
-            ))?;
-            (host, level, target)
-        }
-        (None, None, Some(host)) => {
-            let target = super::stored::open(&state, &user.uid, host).await?;
-            (host, Level::Stored, target)
-        }
-        _ => {
-            return Err(AppError::bad_request(
-                "start with a host, a handoff or a kept credential",
-            ));
-        }
+    let host = req.host;
+    // The device's port forwards can't move to the server; a Files tab has
+    // none.
+    let use_ = match req.no_forwards || req.kind == Kind::Files {
+        true => TargetUse::Unattended,
+        false => TargetUse::Session,
     };
+    let target = hub::open::target(&state, &user.uid, host, use_).await?;
     if req.kind == Kind::Files && target.protocol != Protocol::Ssh {
         return Err(AppError::bad_request("Files need an SSH host (SFTP)"));
     }
@@ -712,14 +647,7 @@ pub async fn start(
         .db
         .call(move |c| crate::approvals::check(c, &uid, host, kind, approval).map(|_| ()))
         .await?;
-    let addrs = route(
-        &state,
-        &user.uid,
-        host,
-        (!by_host).then_some(level),
-        &target,
-    )
-    .await?;
+    let addrs = route(&state, &user.uid, host, &target).await?;
     let reserved = state
         .live
         .reserve(&user.uid)
@@ -742,7 +670,6 @@ pub async fn start(
                 &state,
                 &user.uid,
                 host,
-                level,
                 "failed",
                 Some((address, port)),
                 Some(failure_note(&f)),
@@ -785,8 +712,6 @@ pub async fn start(
         id: Uuid::new_v4(),
         user: user.uid.clone(),
         host,
-        level,
-        by_host,
         kind: req.kind,
         protocol,
         address,
@@ -807,7 +732,6 @@ pub async fn start(
         &state,
         &user.uid,
         host,
-        level,
         "started",
         r.place(),
         Some(
@@ -864,8 +788,6 @@ mod tests {
             id: Uuid::new_v4(),
             user: user.into(),
             host: Uuid::new_v4(),
-            level: Level::PerSession,
-            by_host: false,
             kind,
             protocol: Protocol::Ssh,
             address: "h".into(),
@@ -948,7 +870,7 @@ mod tests {
     }
 
     #[test]
-    fn ending_by_account_and_level() {
+    fn ending_by_account_and_all() {
         let live = Live::new(cfg(9, 9));
         let a = running("a", Kind::Terminal, 0, 0);
         let b = running("b", Kind::Terminal, 0, 0);
@@ -956,7 +878,7 @@ mod tests {
         live.insert(b.clone());
         live.end_user("a", "gone");
         assert!(a.stop.borrow().is_some() && b.stop.borrow().is_none());
-        live.end_level(Level::PerSession, "off");
+        live.end_every("off");
         assert_eq!(b.stop.borrow().as_deref(), Some("off"));
         assert_eq!(live.of("a").len(), 1);
         assert!(live.get("b", a.id).is_none(), "only the owner sees it");

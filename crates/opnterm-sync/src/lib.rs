@@ -46,7 +46,6 @@ pub use account::{
     end_server_session, enroll_recovery_key, fresh_access, pull_items, push_items, relay_ticket,
     remember, running_server_sessions, server_session_exec, server_session_ticket, server_sessions,
     set_account_preferences, set_username, sign_out, start_server_session, start_two_factor,
-    withdraw_handoff,
 };
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};
 pub use admin_recovery::{

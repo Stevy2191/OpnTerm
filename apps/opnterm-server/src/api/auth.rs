@@ -391,15 +391,13 @@ fn create_user(
 }
 
 /// What a new server starts with, written as its first admin account is
-/// made: browser terminals on, both server-session levels on and new accounts allowed to use them (each host
-/// still opts in to keeping its credential here). Only settings never
-/// written are set, and this runs once: a server set up before keeps what
+/// made: browser terminals on, server sessions on and new accounts allowed
+/// to use them. Only settings never written are set, and this runs once: a server set up before keeps what
 /// it has.
 pub(crate) fn new_server_defaults(c: &Connection) -> Result<(), AppError> {
     for k in [
         "web_client",
-        crate::sessions::PER_SESSION_SETTING,
-        crate::sessions::STORED_SETTING,
+        crate::sessions::ON_SETTING,
         crate::sessions::NEW_ACCOUNTS_SETTING,
     ] {
         c.execute(

@@ -633,7 +633,7 @@ impl Liveness {
 
 /// How long the app's own sample of a host wins over the server's: the app
 /// sees the host from where the user is, so while it checks the host
-/// itself, the server's samples (level 2 monitoring) don't replace it.
+/// itself, the server's samples (its monitoring) don't replace it.
 pub const OWN_SAMPLE_WINS_MS: i64 = 3 * 60_000;
 
 /// Whether the Dashboard shows `server`'s sample of a host instead of

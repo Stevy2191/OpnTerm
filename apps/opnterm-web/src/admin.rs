@@ -18,7 +18,7 @@ use opnterm_web_core::browser;
 use opnterm_web_core::proto::history::{DAYS_DEFAULT, DAYS_MAX, DAYS_MIN};
 use opnterm_web_core::proto::hub::NOT_MOVED;
 use opnterm_web_core::proto::level2::{Tunnel, TunnelList, TunnelState};
-use opnterm_web_core::proto::server_sessions::{Level, Limits, LogEntry, Policy};
+use opnterm_web_core::proto::server_sessions::{Limits, LogEntry, Policy};
 use opnterm_web_core::proto::{
     AdminSettings, AdminUser, BackupSchedule, BackupSettings, BackupStatus, BackupTarget,
     CreateInviteResponse, DEFAULT_SIGNIN_ANIMATION, REMEMBER_DAYS_DEFAULT, REMEMBER_DAYS_MAX,
@@ -492,7 +492,7 @@ fn Users() -> impl IntoView {
         ad.settings
             .get()
             .and_then(|s| s.server_sessions)
-            .is_some_and(|p| p.per_session)
+            .is_some_and(|p| p.on)
     };
     let require_2fa = move || ad.settings.get().is_some_and(|s| s.require_2fa);
     // None: a server that predates network discovery.
@@ -1012,21 +1012,11 @@ fn limit_row(
 fn Features() -> impl IntoView {
     let ad = expect_context::<Admin>();
     let loaded = move || ad.settings.get().is_some() && !ad.working.get();
-    let policy = move || {
+    let sessions_on = move || {
         ad.settings
             .get()
             .and_then(|s| s.server_sessions)
-            .unwrap_or_default()
-    };
-    let set_policy = move |change: fn(&mut Policy, bool), on: bool| {
-        ad.save(move |s| {
-            let mut p = s.server_sessions.unwrap_or_default();
-            change(&mut p, on);
-            if !p.per_session {
-                p.stored = false;
-            }
-            s.server_sessions = Some(p);
-        })
+            .is_some_and(|p| p.on)
     };
     let discovery = move || {
         ad.settings
@@ -1063,25 +1053,15 @@ fn Features() -> impl IntoView {
                 move |on| ad.save(move |s| s.web_client = Some(on)),
             )}
             {switch(
-                "sessions-per-session",
+                "sessions-on",
                 "Server sessions",
-                "Lets users you allow (Users) have this server run SSH and Telnet sessions that \
-                 keep going when they close the app. The credential stays in the server's \
-                 memory for that session only. Needs OPNTERM_SESSIONS_KEY."
+                "For the server workspaces of users you allow (Users), the server runs sessions, \
+                 tunnels, checks and scheduled snippets, also with the app closed. Someone who \
+                 takes over the running server can use those workspaces\u{2019} credentials."
                     .into(),
-                move || policy().per_session,
+                sessions_on,
                 loaded,
-                move |on| set_policy(|p, on| p.per_session = on, on),
-            )}
-            {switch(
-                "sessions-stored",
-                "Credentials kept on the server",
-                "Also lets allowed users have the server keep a host's credentials, for \
-                 sessions it starts by itself, tunnels, monitoring and scheduled snippets."
-                    .into(),
-                move || policy().stored,
-                move || loaded() && policy().per_session,
-                move |on| set_policy(|p, on| p.stored = on, on),
+                move |on| ad.save(move |s| s.server_sessions = Some(Policy { on })),
             )}
             // None: a server that predates the setting.
             <Show when=move || {
@@ -1091,15 +1071,14 @@ fn Features() -> impl IntoView {
                     "sessions-new-accounts",
                     "New accounts may use server sessions",
                     "People who join from now on are allowed server sessions (Users shows and \
-                     changes who is). Each host still chooses whether the server keeps its \
-                     credential."
+                     changes who is)."
                         .into(),
                     move || {
                         ad.settings
                             .get()
                             .is_some_and(|s| s.server_sessions_new_accounts.unwrap_or(false))
                     },
-                    move || loaded() && policy().per_session,
+                    move || loaded() && sessions_on(),
                     move |on| ad.save(move |s| s.server_sessions_new_accounts = Some(on)),
                 )}
             </Show>
@@ -1145,13 +1124,12 @@ fn Features() -> impl IntoView {
                 {switch(
                     "monitoring",
                     "Monitoring",
-                    "The server checks, every minute, the hosts whose credential it keeps with \
-                     Collect metrics on, for the Dashboard and Metrics. Needs credentials kept \
-                     on the server. Off: no host is checked; tunnels and scheduled snippets \
-                     still work."
+                    "The server checks, every minute, the hosts of server workspaces with \
+                     Collect metrics on, for the Dashboard and Metrics. Needs Server sessions. \
+                     Off: no host is checked; tunnels and scheduled snippets still work."
                         .into(),
-                    move || policy().stored && ad.settings.get().is_some_and(|s| s.monitoring.unwrap_or(true)),
-                    move || loaded() && policy().stored,
+                    move || sessions_on() && ad.settings.get().is_some_and(|s| s.monitoring.unwrap_or(true)),
+                    move || loaded() && sessions_on(),
                     move |on| ad.save(move |s| s.monitoring = Some(on)),
                 )}
             </Show>
@@ -1698,17 +1676,12 @@ fn Logs() -> impl IntoView {
             (Some(a), None) => a,
             _ => String::new(),
         };
-        let level = match e.level {
-            Level::PerSession => "This session",
-            Level::Stored => "Kept",
-        };
         view! {
             <tr>
                 <td class="small">{when(e.at)}</td>
                 <td>{e.email}</td>
                 <td>{e.event}</td>
                 <td>{to}</td>
-                <td>{level}</td>
                 <td class="small">{e.detail.unwrap_or_default()}</td>
             </tr>
         }
@@ -1736,7 +1709,7 @@ fn Logs() -> impl IntoView {
             <div class="table-wrap">
                 <table class="ftable sessions-log">
                     <thead><tr>
-                        <th>"When"</th><th>"Account"</th><th>"What"</th><th>"Host"</th><th>"Credential"</th><th>"Detail"</th>
+                        <th>"When"</th><th>"Account"</th><th>"What"</th><th>"Host"</th><th>"Detail"</th>
                     </tr></thead>
                     <tbody>{move || sessions.get().unwrap_or_default().into_iter().map(session_row).collect_view()}</tbody>
                 </table>

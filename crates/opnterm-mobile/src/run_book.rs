@@ -458,7 +458,7 @@ impl Core {
                     opnterm_sync::history::scheduled_entry(run, name)
                 })
                 .collect(),
-            // An older server, or level 2 off: none.
+            // An older server: none.
             Ok(Err(e)) if e.code() == Some(ErrorCode::NotFound) => Vec::new(),
             // Offline or slow: keep what was listed.
             _ => return,

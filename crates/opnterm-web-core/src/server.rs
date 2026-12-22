@@ -82,7 +82,7 @@ pub async fn start(
     // Asked first: a start that can't work would show as an error in the
     // browser's console at every terminal.
     let status = opnterm_sync::server_sessions(&net.client, &net.shared).await;
-    if status.is_ok_and(|s| !s.allowed || !(s.per_session || s.stored)) {
+    if status.is_ok_and(|s| !s.allowed || !s.on) {
         return Ok(StartOutcome::Off);
     }
     ask.send_changes().await;

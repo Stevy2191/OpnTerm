@@ -516,7 +516,7 @@ fn failed_token_save_does_not_block_locking() {
 
 #[test]
 fn running_on_the_server_rows() {
-    use opnterm_proto::server_sessions::{Kind, Level, Protocol, Running};
+    use opnterm_proto::server_sessions::{Kind, Protocol, Running};
     use opnterm_state::{ago_text, running_row};
     assert_eq!(ago_text(100, 90), "just now");
     assert_eq!(ago_text(1000, 1000 - 300), "5 min ago");
@@ -526,7 +526,6 @@ fn running_on_the_server_rows() {
     let mut r = Running {
         id: uuid::Uuid::new_v4(),
         host: uuid::Uuid::new_v4(),
-        level: Level::PerSession,
         kind: Kind::Terminal,
         protocol: Protocol::Ssh,
         address: "10.0.0.5".into(),

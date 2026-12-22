@@ -336,9 +336,11 @@ impl Unchecked {
             Unchecked::Server(NotChecking::NoSessionsKey) => "The server has no sessions key, so \
                 it cannot check hosts. Ask the server's admin to set one up."
                 .into(),
-            Unchecked::Server(NotChecking::KeptOff) => "Server sessions are off on this server, \
+            Unchecked::Server(NotChecking::SessionsOff) => {
+                "Server sessions are off on this server, \
                 so it does not check hosts. Ask the server's admin to turn them on."
-                .into(),
+                    .into()
+            }
             Unchecked::Server(NotChecking::NotAllowed) => "Your account is not allowed to use \
                 server sessions, so the server does not check your hosts. Ask the server's \
                 admin to allow it."

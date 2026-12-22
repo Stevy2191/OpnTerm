@@ -16,7 +16,7 @@
 //!   [`Range::reread_after_ms`] (30 s for 1H, longer for longer ranges),
 //!   on an update or a timer, never while drawing. The reads are indexed
 //!   and at most a few thousand rows.
-//! - **The server's history** (level 2 monitoring) fills the holes of the
+//! - **The server's history** (its monitoring) fills the holes of the
 //!   device's: for a server workspace, the server's samples of the host
 //!   are fetched once for the longest range shown, then only what is new
 //!   ([`ServerHistory`]), in memory only, and drawn only where the store

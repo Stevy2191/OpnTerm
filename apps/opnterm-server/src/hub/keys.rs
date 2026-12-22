@@ -87,8 +87,8 @@ fn kept(c: &Connection, uid: &str, ws: Uuid) -> Result<Option<(String, String, S
 }
 
 /// At start, with `OPNTERM_SESSIONS_KEY_PREVIOUS` set: seals what is kept
-/// for the previous key again to the current one (workspace keys, kept
-/// credentials, snippet bodies, run output and "Unlock with the account"
+/// for the previous key again to the current one (workspace keys,
+/// snippet bodies, run output and "Unlock with the account"
 /// parts). Returns how many rows changed.
 pub(crate) async fn rotate(state: &State) -> Result<usize, AppError> {
     let st = state.clone();
@@ -112,7 +112,6 @@ fn reseal(tx: &Transaction<'_>, prev: &SessionsKey, key: &SessionsKey) -> Result
         return Ok(0);
     }
     let mut changed = reseal_workspaces(tx, prev, key)?;
-    changed += crate::sessions::stored::reseal_bundles(tx, prev, key)?;
     for (table, column, context) in [
         ("scheduled_snippets", "body", "snippet"),
         ("snippet_runs", "output", "run"),

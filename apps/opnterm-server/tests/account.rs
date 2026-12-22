@@ -313,10 +313,7 @@ async fn admin_with(s: &Server) {
         assert_eq!(
             got,
             AdminSettings {
-                server_sessions: Some(opnterm_proto::server_sessions::Policy {
-                    per_session: true,
-                    stored: true,
-                }),
+                server_sessions: Some(opnterm_proto::server_sessions::Policy { on: true }),
                 // The server also says its animation default and
                 // whether it looks for updates.
                 signin_animation: Some(opnterm_proto::DEFAULT_SIGNIN_ANIMATION.into()),

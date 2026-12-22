@@ -43,7 +43,7 @@ use crate::services::ServiceActionKind;
 /// How long one round of calls to a server may take.
 const CALL: Duration = Duration::from_secs(20);
 /// The hosts' rules are sent again this often even when unchanged (for a
-/// host kept from another device).
+/// host added on another device).
 const HELD_EVERY_MS: i64 = 10 * 60 * 1000;
 /// How many ended requests the screen lists.
 const RECENT: usize = 20;

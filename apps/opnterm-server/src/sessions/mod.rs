@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Server sessions (option 2): the server's sessions key, who may use
-//! server sessions, the level 1 handoff, and the sessions themselves
-//! ([`live`]: started from a handoff, kept running, attached to with
-//! [`attach`]).
+//! Server sessions: the server's sessions key, who may use them, and what
+//! the server runs on the hosts of the workspaces it was handed
+//! (`crate::hub`): sessions ([`live`], attached to with [`attach`]),
+//! [`tunnels`], [`monitor`]ing and [`schedules`].
 //!
-//! An app that starts a server session for a host it opted in seals the
-//! host's address, credential and trusted host keys to the sessions key and
-//! posts the bundle here. The server opens it and keeps it **in memory
-//! only**, for a few minutes, until a session uses it (which forgets it
-//! once signed in) or it is withdrawn or expires. Nothing secret is written
-//! to the database or the log; the log keeps who handed over which host,
-//! and which sessions ran, when.
+//! A host's address, credential and trusted host keys are read from its
+//! workspace in memory only, and dropped once signed in. Nothing secret is
+//! written to the database or the log; the log keeps which sessions ran,
+//! when.
 //!
 //! The private key comes from `OPNTERM_SESSIONS_KEY` (or its `_FILE`), never
-//! from the database, so backups can't open bundles.
+//! from the database, so backups can't open what is sealed to it.
 
 pub mod attach;
 mod connect;
@@ -21,7 +18,6 @@ pub mod live;
 pub mod monitor;
 pub mod schedules;
 mod screen;
-pub mod stored;
 pub mod tunnels;
 mod work;
 
@@ -32,31 +28,28 @@ use axum::Json;
 use axum::extract::{Path, State as S};
 use opnterm_proto::hub::{self, SealedWorkspaceKey};
 use opnterm_proto::server_sessions::{
-    self as ss, AllowRequest, HANDOFF_TTL_SECS, HandoffResponse, Level, LogEntry, LogResponse,
-    Policy, SealedBundle, Status, Target,
+    self as ss, AllowRequest, LogEntry, LogResponse, Policy, Status, Target,
 };
 use opnterm_proto::{B64, Empty, ErrorCode};
 use opnterm_vault::WorkspaceKey;
 use rusqlite::{OptionalExtension, params};
-use std::collections::HashMap;
-use std::sync::Mutex;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-/// Settings keys of the two levels.
-pub const PER_SESSION_SETTING: &str = "server_sessions_per_session";
-pub const STORED_SETTING: &str = "server_sessions_stored";
+/// The settings key of the admin's switch. The name is from when there were
+/// two levels, so a server set up then keeps its choice.
+pub const ON_SETTING: &str = "server_sessions_per_session";
 /// New accounts may use server sessions.
 pub const NEW_ACCOUNTS_SETTING: &str = "server_sessions_new_accounts";
 
-/// Handoffs one account may hold at once; the oldest goes first.
-const MAX_PER_USER: usize = 20;
+/// What the log's `level` column says now; older rows have the levels.
+const LOG_LEVEL: &str = "hub";
 const LOG_KEEP_SECS: i64 = 90 * 24 * 60 * 60;
 const LOG_KEEP_ROWS: i64 = 10_000;
 const LOG_PAGE: i64 = 200;
 
 /// The server's X25519 key pair for server sessions, and the key derived
-/// from it that encrypts level 2 data at rest (snippet bodies and output).
+/// from it that encrypts data at rest (snippet bodies and output).
 pub struct SessionsKey {
     secret: Zeroizing<[u8; 32]>,
     data: Zeroizing<[u8; 32]>,
@@ -79,15 +72,6 @@ impl SessionsKey {
             data,
             public,
         }
-    }
-
-    fn open(&self, b: &SealedBundle) -> Result<Target, ss::SealError> {
-        ss::open(&self.secret, b)
-    }
-
-    /// `target` sealed again, to this key (rotating the sessions key).
-    fn reseal(&self, b: &SealedBundle, target: &Target) -> Result<SealedBundle, ss::SealError> {
-        ss::seal(&self.public, b.user, b.host, b.level, now(), target)
     }
 
     /// Opens a workspace's key an app handed over (`crate::hub`).
@@ -151,128 +135,31 @@ impl SessionsKey {
     }
 }
 
-/// What a handoff holds until a session uses it. The target's secrets are
-/// wiped when it is dropped.
-pub struct Handoff {
-    pub user: String,
-    pub host: Uuid,
-    pub level: Level,
-    pub target: Target,
-    pub expires: i64,
-}
-
-/// Handoffs, in memory only: a restart forgets them all.
-#[derive(Default)]
-pub struct Handoffs {
-    map: Mutex<HashMap<Uuid, Handoff>>,
-}
-
-impl Handoffs {
-    fn insert(&self, id: Uuid, h: Handoff) {
-        let mut m = self.map.lock().expect("handoffs lock");
-        let mut mine: Vec<(i64, Uuid)> = m
-            .iter()
-            .filter(|(_, x)| x.user == h.user)
-            .map(|(id, x)| (x.expires, *id))
-            .collect();
-        if mine.len() >= MAX_PER_USER {
-            mine.sort();
-            for (_, old) in &mine[..=mine.len() - MAX_PER_USER] {
-                m.remove(old);
-            }
-        }
-        m.insert(id, h);
-    }
-
-    /// Removes the account's handoff `id` and returns it.
-    pub(crate) fn withdraw(&self, user: &str, id: Uuid) -> Option<Handoff> {
-        let mut m = self.map.lock().expect("handoffs lock");
-        if m.get(&id).is_some_and(|h| h.user == user) {
-            m.remove(&id)
-        } else {
-            None
-        }
-    }
-
-    /// Forgets every handoff of an account (disabled, or no longer allowed).
-    pub fn forget_user(&self, user: &str) -> usize {
-        let mut m = self.map.lock().expect("handoffs lock");
-        let before = m.len();
-        m.retain(|_, h| h.user != user);
-        before - m.len()
-    }
-
-    /// Forgets every handoff at a level an admin turned off.
-    pub fn forget_level(&self, level: Level) -> usize {
-        let mut m = self.map.lock().expect("handoffs lock");
-        let before = m.len();
-        m.retain(|_, h| h.level != level);
-        before - m.len()
-    }
-
-    /// Removes the handoffs past their time, and returns them for the log.
-    fn sweep(&self, now: i64) -> Vec<Handoff> {
-        let mut m = self.map.lock().expect("handoffs lock");
-        let gone: Vec<Uuid> = m
-            .iter()
-            .filter(|(_, h)| h.expires <= now)
-            .map(|(id, _)| *id)
-            .collect();
-        gone.into_iter().filter_map(|id| m.remove(&id)).collect()
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.map.lock().expect("handoffs lock").len()
-    }
-}
-
-/// Forgets expired handoffs, and ends idle sessions and those no longer
-/// allowed, every 30 seconds, for as long as the server runs.
+/// Ends idle sessions and those no longer allowed, every 30 seconds, for as
+/// long as the server runs.
 pub fn spawn_sweeper(state: State) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
         loop {
             tick.tick().await;
             live::sweep(&state).await;
-            let gone = state.handoffs.sweep(now());
-            for h in gone {
-                let _ = log(
-                    &state,
-                    &h.user,
-                    h.host,
-                    h.level,
-                    "expired",
-                    place(&h.target),
-                    None,
-                )
-                .await;
-            }
         }
     });
 }
 
-/// The two levels as an admin set them.
 /// Monitoring's switch (#83): on unless an admin turned it off.
 pub const MONITORING_SETTING: &str = "monitoring";
 
-/// Whether monitoring is on (it also needs credentials kept on the server).
+/// Whether monitoring is on (it also needs server sessions on).
 pub fn monitoring_on(c: &rusqlite::Connection) -> Result<bool, AppError> {
     db::get_setting_or(c, MONITORING_SETTING, true)
 }
 
+/// Server sessions as an admin set them.
 pub fn read_policy(c: &rusqlite::Connection) -> Result<Policy, AppError> {
     Ok(Policy {
-        per_session: db::get_setting(c, PER_SESSION_SETTING)?,
-        stored: db::get_setting(c, STORED_SETTING)?,
+        on: db::get_setting(c, ON_SETTING)?,
     })
-}
-
-fn level_name(l: Level) -> &'static str {
-    match l {
-        Level::PerSession => "per_session",
-        Level::Stored => "stored",
-    }
 }
 
 /// Where a target connects, for the log.
@@ -286,19 +173,12 @@ pub(crate) async fn log(
     state: &State,
     user: &str,
     host: Uuid,
-    level: Level,
     event: &'static str,
     place: Option<(String, u16)>,
     detail: Option<String>,
 ) -> Result<(), AppError> {
     let (address, port) = place.unzip();
-    let row = (
-        user.to_string(),
-        host.to_string(),
-        level_name(level),
-        address,
-        port,
-    );
+    let row = (user.to_string(), host.to_string(), address, port);
     state
         .db
         .call(move |c| {
@@ -316,15 +196,16 @@ pub(crate) async fn log(
                 "INSERT INTO server_sessions_log (at, user_id, email, host, level, event, address,
                  port, detail)
                  SELECT ?1, id, email, ?3, ?4, ?5, ?6, ?7, ?8 FROM users WHERE id = ?2",
-                params![now, row.0, row.1, row.2, event, row.3, row.4, detail],
+                params![now, row.0, row.1, LOG_LEVEL, event, row.2, row.3, detail],
             )?;
             Ok(())
         })
         .await
 }
 
-/// Whether the account may use server sessions at `level` here.
-pub(crate) async fn permitted(state: &State, uid: &str, level: Level) -> Result<bool, AppError> {
+/// Whether the account may use server sessions here: on for the server and
+/// for the account.
+pub(crate) async fn permitted(state: &State, uid: &str) -> Result<bool, AppError> {
     let uid = uid.to_string();
     let (policy, allowed) = state
         .db
@@ -339,23 +220,12 @@ pub(crate) async fn permitted(state: &State, uid: &str, level: Level) -> Result<
             Ok((read_policy(c)?, allowed.unwrap_or(false)))
         })
         .await?;
-    let on = match level {
-        Level::PerSession => policy.per_session,
-        Level::Stored => policy.stored,
-    };
-    Ok(allowed && on)
+    Ok(allowed && policy.on)
 }
 
-/// Whether the account may use server sessions here at all: on for the
-/// server (at either level, until the levels go) and for the account.
-pub(crate) async fn permitted_any(state: &State, uid: &str) -> Result<bool, AppError> {
-    Ok(permitted(state, uid, Level::PerSession).await?
-        || permitted(state, uid, Level::Stored).await?)
-}
-
-/// Refused unless [`permitted_any`].
+/// Refused unless [`permitted`].
 pub(crate) async fn allowed(state: &State, uid: &str) -> Result<(), AppError> {
-    if permitted_any(state, uid).await? {
+    if permitted(state, uid).await? {
         return Ok(());
     }
     Err(AppError::Api(
@@ -379,131 +249,14 @@ pub async fn status(S(state): S<State>, user: AuthUser) -> Result<Json<Status>, 
         })
         .await?;
     Ok(Json(Status {
-        per_session: policy.per_session,
-        stored: policy.stored,
+        on: policy.on,
         allowed,
         key: Some(B64(state.sessions_key.public.to_vec())),
     }))
 }
 
-/// `POST /v1/server-sessions/handoff`: opens the bundle and keeps it in
-/// memory for [`HANDOFF_TTL_SECS`].
-pub async fn handoff(
-    S(state): S<State>,
-    user: AuthUser,
-    ApiJson(bundle): ApiJson<SealedBundle>,
-) -> Result<Json<HandoffResponse>, AppError> {
-    if bundle.user.to_string() != user.uid {
-        return Err(AppError::Api(
-            ErrorCode::Forbidden,
-            "the bundle is for another account",
-        ));
-    }
-    if !permitted(&state, &user.uid, bundle.level).await? {
-        log(
-            &state,
-            &user.uid,
-            bundle.host,
-            bundle.level,
-            "refused",
-            None,
-            Some("not allowed".into()),
-        )
-        .await?;
-        return Err(AppError::Api(
-            ErrorCode::ServerSessionsOff,
-            "server sessions are not on for this account at that level",
-        ));
-    }
-    let key = &state.sessions_key;
-    if bundle.key != key.fingerprint {
-        log(
-            &state,
-            &user.uid,
-            bundle.host,
-            bundle.level,
-            "refused",
-            None,
-            Some("sealed to another key".into()),
-        )
-        .await?;
-        return Err(AppError::Api(
-            ErrorCode::SessionsKeyChanged,
-            "the bundle is sealed to a key this server does not have",
-        ));
-    }
-    let now = now();
-    if (bundle.created - now).abs() > ss::BUNDLE_MAX_SKEW_SECS {
-        return Err(AppError::bad_request(
-            "the bundle is too old or from the future: check this device's clock",
-        ));
-    }
-    if bundle.level == Level::Stored {
-        return Err(AppError::bad_request(
-            "a level 2 credential is kept with PUT /v1/server-sessions/stored/{host}",
-        ));
-    }
-    let target = key.open(&bundle).map_err(|_| {
-        AppError::bad_request("the bundle could not be opened (changed, or not for this server)")
-    })?;
-    if target.address.trim().is_empty() || target.port == 0 {
-        return Err(AppError::bad_request("the bundle names no host"));
-    }
-    let id = Uuid::new_v4();
-    let expires_at = now + HANDOFF_TTL_SECS;
-    log(
-        &state,
-        &user.uid,
-        bundle.host,
-        bundle.level,
-        "handoff",
-        place(&target),
-        None,
-    )
-    .await?;
-    state.handoffs.insert(
-        id,
-        Handoff {
-            user: user.uid.clone(),
-            host: bundle.host,
-            level: bundle.level,
-            target,
-            expires: expires_at,
-        },
-    );
-    tracing::info!("server session handoff received");
-    Ok(Json(HandoffResponse {
-        handoff: id,
-        expires_at,
-    }))
-}
-
-/// `DELETE /v1/server-sessions/handoff/{id}`.
-pub async fn withdraw(
-    S(state): S<State>,
-    user: AuthUser,
-    Path(id): Path<String>,
-) -> Result<Json<Empty>, AppError> {
-    let id = Uuid::parse_str(&id).map_err(|_| AppError::code(ErrorCode::NotFound))?;
-    let h = state
-        .handoffs
-        .withdraw(&user.uid, id)
-        .ok_or(AppError::code(ErrorCode::NotFound))?;
-    log(
-        &state,
-        &user.uid,
-        h.host,
-        h.level,
-        "withdrawn",
-        place(&h.target),
-        None,
-    )
-    .await?;
-    Ok(Json(Empty {}))
-}
-
-/// `PUT /v1/admin/users/{id}/server-sessions`. Taking it away forgets the
-/// account's handoffs at once.
+/// `PUT /v1/admin/users/{id}/server-sessions`. Taking it away ends
+/// what the server runs for the account at once.
 pub async fn set_allowed(
     S(state): S<State>,
     _admin: AdminUser,
@@ -527,11 +280,9 @@ pub async fn set_allowed(
         return Err(AppError::code(ErrorCode::NotFound));
     }
     if !req.allowed {
-        state.handoffs.forget_user(&id);
         state
             .live
             .end_user(&id, "an admin took server sessions away from your account");
-        stored::forget_user(&state, &id).await?;
         state.tunnels.stop_user(&id);
         state.monitor.forget_user(&id);
     } else {
@@ -553,7 +304,7 @@ pub async fn read_log(
         .db
         .call(|c| {
             let mut st = c.prepare(
-                "SELECT at, user_id, email, host, level, event, address, port, detail
+                "SELECT at, user_id, email, host, event, address, port, detail
                  FROM server_sessions_log ORDER BY id DESC LIMIT ?1",
             )?;
             let rows = st.query_map([LOG_PAGE], |r| {
@@ -563,25 +314,19 @@ pub async fn read_log(
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, Option<u16>>(7)?,
-                    r.get::<_, Option<String>>(8)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<u16>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
                 ))
             })?;
             let mut out = Vec::new();
             for row in rows {
-                let (at, user, email, host, level, event, address, port, detail) = row?;
+                let (at, user, email, host, event, address, port, detail) = row?;
                 out.push(LogEntry {
                     at,
                     user: Uuid::parse_str(&user).map_err(AppError::internal)?,
                     email,
                     host: Uuid::parse_str(&host).map_err(AppError::internal)?,
-                    level: if level == "stored" {
-                        Level::Stored
-                    } else {
-                        Level::PerSession
-                    },
                     event,
                     address,
                     port,
@@ -592,50 +337,4 @@ pub async fn read_log(
         })
         .await?;
     Ok(Json(LogResponse { entries }))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use opnterm_proto::server_sessions::{Protocol, Secret};
-
-    fn h(user: &str, expires: i64, level: Level) -> Handoff {
-        Handoff {
-            user: user.into(),
-            host: Uuid::new_v4(),
-            level,
-            target: Target {
-                protocol: Protocol::Ssh,
-                address: "h".into(),
-                port: 22,
-                username: "u".into(),
-                secret: Secret::None,
-                known_hosts: vec![],
-                jump: None,
-                algorithms: vec![],
-            },
-            expires,
-        }
-    }
-
-    #[test]
-    fn handoffs_expire_are_per_user_and_capped() {
-        let hs = Handoffs::default();
-        let mine = Uuid::new_v4();
-        hs.insert(mine, h("a", 100, Level::PerSession));
-        hs.insert(Uuid::new_v4(), h("b", 200, Level::PerSession));
-        // Only the owner can withdraw it.
-        assert!(hs.withdraw("b", mine).is_none());
-        assert!(hs.withdraw("a", mine).is_some());
-        hs.insert(Uuid::new_v4(), h("a", 100, Level::PerSession));
-        assert_eq!(hs.sweep(150).len(), 1);
-        assert_eq!(hs.len(), 1);
-        for i in 0..(MAX_PER_USER as i64 + 5) {
-            hs.insert(Uuid::new_v4(), h("c", 1000 + i, Level::PerSession));
-        }
-        assert_eq!(hs.len(), 1 + MAX_PER_USER);
-        assert_eq!(hs.forget_user("c"), MAX_PER_USER);
-        assert_eq!(hs.forget_level(Level::PerSession), 1);
-        assert_eq!(hs.len(), 0);
-    }
 }

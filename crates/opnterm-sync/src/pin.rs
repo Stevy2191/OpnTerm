@@ -104,7 +104,7 @@ pub fn sessions_key_view(
     pinned: Option<&[u8; 32]>,
     status: &opnterm_proto::server_sessions::Status,
 ) -> SessionsKeyView {
-    let access = if !status.per_session && !status.stored {
+    let access = if !status.on {
         "The admin has not turned server sessions on."
     } else if !status.allowed {
         "Server sessions are on, but the admin has not allowed your account."
@@ -198,8 +198,7 @@ mod tests {
         let a = ss::public_key(&ss::generate_secret());
         let b = ss::public_key(&ss::generate_secret());
         let st = |key: Option<[u8; 32]>, on: bool, allowed: bool| Status {
-            per_session: on,
-            stored: false,
+            on,
             allowed,
             key: key.map(|k| B64(k.to_vec())),
         };

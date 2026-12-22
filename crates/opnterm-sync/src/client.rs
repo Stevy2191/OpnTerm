@@ -614,18 +614,6 @@ impl<T: Transport> ServerClient<T> {
             .await
     }
 
-    pub async fn withdraw_handoff(&self, access: &str, id: uuid::Uuid) -> Result<(), SyncError> {
-        let _: Empty = self
-            .call(
-                Method::Delete,
-                &paths::server_sessions_handoff(id),
-                None,
-                Some(access),
-            )
-            .await?;
-        Ok(())
-    }
-
     pub async fn start_server_session(
         &self,
         access: &str,

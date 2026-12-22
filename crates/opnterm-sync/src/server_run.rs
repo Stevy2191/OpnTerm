@@ -86,10 +86,8 @@ pub async fn start<T: Transport>(
     s: Start,
 ) -> Result<Running, StartError> {
     let req = StartRequest {
-        host: Some(s.host),
+        host: s.host,
         no_forwards: s.no_forwards,
-        handoff: None,
-        stored: None,
         kind: s.kind,
         size: s.size,
         command: s.command,

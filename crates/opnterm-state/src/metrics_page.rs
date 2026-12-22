@@ -313,7 +313,7 @@ pub fn points_graph(
 
 // --- The server's history -------------------------------------------------
 
-/// The history points of the server's samples of a host (level 2
+/// The history points of the server's samples of a host (its
 /// monitoring): one for each sample whose probe found metrics, as the
 /// Dashboard records its own (a down host or a Telnet check gives none).
 pub fn server_points(samples: &[HostSample]) -> Vec<HistoryPoint> {

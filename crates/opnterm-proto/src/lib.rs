@@ -145,23 +145,15 @@ pub mod paths {
     /// `GET`: what this account may do with server sessions
     /// ([`super::server_sessions::Status`]).
     pub const SERVER_SESSIONS: &str = "/v1/server-sessions";
-    /// `POST` a [`super::server_sessions::SealedBundle`]: hand the server
-    /// what it needs to connect to one host.
-    pub const SERVER_SESSIONS_HANDOFF: &str = "/v1/server-sessions/handoff";
     /// `GET`: the newest server-session events (admins).
     pub const ADMIN_SERVER_SESSIONS_LOG: &str = "/v1/admin/server-sessions-log";
-    /// `POST` a [`super::server_sessions::StartRequest`]: start a session
-    /// from a handoff.
+    /// `POST` a [`super::server_sessions::StartRequest`]: start a session.
     pub const SERVER_SESSIONS_START: &str = "/v1/server-sessions/start";
     /// `GET`: this account's sessions running on the server.
     pub const SERVER_SESSIONS_RUNNING: &str = "/v1/server-sessions/running";
     /// `GET` with `?ticket=`: the WebSocket of one attachment. Like
     /// [`RELAY`], it needs no `OpnTerm-Api` header.
     pub const SERVER_SESSIONS_ATTACH: &str = "/v1/server-sessions/attach";
-
-    /// `GET`: the credentials kept on the server
-    /// ([`super::level2::StoredList`]).
-    pub const SERVER_SESSIONS_STORED: &str = "/v1/server-sessions/stored";
     /// `GET`: this account's tunnels on the server.
     pub const SERVER_SESSIONS_TUNNELS: &str = "/v1/server-sessions/tunnels";
     /// `GET` the account's scheduled snippets; `POST` a new one.
@@ -192,7 +184,7 @@ pub mod paths {
     /// `GET` the list, `POST` a new one; `POST .../{id}/vote`, `.../cancel`,
     /// `.../done` (#110).
     pub const APPROVAL_REQUESTS: &str = "/v1/approvals/requests";
-    /// `PUT` the rules that hold a kept host, at `/v1/approvals/held/{host}`.
+    /// `PUT` the rules that hold a host, at `/v1/approvals/held/{host}`.
     pub const APPROVAL_HELD: &str = "/v1/approvals/held";
     /// `GET` the newest rule changes (admins; #110).
     pub const ADMIN_APPROVALS_LOG: &str = "/v1/admin/approvals/log";
@@ -275,18 +267,6 @@ pub mod paths {
         format!("/v1/admin/users/{id}/discovery")
     }
 
-    /// `PUT` a [`super::level2::StoreRequest`]: keep the host's credential;
-    /// `DELETE`: forget it (and its tunnels, schedules and metrics).
-    pub fn server_sessions_stored(host: impl std::fmt::Display) -> String {
-        format!("/v1/server-sessions/stored/{host}")
-    }
-
-    /// `PUT` a [`super::level2::ScopeRequest`]: change only what the server
-    /// alerts on for a host whose credential it keeps.
-    pub fn server_sessions_stored_scope(host: impl std::fmt::Display) -> String {
-        format!("/v1/server-sessions/stored/{host}/scope")
-    }
-
     /// `PUT` a [`super::level2::TunnelRequest`]: the host's tunnels.
     pub fn server_sessions_tunnels(host: impl std::fmt::Display) -> String {
         format!("/v1/server-sessions/tunnels/{host}")
@@ -332,11 +312,6 @@ pub mod paths {
     /// on a running session's SSH connection (the tmux browser).
     pub fn server_session_exec(id: impl std::fmt::Display) -> String {
         format!("/v1/server-sessions/running/{id}/exec")
-    }
-
-    /// `DELETE`: withdraw a handoff no session has used.
-    pub fn server_sessions_handoff(id: impl std::fmt::Display) -> String {
-        format!("/v1/server-sessions/handoff/{id}")
     }
 
     /// `PUT` [`super::server_sessions::AllowRequest`]: let an account use
@@ -1053,9 +1028,8 @@ pub struct AdminSettings {
     /// above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remember_days: Option<u32>,
-    /// Monitoring (#83): the server checks hosts whose credential it keeps
-    /// with Collect metrics on. Only works while credentials kept on the
-    /// server are allowed. On unless an admin turned it off. `None` as for
+    /// Monitoring (#83): the server checks the hosts of its workspaces
+    /// with Collect metrics on. Only works while server sessions are on. On unless an admin turned it off. `None` as for
     /// the fields above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitoring: Option<bool>,

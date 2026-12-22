@@ -50,8 +50,6 @@ pub(crate) struct AppState {
     pub hub_keys: hub::keys::HubKeys,
     /// The workspaces it read with them, in memory only.
     pub hub_opened: hub::open::Opened,
-    /// Server-session handoffs, in memory only.
-    pub handoffs: sessions::Handoffs,
     /// Sessions running on the server.
     pub live: sessions::live::Live,
     /// Tickets to attach to them.
@@ -59,11 +57,11 @@ pub(crate) struct AppState {
     /// The sessions key before a change (`OPNTERM_SESSIONS_KEY_PREVIOUS`):
     /// what is kept sealed to it is sealed again at start.
     pub sessions_key_previous: Option<sessions::SessionsKey>,
-    /// Tunnels the server runs (level 2).
+    /// Tunnels the server runs.
     pub tunnels: sessions::tunnels::Tunnels,
-    /// Monitoring of kept hosts (level 2).
+    /// Monitoring of the workspaces' hosts.
     pub monitor: sessions::monitor::Monitor,
-    /// Scheduled snippets running now (level 2).
+    /// Scheduled snippets running now.
     pub runs: sessions::schedules::Runs,
     /// The opt-in update check's last answer.
     pub updates: api::update::Updates,
@@ -129,7 +127,6 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         sessions_key: sessions::SessionsKey::new(config.sessions_key.clone()),
         hub_keys: hub::keys::HubKeys::default(),
         hub_opened: hub::open::Opened::default(),
-        handoffs: sessions::Handoffs::default(),
         live: sessions::live::Live::new(config.sessions.clone()),
         tickets: sessions::attach::Tickets::default(),
         sessions_key_previous: config

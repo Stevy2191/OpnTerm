@@ -3,8 +3,6 @@
 //! workspaces over (#131): tunnels, Dashboard checks and scheduled
 //! snippets, with the workspace's own hosts and logins. The hosts are
 //! small SSH servers on 127.0.0.1 ([`ssh_host`]).
-//!
-//! The level 2 cases left at the end go with level 2.
 mod common;
 
 use common::*;
@@ -13,19 +11,16 @@ use opnterm_core::model::{
     CredentialChoice, Folder, HostSettings, Inheritable, Protocol as CoreProtocol, SortMode,
 };
 use opnterm_core::order::OrderKey;
-use opnterm_proto::server_sessions::{self as ss, KnownKey, Level, Protocol, Secret, Target};
+use opnterm_proto::server_sessions as ss;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 const KEY: [u8; 32] = [9u8; 32];
-const NEW_KEY: [u8; 32] = [7u8; 32];
-const PASSWORD: &str = "opnterm";
 
-/// A server with level 1 and 2 on and the admin allowed; its access token
+/// A server with server sessions on and the admin allowed; its access token
 /// and user id. Loopback is allowed, where the test hosts are.
 fn server_with(dir: &std::path::Path, env: &[(&str, &str)]) -> (Server, String, Uuid) {
     let (s, _, a, me) = server_as(dir, &random_secret(), env);
@@ -56,7 +51,7 @@ fn server_as(
     assert_eq!(st, 200, "{reg}");
     let a = access(&reg);
     let me = Uuid::parse_str(reg["user"]["id"].as_str().unwrap()).unwrap();
-    set_level2(&s, &a, true);
+    switch(&s, &a, true);
     let (st, v) = s.put_auth(
         &format!("/v1/admin/users/{me}/server-sessions"),
         &a,
@@ -70,57 +65,15 @@ fn server(dir: &std::path::Path) -> (Server, String, Uuid) {
     server_with(dir, &[])
 }
 
-fn set_level2(s: &Server, a: &str, on: bool) {
+/// The admin's "Server sessions" switch.
+fn switch(s: &Server, a: &str, on: bool) {
     let (st, v) = s.put_auth(
         "/v1/admin/settings",
         a,
         &json!({"registration_open": true, "require_2fa": false,
-                "server_sessions": {"per_session": true, "stored": on}}),
+                "server_sessions": {"on": on}}),
     );
     assert_eq!(st, 200, "{v}");
-}
-
-fn target(protocol: Protocol, port: u16, known: Vec<KnownKey>) -> Target {
-    Target {
-        protocol,
-        address: "127.0.0.1".into(),
-        port,
-        username: if protocol == Protocol::Ssh {
-            "opnterm".into()
-        } else {
-            String::new()
-        },
-        secret: if protocol == Protocol::Ssh {
-            Secret::Password {
-                password: Zeroizing::new(PASSWORD.into()),
-            }
-        } else {
-            Secret::None
-        },
-        known_hosts: known,
-        jump: None,
-        algorithms: vec![],
-    }
-}
-
-/// Seals `target` for level `level` to `key`, as the app does.
-fn bundle(key: &[u8; 32], me: Uuid, host: Uuid, level: Level, t: &Target) -> Value {
-    serde_json::to_value(ss::seal(&ss::public_key(key), me, host, level, now(), t).unwrap())
-        .unwrap()
-}
-
-fn keep(s: &Server, a: &str, me: Uuid, host: Uuid, t: &Target, metrics: bool) -> (u16, Value) {
-    s.put_auth(
-        &format!("/v1/server-sessions/stored/{host}"),
-        a,
-        &json!({"bundle": bundle(&KEY, me, host, Level::Stored, t), "metrics": metrics}),
-    )
-}
-
-fn kept(s: &Server, a: &str) -> Vec<Value> {
-    let (st, v) = s.get_auth("/v1/server-sessions/stored", a);
-    assert_eq!(st, 200, "{v}");
-    v["credentials"].as_array().unwrap().clone()
 }
 
 fn schedules(s: &Server, a: &str) -> Vec<Value> {
@@ -170,86 +123,6 @@ fn wait_for(what: &str, secs: u64, mut ok: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(200));
     }
     panic!("timed out waiting for {what}");
-}
-
-#[test]
-fn credentials_are_kept_listed_and_forgotten() {
-    let dir = tempfile::tempdir().unwrap();
-    let (s, a, me) = server(dir.path());
-    let host = Uuid::new_v4();
-    let t = target(Protocol::Ssh, 2222, vec![]);
-    // A level 1 bundle is not kept.
-    let (st, _) = s.put_auth(
-        &format!("/v1/server-sessions/stored/{host}"),
-        &a,
-        &json!({"bundle": bundle(&KEY, me, host, Level::PerSession, &t), "metrics": false}),
-    );
-    assert_eq!(st, 400);
-    // Nor one sealed to another key, or for another host.
-    let (st, _) = s.put_auth(
-        &format!("/v1/server-sessions/stored/{host}"),
-        &a,
-        &json!({"bundle": bundle(&NEW_KEY, me, host, Level::Stored, &t), "metrics": false}),
-    );
-    assert_ne!(st, 200);
-    let (st, _) = s.put_auth(
-        &format!("/v1/server-sessions/stored/{}", Uuid::new_v4()),
-        &a,
-        &json!({"bundle": bundle(&KEY, me, host, Level::Stored, &t), "metrics": false}),
-    );
-    assert_eq!(st, 403);
-    let (st, v) = keep(&s, &a, me, host, &t, true);
-    assert_eq!(st, 200, "{v}");
-    // Again (the app re-sends it at each start): still one.
-    let (st, v) = keep(&s, &a, me, host, &t, true);
-    assert_eq!(st, 200, "{v}");
-    let list = kept(&s, &a);
-    assert_eq!(list.len(), 1);
-    assert_eq!(list[0]["host"], host.to_string());
-    assert_eq!(list[0]["address"], "127.0.0.1");
-    assert_eq!(list[0]["metrics"], true);
-    // The password is never on disk in the clear.
-    assert!(files_contain(dir.path(), b"\"opnterm\"").is_empty());
-    let (st, _) = s.delete_auth(&format!("/v1/server-sessions/stored/{host}"), &a);
-    assert_eq!(st, 200);
-    assert!(kept(&s, &a).is_empty());
-}
-
-#[test]
-fn level_2_needs_the_switch_and_the_account() {
-    let dir = tempfile::tempdir().unwrap();
-    let (s, a, me) = server(dir.path());
-    set_level2(&s, &a, false);
-    let host = Uuid::new_v4();
-    let (st, v) = keep(
-        &s,
-        &a,
-        me,
-        host,
-        &target(Protocol::Ssh, 2222, vec![]),
-        false,
-    );
-    assert_eq!(
-        (st, v["code"].as_str()),
-        (403, Some("server_sessions_off")),
-        "{v}"
-    );
-    set_level2(&s, &a, true);
-    let (st, _) = s.put_auth(
-        &format!("/v1/admin/users/{me}/server-sessions"),
-        &a,
-        &json!({"allowed": false}),
-    );
-    assert_eq!(st, 200);
-    let (st, _) = keep(
-        &s,
-        &a,
-        me,
-        host,
-        &target(Protocol::Ssh, 2222, vec![]),
-        false,
-    );
-    assert_eq!(st, 403);
 }
 
 /// Stores a sample of `host` with a full `/rom` and a 96 % `/data`.
@@ -899,6 +772,16 @@ fn an_unmoved_account_runs_nothing() {
     );
 }
 
+/// The credentials servers kept before migration 27.
+const KEPT: &str = "
+    CREATE TABLE stored_credentials (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, host TEXT NOT NULL,
+        bundle TEXT NOT NULL, key_fp TEXT NOT NULL, protocol TEXT NOT NULL,
+        address TEXT NOT NULL, port INTEGER NOT NULL, metrics INTEGER NOT NULL DEFAULT 0,
+        created INTEGER NOT NULL, updated INTEGER NOT NULL, ignore_mounts TEXT,
+        containers INTEGER, main_mount TEXT, watch_paths TEXT, status_secs INTEGER,
+        job_alerts INTEGER, PRIMARY KEY (user_id, host));";
+
 /// The three tables as migration 7 made them, with a kept credential to
 /// hang off, and the version before they were freed from it.
 const BEFORE: &str = "
@@ -931,6 +814,84 @@ const BEFORE: &str = "
     CREATE INDEX metrics_samples_host ON metrics_samples(user_id, host, at_ms);
     PRAGMA user_version = 25;";
 
+/// A credential as an older server kept it, for `host`.
+fn keep_a_credential(dir: &std::path::Path, user: Uuid, host: Uuid) {
+    let c = db(dir);
+    c.execute_batch(KEPT).unwrap();
+    c.execute(
+        "INSERT INTO stored_credentials (user_id, host, bundle, key_fp, protocol, address,
+         port, created, updated) VALUES (?1, ?2, '{}', 'x', 'ssh', '192.0.2.7', 22, 1, 1)",
+        [user.to_string(), host.to_string()],
+    )
+    .unwrap();
+}
+
+#[test]
+fn upgrading_drops_kept_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = random_secret();
+    let (s, _, _, me) = server_as(dir.path(), &secret, &[]);
+    s.stop();
+    let host = Uuid::new_v4();
+    keep_a_credential(dir.path(), me, host);
+    let c = db(dir.path());
+    c.execute(
+        "INSERT INTO server_tunnels (id, user_id, host, to_host, to_port, port)
+         VALUES ('t', ?1, ?2, 'db', 5432, 20005)",
+        [me.to_string(), host.to_string()],
+    )
+    .unwrap();
+    // Only the level that went was on: what ran keeps running.
+    c.execute_batch(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES
+             ('server_sessions_stored', 'true'), ('server_sessions_per_session', 'false');
+         PRAGMA user_version = 26;",
+    )
+    .unwrap();
+    drop(c);
+    Server::start(dir.path(), &secret).stop();
+    let c = db(dir.path());
+    let one = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(
+        one("SELECT COUNT(*) FROM sqlite_master WHERE name = 'stored_credentials'"),
+        0
+    );
+    assert_eq!(count(dir.path(), "server_tunnels"), 1);
+    assert_eq!(
+        one("SELECT COUNT(*) FROM settings WHERE key = 'server_sessions_stored'"),
+        0
+    );
+    let on: String = c
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'server_sessions_per_session'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(on, "true");
+}
+
+#[test]
+fn a_server_with_server_sessions_off_keeps_them_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = random_secret();
+    let (s, admin, a, _) = server_as(dir.path(), &secret, &[]);
+    switch(&s, &a, false);
+    s.stop();
+    db(dir.path())
+        .execute_batch(&format!(
+            "{KEPT}
+             INSERT INTO settings (key, value) VALUES ('server_sessions_stored', 'false');
+             PRAGMA user_version = 26;"
+        ))
+        .unwrap();
+    let s = Server::start(dir.path(), &secret);
+    let (st, v) = s.post("/v1/login", &admin.login_body());
+    assert_eq!(st, 200, "{v}");
+    let (_, v) = s.get_auth("/v1/admin/settings", &access(&v));
+    assert_eq!(v["server_sessions"], json!({"on": false}));
+}
+
 #[test]
 fn the_migration_keeps_runs() {
     let dir = tempfile::tempdir().unwrap();
@@ -940,14 +901,8 @@ fn the_migration_keeps_runs() {
     let host = m.telnet(&s, &a, closed_port());
     let disk = m.snippet(&s, &a, "Disk", "df -h");
     s.stop();
+    keep_a_credential(dir.path(), me, host);
     db(dir.path()).execute_batch(BEFORE).unwrap();
-    db(dir.path())
-        .execute(
-            "INSERT INTO stored_credentials (user_id, host, bundle, key_fp, protocol, address,
-             port, created, updated) VALUES (?1, ?2, '{}', 'x', 'ssh', '192.0.2.7', 22, 1, 1)",
-            [me.to_string(), host.to_string()],
-        )
-        .unwrap();
     let id = old_schedule(dir.path(), me, host, "Disk", "df -h");
     for (n, out) in ["first out", "second out"].iter().enumerate() {
         let run = Uuid::new_v4();
@@ -992,10 +947,9 @@ fn the_migration_keeps_runs() {
         (&json!("db"), &json!(20005))
     );
     assert!(samples(&s, &a, host) >= 1);
-    // They no longer go with a kept credential, but still with the account.
+    // They still go with the account.
     let c = db(dir.path());
     c.pragma_update(None, "foreign_keys", "ON").unwrap();
-    c.execute("DELETE FROM stored_credentials", []).unwrap();
     assert_eq!(count(dir.path(), "scheduled_snippets"), 1);
     c.execute("DELETE FROM users WHERE id = ?1", [me.to_string()])
         .unwrap();
@@ -1053,6 +1007,99 @@ fn turning_server_sessions_off_stops_the_work_and_keeps_it() {
     wait_for("the tunnel again", 15, || echoes(port));
     wait_for("a check again", 15, || samples(&s, &a, host) > had);
     assert_eq!(schedules(&s, &a).len(), 1);
+}
+
+#[test]
+fn the_admin_switch_turns_everything_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server_with(
+        dir.path(),
+        &[
+            ("OPNTERM_TUNNELS_LOOPBACK_ONLY", "true"),
+            ("OPNTERM_TUNNELS_PORTS", "21314-21315"),
+        ],
+    );
+    let m = moved::Moved::new(&s, &a, me);
+    let at = probed();
+    m.trust(&s, &a, at.port, &at.fingerprint);
+    let host = m.ssh(&s, &a, at.port);
+    let (st, v) = s.put_auth(
+        &format!("/v1/server-sessions/tunnels/{host}"),
+        &a,
+        &json!({"forwards": [{"to_host": "127.0.0.1", "to_port": echo_server()}]}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let port = v["tunnels"][0]["port"].as_u64().unwrap() as u16;
+    wait_for("the tunnel", 15, || echoes(port));
+    wait_for("a check", 15, || samples(&s, &a, host) > 0);
+    let up = m.snippet(&s, &a, "Up", "uptime");
+    assert_eq!(make_schedule(&s, &a, host, up, 60).0, 200);
+    switch(&s, &a, false);
+    let off = |(st, v): (u16, Value), what: &str| {
+        let got = (st, v["code"].as_str());
+        assert_eq!(got, (403, Some("server_sessions_off")), "{what}: {v}");
+    };
+    off(
+        s.post_auth(
+            "/v1/server-sessions/start",
+            &a,
+            &json!({"host": host, "kind": "files"}),
+        ),
+        "start",
+    );
+    off(make_schedule(&s, &a, host, up, 60), "a new schedule");
+    // What is set up stays listed, so it can still be seen and removed.
+    assert_eq!(schedules(&s, &a).len(), 1);
+    wait_for("the tunnel to stop", 15, || !echoes(port));
+    // A check under way may still store its sample.
+    std::thread::sleep(Duration::from_millis(1000));
+    let had = count(dir.path(), "metrics_samples");
+    three_ticks();
+    assert_eq!(count(dir.path(), "metrics_samples"), had);
+    // On again: it all goes on.
+    switch(&s, &a, true);
+    wait_for("the tunnel again", 15, || echoes(port));
+}
+
+#[test]
+fn disabling_an_account_stops_its_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, _) = server_with(
+        dir.path(),
+        &[
+            ("OPNTERM_TUNNELS_LOOPBACK_ONLY", "true"),
+            ("OPNTERM_TUNNELS_PORTS", "21316-21317"),
+        ],
+    );
+    let (_, v) = s.post_auth("/v1/admin/invites", &a, &json!({}));
+    let other = Account::new("other@example.com");
+    let (st, reg) = s.post(
+        "/v1/register",
+        &other.register_body(None, Some(v["token"].as_str().unwrap())),
+    );
+    assert_eq!(st, 200, "{reg}");
+    let b = access(&reg);
+    let id = Uuid::parse_str(reg["user"]["id"].as_str().unwrap()).unwrap();
+    let m = moved::Moved::new(&s, &b, id);
+    let at = probed();
+    m.trust(&s, &b, at.port, &at.fingerprint);
+    let host = m.ssh(&s, &b, at.port);
+    let (st, v) = s.put_auth(
+        &format!("/v1/server-sessions/tunnels/{host}"),
+        &b,
+        &json!({"forwards": [{"to_host": "127.0.0.1", "to_port": echo_server()}]}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let port = v["tunnels"][0]["port"].as_u64().unwrap() as u16;
+    wait_for("the tunnel", 15, || echoes(port));
+    let disable = |on: bool| {
+        let path = format!("/v1/admin/users/{id}/disable");
+        assert_eq!(s.post_auth(&path, &a, &json!({"disabled": on})).0, 200);
+    };
+    disable(true);
+    wait_for("the tunnel to stop", 15, || !echoes(port));
+    disable(false);
+    wait_for("the tunnel again", 15, || echoes(port));
 }
 
 #[test]

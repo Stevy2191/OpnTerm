@@ -147,10 +147,7 @@ async fn main() {
             require_2fa: false,
             web_client: Some(true),
             // A new server has them on; the tests that use them ask below.
-            server_sessions: Some(opnterm_proto::server_sessions::Policy {
-                per_session: false,
-                stored: false,
-            }),
+            server_sessions: Some(opnterm_proto::server_sessions::Policy { on: false }),
             signin_animation: None,
             update_check: None,
             server_sessions_new_accounts: None,
@@ -162,7 +159,7 @@ async fn main() {
     )
     .await
     .expect("the web client turned on");
-    // OPNTERM_SEED_SERVER_SESSIONS=1: server sessions (both levels) on, and
+    // OPNTERM_SEED_SERVER_SESSIONS=1: server sessions on, and
     // allowed for the admin, for the tests that use them.
     if std::env::var_os("OPNTERM_SEED_SERVER_SESSIONS").is_some() {
         admin_set_settings(
@@ -175,10 +172,7 @@ async fn main() {
                 registration_open: false,
                 require_2fa: false,
                 web_client: Some(true),
-                server_sessions: Some(opnterm_proto::server_sessions::Policy {
-                    per_session: true,
-                    stored: true,
-                }),
+                server_sessions: Some(opnterm_proto::server_sessions::Policy { on: true }),
                 signin_animation: None,
                 update_check: None,
                 server_sessions_new_accounts: None,

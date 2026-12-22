@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Server sessions, phase S2: sessions the server runs, started from a
-//! handoff, kept running with nobody attached, attached to from several
-//! devices, listed, limited and ended.
+//! Sessions the server runs on a host of a handed-over workspace, kept
+//! running with nobody attached, attached to from several devices, listed,
+//! limited and ended.
 //!
 //! Most tests use Telnet to a small server in the test (no Docker); the
 //! ones marked `needs docker` use the SSH fixtures (tests/fixtures).
 mod common;
 
 use common::*;
-use opnterm_proto::server_sessions::{self as ss, KnownKey, Level, Protocol, Secret, Target};
+use opnterm_core::model::{Inheritable, Protocol};
+use opnterm_proto::server_sessions as ss;
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -16,14 +17,13 @@ use std::time::{Duration, Instant};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::{Message, WebSocket};
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 const KEY: [u8; 32] = [9u8; 32];
 const PASSWORD: &str = "opnterm";
 
 type Ws = WebSocket<TcpStream>;
 
-/// A server with level 1 on and the admin allowed, its access token and
+/// A server with server sessions on and the admin allowed, its access token and
 /// user id. Loopback is allowed, where the test hosts are.
 fn server(dir: &std::path::Path, env: &[(&str, &str)]) -> (Server, String, Uuid) {
     let key = b64(&KEY);
@@ -39,7 +39,7 @@ fn server(dir: &std::path::Path, env: &[(&str, &str)]) -> (Server, String, Uuid)
         "/v1/admin/settings",
         &a,
         &json!({"registration_open": true, "require_2fa": false,
-                "server_sessions": {"per_session": true, "stored": false}}),
+                "server_sessions": {"on": true}}),
     );
     assert_eq!(st, 200, "{v}");
     let (st, v) = s.put_auth(
@@ -88,66 +88,10 @@ fn line_server() -> u16 {
     port
 }
 
-fn telnet(port: u16) -> Target {
-    Target {
-        protocol: Protocol::Telnet,
-        address: "127.0.0.1".into(),
-        port,
-        username: String::new(),
-        secret: Secret::None,
-        known_hosts: vec![],
-        jump: None,
-        algorithms: vec![],
-    }
-}
-
-fn ssh(port: u16, known: Vec<KnownKey>) -> Target {
-    Target {
-        protocol: Protocol::Ssh,
-        address: "127.0.0.1".into(),
-        port,
-        username: "opnterm".into(),
-        secret: Secret::Password {
-            password: Zeroizing::new(PASSWORD.into()),
-        },
-        known_hosts: known,
-        jump: None,
-        algorithms: vec![],
-    }
-}
-
-/// Hands `target` over and returns the handoff id.
-fn hand_off(s: &Server, a: &str, me: Uuid, host: Uuid, target: &Target) -> String {
-    let b = ss::seal(
-        &ss::public_key(&KEY),
-        me,
-        host,
-        Level::PerSession,
-        now(),
-        target,
-    )
-    .unwrap();
-    let (st, v) = s.post_auth(
-        "/v1/server-sessions/handoff",
-        a,
-        &serde_json::to_value(b).unwrap(),
-    );
-    assert_eq!(st, 200, "{v}");
-    v["handoff"].as_str().unwrap().to_string()
-}
-
-fn start(s: &Server, a: &str, handoff: &str, kind: &str) -> (u16, Value) {
-    s.post_auth(
-        "/v1/server-sessions/start",
-        a,
-        &json!({"handoff": handoff, "kind": kind, "size": {"cols": 80, "rows": 24}}),
-    )
-}
-
-/// Hands over and starts a terminal; returns the session id.
-fn started(s: &Server, a: &str, me: Uuid, target: &Target) -> String {
-    let h = hand_off(s, a, me, Uuid::new_v4(), target);
-    let (st, v) = start(s, a, &h, "terminal");
+/// Starts a terminal on the Telnet host at `port`; returns the session id.
+fn started(s: &Server, a: &str, m: &moved::Moved, port: u16) -> String {
+    let host = m.telnet(s, a, port);
+    let (st, v) = start_host(s, a, host, json!({}));
     assert_eq!((st, v["status"].as_str()), (200, Some("started")), "{v}");
     v["session"]["id"].as_str().unwrap().to_string()
 }
@@ -279,8 +223,9 @@ fn log_events(s: &Server, a: &str) -> Vec<String> {
 fn a_terminal_keeps_running_and_shows_its_screen_to_each_device() {
     let dir = tempfile::tempdir().unwrap();
     let (s, a, me) = server(dir.path(), &[]);
+    let m = moved::Moved::new(&s, &a, me);
     let port = line_server();
-    let id = started(&s, &a, me, &telnet(port));
+    let id = started(&s, &a, &m, port);
 
     // Listed, with nobody attached.
     let list = running(&s, &a);
@@ -340,7 +285,7 @@ fn a_terminal_keeps_running_and_shows_its_screen_to_each_device() {
     // Metadata only in the log.
     let events = log_events(&s, &a);
     assert!(
-        events.starts_with(&["ended".to_string(), "started".into(), "handoff".into()]),
+        events.starts_with(&["ended".to_string(), "started".into()]),
         "{events:?}"
     );
     let (st, _) = ticket(&s, &a, &id, "terminal");
@@ -348,36 +293,28 @@ fn a_terminal_keeps_running_and_shows_its_screen_to_each_device() {
 }
 
 #[test]
-fn starting_needs_a_handoff_and_an_allowed_address() {
+fn starting_needs_an_allowed_address() {
     let dir = tempfile::tempdir().unwrap();
     let (s, a, me) = server(dir.path(), &[("OPNTERM_RELAY_PORTS", "1-60000")]);
-
-    // An unknown handoff.
-    let (st, v) = start(&s, &a, &Uuid::new_v4().to_string(), "terminal");
-    assert_eq!((st, v["code"].as_str()), (404, Some("not_found")), "{v}");
+    let m = moved::Moved::new(&s, &a, me);
 
     // An address the relay's policy refuses (only loopback is allowed).
-    let mut far = telnet(23);
-    far.address = "10.255.255.1".into();
-    let h = hand_off(&s, &a, me, Uuid::new_v4(), &far);
-    let (st, v) = start(&s, &a, &h, "terminal");
+    let far = moved::host(m.ws, "far", Protocol::Telnet, "10.255.255.1", 23);
+    let far = m.put_host(&s, &a, &far);
+    let (st, v) = start_host(&s, &a, far, json!({}));
     assert_eq!(
         (st, v["code"].as_str()),
         (403, Some("relay_refused")),
         "{v}"
     );
-    // The handoff was used up by the attempt.
-    let (st, _) = start(&s, &a, &h, "terminal");
-    assert_eq!(st, 404);
 
     // A port the admin does not allow.
-    let h = hand_off(&s, &a, me, Uuid::new_v4(), &telnet(60001));
-    let (st, v) = start(&s, &a, &h, "terminal");
+    let (st, v) = start_host(&s, &a, m.telnet(&s, &a, 60001), json!({}));
     assert_eq!(st, 403, "{v}");
 
     // Files need SSH.
-    let h = hand_off(&s, &a, me, Uuid::new_v4(), &telnet(line_server()));
-    let (st, v) = start(&s, &a, &h, "files");
+    let host = m.telnet(&s, &a, line_server());
+    let (st, v) = start_host(&s, &a, host, json!({"kind": "files"}));
     assert_eq!(st, 400, "{v}");
 
     // A host that is not listening: a failed outcome, not an API error.
@@ -390,8 +327,7 @@ fn starting_needs_a_handoff_and_an_allowed_address() {
             break port;
         }
     };
-    let h = hand_off(&s, &a, me, Uuid::new_v4(), &telnet(port));
-    let (st, v) = start(&s, &a, &h, "terminal");
+    let (st, v) = start_host(&s, &a, m.telnet(&s, &a, port), json!({}));
     assert_eq!((st, v["status"].as_str()), (200, Some("failed")), "{v}");
     assert!(v["message"].as_str().unwrap().contains("refused"), "{v}");
     assert!(running(&s, &a)["sessions"].as_array().unwrap().is_empty());
@@ -404,12 +340,12 @@ fn starting_needs_a_handoff_and_an_allowed_address() {
 fn limits_and_the_admin_end_sessions() {
     let dir = tempfile::tempdir().unwrap();
     let (s, a, me) = server(dir.path(), &[("OPNTERM_SESSIONS_MAX_PER_USER", "1")]);
+    let m = moved::Moved::new(&s, &a, me);
     let port = line_server();
-    let id = started(&s, &a, me, &telnet(port));
+    let id = started(&s, &a, &m, port);
 
     // One per account here.
-    let h = hand_off(&s, &a, me, Uuid::new_v4(), &telnet(port));
-    let (st, v) = start(&s, &a, &h, "terminal");
+    let (st, v) = start_host(&s, &a, m.telnet(&s, &a, port), json!({}));
     assert_eq!(
         (st, v["code"].as_str()),
         (429, Some("server_sessions_busy")),
@@ -453,7 +389,7 @@ fn limits_and_the_admin_end_sessions() {
         Some("an admin took server sessions away from your account")
     );
 
-    // Turning the level off ends them too.
+    // Turning server sessions off ends them too.
     s.put_auth(
         &format!("/v1/admin/users/{me}/server-sessions"),
         &a,
@@ -462,13 +398,13 @@ fn limits_and_the_admin_end_sessions() {
     wait_for("the first session to go", || {
         running(&s, &a)["sessions"].as_array().unwrap().is_empty()
     });
-    let id = started(&s, &a, me, &telnet(port));
+    let id = started(&s, &a, &m, port);
     let (mut ws, _, _) = attach(&s, &a, &id);
     s.put_auth(
         "/v1/admin/settings",
         &a,
         &json!({"registration_open": true, "require_2fa": false,
-                "server_sessions": {"per_session": false, "stored": false}}),
+                "server_sessions": {"on": false}}),
     );
     let (ended, _) = until_closed(&mut ws);
     assert_eq!(
@@ -481,7 +417,8 @@ fn limits_and_the_admin_end_sessions() {
 fn another_account_cannot_see_or_attach() {
     let dir = tempfile::tempdir().unwrap();
     let (s, a, me) = server(dir.path(), &[]);
-    let id = started(&s, &a, me, &telnet(line_server()));
+    let m = moved::Moved::new(&s, &a, me);
+    let id = started(&s, &a, &m, line_server());
     let (st, v) = s.post_auth("/v1/admin/invites", &a, &json!({}));
     assert_eq!(st, 200, "{v}");
     let invite = v["token"].as_str().unwrap().to_string();
@@ -497,38 +434,40 @@ fn another_account_cannot_see_or_attach() {
     assert_eq!(running(&s, &a)["sessions"].as_array().unwrap().len(), 1);
 }
 
-/// Starts an SSH session to the fixture, trusting the key it shows.
-fn ssh_session(
-    s: &Server,
-    a: &str,
-    me: Uuid,
-    kind: &str,
-    target: impl Fn(Vec<KnownKey>) -> Target,
-) -> Value {
-    let host = Uuid::new_v4();
-    // The server trusts no key it was not given: it reports the one it saw.
-    let h = hand_off(s, a, me, host, &target(vec![]));
-    let (st, v) = start(s, a, &h, kind);
-    assert_eq!(
-        (st, v["status"].as_str()),
-        (200, Some("host_key_unknown")),
-        "{v}"
-    );
-    let key = KnownKey {
-        host: v["host"].as_str().unwrap().into(),
-        port: v["port"].as_u64().unwrap() as u16,
-        algorithm: v["algorithm"].as_str().unwrap().into(),
-        fingerprint_sha256: v["fingerprint"].as_str().unwrap().into(),
+/// Starts an SSH session to the fixture, trusting the key it shows; with
+/// `jump`, through the fixture as a jump host too.
+fn ssh_session(s: &Server, a: &str, m: &moved::Moved, kind: &str, jump: bool) -> Value {
+    let login = moved::login(m.ws, "opnterm", PASSWORD);
+    let mut host = m.ssh_as(s, a, 2222, &login);
+    if jump {
+        let mut far = moved::host(m.ws, "far", Protocol::Ssh, "127.0.0.1", 2222);
+        far.settings.credential = opnterm_core::model::CredentialChoice::Saved(login.id);
+        far.settings.jump_host = Inheritable::Value(Some(opnterm_core::ids::HostId(host)));
+        host = m.put_host(s, a, &far);
+    }
+    let go = || {
+        let (st, v) = start_host(s, a, host, json!({"kind": kind}));
+        assert_eq!(st, 200, "{v}");
+        v
     };
+    // The server trusts no key the workspace does not: it reports the one
+    // it saw.
+    let v = go();
+    assert_eq!(v["status"], "host_key_unknown", "{v}");
+    let shown = v["fingerprint"].as_str().unwrap();
     // A wrong key is a mismatch.
-    let mut wrong = key.clone();
-    wrong.fingerprint_sha256 = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
-    let h = hand_off(s, a, me, host, &target(vec![wrong]));
-    let (_, v) = start(s, a, &h, kind);
+    let id = m.trust(
+        s,
+        a,
+        2222,
+        "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    );
+    let v = go();
     assert_eq!(v["status"], "host_key_changed", "{v}");
-    let h = hand_off(s, a, me, host, &target(vec![key]));
-    let (st, v) = start(s, a, &h, kind);
-    assert_eq!((st, v["status"].as_str()), (200, Some("started")), "{v}");
+    let right = moved::env(m.ws, "known_host", moved::known(2222, shown));
+    m.put_over(s, a, id, 1, &right);
+    let v = go();
+    assert_eq!(v["status"], "started", "{v}");
     v["session"].clone()
 }
 
@@ -537,7 +476,8 @@ fn ssh_session(
 fn an_ssh_session_runs_on_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let (s, a, me) = server(dir.path(), &[]);
-    let session = ssh_session(&s, &a, me, "terminal", |k| ssh(2222, k));
+    let m = moved::Moved::new(&s, &a, me);
+    let session = ssh_session(&s, &a, &m, "terminal", false);
     let id = session["id"].as_str().unwrap();
     let (mut ws, _, _) = attach(&s, &a, id);
     ws.send(Message::Binary(b"echo server-$((40+2))\r".to_vec().into()))
@@ -582,12 +522,9 @@ fn an_ssh_session_runs_on_the_server() {
 fn files_sessions_carry_sftp_and_jump_hosts_work() {
     let dir = tempfile::tempdir().unwrap();
     let (s, a, me) = server(dir.path(), &[]);
+    let m = moved::Moved::new(&s, &a, me);
     // Through the fixture as a jump host, to its own sshd as it sees it.
-    let session = ssh_session(&s, &a, me, "files", |k| {
-        let mut t = ssh(2222, k.clone());
-        t.jump = Some(Box::new(ssh(2222, k)));
-        t
-    });
+    let session = ssh_session(&s, &a, &m, "files", true);
     let id = session["id"].as_str().unwrap();
     assert_eq!(session["kind"], "files");
     let (st, _) = ticket(&s, &a, id, "terminal");
@@ -632,9 +569,6 @@ fn a_session_starts_by_host_id() {
     let (mut ws, _, _) = attach(&s, &a, id);
     type_line(&mut ws, "hello");
     read_until(&mut ws, "> hello");
-    // Only one of the ways to start at once.
-    let (st, _) = start_host(&s, &a, host, json!({"stored": host}));
-    assert_eq!(st, 400);
     // A host the server never got: the next sync brings it.
     let (st, v) = start_host(&s, &a, Uuid::new_v4(), json!({}));
     assert_eq!((st, v["code"].as_str()), (404, Some("not_found")), "{v}");
@@ -685,7 +619,7 @@ fn a_changed_host_key_is_refused() {
 #[test]
 fn port_forwards_keep_a_tab_on_the_device_that_runs_them() {
     use opnterm_core::forward::PortForward;
-    use opnterm_core::model::{CredentialChoice, Protocol};
+    use opnterm_core::model::CredentialChoice;
     let dir = tempfile::tempdir().unwrap();
     let (s, a, me) = server(dir.path(), &[]);
     let sshd = ssh_host::SshHost::start();
@@ -719,14 +653,14 @@ fn the_admins_switches_hold_sessions_by_host_id() {
             "/v1/admin/settings",
             &a,
             &json!({"registration_open": true, "require_2fa": false,
-                    "server_sessions": {"per_session": on, "stored": false}}),
+                    "server_sessions": {"on": on}}),
         );
         assert_eq!(st, 200, "{v}");
     };
     let count = || running(&s, &a)["sessions"].as_array().unwrap().len();
     let (st, v) = start_host(&s, &a, host, json!({}));
     assert_eq!((st, v["status"].as_str()), (200, Some("started")), "{v}");
-    // Turning only the old level 2 off ends none of these.
+    // Saving the settings with it still on ends none of these.
     switch(true);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(count(), 1, "still on");

@@ -143,11 +143,6 @@ pub fn router(state: State) -> Router {
         )
         .route("/v1/workspaces/{id}/done", post(hub::api::done))
         .route(paths::SERVER_SESSIONS, get(sessions::status))
-        .route(paths::SERVER_SESSIONS_HANDOFF, post(sessions::handoff))
-        .route(
-            "/v1/server-sessions/handoff/{id}",
-            axum::routing::delete(sessions::withdraw),
-        )
         .route(paths::SERVER_SESSIONS_START, post(sessions::live::start))
         .route(paths::SERVER_SESSIONS_RUNNING, get(sessions::live::list))
         .route(
@@ -167,16 +162,7 @@ pub fn router(state: State) -> Router {
             get(sessions::attach::connect),
         )
         .route(paths::ADMIN_SERVER_SESSIONS_LOG, get(sessions::read_log))
-        // Level 2: kept credentials, tunnels, monitoring, schedules.
-        .route(paths::SERVER_SESSIONS_STORED, get(sessions::stored::list))
-        .route(
-            "/v1/server-sessions/stored/{host}",
-            axum::routing::put(sessions::stored::put).delete(sessions::stored::delete),
-        )
-        .route(
-            "/v1/server-sessions/stored/{host}/scope",
-            axum::routing::put(sessions::stored::put_scope),
-        )
+        // What the server runs by itself: tunnels, schedules, monitoring.
         .route(paths::SERVER_SESSIONS_TUNNELS, get(sessions::tunnels::list))
         .route(
             "/v1/server-sessions/tunnels/{host}",

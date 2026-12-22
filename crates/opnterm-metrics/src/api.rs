@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the server serves about the hosts it monitors (level 2 of server
-//! sessions): `GET /v1/metrics` and `GET /v1/metrics/{host}?since=`.
+//! What the server serves about the hosts it monitors:
+//! `GET /v1/metrics` and `GET /v1/metrics/{host}?since=`.
 //!
 //! The server collects with the same probe and rules as the apps, so an
 //! app shows, per host, whichever sample is newer ([`crate::newer`]): the
@@ -117,8 +117,8 @@ impl HostMetrics {
 pub enum NotChecking {
     /// The server has no sessions key (`OPNTERM_SESSIONS_KEY`).
     NoSessionsKey,
-    /// The admin has not turned on credentials kept on the server.
-    KeptOff,
+    /// The admin has not turned server sessions on.
+    SessionsOff,
     /// The admin has not allowed this account server sessions.
     NotAllowed,
     /// The server can't read the account's workspaces: it has not handed
@@ -126,8 +126,8 @@ pub enum NotChecking {
     NotMoved,
 }
 
-/// A host the server is to check (its credential is kept, with Collect
-/// metrics on) that has no sample yet.
+/// A host the server is to check (Collect metrics is on) that has no sample
+/// yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waiting {
     pub host: HostId,

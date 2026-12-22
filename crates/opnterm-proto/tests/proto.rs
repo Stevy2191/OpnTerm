@@ -284,10 +284,7 @@ fn roundtrip_every_type() {
         registration_open: true,
         require_2fa: false,
         web_client: Some(true),
-        server_sessions: Some(opnterm_proto::server_sessions::Policy {
-            per_session: true,
-            stored: false,
-        }),
+        server_sessions: Some(opnterm_proto::server_sessions::Policy { on: true }),
         signin_animation: None,
         update_check: None,
         server_sessions_new_accounts: None,

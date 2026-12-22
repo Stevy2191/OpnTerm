@@ -19,13 +19,12 @@ pub fn running_terminal(list: Option<&RunningList>, host: HostId) -> Option<uuid
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opnterm_proto::server_sessions::{Level, Protocol, Running};
+    use opnterm_proto::server_sessions::{Protocol, Running};
 
     fn run(host: u128, kind: Kind, started: i64) -> Running {
         Running {
             id: uuid::Uuid::from_u128(started as u128),
             host: uuid::Uuid::from_u128(host),
-            level: Level::PerSession,
             kind,
             protocol: Protocol::Ssh,
             address: "h".into(),

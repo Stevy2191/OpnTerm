@@ -503,8 +503,7 @@ impl WorkspacesPane {
                     // An older server: no server sessions at all.
                     Err(SyncError::Api(e)) if e.code == ErrorCode::NotFound => {
                         Ok(opnterm_proto::server_sessions::Status {
-                            per_session: false,
-                            stored: false,
+                            on: false,
                             allowed: false,
                             key: None,
                         })
@@ -1980,51 +1979,23 @@ impl WorkspacesPane {
                     monitoring: None,
                     device_unlock: None,
                 };
-                g = g
-                    .child(row(
-                        "Server sessions",
-                        Some(
-                            "Lets users you allow have this server run SSH and Telnet sessions \
-                             for hosts they choose, so a session survives a closed browser. The \
-                             credential is handed over per session and forgotten when it \
-                             starts. Needs OPNTERM_SESSIONS_KEY."
-                                .into(),
-                        ),
-                        switch("adm-sess", p.per_session, !loading, theme).when(!loading, |b| {
-                            b.on_click(cx.listener(move |this, _, _, cx| {
-                                let policy = opnterm_proto::server_sessions::Policy {
-                                    per_session: !p.per_session,
-                                    // Level 2 needs level 1.
-                                    stored: p.stored && !p.per_session,
-                                };
-                                this.set_admin(ws, set(policy), cx)
-                            }))
-                        }),
-                        theme,
-                    ))
-                    .child(row(
-                        "Credentials kept on the server",
-                        Some(
-                            "Also lets allowed users have the server keep a host\u{2019}s \
-                             credential, so sessions start and reconnect without their device. \
-                             Someone who takes over the running server can use those \
-                             credentials."
-                                .into(),
-                        ),
-                        switch("adm-sess-2", p.stored, !loading && p.per_session, theme).when(
-                            !loading && p.per_session,
-                            |b| {
-                                b.on_click(cx.listener(move |this, _, _, cx| {
-                                    let policy = opnterm_proto::server_sessions::Policy {
-                                        per_session: true,
-                                        stored: !p.stored,
-                                    };
-                                    this.set_admin(ws, set(policy), cx)
-                                }))
-                            },
-                        ),
-                        theme,
-                    ));
+                g = g.child(row(
+                    "Server sessions",
+                    Some(
+                        "For the server workspaces of users you allow, the server runs \
+                             sessions, tunnels, checks and scheduled snippets, also with the \
+                             app closed. Someone who takes over the running server can use \
+                             those workspaces\u{2019} credentials."
+                            .into(),
+                    ),
+                    switch("adm-sess", p.on, !loading, theme).when(!loading, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            let policy = opnterm_proto::server_sessions::Policy { on: !p.on };
+                            this.set_admin(ws, set(policy), cx)
+                        }))
+                    }),
+                    theme,
+                ));
             }
         }
         if part == AdminPart::Users {
@@ -2099,12 +2070,12 @@ impl WorkspacesPane {
                 );
             }
         }
-        let kept_on = a
+        let sessions_on = a
             .settings
             .as_ref()
             .and_then(|s| s.server_sessions)
-            .is_some_and(|p| p.stored);
-        if kept_on && part == AdminPart::Sessions {
+            .is_some_and(|p| p.on);
+        if sessions_on && part == AdminPart::Sessions {
             g = g.child(self.admin_tunnels_group(ws, cx, theme));
         }
         if part == AdminPart::Updates
@@ -2114,11 +2085,6 @@ impl WorkspacesPane {
         }
         let a = self.admin.get(&ws)?;
         let rows = admin_rows(&a.users, me.id);
-        let sessions_on = a
-            .settings
-            .as_ref()
-            .and_then(|s| s.server_sessions)
-            .is_some_and(|p| p.per_session || p.stored);
         let mut users = div().flex().flex_col().pt(px(10.0)).child(
             div()
                 .flex()

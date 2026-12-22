@@ -119,7 +119,9 @@ with Browser(1200, 900) as b:
 
     tab(b, "Features")
     assert checked(b, "#browser-terminals"), "browser terminals off"
-    assert b.js("document.querySelector('#sessions-stored').disabled"), "kept credentials without sessions"
+    assert not checked(b, "#sessions-on")
+    assert b.js("document.querySelector('#monitoring').disabled"), "monitoring without server sessions"
+    assert not b.js("!!document.querySelector('#sessions-stored')"), "the old second switch"
     b.shot("w10-4-features.png")
     print("6 features: browser terminals on")
 

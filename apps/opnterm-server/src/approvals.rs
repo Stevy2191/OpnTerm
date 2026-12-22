@@ -13,7 +13,7 @@
 //!   votes and how it ended.
 //! - `PUT /v1/approvals/held/{host}`: the rules the apps matched for a host,
 //!   so the server can hold what it runs itself on it ([`holding`]): a
-//!   scheduled run ([`schedule_gate`]), a kept host's tunnels and a server
+//!   scheduled run ([`schedule_gate`]), a host's tunnels and a server
 //!   session ([`consume`]).
 //!
 //! The apps hold what a device runs; that guards against mistakes, not

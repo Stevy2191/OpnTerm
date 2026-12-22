@@ -30,7 +30,7 @@ use opnterm_ssh::forward::{ChannelOpener, Forwards};
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
-use super::permitted_any;
+use super::permitted;
 use super::work::{self, Mark, WorkError};
 use crate::api::{AdminUser, ApiJson, AuthUser, State};
 use crate::config::SessionsConfig;
@@ -197,7 +197,7 @@ pub async fn start_all(state: &State) {
 /// [`start_all`] for one account.
 pub async fn start_user(state: &State, uid: &str) {
     if open::require_moved(state, uid).await.is_err()
-        || !permitted_any(state, uid).await.unwrap_or(false)
+        || !permitted(state, uid).await.unwrap_or(false)
     {
         return;
     }

@@ -493,13 +493,12 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opnterm_proto::server_sessions::{Level, Protocol, Running};
+    use opnterm_proto::server_sessions::{Protocol, Running};
 
     fn running(host: Uuid, kind: Kind, viewers: u32) -> Running {
         Running {
             id: Uuid::new_v4(),
             host,
-            level: Level::PerSession,
             kind,
             protocol: Protocol::Ssh,
             address: "10.0.0.5".into(),

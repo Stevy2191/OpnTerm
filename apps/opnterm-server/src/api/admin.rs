@@ -100,14 +100,6 @@ pub async fn put_settings(
             "Remember me can last at most 365 days",
         ));
     }
-    if req
-        .server_sessions
-        .is_some_and(|p| p.stored && !p.per_session)
-    {
-        return Err(AppError::bad_request(
-            "keeping credentials on the server needs server sessions turned on",
-        ));
-    }
     if let Some(l) = &req.session_limits {
         l.check().map_err(AppError::bad_request)?;
     }
@@ -131,8 +123,7 @@ pub async fn put_settings(
                 changes.push(("web_client", w));
             }
             if let Some(p) = req.server_sessions {
-                changes.push((crate::sessions::PER_SESSION_SETTING, p.per_session));
-                changes.push((crate::sessions::STORED_SETTING, p.stored));
+                changes.push((crate::sessions::ON_SETTING, p.on));
             }
             if let Some(u) = req.update_check {
                 changes.push((UPDATE_CHECK_SETTING, u));
@@ -190,31 +181,15 @@ pub async fn put_settings(
             Ok(s)
         })
         .await?;
-    // A level turned off ends its handoffs and its sessions at once.
     let mut s = s;
     if let Some(l) = req_limits {
         state.live.set_limits(l);
     }
     s.session_limits = Some(state.live.limits());
     let policy = s.server_sessions.unwrap_or_default();
-    for (on, level) in [
-        (
-            policy.per_session,
-            opnterm_proto::server_sessions::Level::PerSession,
-        ),
-        (policy.stored, opnterm_proto::server_sessions::Level::Stored),
-    ] {
-        if !on {
-            state.handoffs.forget_level(level);
-            state
-                .live
-                .end_level(level, "an admin turned server sessions off");
-        }
-    }
-    if !policy.per_session && !policy.stored {
-        state
-            .live
-            .end_by_host("an admin turned server sessions off");
+    // Turned off, everything the server runs ends at once.
+    if !policy.on {
+        state.live.end_every("an admin turned server sessions off");
         state.tunnels.stop_all();
         state.monitor.forget_all();
     } else {
@@ -223,20 +198,15 @@ pub async fn put_settings(
     if let Some(d) = &s.discovery {
         crate::discovery::settings_changed(&state, d);
     }
-    // Level 2 off: the kept credentials are deleted.
-    if !policy.stored {
-        crate::sessions::stored::forget_all(&state).await?;
-    }
     tracing::info!(
         "settings changed: registration_open={} require_2fa={} web_client={} \
-         server_sessions={}/{} new_accounts={} signin_animation={} update_check={} \
+         server_sessions={} new_accounts={} signin_animation={} update_check={} \
          remember_days={} monitoring={} device_unlock={} account_unlock={} \
          history_days={}",
         s.registration_open,
         s.require_2fa,
         s.web_client.unwrap_or(false),
-        policy.per_session,
-        policy.stored,
+        policy.on,
         s.server_sessions_new_accounts.unwrap_or(false),
         s.signin_animation.as_deref().unwrap_or(""),
         s.update_check.unwrap_or(false),
@@ -346,7 +316,7 @@ pub async fn set_disabled(
         return Err(AppError::bad_request("you can't disable your own account"));
     }
     let disabled = req.disabled;
-    let id_for_handoffs = id.clone();
+    let uid = id.clone();
     state
         .db
         .call(move |c| {
@@ -375,12 +345,12 @@ pub async fn set_disabled(
         })
         .await?;
     if disabled {
-        state.handoffs.forget_user(&id_for_handoffs);
-        state
-            .live
-            .end_user(&id_for_handoffs, "the account was disabled");
-        crate::sessions::stored::forget_user(&state, &id_for_handoffs).await?;
-        crate::discovery::forget_user(&state, &id_for_handoffs);
+        state.live.end_user(&uid, "the account was disabled");
+        state.tunnels.stop_user(&uid);
+        state.monitor.forget_user(&uid);
+        crate::discovery::forget_user(&state, &uid);
+    } else {
+        crate::sessions::tunnels::start_user(&state, &uid).await;
     }
     tracing::info!("account {}", if disabled { "disabled" } else { "enabled" });
     Ok(Json(Empty {}))

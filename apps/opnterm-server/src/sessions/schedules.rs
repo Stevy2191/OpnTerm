@@ -25,7 +25,6 @@ use opnterm_proto::level2::{
     Run, RunList, RunSummary, Schedule, ScheduleList, ScheduleRequest, Scheduled, ScheduledRun,
     ScheduledRunList,
 };
-use opnterm_proto::server_sessions::Level;
 use opnterm_proto::{Empty, ErrorCode};
 use opnterm_sync::snapshot::OpenedWorkspace;
 use rusqlite::{OptionalExtension, params};
@@ -33,7 +32,7 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::work::{HOST_DELETED, WorkError};
-use super::{SessionsKey, allowed, log, permitted_any};
+use super::{SessionsKey, allowed, log, permitted};
 use crate::api::{ApiJson, AuthUser, State};
 use crate::error::AppError;
 use crate::hub::link::PICK_SNIPPET;
@@ -387,16 +386,7 @@ pub async fn create(
             Ok(())
         })
         .await?;
-    log(
-        &state,
-        &user.uid,
-        req.host,
-        Level::Stored,
-        "scheduled",
-        None,
-        None,
-    )
-    .await?;
+    log(&state, &user.uid, req.host, "scheduled", None, None).await?;
     Ok(Json(one(&state, &user.uid, id).await?))
 }
 
@@ -675,7 +665,7 @@ pub async fn due(state: &State) -> Result<usize, AppError> {
         .await?;
     let mut started = 0;
     for (id, user, host) in rows {
-        if !permitted_any(state, &user).await.unwrap_or(false) || !begin(state, id) {
+        if !permitted(state, &user).await.unwrap_or(false) || !begin(state, id) {
             continue;
         }
         started += 1;
@@ -818,16 +808,7 @@ async fn run_held(state: &State, uid: &str, id: Uuid, host: Uuid) {
         (None, Some(n)) => format!("exit status {n}"),
         (None, None) => "ended".into(),
     };
-    let _ = log(
-        state,
-        uid,
-        host,
-        Level::Stored,
-        "snippet run",
-        None,
-        Some(detail),
-    )
-    .await;
+    let _ = log(state, uid, host, "snippet run", None, Some(detail)).await;
 }
 
 /// Connects, runs `body`, returns its exit status and output (stdout, then

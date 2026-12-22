@@ -52,7 +52,7 @@
 //!   is written after a lock. Nothing is written for a host deleted
 //!   meanwhile either.
 //!
-//! - **The server's samples** (level 2 monitoring) are asked for every
+//! - **The server's samples** (its monitoring) are asked for every
 //!   [`SERVER_POLL_MS`] per signed-in server workspace and shown for a
 //!   host when they are newer and the app hasn't checked it itself lately
 //!   ([`use_server_sample`]). They are shown only: never stored or logged
@@ -119,9 +119,9 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// A sample whose status did not change is stored again after this long,
 /// so the stored one is never much older than what the Dashboard shows.
 pub const SAVE_EVERY_MS: i64 = 5 * 60_000;
-/// How often the server's samples are asked for (level 2 monitoring).
+/// How often the server's samples are asked for (its monitoring).
 pub const SERVER_POLL_MS: i64 = 60_000;
-/// After the server refused (level 2 off, not allowed): ask again later.
+/// After the server refused (server sessions off, not allowed): ask again later.
 const SERVER_POLL_BACKOFF_MS: i64 = 10 * 60_000;
 
 /// Updates kept for a subscriber that does not read them; older ones are

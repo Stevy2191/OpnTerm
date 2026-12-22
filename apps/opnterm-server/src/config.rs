@@ -515,7 +515,7 @@ pub struct SessionsConfig {
     pub idle_tmux_secs: u64,
     /// `OPNTERM_SESSIONS_SCROLLBACK`: lines of scrollback kept per terminal.
     pub scrollback: usize,
-    /// `OPNTERM_TUNNELS_PORTS`: the ports tunnels listen on (level 2), on
+    /// `OPNTERM_TUNNELS_PORTS`: the ports tunnels listen on, on
     /// every interface of the container, so the Docker network only.
     pub tunnel_ports: (u16, u16),
     /// `OPNTERM_TUNNELS_PUBLISHED_PORTS`: the ports an admin may publish
