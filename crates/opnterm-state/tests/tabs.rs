@@ -220,6 +220,17 @@ fn one_dashboard_per_window() {
 }
 
 #[test]
+fn one_nmap_tab_per_window() {
+    let mut w = Workbench::new();
+    let (n, new) = w.open_nmap();
+    assert!(new);
+    assert_eq!(w.tab(n).unwrap().title, "Nmap");
+    w.open(TabKind::Local, "l".into());
+    assert_eq!(w.open_nmap(), (n, false));
+    assert_eq!(w.active_tab(), Some(n));
+}
+
+#[test]
 fn one_discovery_tab_per_window() {
     let mut w = Workbench::new();
     let (d, new) = w.open_discovery();

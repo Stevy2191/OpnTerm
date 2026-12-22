@@ -117,6 +117,16 @@ fn send_to_shared_counts_the_group() {
 }
 
 #[test]
+fn the_nmap_page_gets_no_snippets() {
+    let (mut wb, ..) = bench();
+    let before = plan_send(&wb, SendTarget::All, &|_| true).send_to;
+    let (n, _) = wb.open_nmap();
+    let after = plan_send(&wb, SendTarget::All, &|_| true).send_to;
+    assert_eq!(after, before);
+    assert!(!after.contains(&n));
+}
+
+#[test]
 fn disconnected_skipped_and_reported() {
     let (mut wb, _, b, _, _) = bench();
     wb.set_status(b, TabStatus::Disconnected("gone".into()));

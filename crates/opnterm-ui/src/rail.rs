@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The 52 px icon rail on the window's left edge (mockup `Main.dc.html`):
-//! Hosts, Dashboard, Discovery and Credentials at the top, Settings at the
+//! Hosts, Dashboard, Discovery, Nmap and Credentials at the top, Settings at the
 //! bottom. A click emits [`RailEvent::Picked`]; the window decides what it
 //! opens (Hosts toggles the host drawer).
 
@@ -48,6 +48,7 @@ fn label(item: RailItem) -> String {
             if mac { "\u{2318}0" } else { "Ctrl+Shift+0" }
         ),
         RailItem::Discovery => "Discovery".into(),
+        RailItem::Nmap => "Nmap".into(),
         RailItem::Credentials => "Credentials".into(),
         RailItem::Settings => format!(
             "Settings ({})",
@@ -101,7 +102,7 @@ impl Render for Rail {
             .bg(theme.bg_sidebar)
             .border_r_1()
             .border_color(theme.border);
-        for item in RailItem::TOP {
+        for item in RailItem::DESKTOP_TOP {
             rail = rail.child(button(item, cx));
         }
         rail.child(div().flex_1())

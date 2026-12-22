@@ -1775,7 +1775,8 @@ fn rail_pick(ctx: Ctx, item: RailItem, ev: &web_sys::MouseEvent) {
     drawer.on_rail(item);
     ctx.side_open.set(drawer.open);
     match item {
-        RailItem::Hosts => {}
+        // The Nmap page is on the desktop only.
+        RailItem::Hosts | RailItem::Nmap => {}
         RailItem::Dashboard => show_page(ctx, Pane::Dashboard),
         RailItem::Discovery => match shown_workspace(ctx) {
             Some(ws) if ctx.disc.open.get_untracked().is_none() => {
@@ -1817,6 +1818,7 @@ pub(crate) fn Rail() -> impl IntoView {
     };
     let current = move |item: RailItem| match item {
         RailItem::Hosts => ctx.side_open.get(),
+        RailItem::Nmap => false,
         RailItem::Dashboard => page(|p| matches!(p, Pane::Empty | Pane::Dashboard)),
         RailItem::Discovery => page(|p| p == Pane::Discovery),
         RailItem::Credentials => page(|p| p == Pane::Credentials),
@@ -1827,6 +1829,7 @@ pub(crate) fn Rail() -> impl IntoView {
             RailItem::Hosts => ("Hosts (Ctrl+Shift+B)", "i-rail-hosts"),
             RailItem::Dashboard => ("Dashboard (Ctrl+Shift+0)", "i-rail-dashboard"),
             RailItem::Discovery => ("Discovery", "i-rail-discovery"),
+            RailItem::Nmap => ("", ""),
             RailItem::Credentials => ("Credentials", "i-rail-credentials"),
             RailItem::Settings => ("", "i-rail-settings"),
         };

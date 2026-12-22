@@ -19,6 +19,8 @@ pub enum RailItem {
     Hosts,
     Dashboard,
     Discovery,
+    /// The Nmap page (desktop only).
+    Nmap,
     Credentials,
     Settings,
 }
@@ -29,6 +31,15 @@ impl RailItem {
         RailItem::Hosts,
         RailItem::Dashboard,
         RailItem::Discovery,
+        RailItem::Credentials,
+    ];
+
+    /// [`Self::TOP`] on the desktop, which also has the Nmap page.
+    pub const DESKTOP_TOP: [RailItem; 5] = [
+        RailItem::Hosts,
+        RailItem::Dashboard,
+        RailItem::Discovery,
+        RailItem::Nmap,
         RailItem::Credentials,
     ];
 }

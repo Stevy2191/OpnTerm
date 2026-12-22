@@ -44,6 +44,8 @@ pub struct PaneContent {
     pub metrics: HashMap<TabId, Entity<crate::metrics_page::MetricsView>>,
     /// The Discovery tab's view (one per window), by tab.
     pub discovery: HashMap<TabId, Entity<crate::discovery::DiscoveryView>>,
+    /// The Nmap tab's page (one per window), by tab.
+    pub nmap: HashMap<TabId, Entity<crate::nmap_view::NmapView>>,
     /// The Server tab's view (one per window), by tab (#86).
     pub server: HashMap<TabId, Entity<crate::workspace_settings::WorkspacesPane>>,
     /// The Scripts tab's view (one per window), by tab (#18).
@@ -70,6 +72,7 @@ impl PaneContent {
             .map(|v| v.focus_handle(cx))
             .or_else(|| self.metrics.get(&t).map(|v| v.focus_handle(cx)))
             .or_else(|| self.discovery.get(&t).map(|v| v.focus_handle(cx)))
+            .or_else(|| self.nmap.get(&t).map(|v| v.focus_handle(cx)))
     }
 }
 
@@ -651,6 +654,17 @@ fn pane_body(pane: PaneId, active: Option<TabId>, cx: &Ctx) -> AnyElement {
             .into_any_element();
     }
     if let Some(view) = active.and_then(|t| cx.content.runs.get(&t)).cloned() {
+        return pane_div
+            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .justify_start()
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(view)
+            .into_any_element();
+    }
+    if let Some(view) = active.and_then(|t| cx.content.nmap.get(&t)).cloned() {
         return pane_div
             .min_w_0()
             .min_h_0()

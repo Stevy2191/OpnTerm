@@ -166,6 +166,7 @@ pub fn plan_send(
                     | TabKind::Dashboard
                     | TabKind::Metrics(_)
                     | TabKind::Discovery
+                    | TabKind::Nmap
                     | TabKind::Server
                     | TabKind::Scripts
                     | TabKind::Runs

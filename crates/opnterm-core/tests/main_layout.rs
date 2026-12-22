@@ -57,7 +57,26 @@ fn toggle_flips_and_constants_are_locked() {
         (40.0, 52.0, 280.0, 36.0, 24.0)
     );
     assert_eq!((PANE_GAP, PANE_RADIUS, PANE_HEADER), (6.0, 8.0, 24.0));
-    assert_eq!(RailItem::TOP.len(), 4);
+    // The web's rail, and the desktop's with Nmap.
+    assert_eq!(
+        RailItem::TOP,
+        [
+            RailItem::Hosts,
+            RailItem::Dashboard,
+            RailItem::Discovery,
+            RailItem::Credentials
+        ]
+    );
+    assert_eq!(
+        RailItem::DESKTOP_TOP,
+        [
+            RailItem::Hosts,
+            RailItem::Dashboard,
+            RailItem::Discovery,
+            RailItem::Nmap,
+            RailItem::Credentials
+        ]
+    );
     assert_eq!(MORE_MENU.len(), 7);
     assert_eq!(LOCAL_LABEL, "local shell · always here");
 }

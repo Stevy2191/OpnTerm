@@ -10,7 +10,7 @@ use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
     AddWorkspace, BackUpOpnTerm, CloseTab, Copy, ExportWorkspace, Find, FocusDashboardFilter,
     FocusHostSearch, ImportHosts, ImportSshConfig, LockVault, NewLocalTab, NextTab, OpenDashboard,
-    OpenDiscovery, OpenDockerTool, OpenFilesHere, OpenRuns, OpenScripts, OpenServer,
+    OpenDiscovery, OpenDockerTool, OpenFilesHere, OpenNmap, OpenRuns, OpenScripts, OpenServer,
     OpenServicesTool, OpenSettings, OpenTmuxSessions, Paste, PreviousTab, Quit, RestoreFromBackup,
     SaveTabAsHost, ScanNetwork, SplitDown, SplitRight, SwitchAccount, ToggleSidebar,
     ToggleSnippets, ZoomIn, ZoomOut, ZoomReset,
@@ -161,6 +161,7 @@ pub fn app_menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Dashboard", OpenDashboard),
                 MenuItem::action("Discovery", OpenDiscovery),
+                MenuItem::action("Nmap", OpenNmap),
                 MenuItem::action("Server", OpenServer),
                 MenuItem::action("Scripts", OpenScripts),
                 MenuItem::action("Runs", OpenRuns),

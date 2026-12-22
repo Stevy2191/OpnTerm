@@ -29,6 +29,7 @@ pub fn rail_item(item: RailItem) -> &'static [u8] {
         RailItem::Hosts => include_bytes!("../assets/icons/rail/hosts.svg"),
         RailItem::Dashboard => include_bytes!("../assets/icons/rail/dashboard.svg"),
         RailItem::Discovery => include_bytes!("../assets/icons/rail/discovery.svg"),
+        RailItem::Nmap => include_bytes!("../assets/icons/rail/nmap.svg"),
         RailItem::Credentials => include_bytes!("../assets/icons/rail/credentials.svg"),
         RailItem::Settings => include_bytes!("../assets/icons/rail/settings.svg"),
     }

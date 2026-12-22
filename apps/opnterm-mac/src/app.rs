@@ -60,6 +60,7 @@ use crate::connect::{
 use crate::install;
 use crate::menus;
 
+mod nmap;
 mod run_again;
 mod server_tabs;
 mod tunnels;
@@ -1536,6 +1537,7 @@ impl Shell {
             "Network scans and inventory",
             T::Discovery,
         ));
+        v.push(page("Nmap", "Build and run nmap scans", T::Nmap));
         v.push(page(
             "Scripts",
             "Your script library: import, edit, export",
@@ -1620,6 +1622,7 @@ impl Shell {
             }),
             T::Server => self.open_server(cx),
             T::Discovery => self.open_discovery(None, cx),
+            T::Nmap => self.open_nmap(None, cx),
             T::Scripts => self.open_scripts(cx),
             T::Runs => self.open_runs(cx),
             T::Settings => self.open_settings(None, cx),
@@ -2495,12 +2498,15 @@ impl Shell {
         let scripts = kind == Some(TabKind::Scripts);
         let runs = kind == Some(TabKind::Runs);
         let credentials = kind == Some(TabKind::Credentials);
+        let nmap = kind == Some(TabKind::Nmap);
         let settings = kind == Some(TabKind::Settings);
-        if dashboard || discovery || server || scripts || runs || credentials || settings {
+        if dashboard || discovery || nmap || server || scripts || runs || credentials || settings {
             line.connection = if dashboard {
                 "Dashboard"
             } else if discovery {
                 "Discovery"
+            } else if nmap {
+                "Nmap"
             } else if scripts {
                 "Scripts"
             } else if runs {
@@ -2795,6 +2801,7 @@ impl Shell {
             || !closed_docker.is_empty()
             || self.content.metrics.keys().any(|t| !open.contains(t))
             || self.content.discovery.keys().any(|t| !open.contains(t))
+            || self.content.nmap.keys().any(|t| !open.contains(t))
             || self.content.server.keys().any(|t| !open.contains(t))
             || self.content.scripts.keys().any(|t| !open.contains(t))
             || self.content.runs.keys().any(|t| !open.contains(t))
@@ -2813,6 +2820,7 @@ impl Shell {
             content.metrics.retain(|t, _| open.contains(t));
             // A closed Discovery tab's scans and ping stop with its view.
             content.discovery.retain(|t, _| open.contains(t));
+            content.nmap.retain(|t, _| open.contains(t));
             // A closed Server tab stops asking the servers.
             content.server.retain(|t, _| open.contains(t));
             content.scripts.retain(|t, _| open.contains(t));
@@ -3087,6 +3095,7 @@ impl Shell {
                 w.open_dashboard();
             }),
             RailItem::Discovery => self.open_discovery(None, cx),
+            RailItem::Nmap => self.open_nmap(None, cx),
             RailItem::Credentials => self.sidebar.update(cx, |s, cx| s.credentials_current(cx)),
             RailItem::Settings => self.open_settings(None, cx),
         }
@@ -3103,6 +3112,7 @@ impl Shell {
         match wb.active_tab().and_then(|t| wb.tab(t)).map(|t| t.kind) {
             Some(TabKind::Dashboard) => Some(RailItem::Dashboard),
             Some(TabKind::Discovery) => Some(RailItem::Discovery),
+            Some(TabKind::Nmap) => Some(RailItem::Nmap),
             Some(TabKind::Credentials) => Some(RailItem::Credentials),
             Some(TabKind::Settings) => Some(RailItem::Settings),
             _ => None,
@@ -4903,6 +4913,7 @@ impl Shell {
                 TabKind::Local
                 | TabKind::Dashboard
                 | TabKind::Discovery
+                | TabKind::Nmap
                 | TabKind::Server
                 | TabKind::Scripts
                 | TabKind::Credentials
@@ -5076,6 +5087,9 @@ impl Render for Shell {
             .key_context("Workbench")
             .on_action(cx.listener(|this, _: &opnterm_ui::OpenDiscovery, _, cx| {
                 this.open_discovery(None, cx);
+            }))
+            .on_action(cx.listener(|this, _: &opnterm_ui::OpenNmap, _, cx| {
+                this.open_nmap(None, cx);
             }))
             .on_action(cx.listener(|this, _: &opnterm_ui::OpenServer, _, cx| {
                 this.open_server(cx);

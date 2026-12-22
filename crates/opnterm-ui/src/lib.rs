@@ -37,6 +37,7 @@ pub mod modal;
 pub mod move_dialog;
 pub mod network_dialogs;
 pub mod networks;
+pub mod nmap_view;
 pub mod offload;
 pub mod palette;
 pub mod panes;
@@ -91,6 +92,7 @@ pub use forwards_dialog::ForwardsDialog;
 pub use host_editor::HostEditor;
 pub use metrics_page::MetricsView;
 pub use modal::{ModalLayer, ModalsClosed};
+pub use nmap_view::{NmapEvent, NmapView};
 pub use offload::{AsyncRuntime, Offload, Spawner, offload, spawn_async};
 pub use palette::{Palette, PalettePick, PaletteTarget};
 pub use panes::{KeyboardAt, PaneContent, PaneView, moves_to_page};
@@ -209,6 +211,8 @@ gpui::actions!(
         OpenDashboard,
         /// Show the Discovery tab (opens it if closed).
         OpenDiscovery,
+        /// Show the Nmap tab (opens it if closed).
+        OpenNmap,
         /// Show the Scripts tab (opens it if closed): the script library
         /// (#18).
         OpenScripts,

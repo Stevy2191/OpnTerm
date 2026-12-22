@@ -33,6 +33,7 @@ pub enum PaletteTarget {
     Dashboard,
     Server,
     Discovery,
+    Nmap,
     Scripts,
     Runs,
     Settings,
