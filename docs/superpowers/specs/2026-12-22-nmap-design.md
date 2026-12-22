@@ -2,7 +2,7 @@
 
 # Nmap page
 
-Waiting for Sean's approval, 2026-12-22. Points marked *(my call)* were not discussed and
+Approved by Sean, 2026-12-22. Points marked *(my call)* were not discussed and
 are easy to change.
 
 ## Why
@@ -64,7 +64,7 @@ menu. Both open the page with the target filled in and "Run from" left as it was
 | What system is it | `-O -sV` |
 | TLS certificate and ciphers | `--script ssl-cert,ssl-enum-ciphers -p 443` |
 | Old Windows file sharing (SMBv1) | `--script smb-protocols -p 445` |
-| Path to the device | `--traceroute` |
+| Path to the device | `-sn --traceroute` |
 
 **Options.** The ones in the sketch show first. More options groups the rest: finding devices,
 scan types, ports, versions and system, speed, scripts, and output detail. Each has one line
@@ -92,11 +92,15 @@ or a firewall may be dropping the packet.
 - **Run** opens a new terminal tab, a local shell or a session to the SSH host, and types the
   command there. The tab stays open, and you see nmap's own output.
 - `sudo` is added on Mac and Linux when an option needs it, but not when the SSH user is root.
-  sudo asks for the password in the terminal. OpnTerm never asks for it, fills it in or stores it.
+  sudo asks for the password in the terminal. The Nmap page never asks for it or stores it. The
+  terminal's existing "Fill sudo password" offer works there as in any SSH tab, if it is on.
+- An SSH scan always gets a fresh login shell. It never joins the host's tmux or a session kept
+  on the server, so the command cannot land in a program that is already running.
+- An approval rule that holds opening a terminal on a host holds an nmap run there too.
 - On Windows there is no sudo. The page says the option needs Npcap and may need OpnTerm to be
   started as administrator.
 - **nmap missing.** OpnTerm checks before typing the command, on this computer or on the SSH
-  host. If nmap is not there, it shows the install command for that system and types nothing.
+  host (over the new tab's own connection, so you sign in once). If nmap is not there, it shows the install command for that system and types nothing.
   On a Mac it also looks in the Homebrew folders, which apps do not search by default.
 - Hosts that are switches or routers have no normal shell, so they get the same "not here"
   message.
@@ -112,8 +116,8 @@ or a firewall may be dropping the packet.
   from Discovery can never become part of a command. A target may not start with `-`. Control
   characters and line breaks are refused, in the hand-edited command too.
 - Nothing runs until Run is pressed. Opening a shortcut or a library entry never starts a scan.
-- Targets and commands are not logged by OpnTerm. A session log the user turned on records the
-  tab like any other.
+- The Nmap page keeps no record of targets or commands. A session log or command history the
+  user turned on records the tab like any other.
 
 ## Approaches
 
