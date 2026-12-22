@@ -218,6 +218,12 @@ impl Shell {
 
     /// Tab `tab` connected: types what waited for it.
     pub(super) fn type_waiting(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        if let Some(command) = self.pending_quick.remove(&tab)
+            && let Some(view) = self.content.terminals.get(&tab)
+        {
+            view.update(cx, |v, _| v.run_quick_action(&command));
+        }
+        self.nmap_connected(tab, cx);
         let Some(w) = self.type_later.remove(&tab) else {
             return;
         };

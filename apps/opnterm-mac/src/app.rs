@@ -2983,6 +2983,7 @@ impl Shell {
                     }
                     self.add_view(tab, view, cx);
                     self.set_status(tab, TabStatus::Connected, cx);
+                    self.type_waiting(tab, cx);
                 }
             }
             Err(e) => {
@@ -3016,10 +3017,6 @@ impl Shell {
                     self.save_offer = Some(tab);
                     cx.notify();
                 }
-                if let Some(command) = self.pending_quick.remove(&tab) {
-                    view.update(cx, |v, _| v.run_quick_action(&command));
-                }
-                self.nmap_connected(tab, cx);
             }
             TerminalEvent::OpenFilesHere => self.open_files_here(tab, cx),
             TerminalEvent::PasteImages(images) => self.paste_images(tab, images.clone(), cx),
@@ -3156,6 +3153,7 @@ impl Shell {
                 | SidebarEvent::OpenServices(..)
                 | SidebarEvent::StartTunnels(..)
                 | SidebarEvent::StopTunnels(..)
+                | SidebarEvent::OpenNmap(..)
         ) {
             self.drawer.on_terminal_focus();
         }
@@ -3197,6 +3195,7 @@ impl Shell {
                 hosts,
                 elsewhere,
             } => self.workspace_removed(name, hosts, *elsewhere, cx),
+            SidebarEvent::OpenNmap(target) => self.open_nmap(Some(target.clone()), cx),
             SidebarEvent::OpenDiscovery(dest) => self.open_discovery(*dest, cx),
             SidebarEvent::OpenCredentials(ws) => self.open_credentials(*ws, cx),
             SidebarEvent::QuickConnect(ws, t) => self.quick_connect(*ws, t, cx),
