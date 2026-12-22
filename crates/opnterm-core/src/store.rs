@@ -201,6 +201,10 @@ pub enum RecordKind {
     Script,
     /// A backup destination (`crate::destinations::Destination`, #21).
     Destination,
+    /// A server workspace's own key
+    /// (`crate::workspace_key::WorkspaceKeyRecord`, #131). Synced, always
+    /// sealed with the account key; never in the snapshot or exports.
+    WorkspaceKey,
 }
 
 impl RecordKind {
@@ -221,11 +225,12 @@ impl RecordKind {
             Self::Skin => "skin",
             Self::Script => "script",
             Self::Destination => "destination",
+            Self::WorkspaceKey => "workspace_key",
         }
     }
 
     /// Every kind, so tests can check each one is classified on purpose.
-    pub const ALL: [RecordKind; 15] = [
+    pub const ALL: [RecordKind; 16] = [
         Self::Folder,
         Self::Host,
         Self::Credential,
@@ -241,6 +246,7 @@ impl RecordKind {
         Self::Skin,
         Self::Script,
         Self::Destination,
+        Self::WorkspaceKey,
     ];
 
     pub fn parse(s: &str) -> Option<RecordKind> {
@@ -261,7 +267,8 @@ impl RecordKind {
             | Self::Look
             | Self::Skin
             | Self::Script
-            | Self::Destination => true,
+            | Self::Destination
+            | Self::WorkspaceKey => true,
             Self::ServerSession | Self::SyncConflict | Self::NetworkKey => false,
         }
     }

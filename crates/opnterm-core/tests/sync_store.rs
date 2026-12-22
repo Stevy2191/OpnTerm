@@ -269,7 +269,8 @@ fn is_synced_allowlist_exact() {
             "look",
             "skin",
             "script",
-            "destination"
+            "destination",
+            "workspace_key"
         ]
     );
     for k in RecordKind::ALL {

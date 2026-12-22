@@ -885,3 +885,22 @@ fn export_includes_scripts_byte_for_byte() {
     assert_ne!(date.id, old_id);
     assert_eq!(encode(date), ps);
 }
+
+#[test]
+fn a_workspace_key_is_never_exported() {
+    use opnterm_core::workspace_key::WorkspaceKeyRecord;
+    use opnterm_vault::WorkspaceKey;
+    let e = env();
+    let repo = e.repo();
+    repo.save_host(&host(e.ws, 1, None, "router", "192.0.2.1"))
+        .unwrap();
+    let key = WorkspaceKeyRecord::new(&WorkspaceKey::generate());
+    repo.save_workspace_key(&key).unwrap();
+    assert_eq!(repo.workspace_key().unwrap().as_ref(), Some(&key));
+    let bytes = export(&repo.snapshot().unwrap(), &Selection::default(), &plain()).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("router"));
+    for secret in ["workspace_key", &key.key, &key.fingerprint] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+}

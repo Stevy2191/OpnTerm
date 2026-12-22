@@ -214,6 +214,8 @@ impl VaultView {
                     out.skins.extend(parse(payload, u));
                     continue;
                 }
+                // Only for opening the workspace's items.
+                RecordKind::WorkspaceKey => continue,
                 // These never sync.
                 RecordKind::ServerSession | RecordKind::SyncConflict | RecordKind::NetworkKey => {
                     continue;
@@ -998,6 +1000,13 @@ mod tests {
                 revision: 50,
                 ciphertext: B64(vec![1, 2, 3]),
             },
+        );
+        // A workspace's key is not something to show, nor a workspace.
+        f.put_in(
+            Uuid::from_u128(0xc),
+            Uuid::from_u128(96),
+            RecordKind::WorkspaceKey,
+            Some(&serde_json::json!({"key": "", "fingerprint": ""})),
         );
         let v = f.view();
         assert_eq!(v.workspaces.len(), 1);

@@ -2,12 +2,13 @@
 //! The encrypted envelope of a synced item. The server sees only the id,
 //! the version and the ciphertext; kind, workspace, timestamps and payload
 //! are inside the encryption (AAD = id + version, so an item cannot be
-//! moved to another id or version).
+//! moved to another id or version). Items of a workspace with a key of its
+//! own (#131) are sealed with that key and bound to the workspace too.
 
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::store::{RECORD_FORMAT, RecordKind};
 use opnterm_core::sync_store::LocalRecord;
-use opnterm_vault::UnlockedVault;
+use opnterm_vault::{UnlockedVault, WorkspaceKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -100,31 +101,106 @@ impl Envelope {
     }
 }
 
-/// Seals `env` with the account key, bound to `id` and `version`.
-pub fn seal(vault: &UnlockedVault, id: Uuid, version: u64, env: &Envelope) -> Vec<u8> {
-    // Serializing a struct of strings, numbers and JSON values cannot fail.
-    let json = Zeroizing::new(serde_json::to_vec(env).unwrap_or_default());
-    vault.encrypt_item(id, version, &json)
+/// The key an item is sealed with.
+#[derive(Clone, Copy)]
+pub enum ItemKey<'a> {
+    Account(&'a UnlockedVault),
+    /// A workspace's own key, and the workspace it is for.
+    Workspace(Uuid, &'a WorkspaceKey),
 }
 
-/// Opens an item. Refuses one that fails to decrypt for this id and
-/// version (tampered, or moved to another id or version), was written in
-/// a newer format, has a kind this version knows never syncs, or is
-/// inconsistent. An item of a kind this version does not know (a newer
-/// app wrote it) opens: the caller skips it ([`Envelope::known_kind`]).
+impl ItemKey<'_> {
+    fn encrypt(self, id: Uuid, version: u64, plain: &[u8]) -> Vec<u8> {
+        match self {
+            Self::Account(v) => v.encrypt_item(id, version, plain),
+            Self::Workspace(ws, k) => k.encrypt_item(id, version, ws, plain),
+        }
+    }
+
+    fn decrypt(self, id: Uuid, version: u64, ct: &[u8]) -> Result<Zeroizing<Vec<u8>>, SyncError> {
+        match self {
+            Self::Account(v) => v.decrypt_item(id, version, ct),
+            Self::Workspace(ws, k) => k.decrypt_item(id, version, ws, ct),
+        }
+        .map(Zeroizing::new)
+        .map_err(|_| SyncError::Protocol("an item did not decrypt".into()))
+    }
+
+    /// An item sealed with a workspace's key must say it belongs there.
+    fn check(self, workspace: Uuid) -> Result<(), SyncError> {
+        match self {
+            Self::Workspace(ws, _) if ws != workspace => Err(SyncError::Protocol(
+                "an item names another workspace".into(),
+            )),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Seals `env`, bound to `id` and `version` (and the workspace, with a
+/// workspace's key).
+pub fn seal_with(key: ItemKey<'_>, id: Uuid, version: u64, env: &Envelope) -> Vec<u8> {
+    // Serializing a struct of strings, numbers and JSON values cannot fail.
+    let json = Zeroizing::new(serde_json::to_vec(env).unwrap_or_default());
+    key.encrypt(id, version, &json)
+}
+
+/// [`seal_with`] the account key.
+pub fn seal(vault: &UnlockedVault, id: Uuid, version: u64, env: &Envelope) -> Vec<u8> {
+    seal_with(ItemKey::Account(vault), id, version, env)
+}
+
+/// [`open_with`] the account key.
 pub fn open(
     vault: &UnlockedVault,
     id: Uuid,
     version: u64,
     ct: &[u8],
 ) -> Result<Envelope, SyncError> {
-    let json = Zeroizing::new(
-        vault
-            .decrypt_item(id, version, ct)
-            .map_err(|_| SyncError::Protocol("an item did not decrypt".into()))?,
-    );
+    open_with(ItemKey::Account(vault), id, version, ct)
+}
+
+/// Seals an item again with another key: opens it with `from`, seals the
+/// same bytes with `to` at `to_version`, and returns them with the
+/// envelope's workspace. It reads nothing but the workspace, so items of a
+/// newer format or an unknown kind and deletion markers come out byte for
+/// byte.
+pub fn reseal_raw(
+    from: ItemKey<'_>,
+    to: ItemKey<'_>,
+    id: Uuid,
+    from_version: u64,
+    to_version: u64,
+    ct: &[u8],
+) -> Result<(Vec<u8>, Uuid), SyncError> {
+    #[derive(Deserialize)]
+    struct Peek {
+        w: Uuid,
+    }
+    let plain = from.decrypt(id, from_version, ct)?;
+    let Peek { w } = serde_json::from_slice(&plain)
+        .map_err(|_| SyncError::Protocol("an item is not an envelope".into()))?;
+    from.check(w)?;
+    to.check(w)?;
+    Ok((to.encrypt(id, to_version, &plain), w))
+}
+
+/// Opens an item. Refuses one that fails to decrypt for this id and
+/// version (tampered, or moved to another id or version), was written in
+/// a newer format, has a kind this version knows never syncs, names
+/// another workspace than its key is for, or is inconsistent. An item of a
+/// kind this version does not know (a newer app wrote it) opens: the
+/// caller skips it ([`Envelope::known_kind`]).
+pub fn open_with(
+    key: ItemKey<'_>,
+    id: Uuid,
+    version: u64,
+    ct: &[u8],
+) -> Result<Envelope, SyncError> {
+    let json = key.decrypt(id, version, ct)?;
     let env: Envelope = serde_json::from_slice(&json)
         .map_err(|_| SyncError::Protocol("an item is not an envelope".into()))?;
+    key.check(env.workspace)?;
     if env.format > RECORD_FORMAT {
         return Err(SyncError::NewerFormat { found: env.format });
     }
@@ -285,5 +361,56 @@ mod tests {
         assert_eq!(Envelope::from_local(&r).unwrap(), e);
         let debug = format!("{e:?}");
         assert!(!debug.contains("router"));
+    }
+
+    #[test]
+    fn a_workspace_sealed_item_names_its_workspace() {
+        let (ws, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let k = WorkspaceKey::generate();
+        let id = Uuid::new_v4();
+        let ct = seal_with(ItemKey::Workspace(ws, &k), id, 1, &env(ws));
+        let opened = open_with(ItemKey::Workspace(ws, &k), id, 1, &ct).unwrap();
+        assert_eq!(opened, env(ws));
+        assert!(open_with(ItemKey::Workspace(other, &k), id, 1, &ct).is_err());
+        let lying = seal_with(ItemKey::Workspace(ws, &k), id, 1, &env(other));
+        assert!(matches!(
+            open_with(ItemKey::Workspace(ws, &k), id, 1, &lying),
+            Err(SyncError::Protocol(m)) if m == "an item names another workspace"
+        ));
+        assert!(open(&vault(), id, 1, &ct).is_err());
+    }
+
+    #[test]
+    fn reseal_keeps_newer_items_byte_for_byte() {
+        let v = vault();
+        let (ws, id) = (Uuid::new_v4(), Uuid::new_v4());
+        let k = WorkspaceKey::generate();
+        let plain = format!(
+            r#"{{"w":"{ws}","k":"future_kind","f":{},"x":false,"t":1,"d":{{"z":1}},"extra":true}}"#,
+            RECORD_FORMAT + 1
+        );
+        let ct = v.encrypt_item(id, 4, plain.as_bytes());
+        let to = ItemKey::Workspace(ws, &k);
+        let (out, w) = reseal_raw(ItemKey::Account(&v), to, id, 4, 5, &ct).unwrap();
+        assert_eq!(w, ws);
+        assert_eq!(k.decrypt_item(id, 5, ws, &out).unwrap(), plain.as_bytes());
+        let wrong = ItemKey::Workspace(Uuid::new_v4(), &k);
+        assert!(matches!(
+            reseal_raw(ItemKey::Account(&v), wrong, id, 4, 5, &ct),
+            Err(SyncError::Protocol(m)) if m == "an item names another workspace"
+        ));
+    }
+
+    #[test]
+    fn reseal_from_a_workspace_refuses_another_workspaces_item() {
+        let v = vault();
+        let (ws, id) = (Uuid::new_v4(), Uuid::new_v4());
+        let k = WorkspaceKey::generate();
+        let from = ItemKey::Workspace(ws, &k);
+        let ct = seal_with(from, id, 1, &env(ws));
+        let (back, w) = reseal_raw(from, ItemKey::Account(&v), id, 1, 2, &ct).unwrap();
+        assert_eq!((w, open(&v, id, 2, &back).unwrap()), (ws, env(ws)));
+        let lying = seal_with(from, id, 1, &env(Uuid::new_v4()));
+        assert!(reseal_raw(from, ItemKey::Account(&v), id, 1, 2, &lying).is_err());
     }
 }

@@ -304,6 +304,24 @@ impl WorkspaceRepo<'_> {
         Ok(self.load(RecordKind::WorkspaceInfo)?.into_iter().next())
     }
 
+    /// The workspace's own key (server workspaces that moved, #131).
+    pub fn save_workspace_key(
+        &self,
+        key: &crate::workspace_key::WorkspaceKeyRecord,
+    ) -> Result<(), StoreError> {
+        self.save(
+            RecordKind::WorkspaceKey,
+            crate::workspace_key::workspace_key_id(self.workspace),
+            key,
+        )
+    }
+
+    pub fn workspace_key(
+        &self,
+    ) -> Result<Option<crate::workspace_key::WorkspaceKeyRecord>, StoreError> {
+        Ok(self.load(RecordKind::WorkspaceKey)?.into_iter().next())
+    }
+
     /// The account's look (#112), kept in its Personal workspace.
     pub fn save_look(&self, look: &crate::look::Look) -> Result<(), StoreError> {
         self.save(RecordKind::Look, crate::look::look_id(self.workspace), look)
