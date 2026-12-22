@@ -153,8 +153,7 @@ pub struct ConnectPlan {
     pub metrics: bool,
     /// Mounts and filesystem types the host's disk alerts skip.
     pub ignore_mounts: Vec<String>,
-    /// The rest of the Monitoring settings, as resolved (what the server
-    /// is told when it keeps the host).
+    /// The Monitoring settings, as resolved.
     pub monitor: opnterm_core::inherit::MonitorScope,
     /// The hosts to connect through, first hop first, or why not.
     pub jumps: Result<Vec<JumpHop>, JumpError>,
@@ -164,9 +163,17 @@ pub struct ConnectPlan {
     /// The startup snippet, filled in for this host and ready to type
     /// (`None`: none set, it is gone, or it asks for other values).
     pub startup: Option<Vec<u8>>,
+    /// The server makes the host's connections (Connect from), and can.
+    pub on_server: bool,
 }
 
 impl ConnectPlan {
+    /// Whether the host's terminals run on the server: its port forwards
+    /// run on this device, so a terminal that starts some does too.
+    pub fn terminal_on_server(&self) -> bool {
+        self.on_server && !opnterm_core::hub_target::starts_forwards(&self.host)
+    }
+
     /// How the first connection is made, then the jump hosts' names, first
     /// hop first ("SSH via Home (WireGuard), bastion"): "proxy command" when
     /// it runs through one, else the network's name when it goes through one
@@ -280,6 +287,7 @@ pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> Co
     // A folder's sudo password reaches the hosts inside it.
     let mut own = host.clone();
     own.settings.about.sudo_password = sudo_password_in(host, &snap.folders);
+    let jumps = jump_hops(host, snap, ws);
     ConnectPlan {
         host: own,
         known_hosts: snap.known_hosts.clone(),
@@ -293,7 +301,8 @@ pub fn connect_plan(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> Co
         metrics: settings.metrics.value,
         ignore_mounts: opnterm_core::inherit::ignore_mounts(host, &snap.folders, &ws.defaults),
         monitor: opnterm_core::inherit::monitor_scope(host, &snap.folders, &ws.defaults),
-        jumps: jump_hops(host, snap, ws),
+        on_server: opnterm_core::hub_target::server_runs(host, &settings, &jumps, ws),
+        jumps,
         network: match network_route(settings.network.value, &snap.networks) {
             NetworkRoute::None => NetworkPlan::Direct,
             NetworkRoute::Deleted(_) => NetworkPlan::Deleted,

@@ -33,8 +33,8 @@
 //! - `relay` and `session` (WebAssembly only): SSH and Telnet through the
 //!   server's relay, with host keys checked in the tab; SFTP for the Files
 //!   tab on a connection of its own.
-//! - `server` (WebAssembly only): sessions the server runs for hosts set
-//!   to server sessions, attached to from the tab.
+//! - `server` (WebAssembly only): sessions the server runs for hosts that
+//!   connect from it, attached to from the tab.
 //! - `transfer` (WebAssembly only): uploads from picked or dropped files
 //!   and streamed downloads.
 

@@ -653,10 +653,8 @@ pub fn plan_import(
         }
     };
     let fix_settings = |s: &mut HostSettings| {
-        // Importing never starts forwards, and never lets the server
-        // connect to a host: that is turned on by hand, after a question.
+        // Importing never starts forwards.
         s.start_tunnels = false;
-        s.server_sessions = Inheritable::Inherit;
         fix_jump(s);
         fix_network(s);
         fix_credential(s)

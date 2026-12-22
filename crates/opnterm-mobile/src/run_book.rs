@@ -700,7 +700,7 @@ impl Core {
         match found.entry.again {
             Some(Again::ServerTunnels { forwards }) => {
                 let stop = forwards.is_empty();
-                self.set_kept_tunnels(host_id, forwards)?;
+                self.set_server_tunnels(host_id, forwards)?;
                 Ok(match stop {
                     true => "Stopped the tunnels on the server.".into(),
                     false => "Set the tunnels on the server.".into(),

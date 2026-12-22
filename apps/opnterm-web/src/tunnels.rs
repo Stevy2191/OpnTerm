@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! "Kept on the server" (level 2): the hosts whose credential the server
-//! keeps (Forget), and a host's tunnels on the server. On the Server page
-//! (#76); the lists are fetched by `server_page::watch`.
+//! The hosts' tunnels on the server: the Server page's table (#76) and a
+//! host's own list in its editor. The lists are fetched by
+//! `server_page::watch`.
 
 use leptos::prelude::*;
 use opnterm_web_core::browser;
@@ -13,10 +13,9 @@ use opnterm_web_core::session::Net;
 use uuid::Uuid;
 
 use crate::app::Ctx;
-use crate::modal::{Ask, ask_then};
-use crate::server_page::{load_kept, net};
+use crate::server_page::{load_work, net};
 use opnterm_web_core::sync::server_page::{
-    KEPT_EMPTY, KeptRow, filter_kept, kept_labels, kept_rows, tunnels_text,
+    TUNNELS_EMPTY, TUNNELS_NOTE, TunnelRow, filter_tunnels, tunnel_label, tunnel_rows, tunnels_text,
 };
 
 /// A call to the server made by a button.
@@ -57,50 +56,26 @@ fn tunnel_text(t: &Tunnel) -> String {
     format!("\u{2192} {at} \u{b7} {state}")
 }
 
-/// The Kept hosts table (#117).
+/// The Tunnels table (#117).
 #[component]
-pub(crate) fn KeptHosts() -> impl IntoView {
+pub(crate) fn TunnelsOnServer() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
-    let kept = ctx.on_server.kept;
+    let work = ctx.on_server.work;
     let filter = RwSignal::new(String::new());
     // The host whose tunnels the dialog shows: (id, name).
     let tunnels_for = RwSignal::new(None::<(Uuid, String)>);
     let error = RwSignal::new(None::<String>);
     let tunnel_input = RwSignal::new(String::new());
-    let load = move || load_kept(ctx);
+    let load = move || load_work(ctx);
     // Runs `f` on the server, then reloads; an error is shown.
     let act = move |f: Call| {
         let Some(net) = net(ctx) else { return };
         leptos::task::spawn_local(async move {
             let _ = error.try_set(f(net).await.err());
             load();
-            // Once more a moment later: a tunnel starts, a forgotten
-            // host's tunnels stop, on the server's own time (#117).
+            // Once more a moment later: a tunnel starts and stops on the
+            // server's own time (#117).
             set_timeout(load, std::time::Duration::from_millis(1500));
-        });
-    };
-    let forget = move |host: Uuid, name: String| {
-        let q = Ask::text(
-            &format!(
-                "Forget {name} on the server?\n\nThe server deletes the credential it keeps for \
-                 this host, with its tunnels, scheduled snippets and their runs, and its metrics."
-            ),
-            "Forget",
-            true,
-        );
-        ask_then(q, move || {
-            // Gone from the list at once; back with the next fetch if the
-            // server refuses (#117).
-            kept.update(|k| {
-                if let Some(k) = k {
-                    k.stored.credentials.retain(|c| c.host != host);
-                    k.tunnels.tunnels.retain(|t| t.host != host);
-                    k.schedules.schedules.retain(|s| s.host != host);
-                }
-            });
-            act(Box::new(move |net| {
-                Box::pin(async move { server::forget(&net, host).await })
-            }))
         });
     };
     let set_tunnels = move |host: Uuid, forwards: Vec<TunnelForward>| {
@@ -111,7 +86,7 @@ pub(crate) fn KeptHosts() -> impl IntoView {
         }));
     };
     let forwards_of = move |host: Uuid| -> Vec<TunnelForward> {
-        kept.with(|k| {
+        work.with(|k| {
             k.as_ref()
                 .map(|k| {
                     k.tunnels
@@ -129,15 +104,13 @@ pub(crate) fn KeptHosts() -> impl IntoView {
     };
     let hosts = move || {
         let all = rows(ctx);
-        filter_kept(&all, &filter.get())
+        filter_tunnels(&all, &filter.get())
             .into_iter()
             .map(|r| {
                 let host = r.host;
-                let (fname, tname) = (r.name.clone(), r.name.clone());
-                let labels = kept_labels(&r)
-                    .into_iter()
-                    .map(|(l, warn)| view! { <span class="pill" class:warn=warn>{l}</span> })
-                    .collect_view();
+                let tname = r.name.clone();
+                let labels = tunnel_label(&r)
+                    .map(|(l, warn)| view! { <span class="pill" class:warn=warn>{l}</span> });
                 view! {
                     <tr class:orphan=r.orphan>
                         <td class="name">{r.name.clone()}</td>
@@ -145,16 +118,11 @@ pub(crate) fn KeptHosts() -> impl IntoView {
                         <td class="labels">{labels}</td>
                         <td class="muted">{tunnels_text(r.tunnels)}</td>
                         <td class="act">
-                            {r.ssh.then(|| view! {
-                                <button
-                                    class="secondary"
-                                    on:click=move |_| tunnels_for.set(Some((host, tname.clone())))
-                                >
-                                    "Add tunnel"
-                                </button>
-                            })}
-                            <button class="secondary" on:click=move |_| forget(host, fname.clone())>
-                                "Forget"
+                            <button
+                                class="secondary"
+                                on:click=move |_| tunnels_for.set(Some((host, tname.clone())))
+                            >
+                                {if r.tunnels == 0 { "Add tunnel" } else { "Tunnels" }}
                             </button>
                         </td>
                     </tr>
@@ -185,7 +153,7 @@ pub(crate) fn KeptHosts() -> impl IntoView {
                 }
             });
             let list = move || {
-                kept.with(|k| {
+                work.with(|k| {
                     k.as_ref()
                         .map(|k| {
                             k.tunnels
@@ -259,27 +227,23 @@ pub(crate) fn KeptHosts() -> impl IntoView {
             })
         })
     };
-    let no_hosts =
-        move || kept.with(|k| k.as_ref().is_none_or(|k| k.stored.credentials.is_empty()));
+    let no_hosts = move || rows(ctx).is_empty();
     view! {
-            <section class="server-list" aria-label="Kept hosts">
+            <section class="server-list" aria-label="Tunnels">
                 <div class="server-list-head">
-                    <p class="muted small">
-                        "Hosts set to Kept: the server keeps their credential, sealed with its \
-                         key, and runs their tunnels and scheduled snippets with no device on."
-                    </p>
+                    <p class="muted small">{TUNNELS_NOTE}</p>
                     <input
                         type="search"
                         class="filter"
                         placeholder="Filter"
-                        aria-label="Filter kept hosts"
+                        aria-label="Filter hosts"
                         prop:value=move || filter.get()
                         on:input=move |e| filter.set(event_target_value(&e))
                     />
                 </div>
                 <Show
                     when=move || !no_hosts()
-                    fallback=|| view! { <p class="empty muted">{KEPT_EMPTY}</p> }
+                    fallback=|| view! { <p class="empty muted">{TUNNELS_EMPTY}</p> }
                 >
                     <div class="table-wrap">
                         <table class="server-table">
@@ -304,24 +268,15 @@ pub(crate) fn KeptHosts() -> impl IntoView {
     }
 }
 
-/// The Kept hosts rows, as the cards and the table show them.
-pub(crate) fn rows(ctx: Ctx) -> Vec<KeptRow> {
-    ctx.on_server.kept.with(|k| {
-        k.as_ref()
-            .map(|k| {
-                kept_rows(
-                    &k.stored,
-                    &k.tunnels,
-                    |h| host_name(ctx, h),
-                    |h| {
-                        ctx.with_vault(|v| {
-                            v.workspaces
-                                .iter()
-                                .any(|w| opnterm_web_core::connect::wants_kept(w, HostId(h)))
-                        })
-                        .unwrap_or(false)
-                    },
-                )
+/// The Tunnels rows: every SSH host the server can sign in to, and hosts
+/// that are gone but still have a tunnel.
+fn rows(ctx: Ctx) -> Vec<TunnelRow> {
+    ctx.on_server.work.with(|w| {
+        w.as_ref()
+            .map(|w| {
+                tunnel_rows(&crate::schedules::all_places(ctx), &w.tunnels, |h| {
+                    host_name(ctx, h)
+                })
             })
             .unwrap_or_default()
     })

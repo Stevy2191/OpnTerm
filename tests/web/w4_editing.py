@@ -316,12 +316,7 @@ with Browser(1300, 900) as a:
     # On unless something says otherwise: off and on again sets it.
     a.js("if (window.__switch('Collect metrics').checked) window.__flip('Collect metrics');"
          " window.__flip('Collect metrics')")
-    # Metrics need the credential kept on the server: asked, and switched.
-    asked = a.wait("window.__asked[0]", "the question about metrics")
-    assert asked.startswith("Collect metrics needs the credential kept on the server"), asked
-    a.js("window.__tab('Routing')")
-    a.wait("window.__label('Server sessions').querySelector('select').selectedOptions[0]?.text"
-           " == 'Credential kept on the server'", "kept on the server")
+    assert a.js("window.__asked.length") == 0, "metrics ask for nothing"
     submit(a)
     closed(a, "the host saved")
     has_row(a, "Inline lab", "the new folder in the sidebar")
@@ -334,8 +329,6 @@ with Browser(1300, 900) as a:
     assert a.js("window.__switch('Legacy algorithms').checked") is True
     a.js("window.__tab('Monitoring')")
     assert a.js("window.__switch('Collect metrics').checked") is True
-    a.js("window.__tab('Routing')")
-    assert chosen(a, "Server sessions") == "Credential kept on the server"
     a.cancel()
     closed(a, "the editor closed")
     print("11 folder and credential made inside the host editor, typed fields kept; algorithms and metrics saved")

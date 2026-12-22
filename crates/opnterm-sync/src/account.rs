@@ -555,18 +555,7 @@ pub async fn server_sessions<T: Transport>(
     shared.note(client.server_sessions(access.expose()).await)
 }
 
-/// Hands the server a bundle sealed to its sessions key (seal it with
-/// [`crate::pin::seal_for`], which checks the pin first).
-pub async fn hand_off<T: Transport>(
-    client: &ServerClient<T>,
-    shared: &SharedSession,
-    bundle: &opnterm_proto::server_sessions::SealedBundle,
-) -> Result<opnterm_proto::server_sessions::HandoffResponse, SyncError> {
-    let access = fresh_access(client, shared).await?;
-    shared.note(client.hand_off(access.expose(), bundle).await)
-}
-
-/// Starts a session on the server from a handoff.
+/// Starts a session on the server.
 pub async fn start_server_session<T: Transport>(
     client: &ServerClient<T>,
     shared: &SharedSession,

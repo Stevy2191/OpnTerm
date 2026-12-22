@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the server runs and keeps, for the phone (#117): the Sessions
-//! tab's "On the server" list (one account at a time), a host's "Kept on
-//! the server" part of its page, and the scheduled snippets under
-//! Snippets. The words and rules are the desktop's and the web page's
+//! What the server runs, for the phone (#117): the Sessions tab's "On the
+//! server" list (one account at a time), a host's tunnels on the server,
+//! and the scheduled snippets under Snippets. The words and rules are the desktop's and the web page's
 //! ([`opnterm_sync::server_page`]).
 
 use std::time::Duration;
@@ -10,9 +9,9 @@ use std::time::Duration;
 use opnterm_core::ids::AccountId;
 use opnterm_core::server_work::places;
 use opnterm_proto::level2::{
-    Schedule, ScheduleRequest, Scheduled, TunnelForward, TunnelRequest, TunnelState,
+    Schedule, ScheduleRequest, Scheduled, Tunnel, TunnelForward, TunnelRequest, TunnelState,
 };
-use opnterm_proto::server_sessions::{Kind, Protocol, RunningList};
+use opnterm_proto::server_sessions::{Kind, RunningList};
 use opnterm_sync::server_page::{
     Fill, NO_HOST, RUNNING_EMPTY, SCHEDULED_EMPTY_BODY, SCHEDULED_EMPTY_TITLE, SCHEDULED_NEEDS,
     allowed_text, fill, fill_share, idle_line, where_text,
@@ -45,19 +44,18 @@ pub struct ServerPageInfo {
     pub empty: String,
 }
 
-/// A host's "Kept on the server" part of its page.
+/// A host's tunnels on the server.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KeptInfo {
-    /// "Kept on the server · monitored".
-    pub line: String,
-    /// SSH: tunnels can be added.
-    pub ssh: bool,
-    pub tunnels: Vec<KeptTunnel>,
+pub struct ServerTunnels {
+    pub tunnels: Vec<ServerTunnel>,
+    /// Why none can be added: the server can't sign in to the host with
+    /// nobody there.
+    pub why_not: Option<String>,
 }
 
-/// One of a kept host's tunnels on the server.
+/// One of a host's tunnels on the server.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KeptTunnel {
+pub struct ServerTunnel {
     /// "db.lan:5432", as typed.
     pub target: String,
     /// "port 41022 · listening · 1 open".
@@ -117,6 +115,23 @@ pub struct ScheduledList {
     pub empty_title: String,
     /// "Run a snippet on an SSH host on a schedule, …".
     pub empty_body: String,
+}
+
+fn tunnel_row(t: &Tunnel) -> ServerTunnel {
+    let state = match t.state {
+        TunnelState::Starting => "starting".to_string(),
+        TunnelState::Listening => format!("listening \u{b7} {} open", t.connections),
+        TunnelState::Failed => format!("failed: {}", t.error.as_deref().unwrap_or("?")),
+    };
+    ServerTunnel {
+        target: TunnelForward {
+            to_host: t.to_host.clone(),
+            to_port: t.to_port,
+        }
+        .text(),
+        state: format!("port {} \u{b7} {state}", t.port),
+        failed: t.state == TunnelState::Failed,
+    }
 }
 
 fn fill_key(f: Fill) -> String {
@@ -197,6 +212,15 @@ impl Core {
             .collect()
     }
 
+    /// Why the server can't sign in to host `host` with nobody there.
+    fn cannot_run(&self, host: Uuid) -> Option<String> {
+        let data = self.data();
+        let ws = Self::host_workspace(&data, host).ok()?;
+        let snap = data.snapshot(ws)?;
+        let h = snap.hosts.iter().find(|h| h.id.0 == host)?;
+        opnterm_core::server_work::reachable(h, snap, data.workspace(ws)?).err()
+    }
+
     /// What a scheduled snippet can run in account `a`'s unlocked
     /// workspaces.
     fn places_of(&self, a: AccountId) -> Vec<ScheduleHost> {
@@ -272,56 +296,32 @@ impl Core {
         }
     }
 
-    /// Host `host_id` as the server keeps it, or `None` when it doesn't (or
-    /// the workspace isn't signed in). Blocks.
-    pub fn kept_on_server(&self, host_id: String) -> Result<Option<KeptInfo>, MobileError> {
+    /// Host `host_id`'s tunnels on the server, or `None` when it has no
+    /// server that runs them for this account. Blocks.
+    pub fn server_tunnels(&self, host_id: String) -> Result<Option<ServerTunnels>, MobileError> {
         let uuid = parse_id(&host_id)?;
         let Ok((client, shared)) = self.host_account(&host_id) else {
             return Ok(None);
         };
-        let stored = self.wait(opnterm_sync::level2::stored_credentials(&client, &shared))?;
-        let Some(c) = stored.credentials.iter().find(|c| c.host == uuid) else {
+        let status = self.wait(opnterm_sync::server_sessions(&client, &shared))?;
+        if !status.allowed {
             return Ok(None);
-        };
-        let tunnels = self.wait(opnterm_sync::level2::tunnels(&client, &shared))?;
-        let mut line = "Kept on the server".to_string();
-        if c.metrics {
-            line.push_str(" \u{b7} monitored");
         }
-        Ok(Some(KeptInfo {
-            line,
-            ssh: c.protocol == Protocol::Ssh,
-            tunnels: tunnels
+        let list = self.wait(opnterm_sync::hub_work::tunnels(&client, &shared))?;
+        Ok(Some(ServerTunnels {
+            tunnels: list
                 .tunnels
                 .iter()
                 .filter(|t| t.host == uuid)
-                .map(|t| {
-                    let state = match t.state {
-                        TunnelState::Starting => "starting".to_string(),
-                        TunnelState::Listening => {
-                            format!("listening \u{b7} {} open", t.connections)
-                        }
-                        TunnelState::Failed => {
-                            format!("failed: {}", t.error.as_deref().unwrap_or("?"))
-                        }
-                    };
-                    KeptTunnel {
-                        target: TunnelForward {
-                            to_host: t.to_host.clone(),
-                            to_port: t.to_port,
-                        }
-                        .text(),
-                        state: format!("port {} \u{b7} {state}", t.port),
-                        failed: t.state == TunnelState::Failed,
-                    }
-                })
+                .map(tunnel_row)
                 .collect(),
+            why_not: self.cannot_run(uuid),
         }))
     }
 
     /// Sets host `host_id`'s tunnels on the server to `targets` (each
     /// "host:port"). Blocks.
-    pub fn set_kept_tunnels(
+    pub fn set_server_tunnels(
         &self,
         host_id: String,
         targets: Vec<String>,
@@ -350,7 +350,7 @@ impl Core {
             }),
         );
         let r = self
-            .wait(opnterm_sync::level2::set_tunnels(
+            .wait(opnterm_sync::hub_work::set_tunnels(
                 &client,
                 &shared,
                 uuid,
@@ -373,16 +373,6 @@ impl Core {
             self.log_run(e);
         }
         r
-    }
-
-    /// Deletes host `host_id`'s credential on the server, with its tunnels
-    /// and scheduled snippets. Blocks.
-    pub fn forget_kept(&self, host_id: String) -> Result<(), MobileError> {
-        let uuid = parse_id(&host_id)?;
-        let (client, shared) = self.host_account(&host_id)?;
-        self.wait(opnterm_sync::level2::forget_credential(
-            &client, &shared, uuid,
-        ))
     }
 
     /// Every signed-in account's scheduled snippets, and what a new one can
@@ -408,11 +398,11 @@ impl Core {
             };
             // A server without server sessions has none: skip it.
             let status = self.wait(opnterm_sync::server_sessions(&client, &shared));
-            if !status.is_ok_and(|s| s.allowed && (s.per_session || s.stored)) {
+            if !status.is_ok_and(|s| s.allowed) {
                 continue;
             }
             hosts.extend(self.places_of(a));
-            let list = self.wait(opnterm_sync::level2::schedules(&client, &shared))?;
+            let list = self.wait(opnterm_sync::hub_work::schedules(&client, &shared))?;
             snippets.extend(list.schedules.iter().map(|s| ScheduledInfo {
                 id: s.id.to_string(),
                 account_id: a.0.to_string(),
@@ -470,10 +460,10 @@ impl Core {
             enabled,
         };
         let _: Scheduled = match id {
-            None => self.wait(opnterm_sync::level2::add_schedule(&client, &shared, &req))?,
+            None => self.wait(opnterm_sync::hub_work::add_schedule(&client, &shared, &req))?,
             Some(id) => {
                 let id = parse_id(&id)?;
-                self.wait(opnterm_sync::level2::update_schedule(
+                self.wait(opnterm_sync::hub_work::update_schedule(
                     &client, &shared, id, &req,
                 ))?
             }
@@ -485,21 +475,25 @@ impl Core {
     pub fn remove_scheduled(&self, account_id: String, id: String) -> Result<(), MobileError> {
         let (_, (client, shared)) = self.live_of(&account_id)?;
         let id = parse_id(&id)?;
-        self.wait(opnterm_sync::level2::remove_schedule(&client, &shared, id))
+        self.wait(opnterm_sync::hub_work::remove_schedule(
+            &client, &shared, id,
+        ))
     }
 
     /// Runs scheduled snippet `id` now, on the server. Blocks.
     pub fn run_scheduled_now(&self, account_id: String, id: String) -> Result<(), MobileError> {
         let (_, (client, shared)) = self.live_of(&account_id)?;
         let id = parse_id(&id)?;
-        self.wait(opnterm_sync::level2::run_schedule_now(&client, &shared, id))
+        self.wait(opnterm_sync::hub_work::run_schedule_now(
+            &client, &shared, id,
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opnterm_proto::server_sessions::{Level, Running};
+    use opnterm_proto::server_sessions::{Level, Protocol, Running};
 
     fn running(host: Uuid, kind: Kind, viewers: u32) -> Running {
         Running {

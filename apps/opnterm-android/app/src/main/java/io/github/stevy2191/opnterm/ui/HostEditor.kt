@@ -114,7 +114,9 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
     var network by remember { mutableStateOf(host?.network ?: NetworkChoice.Inherit) }
     var jump by rememberSaveable { mutableStateOf(host?.jumpHostId ?: "") }
     var thenThrough by rememberSaveable { mutableStateOf(about?.thenThrough ?: emptyList()) }
-    var onServer by rememberSaveable { mutableStateOf(host?.onServer ?: false) }
+    // Connect from the server: as chosen here, or null for what the host
+    // has or inherits.
+    var serverPick by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var automatic by rememberSaveable { mutableStateOf(about?.automatic ?: false) }
     val allHosts by state.hosts.collectAsStateWithLifecycle()
     val folders by state.folders.collectAsStateWithLifecycle()
@@ -227,7 +229,7 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
         },
         keyPassphrase = if (signIn == "key" && newKey != null) passphrase else null,
         jumpHostId = if (protocol == "ssh" && jump != (host?.jumpHostId ?: "")) jump else null,
-        onServer = if (onServer != (host?.onServer ?: false)) onServer else null,
+        onServer = serverPick,
         about = HostAboutInput(
             folderId = folderId,
             tags = tags + tagText.split(',').map { it.trim() }.filter { it.isNotEmpty() },
@@ -241,7 +243,7 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                 else -> null
             },
             thenThrough = if (jump.isEmpty()) emptyList() else thenThrough,
-            automatic = onServer && automatic,
+            automatic = synced && automatic,
             features = listOf("terminal", "files", "tmux", "tunnels", "services", "docker", "metrics").map { FeatureSetting(it, features[it]) },
             filesPath = filesPath,
             terminalTheme = terminalTheme,
@@ -463,18 +465,18 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
             }
             "OpenSshFrom" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val from = when {
-                    !onServer -> "phone"
+                    !synced -> "phone"
                     automatic -> "auto"
-                    else -> "server"
+                    serverPick ?: (info?.connectServer ?: true) -> "server"
+                    else -> "phone"
                 }
-                val canServer = synced || onServer
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf("auto" to "Automatic", "phone" to "This phone", "server" to "Server").forEachIndexed { i, (v, l) ->
                         SegmentedButton(
                             selected = from == v,
-                            enabled = canServer || v == "phone",
+                            enabled = synced || v == "phone",
                             onClick = {
-                                onServer = v != "phone"
+                                if (synced) serverPick = v != "phone"
                                 automatic = v == "auto"
                             },
                             shape = SegmentedButtonDefaults.itemShape(i, 3),
@@ -482,7 +484,7 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                     }
                 }
                 Caption(
-                    if (!canServer) "Needs a server: link one under Settings, Servers, and use a workspace on it."
+                    if (!synced) "Needs a server: link one under Settings, Servers, and use a workspace on it."
                     else when (from) {
                         "auto" -> "This phone when it reaches the host (or its first jump host) within 1.5 s; otherwise the server runs the session."
                         "server" -> "The server runs the session: it keeps going while the phone sleeps or changes network; the server signs in with the saved password or key."
@@ -523,12 +525,11 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
             } else {
                 Caption("No WireGuard network yet. Add one under Settings, Networks.")
             }
-            "ServerSessions" -> if (host != null) {
-                KeptOnServerSection(state, host.id)
+            "ServerTunnels" -> if (host != null) {
+                ServerTunnelsSection(state, host.id)
             } else {
-                Caption("Choose Server under Open SSH from, then save.")
+                Caption("Save the host first, then add tunnels on its server.")
             }
-            "KeptOnServer" -> {}
             "HostKey" -> Caption("Checked each time it connects: you are asked before a new key is trusted, and warned if it changes. Forgetting a key is on the desktop.")
             "AlgorithmLists" -> Caption("The lists of ciphers and key exchanges are set on the desktop and kept as they are here.")
             else -> if (info != null && d != null) {

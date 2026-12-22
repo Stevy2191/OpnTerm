@@ -86,11 +86,11 @@ fn nearest_folder_wins() {
 
 #[test]
 fn falls_to_workspace_then_app() {
-    let mut w = ws();
-    w.defaults.route = Inheritable::Value(Route::ViaServer);
+    let mut w = on_a_server(ws());
+    w.defaults.route = Inheritable::Value(Route::Direct);
     let h = host(&w, None);
     let e = resolve(&h, &[], &w, &[]);
-    assert_eq!(e.route.value, Route::ViaServer);
+    assert_eq!(e.route.value, Route::Direct);
     assert_eq!(e.route.source, Source::Workspace);
     assert_eq!(e.scrollback.value, 10_000);
     assert_eq!(e.scrollback.source, Source::App);
@@ -204,7 +204,6 @@ fn clear_override_makes_host_inherit() {
         InheritField::Metrics,
         InheritField::JumpHost,
         InheritField::ProxyCommand,
-        InheritField::ServerSessions,
         InheritField::Network,
         InheritField::IgnoreMounts,
         InheritField::KeepaliveMaxMisses,
@@ -252,39 +251,43 @@ fn settings_saved_before_tmux_load_and_inherit() {
     assert_eq!(HostSettings::app_defaults().tmux, Inheritable::Value(false));
 }
 
-#[test]
-fn server_sessions_are_off_unless_set_and_folders_pass_them_down() {
-    let mut v = serde_json::to_value(HostSettings::default()).unwrap();
-    v.as_object_mut().unwrap().remove("server_sessions");
-    let s: HostSettings = serde_json::from_value(v).unwrap();
-    assert_eq!(s.server_sessions, Inheritable::Inherit);
-
-    let w = ws();
-    let h = host(&w, None);
-    let e = resolve(&h, &[], &w, &[]);
-    assert_eq!(e.server_sessions.value, ServerSessions::Off);
-    assert_eq!(e.server_sessions.source, Source::App);
-
-    let mut f = folder(&w, "Lab", None);
-    f.defaults.server_sessions = Inheritable::Value(ServerSessions::PerSession);
-    let h = host(&w, Some(f.id));
-    let e = resolve(&h, &[&f], &w, &[]);
-    assert_eq!(e.server_sessions.value, ServerSessions::PerSession);
-    assert_eq!(e.server_sessions.source, Source::Folder(f.id));
+fn on_a_server(mut w: Workspace) -> Workspace {
+    w.kind = WorkspaceKind::Server {
+        url: "https://opnterm.example.test".into(),
+    };
+    w
 }
 
 #[test]
-fn turning_server_sessions_up_asks_and_turning_down_does_not() {
-    use opnterm_core::model::ServerSessions::{Off, PerSession, Stored};
-    assert!(PerSession.hands_over_more(Off));
-    assert!(Stored.hands_over_more(PerSession));
-    assert!(!Off.hands_over_more(Stored));
-    assert!(!PerSession.hands_over_more(PerSession));
-    assert!(Off.confirmation(false).is_none());
-    let (title, body, _) = Stored.confirmation(true).unwrap();
-    assert!(title.contains("hosts in this folder") && body.contains("compromised"));
-    assert_eq!(Off.badge(), None);
-    assert_eq!(PerSession.badge(), Some("Server"));
+fn hosts_of_a_server_workspace_run_on_the_server_unless_told_otherwise() {
+    let (local, server) = (ws(), on_a_server(ws()));
+    let on = |h: &Host, folders: &[&Folder], w: &Workspace| {
+        let e = resolve(h, folders, w, &[]);
+        (through_server(h, &e, w), e.route.value, e.route.source)
+    };
+    let h = host(&server, None);
+    assert_eq!(on(&h, &[], &server), (true, Route::ViaServer, Source::App));
+    // A Local workspace has no server, whatever the host says.
+    let mut l = host(&local, None);
+    assert_eq!(on(&l, &[], &local), (false, Route::Direct, Source::App));
+    l.settings.route = Inheritable::Value(Route::ViaServer);
+    l.settings.about.automatic = true;
+    assert_eq!(on(&l, &[], &local), (false, Route::Direct, Source::App));
+    // This device, from the folder; the host's own choice wins.
+    let mut f = folder(&server, "Lab", None);
+    f.defaults.route = Inheritable::Value(Route::Direct);
+    let mut h = host(&server, Some(f.id));
+    let want = (false, Route::Direct, Source::Folder(f.id));
+    assert_eq!(on(&h, &[&f], &server), want);
+    h.settings.route = Inheritable::Value(Route::ViaServer);
+    assert_eq!(
+        on(&h, &[&f], &server),
+        (true, Route::ViaServer, Source::Host)
+    );
+    // Automatic uses the server when the device can't reach the host.
+    h.settings.route = Inheritable::Value(Route::Direct);
+    h.settings.about.automatic = true;
+    assert!(on(&h, &[&f], &server).0);
 }
 
 fn with_sudo(mut f: Folder, pw: &str) -> Folder {
@@ -617,141 +620,4 @@ fn monitor_scope_resolves_host_folder_defaults_app() {
         Some(60),
         "the app default is on, every 60 s"
     );
-}
-
-fn kept_host(w: &Workspace, f: Option<FolderId>) -> Host {
-    let mut h = host(w, f);
-    h.settings.server_sessions = Inheritable::Value(ServerSessions::Stored);
-    h
-}
-
-fn ids(v: &[(HostId, MonitorScope)]) -> Vec<HostId> {
-    v.iter().map(|(h, _)| *h).collect()
-}
-
-#[test]
-fn changed_scopes_folder_change_reaches_inheriting_kept_hosts() {
-    let w = ws();
-    let lab = folder(&w, "Lab", None);
-    let inner = folder(&w, "Inner", Some(lab.id));
-    let other = folder(&w, "Other", None);
-    let a = kept_host(&w, Some(inner.id));
-    let b = kept_host(&w, Some(other.id));
-    let hosts = vec![a.clone(), b];
-    let before = vec![lab.clone(), inner.clone(), other.clone()];
-    let mut lab2 = lab;
-    lab2.defaults.metrics = Inheritable::Value(false);
-    lab2.defaults.ignore_mounts = Inheritable::Value(vec!["/rom".into()]);
-    let after = vec![lab2, inner, other];
-    let d = w.defaults.clone();
-    let got = changed_scopes(
-        &ScopeSnapshot::new(&hosts, &before, &d),
-        (&hosts, &after, &d),
-    );
-    assert_eq!(ids(&got), [a.id]);
-    assert!(!got[0].1.metrics);
-    assert_eq!(got[0].1.ignore_mounts, ["/rom"]);
-}
-
-#[test]
-fn changed_scopes_defaults_change_reaches_inheriting_kept_hosts() {
-    let w = ws();
-    let f = folder(&w, "F", None);
-    let a = kept_host(&w, None);
-    let b = kept_host(&w, Some(f.id));
-    let hosts = vec![a.clone(), b.clone()];
-    let folders = vec![f];
-    let before = w.defaults.clone();
-    let mut after = w.defaults.clone();
-    after.metrics = Inheritable::Value(false);
-    let got = changed_scopes(
-        &ScopeSnapshot::new(&hosts, &folders, &before),
-        (&hosts, &folders, &after),
-    );
-    assert_eq!(ids(&got), [a.id, b.id]);
-    // Nothing changed: nothing to send.
-    assert!(
-        changed_scopes(
-            &ScopeSnapshot::new(&hosts, &folders, &before),
-            (&hosts, &folders, &before)
-        )
-        .is_empty()
-    );
-}
-
-#[test]
-fn changed_scopes_skips_overriding_and_unrelated_settings() {
-    let w = ws();
-    let f = folder(&w, "F", None);
-    let mut overrides = kept_host(&w, Some(f.id));
-    overrides.settings.metrics = Inheritable::Value(true);
-    overrides.settings.ignore_mounts = Inheritable::Value(vec![]);
-    let inherits = kept_host(&w, Some(f.id));
-    let hosts = vec![overrides, inherits.clone()];
-    let before = vec![f.clone()];
-    let mut f2 = f;
-    f2.defaults.metrics = Inheritable::Value(false);
-    f2.defaults.ignore_mounts = Inheritable::Value(vec!["/x".into()]);
-    let after = vec![f2];
-    let d = w.defaults.clone();
-    let got = changed_scopes(
-        &ScopeSnapshot::new(&hosts, &before, &d),
-        (&hosts, &after, &d),
-    );
-    assert_eq!(ids(&got), [inherits.id]);
-    // A change to another setting the scope carries is pushed too.
-    let mut f3 = before[0].clone();
-    f3.defaults.container_alerts = Inheritable::Value(false);
-    let got = changed_scopes(
-        &ScopeSnapshot::new(&hosts, &before, &d),
-        (&hosts, &[f3], &d),
-    );
-    assert_eq!(ids(&got), [hosts[0].id, inherits.id]);
-    // A change the scope does not carry pushes nothing.
-    let mut f4 = before[0].clone();
-    f4.defaults.scrollback = Inheritable::Value(1234);
-    assert!(
-        changed_scopes(
-            &ScopeSnapshot::new(&hosts, &before, &d),
-            (&hosts, &[f4], &d)
-        )
-        .is_empty()
-    );
-}
-
-#[test]
-fn changed_scopes_skips_hosts_the_server_does_not_keep() {
-    let w = ws();
-    let f = folder(&w, "F", None);
-    let mut off = host(&w, Some(f.id));
-    off.settings.server_sessions = Inheritable::Value(ServerSessions::Off);
-    let hosts = vec![off];
-    let before = vec![f.clone()];
-    let mut f2 = f;
-    f2.defaults.metrics = Inheritable::Value(false);
-    let d = w.defaults.clone();
-    assert!(
-        changed_scopes(
-            &ScopeSnapshot::new(&hosts, &before, &d),
-            (&hosts, &[f2], &d)
-        )
-        .is_empty()
-    );
-}
-
-#[test]
-fn changed_scopes_includes_a_host_that_just_became_kept() {
-    let w = ws();
-    let f = folder(&w, "F", None);
-    let mut off = host(&w, Some(f.id));
-    off.settings.server_sessions = Inheritable::Value(ServerSessions::Off);
-    let mut on = off.clone();
-    on.settings.server_sessions = Inheritable::Value(ServerSessions::Stored);
-    let folders = vec![f];
-    let d = w.defaults.clone();
-    let got = changed_scopes(
-        &ScopeSnapshot::new(&[off], &folders, &d),
-        (&[on.clone()], &folders, &d),
-    );
-    assert_eq!(ids(&got), [on.id]);
 }

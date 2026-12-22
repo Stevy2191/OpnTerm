@@ -138,10 +138,10 @@ pub fn network_outcome(e: &EffectiveSettings, networks: &[Network]) -> String {
         ),
         UseNetwork::Always => format!("Always reaches {to} through {}.", n.name),
     };
-    if e.server_sessions.value.is_on() {
+    if e.route.value == opnterm_core::model::Route::ViaServer {
         out.push_str(
-            " With server sessions on, the server connects by itself and does not use it; it \
-             is used when this computer connects.",
+            " The server connects by itself and does not use it; it is used when this computer \
+             connects.",
         );
     }
     out
@@ -336,9 +336,9 @@ mod tests {
             network_outcome(&p, std::slice::from_ref(&always)),
             "Home is not used: the proxy command makes the connection."
         );
-        // Server sessions: the server does not use it.
+        // Connecting from the server: the server does not use it.
         let mut srv = e.clone();
-        srv.server_sessions.value = opnterm_core::model::ServerSessions::PerSession;
+        srv.route.value = opnterm_core::model::Route::ViaServer;
         assert!(
             network_outcome(&srv, std::slice::from_ref(&always))
                 .contains("server connects by itself")

@@ -4,15 +4,12 @@
 //! A device pins the key the server publishes when it first signs in (or,
 //! for an account signed in before server sessions, the first time it asks
 //! about them), and keeps it in the account's vault-encrypted sign-in
-//! record. Before handing the server anything, [`seal_for`] checks that the
-//! key the server shows now is still that one: a server whose key was
+//! record. Before handing the server a workspace ([`crate::hub_move`]), the
+//! key it shows now must still be that one: a server whose key was
 //! swapped gets nothing until the person compares fingerprints and trusts
 //! the new key.
 
-use opnterm_proto::server_sessions::{self as ss, Level, SealedBundle, Target};
-use uuid::Uuid;
-
-use crate::SyncError;
+use opnterm_proto::server_sessions as ss;
 
 /// How the key a server shows compares with the pinned one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,8 +33,6 @@ pub enum PinState {
 pub enum KeyProblem {
     /// The server offers no sessions key.
     NoKey,
-    /// No key is pinned yet on this device.
-    NotPinned,
     /// The server shows another key than the pinned one.
     Changed { pinned: String, served: String },
     /// The key cannot be used.
@@ -49,10 +44,6 @@ impl KeyProblem {
         match self {
             Self::NoKey => "This server has no sessions key, so it can\u{2019}t run sessions \
                  for you. Ask its admin."
-                .into(),
-            Self::NotPinned => "This device has not seen the server\u{2019}s sessions key yet. \
-                 Open the workspace\u{2019}s settings (Settings \u{203a} Workspace in the web \
-                 page) to check it."
                 .into(),
             Self::Changed { pinned, served } => format!(
                 "The server\u{2019}s sessions key changed, so nothing was handed to it. It was \
@@ -95,36 +86,6 @@ pub fn fingerprint(key: &[u8; 32]) -> String {
     ss::fingerprint(key)
 }
 
-/// Seals `target` for the server, only when the key it shows is the pinned
-/// one. `now` is Unix seconds.
-pub fn seal_for(
-    pinned: Option<&[u8; 32]>,
-    served: Option<&[u8]>,
-    user: Uuid,
-    host: Uuid,
-    level: Level,
-    now: i64,
-    target: &Target,
-) -> Result<SealedBundle, SyncError> {
-    let key = match check(pinned, served) {
-        PinState::Matches { .. } => *pinned.expect("matches a pinned key"),
-        PinState::NoKey => return Err(SyncError::SessionsKey(KeyProblem::NoKey)),
-        PinState::New { .. } => return Err(SyncError::SessionsKey(KeyProblem::NotPinned)),
-        PinState::Changed {
-            pinned,
-            fingerprint,
-            ..
-        } => {
-            return Err(SyncError::SessionsKey(KeyProblem::Changed {
-                pinned,
-                served: fingerprint,
-            }));
-        }
-    };
-    ss::seal(&key, user, host, level, now, target)
-        .map_err(|_| SyncError::SessionsKey(KeyProblem::Unusable))
-}
-
 /// What Settings shows about a server's sessions key and your access.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionsKeyView {
@@ -147,10 +108,8 @@ pub fn sessions_key_view(
         "The admin has not turned server sessions on."
     } else if !status.allowed {
         "Server sessions are on, but the admin has not allowed your account."
-    } else if status.stored {
-        "You may let the server run sessions and keep credentials for hosts you choose."
     } else {
-        "You may let the server run sessions for hosts you choose."
+        "The server runs sessions, tunnels and checks for your server workspaces."
     };
     let none = SessionsKeyView {
         label: "Server sessions key",
@@ -202,57 +161,6 @@ pub fn sessions_key_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opnterm_proto::server_sessions::{Protocol, Secret};
-
-    fn target() -> Target {
-        Target {
-            protocol: Protocol::Ssh,
-            address: "h".into(),
-            port: 22,
-            username: "u".into(),
-            secret: Secret::None,
-            known_hosts: vec![],
-            jump: None,
-            algorithms: vec![],
-        }
-    }
-
-    #[test]
-    fn seals_only_to_the_pinned_key() {
-        let sk = ss::generate_secret();
-        let pk = ss::public_key(&sk);
-        let other = ss::public_key(&ss::generate_secret());
-        let seal = |pinned: Option<&[u8; 32]>, served: Option<&[u8]>| {
-            seal_for(
-                pinned,
-                served,
-                Uuid::nil(),
-                Uuid::nil(),
-                Level::PerSession,
-                0,
-                &target(),
-            )
-        };
-        let b = seal(Some(&pk), Some(&pk)).unwrap();
-        assert_eq!(ss::open(&sk, &b).unwrap(), target());
-        assert!(matches!(
-            seal(Some(&pk), Some(&other)),
-            Err(SyncError::SessionsKey(KeyProblem::Changed { .. }))
-        ));
-        assert_eq!(
-            seal(None, Some(&pk)),
-            Err(SyncError::SessionsKey(KeyProblem::NotPinned))
-        );
-        assert_eq!(
-            seal(Some(&pk), None),
-            Err(SyncError::SessionsKey(KeyProblem::NoKey))
-        );
-        assert_eq!(
-            seal(Some(&pk), Some(&[1, 2, 3])),
-            Err(SyncError::SessionsKey(KeyProblem::NoKey))
-        );
-    }
-
     #[test]
     fn check_names_both_fingerprints_when_it_changed() {
         let a = ss::public_key(&ss::generate_secret());
@@ -299,7 +207,11 @@ mod tests {
         assert_eq!((v.pin, v.trust, v.fingerprint), (None, None, None));
         let v = sessions_key_view(None, &st(Some(a), true, true));
         assert_eq!(v.pin, Some(a));
-        assert!(v.note.contains("You may let the server run sessions"));
+        assert!(
+            v.note.contains(
+                "The server runs sessions, tunnels and checks for your server workspaces."
+            )
+        );
         let v = sessions_key_view(Some(&a), &st(Some(a), true, false));
         assert_eq!((v.pin, v.trust), (None, None));
         assert!(v.note.contains("not allowed your account"));

@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! "Kept on the server" (level 2): the hosts whose credential the server
-//! keeps, their tunnels on the server, the scheduled snippets, and for an
-//! admin every account's tunnels with Publish.
+//! What the server runs by itself: the hosts' tunnels on it, the scheduled
+//! snippets, and for an admin every account's tunnels with Publish.
 
 use std::rc::Rc;
 
 use gpui::{AppContext, Context, ParentElement, Styled, div, prelude::*, px};
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::server_work::{Place, places};
-use opnterm_proto::level2::{ScheduleList, StoredList, TunnelList};
+use opnterm_proto::level2::{ScheduleList, TunnelList};
 use opnterm_state::AppData;
 use opnterm_sync::SyncError;
 use opnterm_sync::server_page::NO_HOST;
@@ -16,9 +15,9 @@ use uuid::Uuid;
 
 use super::{WorkspacesPane, row, small, small_i};
 use crate::dialogs::ConfirmDialog;
-use crate::level2_dialogs::{OnSaved, local_offset_minutes, tunnel_text};
 use crate::schedules_dialog::{RunsDialog, ScheduleDialog, run_text};
 use crate::server_sessions::session_call;
+use crate::server_tunnels::{OnSaved, local_offset_minutes, tunnel_text};
 use crate::theme::Theme;
 use crate::widgets::ButtonKind;
 
@@ -28,10 +27,9 @@ fn account_workspaces(d: &AppData, ws: WorkspaceId) -> Vec<WorkspaceId> {
         .map_or_else(|| vec![ws], |a| d.workspaces_of(a))
 }
 
-/// What the server keeps for this account.
+/// What the server runs for this account.
 #[derive(Clone, Debug)]
-pub(super) struct Kept {
-    pub(super) stored: StoredList,
+pub(super) struct Work {
     pub(super) tunnels: TunnelList,
     pub(super) schedules: ScheduleList,
 }
@@ -43,27 +41,22 @@ fn interrupted() -> SyncError {
 }
 
 impl WorkspacesPane {
-    pub(super) fn load_kept(&mut self, ws: WorkspaceId, force: bool, cx: &mut Context<Self>) {
-        if self.kept.contains_key(&ws) && !force {
+    pub(super) fn load_work(&mut self, ws: WorkspaceId, force: bool, cx: &mut Context<Self>) {
+        if self.work.contains_key(&ws) && !force {
             return;
         }
         let Some(rx) = session_call(&self.data, ws, cx, |client, shared| async move {
-            let stored = opnterm_sync::level2::stored_credentials(&client, &shared).await?;
-            let tunnels = opnterm_sync::level2::tunnels(&client, &shared).await?;
-            let schedules = opnterm_sync::level2::schedules(&client, &shared).await?;
-            Ok::<_, SyncError>(Kept {
-                stored,
-                tunnels,
-                schedules,
-            })
+            let tunnels = opnterm_sync::hub_work::tunnels(&client, &shared).await?;
+            let schedules = opnterm_sync::hub_work::schedules(&client, &shared).await?;
+            Ok::<_, SyncError>(Work { tunnels, schedules })
         }) else {
             return;
         };
-        self.kept.entry(ws).or_insert(None);
+        self.work.entry(ws).or_insert(None);
         cx.spawn(async move |this, cx| {
             let r = rx.recv().await.unwrap_or_else(|_| Err(interrupted()));
             let _ = this.update(cx, |this, cx| {
-                this.kept.insert(ws, Some(r.map_err(|e| e.user_message())));
+                this.work.insert(ws, Some(r.map_err(|e| e.user_message())));
                 cx.notify();
             });
         })
@@ -73,12 +66,12 @@ impl WorkspacesPane {
     pub(super) fn refresher(&self, ws: WorkspaceId, cx: &mut Context<Self>) -> OnSaved {
         let pane = cx.weak_entity();
         Rc::new(move |cx| {
-            let _ = pane.update(cx, |this, cx| this.load_kept(ws, true, cx));
+            let _ = pane.update(cx, |this, cx| this.load_work(ws, true, cx));
         })
     }
 
     /// Runs `call` on the server, then reloads; an error is shown.
-    fn kept_call<Fut>(
+    fn work_call<Fut>(
         &mut self,
         ws: WorkspaceId,
         cx: &mut Context<Self>,
@@ -100,7 +93,7 @@ impl WorkspacesPane {
                 if let Err(e) = r {
                     this.error = Some(e.user_message());
                 }
-                this.load_kept(ws, true, cx);
+                this.load_work(ws, true, cx);
             });
         })
         .detach();
@@ -135,72 +128,6 @@ impl WorkspacesPane {
         out
     }
 
-    /// Whether `host` is still set to "Kept" in this vault (directly or from
-    /// its folder or workspace).
-    pub(super) fn wants_kept(&self, ws: WorkspaceId, host: Uuid, cx: &Context<Self>) -> bool {
-        let d = self.data.read(cx);
-        let (Some(snap), Some(w)) = (d.snapshot(ws), d.workspace(ws)) else {
-            return false;
-        };
-        snap.hosts.iter().find(|h| h.id.0 == host).is_some_and(|h| {
-            opnterm_state::host_draft::effective(h, snap, w)
-                .server_sessions
-                .value
-                == opnterm_core::model::ServerSessions::Stored
-        })
-    }
-
-    pub(super) fn confirm_forget(
-        &mut self,
-        ws: WorkspaceId,
-        host: Uuid,
-        name: String,
-        cx: &mut Context<Self>,
-    ) {
-        let data = self.data.clone();
-        let pane = cx.weak_entity();
-        let view = cx.new(|cx| {
-            ConfirmDialog::new(
-                format!("Forget {name} on the server?"),
-                "The server deletes the credential it keeps for this host, with its tunnels, \
-                 scheduled snippets and their runs, and its metrics. Set the host back to \
-                 \u{201c}Kept\u{201d} to keep it again."
-                    .to_string(),
-                "Forget",
-                move |cx| {
-                    let rx = session_call(&data, ws, cx, move |client, shared| async move {
-                        opnterm_sync::level2::forget_credential(&client, &shared, host).await
-                    })
-                    .ok_or_else(|| "Sign in to this workspace first.".to_string())?;
-                    // Gone from the list at once; back with the next fetch
-                    // if the server refuses (#117).
-                    let _ = pane.update(cx, |this, cx| {
-                        if let Some(Some(Ok(k))) = this.kept.get_mut(&ws) {
-                            k.stored.credentials.retain(|c| c.host != host);
-                            k.tunnels.tunnels.retain(|t| t.host != host);
-                            k.schedules.schedules.retain(|s| s.host != host);
-                        }
-                        cx.notify();
-                    });
-                    let pane = pane.clone();
-                    cx.spawn(async move |cx| {
-                        let r = rx.recv().await;
-                        let _ = pane.update(cx, |this, cx| {
-                            if let Ok(Err(e)) = r {
-                                this.error = Some(e.user_message());
-                            }
-                            this.load_kept(ws, true, cx);
-                        });
-                    })
-                    .detach();
-                    Ok(())
-                },
-                cx,
-            )
-        });
-        self.show(view, cx);
-    }
-
     fn confirm_remove_schedule(
         &mut self,
         ws: WorkspaceId,
@@ -217,7 +144,7 @@ impl WorkspacesPane {
                 "Delete",
                 move |cx| {
                     let rx = session_call(&data, ws, cx, move |client, shared| async move {
-                        opnterm_sync::level2::remove_schedule(&client, &shared, id).await
+                        opnterm_sync::hub_work::remove_schedule(&client, &shared, id).await
                     })
                     .ok_or_else(|| "Sign in to this workspace first.".to_string())?;
                     let pane = pane.clone();
@@ -227,7 +154,7 @@ impl WorkspacesPane {
                             if let Ok(Err(e)) = r {
                                 this.error = Some(e.user_message());
                             }
-                            this.load_kept(ws, true, cx);
+                            this.load_work(ws, true, cx);
                         });
                     })
                     .detach();
@@ -243,7 +170,7 @@ impl WorkspacesPane {
     pub(super) fn schedule_rows(
         &mut self,
         ws: WorkspaceId,
-        k: &Kept,
+        k: &Work,
         cx: &mut Context<Self>,
         theme: &Theme,
     ) -> (gpui::Stateful<gpui::Div>, gpui::Div) {
@@ -289,8 +216,8 @@ impl WorkspacesPane {
                     small_i(("sched-run", i), "Run now", ButtonKind::Secondary, theme).on_click(
                         cx.listener(move |this, _, _, cx| {
                             this.note = Some("Started on the server: see its runs.".into());
-                            this.kept_call(ws, cx, move |client, shared| async move {
-                                opnterm_sync::level2::run_schedule_now(&client, &shared, id).await
+                            this.work_call(ws, cx, move |client, shared| async move {
+                                opnterm_sync::hub_work::run_schedule_now(&client, &shared, id).await
                             })
                         }),
                     ),
@@ -354,7 +281,7 @@ impl WorkspacesPane {
             return;
         }
         let Some(rx) = session_call(&self.data, ws, cx, |client, shared| async move {
-            opnterm_sync::level2::admin_tunnels(&client, &shared).await
+            opnterm_sync::hub_work::admin_tunnels(&client, &shared).await
         }) else {
             return;
         };
@@ -372,7 +299,7 @@ impl WorkspacesPane {
 
     fn publish(&mut self, ws: WorkspaceId, id: Uuid, published: bool, cx: &mut Context<Self>) {
         let Some(rx) = session_call(&self.data, ws, cx, move |client, shared| async move {
-            opnterm_sync::level2::admin_publish_tunnel(&client, &shared, id, published).await
+            opnterm_sync::hub_work::admin_publish_tunnel(&client, &shared, id, published).await
         }) else {
             return;
         };
@@ -386,7 +313,7 @@ impl WorkspacesPane {
                 if r.is_ok() {
                     this.admin_tunnels.insert(ws, Some(r));
                 }
-                this.load_kept(ws, true, cx);
+                this.load_work(ws, true, cx);
                 cx.notify();
             });
         })
@@ -455,5 +382,5 @@ impl WorkspacesPane {
 }
 
 /// The state kept per workspace by the pane.
-pub(super) type KeptState = Loaded<Kept>;
+pub(super) type WorkState = Loaded<Work>;
 pub(super) type AdminTunnelsState = Loaded<TunnelList>;

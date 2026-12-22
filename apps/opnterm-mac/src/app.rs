@@ -1546,7 +1546,7 @@ impl Shell {
         if opnterm_ui::server_sessions::ServerSessions::any(cx) {
             v.push(page(
                 "Server",
-                "Running sessions, kept hosts, scheduled snippets",
+                "Running sessions, tunnels, scheduled snippets",
                 T::Server,
             ));
         }
@@ -3722,10 +3722,7 @@ impl Shell {
         // (on a Files session), so a host only the server reaches works.
         // This computer connects itself when the server can't, saying why.
         let server = plan
-            .settings
-            .server_sessions
-            .value
-            .is_on()
+            .on_server
             .then(|| self.server_route_for_files(&plan, cx));
         let this = cx.weak_entity();
         let verified = prompter.clone();
@@ -4061,7 +4058,7 @@ impl Shell {
             plan.host.name.clone(),
             plan.username_hint.clone(),
         ));
-        let server = if plan.settings.server_sessions.value.is_on() {
+        let server = if plan.on_server {
             self.server_route_for_files(&plan, cx)
         } else {
             Ok(None)
@@ -4267,9 +4264,9 @@ impl Shell {
             plan.host.name.clone(),
             plan.username_hint.clone(),
         ));
-        // For a host set to server sessions, a Files session on the server
+        // For a host that connects from the server, a Files session there
         // first; this computer when it can't (Q8).
-        let server = if plan.settings.server_sessions.value.is_on() {
+        let server = if plan.on_server {
             self.server_route_for_files(&plan, cx)
         } else {
             Ok(None)
@@ -4429,7 +4426,7 @@ impl Shell {
             .spawn_bridged(
                 cx,
                 async move {
-                    // The server first, for a host set to server sessions;
+                    // The server first, for a host that connects from it;
                     // this computer when it can't (Q8), saying why.
                     let note = match server {
                         Ok(None) => None,
@@ -4455,8 +4452,7 @@ impl Shell {
                                 return (Err(ConnectError::Io(why.clone())), None, Some(why));
                             }
                             (_, Err(RouteError::Unavailable(why))) => Some(why),
-                            // Connect from Automatic, and this computer
-                            // reaches it.
+                            // Nothing to say: it connects by itself.
                             (_, Err(RouteError::Direct)) => None,
                         },
                     };
@@ -4550,7 +4546,7 @@ impl Shell {
     }
 
     /// How tab `tab` reaches its host through the server: `Ok(None)` when
-    /// it doesn't (server sessions off for the host, and no session to
+    /// it doesn't (the host connects from this computer, and no session to
     /// attach to again), `Err` why it can't now.
     fn server_route(
         &self,
@@ -4564,11 +4560,11 @@ impl Shell {
             return Ok(None);
         }
         let attached = self.host_tabs.get(&tab).and_then(|h| h.server);
-        let on = plan.settings.server_sessions.value.is_on();
+        let on = plan.terminal_on_server();
         if (!on && attached.is_none()) || self.is_quick(plan) {
             return Ok(None);
         }
-        let off = (!on).then(|| "server sessions are off for this host".to_string());
+        let off = (!on).then(|| "this host connects from this device".to_string());
         let run = self.host_tabs.get(&tab).and_then(|h| h.run.clone());
         let command = match (plan.host.protocol, tmux) {
             _ if run.is_some() => run,

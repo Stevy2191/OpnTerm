@@ -5,9 +5,9 @@
 //! admins, the server's settings, invites and users. Calls run on the app's
 //! tokio runtime; errors are shown with `SyncError::user_message`.
 
-mod level2;
 mod push;
 mod server_page;
+mod server_work;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -152,21 +152,21 @@ pub struct WorkspacesPane {
     /// Sessions ended here that the server may still list: left out of
     /// `running` until it doesn't (#117).
     ending: std::collections::HashSet<uuid::Uuid>,
-    /// "Kept on the server" (level 2) per server workspace.
-    kept: HashMap<WorkspaceId, level2::KeptState>,
+    /// What the server runs by itself, per server workspace.
+    work: HashMap<WorkspaceId, server_work::WorkState>,
     /// Admin: every account's tunnels on the server.
-    admin_tunnels: HashMap<WorkspaceId, level2::AdminTunnelsState>,
+    admin_tunnels: HashMap<WorkspaceId, server_work::AdminTunnelsState>,
     /// Which Settings page this is (the Workspaces page by default).
     view: PaneView,
-    /// Shown as the Server tab (#86): only what runs and is kept on the
+    /// Shown as the Server tab (#86): only what runs on the
     /// servers, for each signed-in account, refreshed every little while.
     page: bool,
     /// A long call is running (its text is shown).
     busy: Option<&'static str>,
     note: Option<String>,
     error: Option<String>,
-    /// The Server tab's Kept hosts filter (#117).
-    kept_filter: Option<Entity<crate::text_field::TextField>>,
+    /// The Server tab's Tunnels filter (#117).
+    tunnels_filter: Option<Entity<crate::text_field::TextField>>,
     /// The account's push choices (#111), per server workspace.
     push: HashMap<WorkspaceId, push::PushView>,
     /// The Server tab's Approvals (#110), per account.
@@ -246,11 +246,11 @@ impl WorkspacesPane {
             sessions: HashMap::new(),
             running: HashMap::new(),
             ending: Default::default(),
-            kept: HashMap::new(),
+            work: HashMap::new(),
             admin_tunnels: HashMap::new(),
             page: false,
             view: PaneView::Workspaces,
-            kept_filter: None,
+            tunnels_filter: None,
             approvals: HashMap::new(),
             push: HashMap::new(),
             busy: None,
@@ -303,7 +303,7 @@ impl WorkspacesPane {
         }
     }
 
-    /// The Server tab's view (#86): Running sessions, Kept hosts and
+    /// The Server tab's view (#86): Running sessions, Tunnels and
     /// Scheduled snippets for each signed-in server account, as on the web
     /// page's Server page; refreshed every 20 seconds while it exists.
     pub fn server_page(
@@ -319,7 +319,7 @@ impl WorkspacesPane {
                 let alive = this.update(cx, |this, cx| {
                     for ws in this.page_workspaces(cx) {
                         this.load_running(ws, true, cx);
-                        this.load_kept(ws, true, cx);
+                        this.load_work(ws, true, cx);
                     }
                 });
                 if alive.is_err() {
@@ -358,9 +358,8 @@ impl WorkspacesPane {
     /// The Server tab's content.
     fn render_page(&mut self, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
         let mut out = div().flex().flex_col().gap(px(4.0)).child(caption(
-            "What the OpnTerm server runs and keeps for you, with no device on: sessions you \
-             can attach to again, hosts whose credential it keeps, with their tunnels, and \
-             scheduled snippets.",
+            "What the OpnTerm server runs for you, also with no device on: sessions you can \
+             attach to again, tunnels and scheduled snippets.",
             theme,
         ));
         let workspaces = self.page_workspaces(cx);
@@ -649,8 +648,7 @@ impl WorkspacesPane {
                 "Trust the new sessions key?".to_string(),
                 format!(
                     "The server now shows {fp}. Only trust it if your admin confirms they \
-                     changed the key. Hosts set to server sessions are handed to whoever holds \
-                     this key."
+                     changed the key. Whoever holds this key can open your server workspaces."
                 ),
                 "Trust it",
                 move |cx| {
@@ -1292,11 +1290,11 @@ impl WorkspacesPane {
         ));
         if signed_in {
             out = out.children(self.sessions_row(ws, cx, theme));
-            // Running sessions, kept hosts and scheduled snippets are on
+            // Running sessions, tunnels and scheduled snippets are on
             // the Server tab, as on the web page's Server page (#86).
             if matches!(self.sessions.get(&ws), Some(Some(Ok(st))) if st.allowed) {
                 out = out.child(row(
-                    "Running sessions, kept hosts and scheduled snippets",
+                    "Running sessions, tunnels and scheduled snippets",
                     Some("On the Server tab, beside Dashboard and Discovery.".into()),
                     small("open-server", "Open Server", ButtonKind::Secondary, theme).on_click(
                         |_, window, cx| window.dispatch_action(Box::new(crate::OpenServer), cx),

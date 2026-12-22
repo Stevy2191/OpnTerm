@@ -217,9 +217,7 @@ pub(crate) fn control(id: RowId, p: Props) -> AnyView {
         Metrics | StatusChecks | MainDisk | IgnoreMounts | WatchPaths | ContainerAlerts
         | JobAlerts => monitoring::control(id, p),
         PortForwards | AgentForwardingMirror => forwarding::control(id, p),
-        OpenSshFrom | JumpHosts | Network | ProxyCommand | ServerSessions => {
-            routing::control(id, p)
-        }
+        OpenSshFrom | JumpHosts | Network | ProxyCommand => routing::control(id, p),
         HostKey | LegacyAlgorithms | AlgorithmLists => security::control(id, p),
     }
 }
@@ -421,21 +419,6 @@ pub(crate) fn HostEditor(
                 Ok(()) => {
                     settings.clear_secrets();
                     about.clear_secrets();
-                    // The server learns metrics off, the ignored mounts, the
-                    // watched paths and the status interval of a host it
-                    // keeps (#127), best effort.
-                    let scope = ctx
-                        .with_ws(|w| {
-                            w.host(host_id)
-                                .and_then(|h| opnterm_web_core::connect::server_scope(w, h))
-                        })
-                        .flatten();
-                    if let (Some(scope), Some(net)) = (scope, crate::server_page::net(ctx)) {
-                        leptos::task::spawn_local(async move {
-                            let _ =
-                                opnterm_web_core::server::push_scope(&net, host_id.0, &scope).await;
-                        });
-                    }
                     ctx.selected.set(Some(Sel::Host(host_id)));
                     ctx.close(me);
                 }

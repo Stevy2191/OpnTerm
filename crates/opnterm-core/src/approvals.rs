@@ -140,7 +140,7 @@ pub fn holding<'a>(rules: &'a [Rule], action: &Action, me: Uuid) -> Option<&'a R
     rules.iter().find(|r| matches(r, action, me))
 }
 
-/// What the server runs itself on a kept host.
+/// What the server runs itself on a host.
 const SERVER_KINDS: [ActionKind; 3] = [
     ActionKind::Schedule,
     ActionKind::Tunnel,
@@ -148,7 +148,7 @@ const SERVER_KINDS: [ActionKind; 3] = [
 ];
 
 /// The rules (other than those for all hosts, which the server applies
-/// itself) that hold what the server runs on a kept host at `place`: what
+/// itself) that hold what the server runs on a host at `place`: what
 /// the apps send as [`opnterm_proto::approvals::HeldBy`].
 pub fn held_by(rules: &[Rule], me: Uuid, place: &HostPlace) -> Vec<Uuid> {
     rules

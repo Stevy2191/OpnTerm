@@ -101,7 +101,6 @@ pub enum RowId {
     JumpHosts,
     Network,
     ProxyCommand,
-    ServerSessions,
     HostKey,
     LegacyAlgorithms,
     AlgorithmLists,
@@ -388,7 +387,7 @@ static ROWS: &[Row] = &[
     Row {
         id: RowId::OpenSshFrom,
         section: Section::Routing,
-        label: "Open SSH from",
+        label: "Connect from",
         help: "Automatic uses this device when it can reach the host, otherwise your OpnTerm server.",
         field: Some(InheritField::Route),
     },
@@ -412,13 +411,6 @@ static ROWS: &[Row] = &[
         label: "Proxy command",
         help: "Advanced. Overrides jump hosts.",
         field: Some(InheritField::ProxyCommand),
-    },
-    Row {
-        id: RowId::ServerSessions,
-        section: Section::Routing,
-        label: "Server sessions",
-        help: "Keep the shell running on your OpnTerm server so you can pick it up on the phone or web.",
-        field: Some(InheritField::ServerSessions),
     },
     Row {
         id: RowId::HostKey,

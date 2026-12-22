@@ -157,10 +157,10 @@ impl Icon {
             }
             Icon::Vm => "M1.5 2L14.5 2L14.5 14L1.5 14ZM4 4.5L12 4.5L12 11.5L4 11.5ZM4 8L12 8",
             Icon::Router => {
-                "M1.5 8.5L14.5 8.5L14.5 13L1.5 13ZM4.5 8.5L3.5 3M11.5 8.5L12.5 3M4 10.75L5.5 10.75M7 10.75L8.5 10.75"
+                "M14.75 8L14.52 9.75L13.85 11.38L12.77 12.77L11.38 13.85L9.75 14.52L8 14.75L6.25 14.52L4.63 13.85L3.23 12.77L2.15 11.38L1.48 9.75L1.25 8L1.48 6.25L2.15 4.63L3.23 3.23L4.62 2.15L6.25 1.48L8 1.25L9.75 1.48L11.38 2.15L12.77 3.23L13.85 4.62L14.52 6.25ZM2.75 8L6.25 8M4.75 6.5L6.25 8L4.75 9.5M13.25 8L9.75 8M11.25 6.5L9.75 8L11.25 9.5M8 6.25L8 2.75M6.5 4.25L8 2.75L9.5 4.25M8 9.75L8 13.25M6.5 11.75L8 13.25L9.5 11.75"
             }
             Icon::Switch => {
-                "M1 5.5L15 5.5L15 11L1 11ZM3 8.75L4.5 8.75M6 8.75L7.5 8.75M9 8.75L10.5 8.75M12 8.75L13 8.75"
+                "M1.25 2.5L14.75 2.5L14.75 13.5L1.25 13.5ZM3.5 6L12.5 6M10.75 4.25L12.5 6L10.75 7.75M12.5 10L3.5 10M5.25 8.25L3.5 10L5.25 11.75"
             }
             Icon::Firewall => {
                 "M1.5 3L14.5 3L14.5 13L1.5 13ZM1.5 6.33L14.5 6.33M1.5 9.67L14.5 9.67M8 3L8 6.33M5 6.33L5 9.67M11 6.33L11 9.67M8 9.67L8 13"
@@ -425,9 +425,9 @@ pub struct HostAbout {
     /// host. An older version sees only the first.
     #[serde(default)]
     pub then_through: Vec<HostId>,
-    /// Connect from: Automatic (#103). With server sessions on, a device
-    /// that reaches the host (or its first jump host) connects by itself,
-    /// and only one that can't uses a session on the server. Off: Server.
+    /// Connect from: Automatic (#103). A device that reaches the host (or
+    /// its first jump host) connects by itself, and only one that can't
+    /// uses a session on the server. Off: as `HostSettings::route` says.
     /// The web page, which reaches hosts through the server anyway, takes
     /// it as This device (the relay, end to end).
     #[serde(default)]

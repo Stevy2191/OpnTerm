@@ -15,7 +15,7 @@ use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::InheritField;
 use opnterm_core::model::{
-    CredentialChoice, Folder, HostSettings, Inheritable, OnDrop, OnExit, Protocol, ServerSessions,
+    CredentialChoice, Folder, HostSettings, Inheritable, OnDrop, OnExit, Protocol, Route,
     Workspace, WorkspaceKind,
 };
 use opnterm_core::repo::WorkspaceSnapshot;
@@ -26,7 +26,7 @@ use opnterm_state::{
     inherit_summary, jump_preview, parse_proxy_command, subtree, summary_header, summary_lines,
 };
 
-use crate::dialogs::{ConfirmDialog, Dismissed};
+use crate::dialogs::Dismissed;
 use crate::host_editor::controls::{Acc, Editing, Inherited, acc, seg_ctl, select_ctl, switch_ctl};
 use crate::modal::ModalLayer;
 use crate::text_field::{TextField, TextFieldEvent};
@@ -80,7 +80,6 @@ impl Editing for FolderPanel {
 
 pub struct FolderPanel {
     data: Entity<AppData>,
-    modals: Entity<ModalLayer>,
     workspace: WorkspaceId,
     folder: Folder,
     apply_to_own: bool,
@@ -149,7 +148,6 @@ impl FolderPanel {
             ];
             FolderPanel {
                 data,
-                modals: modals.clone(),
                 workspace,
                 proxy_mode: ProxyMode::of(&folder.defaults.proxy_command),
                 folder,
@@ -191,7 +189,6 @@ impl FolderPanel {
         let folder = self.folder.clone();
         let apply = self.apply_to_own;
         let ws = self.workspace;
-        let before = crate::level2_dialogs::scopes_before(&self.data, ws, cx);
         let r = self.data.update(cx, |d, cx| {
             let r = d.save_folder(&folder).and_then(|()| {
                 if !apply {
@@ -207,12 +204,7 @@ impl FolderPanel {
             r
         });
         match r {
-            Ok(()) => {
-                // Hosts below inherit this folder's Monitoring settings: the
-                // server learns what they resolve to now.
-                crate::level2_dialogs::push_changed_scopes(&self.data, ws, before, cx);
-                cx.emit(Dismissed)
-            }
+            Ok(()) => cx.emit(Dismissed),
             Err(e) => {
                 self.error = Some(format!("Could not save: {e}"));
                 cx.notify();
@@ -238,63 +230,6 @@ impl FolderPanel {
                     .err()
                     .map(|e| format!("Connect through: {} could not connect: {e}.", h.name))
             })
-    }
-
-    /// Sets the folder's server-sessions choice; turning it on asks first
-    /// (what the folder had is what its hosts had).
-    fn choose_server_sessions(
-        &mut self,
-        value: Inheritable<ServerSessions>,
-        cx: &mut Context<Self>,
-    ) {
-        // What "Inherit" means here: the nearest folder above that sets it,
-        // else the workspace, else off.
-        let inherited = {
-            let d = self.data.read(cx);
-            let from_folders = d.snapshot(self.workspace).and_then(|snap| {
-                opnterm_core::inherit::folder_chain(&snap.folders, self.folder.parent)
-                    .into_iter()
-                    .find_map(|f| f.defaults.server_sessions.value().copied())
-            });
-            from_folders
-                .or_else(|| {
-                    d.workspace(self.workspace)
-                        .and_then(|w| w.defaults.server_sessions.value().copied())
-                })
-                .unwrap_or(ServerSessions::Off)
-        };
-        let before = self
-            .folder
-            .defaults
-            .server_sessions
-            .value()
-            .copied()
-            .unwrap_or(inherited);
-        let after = value.value().copied().unwrap_or(inherited);
-        let more = after.hands_over_more(before);
-        let Some((title, body, action)) = after.confirmation(true).filter(|_| more) else {
-            self.folder.defaults.server_sessions = value;
-            cx.notify();
-            return;
-        };
-        let panel = cx.weak_entity();
-        let view = cx.new(|cx| {
-            ConfirmDialog::new(
-                title,
-                body,
-                action,
-                move |cx| {
-                    let value = value.clone();
-                    let _ = panel.update(cx, |this, cx| {
-                        this.folder.defaults.server_sessions = value;
-                        cx.notify();
-                    });
-                    Ok(())
-                },
-                cx,
-            )
-        });
-        self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
     fn row(label: &str, control: impl IntoElement, theme: &Theme) -> gpui::Div {
@@ -362,18 +297,37 @@ impl Render for FolderPanel {
             &theme,
         );
 
-        // Route: needs a server workspace (later release).
+        // Where the hosts inside open SSH from: a server workspace only.
+        let server_ws = self
+            .data
+            .read(cx)
+            .workspace(self.workspace)
+            .is_some_and(|w| matches!(w.kind, WorkspaceKind::Server { .. }));
         let needs_server = s.get("needs_server", false).to_string();
-        let route = segments(&theme)
-            .w(px(300.0))
-            .child(
-                segment("route-server", "Through a server", false, false, &theme)
-                    .tooltip(tooltip(needs_server.clone())),
-            )
-            .child(
-                segment("route-direct", "Direct", true, false, &theme)
-                    .tooltip(tooltip(needs_server.clone())),
-            );
+        let mut route = segments(&theme).w(px(400.0));
+        for (i, (label, value)) in [
+            ("Inherit", Inheritable::Inherit),
+            ("This device", Inheritable::Value(Route::Direct)),
+            ("Through a server", Inheritable::Value(Route::ViaServer)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let selected = if server_ws {
+                self.folder.defaults.route == value
+            } else {
+                value == Inheritable::Value(Route::Direct)
+            };
+            let seg = segment(("folder-route", i), label, selected, server_ws, &theme);
+            route = route.child(if server_ws {
+                seg.on_click(cx.listener(move |this, _, _, cx| {
+                    this.folder.defaults.route = value.clone();
+                    cx.notify();
+                }))
+            } else {
+                seg.tooltip(tooltip(needs_server.clone()))
+            });
+        }
 
         // Legacy SSH for every host inside.
         let legacy_state = match &d.algorithms {
@@ -533,44 +487,6 @@ impl Render for FolderPanel {
             &theme,
             cx,
         );
-
-        // Server sessions, for every host inside (server workspaces only).
-        let server_ws = self
-            .data
-            .read(cx)
-            .workspaces()
-            .iter()
-            .find(|w| w.id == self.workspace)
-            .is_some_and(|w| matches!(w.kind, WorkspaceKind::Server { .. }));
-        let server = server_ws.then(|| {
-            let choices = [
-                ("Inherit", Inheritable::Inherit),
-                ("Off", Inheritable::Value(ServerSessions::Off)),
-                (
-                    "Per session",
-                    Inheritable::Value(ServerSessions::PerSession),
-                ),
-                ("Kept", Inheritable::Value(ServerSessions::Stored)),
-            ];
-            let mut seg = segments(&theme).w(px(400.0));
-            for (i, (label, value)) in choices.into_iter().enumerate() {
-                let selected = d.server_sessions == value;
-                seg = seg.child(
-                    segment(("folder-server", i), label, selected, true, &theme).on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            this.choose_server_sessions(value.clone(), cx)
-                        }),
-                    ),
-                );
-            }
-            let note = match &d.server_sessions {
-                Inheritable::Inherit => "The hosts inside take this from the parent folder or \
-                     the workspace."
-                    .to_string(),
-                Inheritable::Value(v) => v.explanation().to_string(),
-            };
-            Self::row("Server sessions", seg, &theme).child(caption(note, &theme))
-        });
 
         // Connect through a jump host, for every host inside.
         let host_name = |id: HostId| {
@@ -768,7 +684,7 @@ impl Render for FolderPanel {
             .child(Self::row("Colour and icon", look, &theme))
             .child(Self::row("Default credential", cred_dd, &theme))
             .child(Self::row("Default device type", dev_dd, &theme))
-            .child(Self::row("Default route", route, &theme))
+            .child(Self::row("Connect from", route, &theme))
             .child(Self::row("Legacy SSH algorithms", legacy, &theme))
             .child(Self::row("Try the SSH agent first", use_agent, &theme))
             .child(Self::row("Agent forwarding", agent_fwd, &theme))
@@ -795,7 +711,6 @@ impl Render for FolderPanel {
             .child(Self::row("Status checks", status, &theme))
             .child(Self::row("Container alerts", containers, &theme))
             .child(Self::row("Scheduled job alerts", jobs, &theme))
-            .children(server)
             .child(Self::row("Connect through", jump_dd, &theme).child(caption(
                 "A jump host the hosts inside connect through, unless they set their \
                      own. A jump host in this folder connects directly itself.",
@@ -804,7 +719,7 @@ impl Render for FolderPanel {
             .child(Self::row("Network", network_dd, &theme).child(caption(
                 "A WireGuard network (Settings, Networks) the hosts inside are reached \
                  through, unless they set their own. With a jump host, it carries the \
-                 connection to the jump host; a proxy command or server sessions do not use \
+                 connection to the jump host; a proxy command or the server do not use \
                  it.",
                 &theme,
             )))

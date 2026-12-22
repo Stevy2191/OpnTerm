@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Server page (#117), as the desktop, the web page and the phone show
-//! it: three summary cards (Running sessions, Kept hosts, Scheduled
+//! it: three summary cards (Running sessions, Tunnels, Scheduled
 //! snippets), one list under the chosen card, and the words they use.
 
-use opnterm_proto::level2::{StoredList, TunnelList};
+use opnterm_core::server_work::Place;
+use opnterm_proto::level2::{Tunnel, TunnelList, TunnelState};
 use opnterm_proto::server_sessions::{Kind, Running, RunningList};
 use uuid::Uuid;
 
@@ -12,18 +13,18 @@ use uuid::Uuid;
 pub enum ListChoice {
     #[default]
     Running,
-    Kept,
+    Tunnels,
     Scheduled,
 }
 
 impl ListChoice {
-    pub const ALL: [ListChoice; 3] = [Self::Running, Self::Kept, Self::Scheduled];
+    pub const ALL: [ListChoice; 3] = [Self::Running, Self::Tunnels, Self::Scheduled];
 
     /// Kept between visits.
     pub fn key(self) -> &'static str {
         match self {
             Self::Running => "running",
-            Self::Kept => "kept",
+            Self::Tunnels => "tunnels",
             Self::Scheduled => "scheduled",
         }
     }
@@ -39,7 +40,7 @@ impl ListChoice {
     pub fn title(self) -> &'static str {
         match self {
             Self::Running => "Running sessions",
-            Self::Kept => "Kept hosts",
+            Self::Tunnels => "Tunnels",
             Self::Scheduled => "Scheduled snippets",
         }
     }
@@ -127,85 +128,106 @@ pub fn ended_detached_text(n: usize) -> String {
     }
 }
 
-/// A row of the Kept hosts table.
+/// A row of the Tunnels table: a host the server can run tunnels to.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KeptRow {
+pub struct TunnelRow {
     pub host: Uuid,
-    /// The host's name in the vault, or its address.
     pub name: String,
     /// "10.0.0.5:22".
     pub address: String,
-    pub ssh: bool,
-    pub monitored: bool,
-    /// No workspace here sets it to Kept any more: Forget deletes it.
-    pub orphan: bool,
     pub tunnels: usize,
+    /// How many of them failed.
+    pub failed: usize,
+    /// The host is gone, or the server can't sign in to it by itself any
+    /// more: its tunnels can only be removed.
+    pub orphan: bool,
 }
 
-/// The Kept hosts rows: hosts no longer set to Kept here first, then by
-/// name. `name_of` gives a host's name in the vault, `kept_here` whether a
-/// workspace still sets it to Kept.
-pub fn kept_rows(
-    stored: &StoredList,
+/// The Tunnels rows: the hosts that have some first, then every other SSH
+/// host the server can sign in to (`places`), each by name. `name_of` gives
+/// the name of a host the server can't sign in to.
+pub fn tunnel_rows(
+    places: &[Place],
     tunnels: &TunnelList,
     name_of: impl Fn(Uuid) -> Option<String>,
-    kept_here: impl Fn(Uuid) -> bool,
-) -> Vec<KeptRow> {
-    let mut rows: Vec<KeptRow> = stored
-        .credentials
+) -> Vec<TunnelRow> {
+    let count = |h: Uuid| {
+        let of = || tunnels.tunnels.iter().filter(move |t| t.host == h);
+        let failed = |t: &&Tunnel| t.state == TunnelState::Failed;
+        (of().count(), of().filter(failed).count())
+    };
+    let mut rows: Vec<TunnelRow> = places
         .iter()
-        .map(|c| {
-            let address = format!("{}:{}", c.address, c.port);
-            KeptRow {
-                host: c.host,
-                name: name_of(c.host).unwrap_or_else(|| address.clone()),
-                address,
-                ssh: c.protocol == opnterm_proto::server_sessions::Protocol::Ssh,
-                monitored: c.metrics,
-                orphan: !kept_here(c.host),
-                tunnels: tunnels.tunnels.iter().filter(|t| t.host == c.host).count(),
+        .map(|p| {
+            let (n, failed) = count(p.host.0);
+            TunnelRow {
+                host: p.host.0,
+                name: p.name.clone(),
+                address: p.address.clone(),
+                tunnels: n,
+                failed,
+                orphan: false,
             }
         })
         .collect();
-    rows.sort_by(|a, b| {
-        (!a.orphan, a.name.to_lowercase()).cmp(&(!b.orphan, b.name.to_lowercase()))
-    });
+    for t in &tunnels.tunnels {
+        if rows.iter().all(|r| r.host != t.host) {
+            let (n, failed) = count(t.host);
+            rows.push(TunnelRow {
+                host: t.host,
+                name: name_of(t.host).unwrap_or_else(|| NO_HOST.into()),
+                address: String::new(),
+                tunnels: n,
+                failed,
+                orphan: true,
+            });
+        }
+    }
+    rows.sort_by_key(|r| (r.tunnels == 0, r.name.to_lowercase()));
     rows
 }
 
 /// The rows whose name or address contains `q` (case ignored).
-pub fn filter_kept(rows: &[KeptRow], q: &str) -> Vec<KeptRow> {
+pub fn filter_tunnels(rows: &[TunnelRow], q: &str) -> Vec<TunnelRow> {
     let q = q.trim().to_lowercase();
     rows.iter()
-        .filter(|r| q.is_empty() || r.name.to_lowercase().contains(&q) || r.address.contains(&q))
+        .filter(|r| {
+            q.is_empty()
+                || r.name.to_lowercase().contains(&q)
+                || r.address.to_lowercase().contains(&q)
+        })
         .cloned()
         .collect()
 }
 
-/// The Kept card's lines: "7 monitored", and "2 no longer in a workspace"
-/// (amber) when some are.
-pub fn kept_card(rows: &[KeptRow]) -> (String, Option<String>) {
-    let monitored = rows.iter().filter(|r| r.monitored).count();
-    let orphans = rows.iter().filter(|r| r.orphan).count();
+/// The Tunnels card's lines: "on 2 hosts", and "1 failed" (amber) when some
+/// did.
+pub fn tunnels_card(tunnels: &TunnelList) -> (String, Option<String>) {
+    let hosts: std::collections::HashSet<Uuid> = tunnels.tunnels.iter().map(|t| t.host).collect();
+    let failed = tunnels
+        .tunnels
+        .iter()
+        .filter(|t| t.state == TunnelState::Failed)
+        .count();
     (
-        format!("{monitored} monitored"),
-        (orphans > 0).then(|| format!("{orphans} no longer in a workspace")),
+        match hosts.len() {
+            0 => "None yet".into(),
+            1 => "on 1 host".into(),
+            n => format!("on {n} hosts"),
+        },
+        (failed > 0).then(|| format!("{failed} failed")),
     )
 }
 
-/// A row's Status labels: "Monitored", "Not in a workspace" (amber).
-pub fn kept_labels(r: &KeptRow) -> Vec<(&'static str, bool)> {
-    let mut l = Vec::new();
+/// A row's Status label, amber or not; `None` with nothing to say.
+pub fn tunnel_label(r: &TunnelRow) -> Option<(&'static str, bool)> {
     if r.orphan {
-        l.push(("Not in a workspace", true));
+        Some(("Can\u{2019}t run", true))
+    } else if r.failed > 0 {
+        Some(("Failed", true))
+    } else {
+        (r.tunnels > 0).then_some(("On", false))
     }
-    if r.monitored {
-        l.push(("Monitored", false));
-    }
-    if l.is_empty() {
-        l.push(("Kept", false));
-    }
-    l
 }
 
 /// The Tunnels column: "None", "1", "3".
@@ -213,9 +235,11 @@ pub fn tunnels_text(n: usize) -> String {
     if n == 0 { "None".into() } else { n.to_string() }
 }
 
-pub const KEPT_EMPTY: &str = "No host is kept on the server. Set a host\u{2019}s Server sessions \
-     to Kept (its editor, Advanced) to have its tunnels and scheduled snippets run with no \
-     device on.";
+/// Above the Tunnels table.
+pub const TUNNELS_NOTE: &str = "The server listens on a port of its own and passes each connection \
+     on to host:port as the SSH host sees it, with no device on.";
+pub const TUNNELS_EMPTY: &str = "Add an SSH host with its login: then the server can run tunnels \
+     through it.";
 
 pub const SCHEDULED_EMPTY_TITLE: &str = "No scheduled snippets";
 pub const SCHEDULED_EMPTY_BODY: &str =
@@ -238,7 +262,7 @@ pub fn scheduled_card(enabled: usize, total: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opnterm_proto::level2::Stored;
+    use opnterm_core::ids::HostId;
 
     #[test]
     fn the_bar_turns_amber_then_red() {
@@ -260,54 +284,66 @@ mod tests {
     }
 
     #[test]
-    fn orphans_come_first_and_the_filter_matches_names_and_addresses() {
-        let cred = |name: &str, metrics: bool| {
-            let host = Uuid::new_v4();
-            (
-                host,
-                name.to_string(),
-                Stored {
-                    host,
-                    protocol: opnterm_proto::server_sessions::Protocol::Ssh,
-                    address: format!("{name}.lan"),
-                    port: 22,
-                    metrics,
-                    created: 0,
-                    updated: 0,
-                },
-            )
+    fn hosts_with_tunnels_come_first_and_gone_ones_stay_removable() {
+        let place = |name: &str| Place {
+            host: HostId::new(),
+            name: name.into(),
+            address: format!("{name}.lan:22"),
+            snippets: vec![],
         };
-        let (a, an, ac) = cred("alpha", true);
-        let (b, bn, bc) = cred("beta", false);
-        let (c, cn, cc) = cred("gamma", true);
-        let stored = StoredList {
-            credentials: vec![ac, bc, cc],
+        let (alpha, beta, gamma) = (place("alpha"), place("Beta"), place("gamma"));
+        let (gone, no_login) = (Uuid::new_v4(), Uuid::new_v4());
+        let tunnel = |host: Uuid, state: TunnelState| Tunnel {
+            id: Uuid::new_v4(),
+            host,
+            to_host: "localhost".into(),
+            to_port: 80,
+            port: 20001,
+            published: false,
+            state,
+            error: None,
+            connections: 0,
+            email: None,
         };
-        let names = [(a, an), (b, bn), (c, cn)];
-        let rows = kept_rows(
-            &stored,
-            &TunnelList {
-                tunnels: vec![],
-                published_ports: None,
-            },
-            |h| names.iter().find(|(i, _)| *i == h).map(|(_, n)| n.clone()),
-            |h| h != c,
-        );
-        let order: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(order, ["gamma", "alpha", "beta"]);
+        let list = TunnelList {
+            tunnels: vec![
+                tunnel(gamma.host.0, TunnelState::Listening),
+                tunnel(gamma.host.0, TunnelState::Failed),
+                tunnel(gone, TunnelState::Failed),
+                tunnel(no_login, TunnelState::Listening),
+            ],
+            published_ports: None,
+        };
+        let rows = tunnel_rows(&[beta, alpha, gamma], &list, |h| {
+            (h == no_login).then(|| "nas".to_string())
+        });
+        let seen: Vec<_> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.tunnels, tunnel_label(r)))
+            .collect();
+        let gone = Some(("Can\u{2019}t run", true));
         assert_eq!(
-            kept_card(&rows),
-            (
-                "2 monitored".into(),
-                Some("1 no longer in a workspace".into())
-            )
+            seen,
+            [
+                (NO_HOST, 1, gone),
+                ("gamma", 2, Some(("Failed", true))),
+                ("nas", 1, gone),
+                ("alpha", 0, None),
+                ("Beta", 0, None),
+            ]
         );
-        assert_eq!(filter_kept(&rows, "ALP").len(), 1);
-        assert_eq!(filter_kept(&rows, "beta.lan").len(), 1);
         assert_eq!(
-            kept_labels(&rows[0]),
-            [("Not in a workspace", true), ("Monitored", false)]
+            tunnels_card(&list),
+            ("on 3 hosts".into(), Some("2 failed".into()))
         );
+        assert_eq!(filter_tunnels(&rows, "ALP").len(), 1);
+        assert_eq!(filter_tunnels(&rows, "beta.lan").len(), 1);
+        assert_eq!(filter_tunnels(&rows, " ").len(), 5);
         assert_eq!(tunnels_text(0), "None");
+        let none = TunnelList {
+            tunnels: vec![],
+            published_ports: None,
+        };
+        assert_eq!(tunnels_card(&none), ("None yet".into(), None));
     }
 }

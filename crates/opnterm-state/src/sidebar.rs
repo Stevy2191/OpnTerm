@@ -295,8 +295,8 @@ pub enum Row {
         /// "user@address", with ":port" when it is not the protocol's
         /// default; just the address when no user name is known.
         address: String,
-        /// Set to server sessions (its own setting or a folder's): the
-        /// "Server" badge.
+        /// Its terminals run on the server (Connect from): the "Server"
+        /// badge.
         badge: Option<&'static str>,
         /// Its colour, icon and tags (#103).
         look: RowLook,
@@ -365,6 +365,16 @@ struct Walk<'a> {
     expanded: &'a HashSet<FolderId>,
     seen: HashSet<FolderId>,
     hosts_seen: HashSet<HostId>,
+}
+
+/// Whether host `h`'s terminals run on the server, as
+/// [`crate::host_draft::ConnectPlan::terminal_on_server`] says.
+fn terminal_on_server(h: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> bool {
+    use opnterm_core::hub_target::{effective, jump_hops, server_runs, starts_forwards};
+    // No settings are worked out for a Local workspace: nothing runs there.
+    matches!(ws.kind, WorkspaceKind::Server { .. })
+        && !starts_forwards(h)
+        && server_runs(h, &effective(h, snap, ws), &jump_hops(h, snap, ws), ws)
 }
 
 /// The line under a host's name: "user@address[:port]". The user is the
@@ -488,11 +498,7 @@ impl Walk<'_> {
             return;
         }
         let hid = h.id;
-        let chain = opnterm_core::inherit::folder_chain(&snap.folders, h.folder);
-        let badge = opnterm_core::inherit::resolve(h, &chain, self.workspace, &snap.credentials)
-            .server_sessions
-            .value
-            .badge();
+        let badge = terminal_on_server(h, snap, self.workspace).then_some("Server");
         out.push(Row::Host {
             id: hid,
             depth,

@@ -560,13 +560,10 @@ fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView
             defaults: d,
         };
         saving.set(true);
-        let before = scopes_before(ctx, ws);
         ctx.change(Change::Folder(Box::new(f)), move |r| {
             let _ = saving.try_set(false);
             match r {
                 Ok(()) => {
-                    // Hosts below inherit this folder's Monitoring settings.
-                    push_changed_scopes(ctx, ws, before);
                     ctx.expanded.update(|e| {
                         e.insert(folder_id);
                     });
@@ -1516,40 +1513,6 @@ pub(crate) fn HostDefaults() -> impl IntoView {
     }
 }
 
-/// The workspace as it is before a save of a folder's Host settings or of
-/// the Host defaults, for [`push_changed_scopes`].
-fn scopes_before(
-    ctx: Ctx,
-    ws: WorkspaceId,
-) -> Option<opnterm_web_core::core::inherit::ScopeSnapshot> {
-    ctx.with_workspace(ws, opnterm_web_core::connect::scopes_before)
-}
-
-/// Tells the server the scope of each kept host of `ws` whose Collect
-/// metrics or Ignore mounts that save changed (hosts that override the
-/// setting are left alone); best effort, a host the server keeps nothing
-/// for is a no-op there.
-fn push_changed_scopes(
-    ctx: Ctx,
-    ws: WorkspaceId,
-    before: Option<opnterm_web_core::core::inherit::ScopeSnapshot>,
-) {
-    let Some(before) = before else {
-        return;
-    };
-    let scopes = ctx
-        .with_workspace(ws, |w| opnterm_web_core::connect::server_scopes(w, &before))
-        .unwrap_or_default();
-    let Some(net) = crate::server_page::net(ctx) else {
-        return;
-    };
-    leptos::task::spawn_local(async move {
-        for (id, scope) in scopes {
-            let _ = opnterm_web_core::server::push_scope(&net, id.0, &scope).await;
-        }
-    });
-}
-
 #[component]
 fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -1602,15 +1565,12 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
         saving.set(true);
         pending.set_value(Some(d.clone()));
         let kept = d.clone();
-        let before = scopes_before(ctx, ws);
         ctx.change(Change::Defaults(ws, Box::new(d)), move |r| {
             let _ = saving.try_set(false);
             let _ = pending.try_set_value(None);
             match r {
                 Ok(()) => {
                     let _ = defaults.try_update_value(|d| *d = kept);
-                    // Every host inherits the workspace's Host defaults.
-                    push_changed_scopes(ctx, ws, before);
                     let _ = saved.try_set(true);
                 }
                 Err(e) => {
@@ -1807,8 +1767,7 @@ fn SessionsKey() -> impl IntoView {
                 "Trust the new sessions key?",
                 &format!(
                     "The server now shows {fp}. Only trust it if your admin confirms they \
-                     changed the key. Hosts set to server sessions are handed to whoever holds \
-                     this key."
+                     changed the key. Whoever holds this key can open your server workspaces."
                 ),
                 "Trust",
                 true,

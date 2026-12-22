@@ -328,15 +328,14 @@ impl Fx {
             .unwrap_or_default();
         let approval = approved.first().copied();
         leptos::task::spawn_local(async move {
-            let opened = if p.server_sessions.is_on() {
+            let opened = if p.on_server {
                 match server::open_sftp(&net, &p, ask.clone(), approval).await {
                     Ok(Ok(c)) => {
-                        self.note
-                            .set(Some("Runs on the server (server sessions).".into()));
+                        self.note.set(Some("Runs on the server.".into()));
                         Ok(c)
                     }
                     Ok(Err(why)) => {
-                        self.note.set(Some(fallback_note(&why)));
+                        self.note.set(why.map(|w| fallback_note(&w)));
                         session::open_sftp(&net, &p, ask).await
                     }
                     Err(e) => Err(e),

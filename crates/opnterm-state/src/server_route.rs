@@ -17,8 +17,9 @@ pub enum RouteError {
     /// The account (or the server) runs as many sessions as allowed: the
     /// tab stops and lists them, to end one (#116).
     AtLimit(String),
-    /// Connect from Automatic, and this device reaches the host: it
-    /// connects by itself, with nothing to say (#103).
+    /// Connect from Automatic, and this device reaches the host (#103), or
+    /// server sessions are off for the account: this device connects by
+    /// itself, with nothing to say.
     Direct,
 }
 
@@ -42,7 +43,7 @@ impl From<RouteError> for String {
     fn from(e: RouteError) -> Self {
         match e {
             RouteError::Unavailable(why) | RouteError::AtLimit(why) => why,
-            RouteError::Direct => "this device reaches the host".into(),
+            RouteError::Direct => "this device connects by itself".into(),
         }
     }
 }
@@ -202,6 +203,7 @@ impl ServerRoute {
             Ok(r) => Ok(r),
             Err(StartError::AtLimit(why)) => Err(RouteError::AtLimit(why)),
             Err(StartError::Unavailable(why)) => Err(why.into()),
+            Err(StartError::Off) => Err(RouteError::Direct),
             Err(StartError::HostKeyUnknown { host, .. }) => Err(format!(
                 "the key of {host} isn\u{2019}t trusted yet; check it here first"
             )

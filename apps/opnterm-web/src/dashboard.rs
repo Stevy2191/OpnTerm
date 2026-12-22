@@ -157,107 +157,6 @@ pub(crate) fn DashboardSide() -> impl IntoView {
                 )
             })}
         </p>
-        <KeepLogins />
-    }
-}
-
-/// "N hosts aren't checked: the server doesn't have their logins" and the
-/// one button that keeps them there (after saying so), instead of opening
-/// a session to each.
-#[component]
-fn KeepLogins() -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
-    let monitor = expect_context::<Monitor>();
-    let waiting = move || {
-        model(ctx, monitor)
-            .and_then(Result::ok)
-            .map(|d| {
-                d.unchecked
-                    .into_iter()
-                    .filter(|(_, _, why)| *why == Unchecked::NoCredential)
-                    .map(|(id, name, _)| (id, name))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    };
-    let asking = RwSignal::new(false);
-    let busy = RwSignal::new(false);
-    let failed = RwSignal::new(Vec::<String>::new());
-    let go = move |_| {
-        let hosts = waiting();
-        let Some(net) = net(ctx) else { return };
-        busy.set(true);
-        failed.set(Vec::new());
-        leptos::task::spawn_local(async move {
-            let mut bad = Vec::new();
-            for (id, name) in hosts {
-                let checks = ctx
-                    .with_ws(|w| opnterm_web_core::server::Checks::of(w, id))
-                    .unwrap_or_else(|| Err("the workspace is locked".to_string()));
-                let r = match checks {
-                    Ok(c) => opnterm_web_core::server::keep_for_checks(&net, c).await,
-                    Err(e) => Err(e),
-                };
-                if let Err(e) = r {
-                    bad.push(format!("{name}: {e}"));
-                }
-            }
-            // The server lists them as waiting for their first check now.
-            let r = opnterm_web_core::server::metrics(&net)
-                .await
-                .map_err(error_text);
-            let _ = monitor.data.try_set(Some(r));
-            let _ = failed.try_set(bad);
-            let _ = busy.try_set(false);
-            let _ = asking.try_set(false);
-        });
-    };
-    view! {
-        <Show when=move || !waiting().is_empty() || !failed.with(Vec::is_empty)>
-            <div class="dash-keep" id="dash-keep">
-                {move || {
-                    let n = waiting().len();
-                    (n > 0).then(|| view! {
-                        <p class="small">
-                            {format!(
-                                "{n} {} checked: the server doesn\u{2019}t have {} login yet.",
-                                if n == 1 { "host isn\u{2019}t" } else { "hosts aren\u{2019}t" },
-                                if n == 1 { "its" } else { "their" },
-                            )}
-                        </p>
-                    })
-                }}
-                <Show when=move || asking.get()>
-                    <p class="small muted">
-                        "Their logins are kept on the server, sealed to its key, so it can sign \
-                         in and check them every minute. Each host\u{2019}s settings can stop \
-                         this again (Run sessions on the server)."
-                    </p>
-                </Show>
-                <div class="actions">
-                    <Show
-                        when=move || asking.get()
-                        fallback=move || view! {
-                            <Show when=move || !waiting().is_empty()>
-                                <button type="button" class="keep-logins" on:click=move |_| asking.set(true)>
-                                    "Let the server check them\u{2026}"
-                                </button>
-                            </Show>
-                        }
-                    >
-                        <button type="button" class="keep-logins-yes" disabled=move || busy.get() on:click=go>
-                            {move || if busy.get() { "Handing over\u{2026}" } else { "Keep their logins on the server" }}
-                        </button>
-                        <button type="button" class="secondary" disabled=move || busy.get() on:click=move |_| asking.set(false)>
-                            "Cancel"
-                        </button>
-                    </Show>
-                </div>
-                <ul class="err small keep-failed">
-                    {move || failed.get().into_iter().map(|f| view! { <li>{f}</li> }).collect_view()}
-                </ul>
-            </div>
-        </Show>
     }
 }
 
@@ -522,7 +421,7 @@ fn host_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
 }
 
 /// What a host the server doesn't check offers: its editor (settings or
-/// network rules), or a terminal (which hands its login over too).
+/// network rules).
 fn unchecked_action(ctx: Ctx, id: HostId, why: &Unchecked) -> Option<AnyView> {
     match why {
         Unchecked::Settings | Unchecked::Refused(_) => Some(
@@ -541,7 +440,7 @@ fn unchecked_action(ctx: Ctx, id: HostId, why: &Unchecked) -> Option<AnyView> {
             }
             .into_any(),
         ),
-        Unchecked::NoCredential
+        Unchecked::Protocol
         | Unchecked::Server(_)
         | Unchecked::MonitoringOff
         | Unchecked::FirstCheck => None,

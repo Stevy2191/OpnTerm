@@ -83,7 +83,7 @@ impl<T: Transport> ServerClient<T> {
         &self.transport
     }
 
-    /// Any authenticated call (the level 2 calls in [`crate::level2`]).
+    /// Any authenticated call (the calls in [`crate::hub_work`]).
     pub(crate) async fn authed<R: DeserializeOwned>(
         &self,
         method: Method,
@@ -612,21 +612,6 @@ impl<T: Transport> ServerClient<T> {
     pub async fn server_sessions(&self, access: &str) -> Result<ss::Status, SyncError> {
         self.call(Method::Get, paths::SERVER_SESSIONS, None, Some(access))
             .await
-    }
-
-    pub async fn hand_off(
-        &self,
-        access: &str,
-        bundle: &ss::SealedBundle,
-    ) -> Result<ss::HandoffResponse, SyncError> {
-        let body = to_value(bundle)?;
-        self.call(
-            Method::Post,
-            paths::SERVER_SESSIONS_HANDOFF,
-            Some(body),
-            Some(access),
-        )
-        .await
     }
 
     pub async fn withdraw_handoff(&self, access: &str, id: uuid::Uuid) -> Result<(), SyncError> {

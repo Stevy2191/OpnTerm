@@ -296,7 +296,7 @@ pub fn moved(rules: &[Uuid], i: usize, step: i32) -> Option<Vec<Uuid>> {
     Some(v)
 }
 
-/// A short, stable text of what each kept host's rules are, to tell
+/// A short, stable text of what each host's rules are, to tell
 /// whether they changed since last sent.
 pub fn held_signature(want: &[(HostId, Vec<Uuid>)]) -> String {
     let mut parts: Vec<String> = want.iter().map(|(h, r)| format!("{}:{r:?}", h.0)).collect();

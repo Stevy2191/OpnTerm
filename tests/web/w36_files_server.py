@@ -49,12 +49,6 @@ with Browser(1300, 900) as b:
     sh("rm -rf /home/opnterm/w36; mkdir -p /home/opnterm/w36/docs && echo one > /home/opnterm/w36/docs/a.txt && chown -R opnterm /home/opnterm/w36")
     print("1 signed in")
 
-    b.row_menu("modern", "Edit…")
-    b.dialog("modern")
-    b.js("window.__tab('Routing')")
-    b.js("window.__pick('Server sessions', 'Credential kept on the server')")
-    b.save()
-    b.wait("!document.querySelector('.modal')", "kept on the server")
     b.js("window.__row('modern').querySelector('.files-btn').click()")
     b.wait("document.querySelector('.dialog')?.innerText.includes('First connection') || !!" + F
            + "?.querySelector('.ftable')", "the host key or the listing", 45)

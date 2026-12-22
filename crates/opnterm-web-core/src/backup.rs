@@ -17,7 +17,7 @@ use opnterm_core::backup_flow::{
 };
 use opnterm_core::export::{ConflictPolicy, Selection, export_bundle, plan_import};
 use opnterm_core::ids::WorkspaceId;
-use opnterm_core::model::{HostSettings, Inheritable};
+use opnterm_core::model::HostSettings;
 use opnterm_core::repo::WorkspaceSnapshot;
 
 /// The backup of every workspace this page has unlocked, with their
@@ -124,8 +124,6 @@ pub fn restore_changes(
         .map_err(|e| format!("Could not restore \u{201c}{}\u{201d}: {e}.", p.name))?;
         let mut d = w.defaults.clone();
         plan.maps.remap_settings(&mut d, id);
-        // Like importing a file: a backup never turns server sessions on.
-        d.server_sessions = Inheritable::Inherit;
         plan_changes(plan, id, &mut out);
         if d != HostSettings::default() {
             out.push(Change::Defaults(id, Box::new(d)));
@@ -150,6 +148,7 @@ mod tests {
     use crate::view::WorkspaceView;
     use opnterm_core::backup::{BackupProfile, read_backup};
     use opnterm_core::ids::HostId;
+    use opnterm_core::model::Inheritable;
     use opnterm_core::model::{Host, Protocol, Workspace, WorkspaceKind};
     use opnterm_core::order::OrderKey;
 

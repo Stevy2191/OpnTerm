@@ -10,7 +10,7 @@ use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::ids::HostId;
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential, folder_chain, resolve};
 use opnterm_core::jump::jump_chain;
-use opnterm_core::model::{CredentialKind, Host, Protocol, ServerSessions};
+use opnterm_core::model::{CredentialKind, Host, Protocol};
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
 use opnterm_proto::RelayProtocol;
@@ -79,8 +79,9 @@ pub struct ConnectPlan {
     pub notes: Vec<String>,
     /// Which highlighting profile the terminal uses.
     pub device_profile: opnterm_core::model::DeviceProfile,
-    /// Whether the server runs this host's sessions (server sessions).
-    pub server_sessions: ServerSessions,
+    /// Whether the server makes this host's connections (Connect from), so
+    /// its terminals and files run there.
+    pub on_server: bool,
     /// The host's own terminal theme (#112); `None`: the page's.
     pub terminal_theme: Option<String>,
     /// What the host's terminal does on its own (page 3, Terminal).
@@ -222,9 +223,15 @@ pub(crate) fn settings(ws: &WorkspaceView, host: &Host) -> EffectiveSettings {
     resolve(host, &chain, ws.workspace_ref(), &ws.credentials)
 }
 
-/// [`MonitorScope`](opnterm_core::inherit::MonitorScope) of `host`.
-pub(crate) fn monitor_of(ws: &WorkspaceView, host: &Host) -> opnterm_core::inherit::MonitorScope {
-    opnterm_core::inherit::monitor_scope(host, &ws.folders, &ws.workspace_ref().defaults)
+/// Whether the page's connections to `host` run on the server.
+pub fn runs_on_server(ws: &WorkspaceView, host: &Host) -> bool {
+    on_server(ws, host, &settings(ws, host))
+}
+
+fn on_server(ws: &WorkspaceView, host: &Host, eff: &EffectiveSettings) -> bool {
+    use opnterm_core::hub_target::{jump_hops, server_runs};
+    let w = ws.workspace_ref();
+    !host.settings.about.automatic && server_runs(host, eff, &jump_hops(host, &ws.snapshot(), w), w)
 }
 
 fn login(host: &Host, eff: &EffectiveSettings) -> Result<Login, PlanError> {
@@ -304,7 +311,7 @@ pub fn plan_quick(
     copy.hosts.push(host.clone());
     // It isn't saved, so the server doesn't have it to run by itself.
     plan(&copy, host.id, open_sessions).map(|p| ConnectPlan {
-        server_sessions: ServerSessions::Off,
+        on_server: false,
         ..p
     })
 }
@@ -388,11 +395,7 @@ pub fn plan(
         device_profile: eff.device_profile.value.clone(),
         // Connect from Automatic (#103): the browser reaches hosts through
         // the server's relay, end to end, so it takes it as This device.
-        server_sessions: if host.settings.about.automatic {
-            ServerSessions::Off
-        } else {
-            eff.server_sessions.value
-        },
+        on_server: on_server(ws, host, &eff),
         terminal_theme: host.settings.about.terminal_theme.clone(),
         terminal,
     })
@@ -404,29 +407,10 @@ pub fn sudo_password_of(ws: &WorkspaceView, host: &Host) -> Option<opnterm_core:
     opnterm_core::inherit::sudo_password_in(host, &ws.folders)
 }
 
-/// Whether `host` is set to keep its credential on the server (level 2),
-/// directly or from its folder or workspace.
-pub fn wants_kept(ws: &WorkspaceView, host: HostId) -> bool {
-    ws.host(host)
-        .is_some_and(|h| settings(ws, h).server_sessions.value == ServerSessions::Stored)
-}
-
-/// Whether `host` is set up for the server's monitoring: its credential
-/// kept on the server and Collect metrics on, directly or inherited.
+/// Whether the server is to check `host`: Collect metrics on, directly or
+/// inherited.
 pub fn wants_monitoring(ws: &WorkspaceView, host: &Host) -> bool {
-    let eff = settings(ws, host);
-    eff.server_sessions.value == ServerSessions::Stored && eff.metrics.value
-}
-
-/// What the server should alert on and how often it checks `host` when its
-/// credential is kept there: every Monitoring setting, as resolved here
-/// (#127). `None` when the host is not kept on the server.
-pub fn server_scope(
-    ws: &WorkspaceView,
-    host: &Host,
-) -> Option<opnterm_core::inherit::MonitorScope> {
-    (settings(ws, host).server_sessions.value == ServerSessions::Stored)
-        .then(|| monitor_of(ws, host))
+    settings(ws, host).metrics.value
 }
 
 /// Why the server can't sign in to `host` with nobody there, if it can't.
@@ -439,52 +423,13 @@ pub fn places(ws: &WorkspaceView) -> Vec<opnterm_core::server_work::Place> {
     opnterm_core::server_work::places(&ws.snapshot(), ws.workspace_ref())
 }
 
-/// What the server needs to run `host` by itself, or why it can't.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn target_of(
-    ws: &WorkspaceView,
-    host: &Host,
-) -> Result<opnterm_proto::server_sessions::Target, String> {
-    let snap = opnterm_core::repo::WorkspaceSnapshot {
-        folders: ws.folders.clone(),
-        hosts: ws.hosts.clone(),
-        credentials: ws.credentials.clone(),
-        known_hosts: ws.known_hosts.clone(),
-        ..Default::default()
-    };
-    opnterm_core::hub_target::target_for(
-        host,
-        &snap,
-        ws.workspace_ref(),
-        opnterm_core::hub_target::TargetUse::Unattended,
-    )
-}
-
-/// The state to compare with after a save of a folder's Host settings or
-/// of the workspace's Host defaults: see [`server_scopes`].
-pub fn scopes_before(ws: &WorkspaceView) -> opnterm_core::inherit::ScopeSnapshot {
-    opnterm_core::inherit::ScopeSnapshot::new(&ws.hosts, &ws.folders, &ws.workspace_ref().defaults)
-}
-
-/// [`server_scope`] of each kept host of `ws` whose Collect metrics or
-/// Ignore mounts that save changed (`before`: from [`scopes_before`]).
-pub fn server_scopes(
-    ws: &WorkspaceView,
-    before: &opnterm_core::inherit::ScopeSnapshot,
-) -> Vec<(HostId, opnterm_core::inherit::MonitorScope)> {
-    opnterm_core::inherit::changed_scopes(
-        before,
-        (&ws.hosts, &ws.folders, &ws.workspace_ref().defaults),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use opnterm_core::forward::PortForward;
     use opnterm_core::ids::{CredentialId, WorkspaceId};
     use opnterm_core::model::{
-        Credential, CredentialChoice, HostSettings, Inheritable, Workspace, WorkspaceKind,
+        Credential, CredentialChoice, HostSettings, Inheritable, Route, Workspace, WorkspaceKind,
     };
     use opnterm_core::order::OrderKey;
 
@@ -736,23 +681,28 @@ mod tests {
     fn which_hosts_run_on_the_server() {
         let mut w = ws();
         let switch = add_host(&mut w, "switch", Protocol::Telnet);
-        let other = add_host(&mut w, "other", Protocol::Ssh);
-        host_mut(&mut w, switch).settings.server_sessions =
-            Inheritable::Value(ServerSessions::PerSession);
-        let of = |w: &WorkspaceView, h| plan(w, h, &[]).unwrap().server_sessions;
-        assert_eq!(of(&w, switch), ServerSessions::PerSession);
-        assert_eq!(of(&w, other), ServerSessions::Off, "off by default");
+        let asks = add_host(&mut w, "asks", Protocol::Ssh);
+        let of = |w: &WorkspaceView, h| plan(w, h, &[]).unwrap().on_server;
+        assert!(of(&w, switch), "on the server by default");
+        // Nobody is there to type the server a password.
+        let ask = own(&w, CredentialKind::AskEveryTime);
+        host_mut(&mut w, asks).settings.credential = ask;
+        assert!(!of(&w, asks));
+        // Connect from This device, for the host or for all.
+        host_mut(&mut w, switch).settings.route = Inheritable::Value(Route::Direct);
+        assert!(!of(&w, switch));
+        host_mut(&mut w, switch).settings.route = Inheritable::Inherit;
+        w.workspace.as_mut().unwrap().defaults.route = Inheritable::Value(Route::Direct);
+        assert!(!of(&w, switch));
+        w.workspace.as_mut().unwrap().defaults.route = Inheritable::Inherit;
         // Connect from Automatic: the browser uses the relay (#103).
         host_mut(&mut w, switch).settings.about.automatic = true;
-        assert_eq!(of(&w, switch), ServerSessions::Off);
+        assert!(!of(&w, switch));
+        host_mut(&mut w, switch).settings.about.automatic = false;
         // A host that isn't saved: the server doesn't have it.
-        w.workspace.as_mut().unwrap().defaults.server_sessions =
-            Inheritable::Value(ServerSessions::PerSession);
-        assert_eq!(of(&w, other), ServerSessions::PerSession);
-        let t = opnterm_core::quick::parse("ops@192.0.2.9").unwrap();
+        let t = opnterm_core::quick::parse("telnet://192.0.2.9").unwrap();
         let quick = opnterm_core::quick::quick_host(&t, w.id());
-        let p = plan_quick(&w, &quick, &[]).unwrap();
-        assert_eq!(p.server_sessions, ServerSessions::Off);
+        assert!(!plan_quick(&w, &quick, &[]).unwrap().on_server);
     }
 
     #[test]

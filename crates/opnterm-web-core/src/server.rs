@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Sessions the server runs (server sessions), from the browser: started
-//! for hosts set to run on the server, attached to over a WebSocket,
+//! for hosts that connect from the server, attached to over a WebSocket,
 //! listed and ended. Closing a tab leaves its session running; another
 //! tab or device attaches to it again.
 //!
@@ -13,13 +13,11 @@ use std::rc::Rc;
 
 use futures::StreamExt;
 use futures::channel::mpsc;
-use opnterm_core::ids::HostId;
-use opnterm_core::inherit::MonitorScope;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{CloseReason, TermSize};
 use opnterm_proto::paths;
 use opnterm_proto::server_sessions::{
-    Control, Kind, Notice, Purpose, Running, RunningList, Size, Target, TicketRequest, close,
+    Control, Kind, Notice, Purpose, Running, RunningList, Size, TicketRequest, close,
 };
 use opnterm_ssh::auth::SshError;
 use opnterm_ssh::known_hosts::HostKeyStatus;
@@ -33,7 +31,6 @@ use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket};
 use crate::connect::ConnectPlan;
 use crate::relay::{CloseNote, ws_url};
 use crate::session::{Ask, Event, Input, Net, Session, SftpConn, ssh_error};
-use crate::view::WorkspaceView;
 
 /// Bytes buffered between the WebSocket and SFTP, each way.
 const PIPE: usize = 256 * 1024;
@@ -46,6 +43,9 @@ pub enum StartOutcome {
     /// The server can't run it now: connect as usual, saying why
     /// ([`server_run::fallback_note`]).
     Unavailable(String),
+    /// Server sessions are off for the account: connect as usual, with
+    /// nothing to say.
+    Off,
     /// The account (or the server) runs as many sessions as allowed: the
     /// tab lists them to end one, and doesn't connect as usual (#116).
     AtLimit(String),
@@ -64,81 +64,6 @@ fn hop_name(plan: &ConnectPlan, host: &str, port: u16) -> String {
         .chain(plan.jumps.iter())
         .find(|h| h.port == port && h.address.eq_ignore_ascii_case(host))
         .map_or_else(|| host.to_string(), |h| h.name.clone())
-}
-
-/// The server sessions key this browser pinned for the account.
-async fn pinned(net: &Net) -> Option<[u8; 32]> {
-    let name = crate::account::sessions_pin_name(net.shared.user().id);
-    crate::browser::load(&name)
-        .await
-        .and_then(|s| crate::account::decode_pin(&s))
-}
-
-/// The pinned key, pinning the one the server shows when this browser has
-/// none yet (trust on first use, as at sign-in). A key that changed is never
-/// pinned here: that still takes "Trust the new key" in Settings.
-async fn pinned_or_pin(net: &Net) -> Option<[u8; 32]> {
-    if let Some(key) = pinned(net).await {
-        return Some(key);
-    }
-    // Errors only mean nothing was pinned; the start then says why.
-    let _ = crate::account::check_sessions_key(net.client.as_ref(), &net.shared).await;
-    pinned(net).await
-}
-
-/// What the server gets to check a host by itself.
-pub struct Checks {
-    host: HostId,
-    target: Target,
-    monitor: MonitorScope,
-}
-
-impl Checks {
-    /// For `host` of `ws`, or why the server can't check it.
-    pub fn of(ws: &WorkspaceView, host: HostId) -> Result<Checks, String> {
-        let h = ws.host(host).ok_or("this host is no longer in the vault")?;
-        Ok(Checks {
-            host,
-            target: crate::connect::target_of(ws, h)?,
-            monitor: crate::connect::monitor_of(ws, h),
-        })
-    }
-}
-
-/// Keeps a host's credential on the server, so the server checks
-/// the host, without opening a session.
-pub async fn keep_for_checks(net: &Net, checks: Checks) -> Result<(), String> {
-    let pinned = pinned_or_pin(net).await;
-    server_run::keep(
-        &net.client,
-        &net.shared,
-        pinned.as_ref(),
-        net.shared.user().id,
-        checks.host.0,
-        &checks.target,
-        true,
-        checks.monitor.ignore_mounts.clone(),
-        opnterm_sync::level2::extras_of(&checks.monitor),
-    )
-    .await
-}
-
-/// Tells the server what to alert on for a host whose credential it keeps,
-/// without sending the credential again (#127). A server that keeps nothing
-/// for the host answers not found: nothing to change then.
-pub async fn push_scope(
-    net: &Net,
-    host: Uuid,
-    scope: &opnterm_core::inherit::MonitorScope,
-) -> Result<(), String> {
-    opnterm_sync::level2::set_scope(
-        &net.client,
-        &net.shared,
-        host,
-        &opnterm_sync::level2::scope_request(scope),
-    )
-    .await
-    .map_err(|e| e.user_message())
 }
 
 /// Starts a session of `kind` on the server for `plan`'s host, which the
@@ -173,6 +98,7 @@ pub async fn start(
         match started {
             Ok(r) => return Ok(StartOutcome::Running(r)),
             Err(StartError::Unavailable(why)) => return Ok(StartOutcome::Unavailable(why)),
+            Err(StartError::Off) => return Ok(StartOutcome::Off),
             Err(StartError::AtLimit(why)) => return Ok(StartOutcome::AtLimit(why)),
             Err(StartError::Failed(m)) => return Err(m),
             Err(StartError::HostKeyChanged {
@@ -414,19 +340,20 @@ pub async fn attach(
 }
 
 /// Starts a Files session for `plan`'s host on the server and opens SFTP
-/// on it. `Ok(None)`: the server can't run it (why in the string), so the
-/// tab connects as usual. `approval`: an approved request (#110), for a
+/// on it. `Ok(Err(why))`: the server can't run it (`None`: nothing to say),
+/// so the tab connects as usual. `approval`: an approved request (#110), for a
 /// host a rule holds.
 pub async fn open_sftp(
     net: &Net,
     plan: &ConnectPlan,
     ask: Rc<dyn Ask>,
     approval: Option<Uuid>,
-) -> Result<Result<SftpConn, String>, String> {
+) -> Result<Result<SftpConn, Option<String>>, String> {
     let running = match start(net, plan, Kind::Files, None, &ask, approval).await? {
         StartOutcome::Running(r) => r,
         // Files connect as usual, even at the limit.
-        StartOutcome::Unavailable(why) | StartOutcome::AtLimit(why) => return Ok(Err(why)),
+        StartOutcome::Unavailable(why) | StartOutcome::AtLimit(why) => return Ok(Err(Some(why))),
+        StartOutcome::Off => return Ok(Err(None)),
     };
     let end = |net: &Net| {
         let net = net.clone();
@@ -527,25 +454,22 @@ pub async fn end(net: &Net, id: Uuid) -> Result<(), String> {
         .map_err(|e| e.user_message())
 }
 
-// ----- Level 2: what the server keeps -----
+// ----- What the server runs by itself -----
 
-/// What the server keeps for this account: credentials, tunnels and
-/// scheduled snippets.
+/// What the server runs for this account: tunnels and scheduled snippets.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Kept {
-    pub stored: opnterm_proto::level2::StoredList,
+pub struct Work {
     pub tunnels: opnterm_proto::level2::TunnelList,
     pub schedules: opnterm_proto::level2::ScheduleList,
 }
 
-pub async fn kept(net: &Net) -> Result<Kept, String> {
-    use opnterm_sync::level2 as l2;
+pub async fn work(net: &Net) -> Result<Work, String> {
+    use opnterm_sync::hub_work as hw;
     let (c, s) = (&net.client, &net.shared);
     let msg = |e: opnterm_sync::SyncError| e.user_message();
-    Ok(Kept {
-        stored: l2::stored_credentials(c, s).await.map_err(msg)?,
-        tunnels: l2::tunnels(c, s).await.map_err(msg)?,
-        schedules: l2::schedules(c, s).await.map_err(msg)?,
+    Ok(Work {
+        tunnels: hw::tunnels(c, s).await.map_err(msg)?,
+        schedules: hw::schedules(c, s).await.map_err(msg)?,
     })
 }
 
@@ -554,19 +478,12 @@ pub async fn host_tunnels(
     net: &Net,
     host: Uuid,
 ) -> Result<Vec<opnterm_proto::level2::Tunnel>, String> {
-    let mut tunnels = opnterm_sync::level2::tunnels(&net.client, &net.shared)
+    let mut tunnels = opnterm_sync::hub_work::tunnels(&net.client, &net.shared)
         .await
         .map_err(|e| e.user_message())?
         .tunnels;
     tunnels.retain(|t| t.host == host);
     Ok(tunnels)
-}
-
-/// Deletes the credential kept for `host`, with everything using it.
-pub async fn forget(net: &Net, host: Uuid) -> Result<(), String> {
-    opnterm_sync::level2::forget_credential(&net.client, &net.shared, host)
-        .await
-        .map_err(|e| e.user_message())
 }
 
 /// Sets `host`'s tunnels on the server; `approval`: an approved request
@@ -578,7 +495,7 @@ pub async fn set_tunnels(
     approval: Option<Uuid>,
 ) -> Result<(), String> {
     let req = opnterm_proto::level2::TunnelRequest { forwards, approval };
-    opnterm_sync::level2::set_tunnels(&net.client, &net.shared, host, &req)
+    opnterm_sync::hub_work::set_tunnels(&net.client, &net.shared, host, &req)
         .await
         .map(|_| ())
         .map_err(|e| e.user_message())
@@ -590,38 +507,38 @@ pub async fn save_schedule(
     id: Option<Uuid>,
     req: opnterm_proto::level2::ScheduleRequest,
 ) -> Result<(), String> {
-    use opnterm_sync::level2 as l2;
+    use opnterm_sync::hub_work as hw;
     match id {
-        Some(id) => l2::update_schedule(&net.client, &net.shared, id, &req).await,
-        None => l2::add_schedule(&net.client, &net.shared, &req).await,
+        Some(id) => hw::update_schedule(&net.client, &net.shared, id, &req).await,
+        None => hw::add_schedule(&net.client, &net.shared, &req).await,
     }
     .map(|_| ())
     .map_err(|e| e.user_message())
 }
 
 pub async fn remove_schedule(net: &Net, id: Uuid) -> Result<(), String> {
-    opnterm_sync::level2::remove_schedule(&net.client, &net.shared, id)
+    opnterm_sync::hub_work::remove_schedule(&net.client, &net.shared, id)
         .await
         .map_err(|e| e.user_message())
 }
 
 pub async fn run_schedule(net: &Net, id: Uuid) -> Result<(), String> {
-    opnterm_sync::level2::run_schedule_now(&net.client, &net.shared, id)
+    opnterm_sync::hub_work::run_schedule_now(&net.client, &net.shared, id)
         .await
         .map_err(|e| e.user_message())
 }
 
 pub async fn schedule_runs(net: &Net, id: Uuid) -> Result<opnterm_proto::level2::RunList, String> {
-    opnterm_sync::level2::schedule_runs(&net.client, &net.shared, id)
+    opnterm_sync::hub_work::schedule_runs(&net.client, &net.shared, id)
         .await
         .map_err(|e| e.user_message())
 }
 
-// ----- Level 2: monitoring -----
+// ----- Monitoring -----
 
 /// Each monitored host's latest sample and what needs attention.
 pub async fn metrics(net: &Net) -> Result<opnterm_metrics::api::ServerMetrics, String> {
-    let v = opnterm_sync::level2::server_metrics(&net.client, &net.shared)
+    let v = opnterm_sync::hub_work::server_metrics(&net.client, &net.shared)
         .await
         .map_err(|e| e.user_message())?;
     serde_json::from_value(v).map_err(|e| e.to_string())
@@ -633,9 +550,10 @@ pub async fn metrics_history(
     host: Uuid,
     since_ms: i64,
 ) -> Result<Vec<opnterm_metrics::HostSample>, String> {
-    let v = opnterm_sync::level2::server_metrics_history(&net.client, &net.shared, host, since_ms)
-        .await
-        .map_err(|e| e.user_message())?;
+    let v =
+        opnterm_sync::hub_work::server_metrics_history(&net.client, &net.shared, host, since_ms)
+            .await
+            .map_err(|e| e.user_message())?;
     serde_json::from_value::<opnterm_metrics::api::MetricsHistory>(v)
         .map(|h| h.samples)
         .map_err(|e| e.to_string())

@@ -238,7 +238,7 @@ impl Core {
         let since = now_ms() - HISTORY_SPAN_MS;
         let history = self
             .runtime
-            .block_on(opnterm_sync::level2::server_metrics_history(
+            .block_on(opnterm_sync::hub_work::server_metrics_history(
                 &client, &shared, uuid, since,
             ))
             .ok()

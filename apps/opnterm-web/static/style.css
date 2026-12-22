@@ -391,14 +391,6 @@ button:disabled { opacity: 0.6; cursor: default; }
 /* The line under the title: hosts online, how many need attention, age. */
 .dash-summary { margin: 0; }
 /* Hosts whose logins the server lacks: one line and one button. */
-.dash-keep {
-  display: flex; flex-direction: column; gap: 6px; padding: 10px 14px; border: 1px solid var(--border);
-  border-left: 3px solid var(--warn); border-radius: 8px; background: var(--card);
-}
-.dash-keep p { margin: 0; }
-.dash-keep .actions { justify-content: flex-start; }
-.dash-keep .keep-failed { margin: 0; padding-left: 18px; }
-.dash-keep .keep-failed:empty { display: none; }
 .hc-attention { color: var(--warn); font-weight: 500; }
 .host-card.unchecked-row { cursor: default; opacity: .8; }
 .host-card.unchecked-row:hover { background: inherit; }

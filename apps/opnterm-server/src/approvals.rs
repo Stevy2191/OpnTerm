@@ -1382,10 +1382,10 @@ async fn change_own(
 /// a host. Only rules that exist and apply to the caller are kept, and a
 /// server rule already recorded for the host is never dropped by this.
 ///
-/// The server cannot see tags, folders or workspaces, so a rule scoped to
-/// them holds a host's server actions only once the apps reported it: until
-/// that first report it fails open (the apps send it when they save a kept
-/// host and when rules or tags change).
+/// A rule scoped to tags, folders or workspaces holds a host's server
+/// actions only once the apps reported it: until that first report it fails
+/// open (the apps send it for every host, and again when rules, tags or
+/// folders change).
 pub async fn put_held(
     S(state): S<State>,
     user: AuthUser,

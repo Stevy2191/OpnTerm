@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Level 2 of server sessions, from the apps: the credentials the server
-//! keeps, the tunnels and scheduled snippets it runs with them, and what
-//! it collects ([`opnterm_proto::level2`]). Each call gets a fresh access
-//! token first, like the others in [`crate::account`].
+//! What the server does by itself for an account's hosts, from the apps:
+//! its tunnels, its scheduled snippets, and the metrics it collects
+//! ([`opnterm_proto::level2`]). Each call gets a fresh access token first,
+//! like the others in [`crate::account`].
 
 use opnterm_proto::level2::{
-    PublishRequest, RunList, ScheduleList, ScheduleRequest, Scheduled, StoreRequest, StoredList,
-    TunnelList, TunnelRequest,
+    PublishRequest, RunList, ScheduleList, ScheduleRequest, Scheduled, TunnelList, TunnelRequest,
 };
 use opnterm_proto::{Empty, paths};
 use serde::Serialize;
@@ -32,113 +31,6 @@ async fn call<T: Transport, R: DeserializeOwned>(
 }
 
 const NO_BODY: Option<&()> = None;
-
-/// Keeps (or replaces) the host's sealed credential on the server.
-pub async fn store_credential<T: Transport>(
-    client: &ServerClient<T>,
-    shared: &SharedSession,
-    host: Uuid,
-    req: &StoreRequest,
-) -> Result<(), SyncError> {
-    let _: Empty = call(
-        client,
-        shared,
-        Method::Put,
-        &paths::server_sessions_stored(host),
-        Some(req),
-    )
-    .await?;
-    Ok(())
-}
-
-/// The Monitoring settings the server needs beyond Collect metrics and the
-/// ignore list, as resolved here: what a session start or a credential
-/// store sends along (see [`scope_request`] for the whole scope).
-pub fn extras_of(m: &opnterm_core::inherit::MonitorScope) -> opnterm_proto::level2::MonitorExtras {
-    opnterm_proto::level2::MonitorExtras {
-        containers: Some(m.containers),
-        job_alerts: Some(m.job_alerts),
-        main_mount: Some(m.main_mount.clone().unwrap_or_default()),
-        watch_paths: Some(m.watch_paths.clone()),
-        // 0 is off on the wire.
-        status_check_secs: Some(m.status_check_secs.unwrap_or(0)),
-    }
-}
-
-/// The ignore list as the server accepts it: entries over its length limit
-/// dropped, at most its entry limit kept (the first ones). The server
-/// answers 400 to more, which would fail every level 2 start of the host.
-pub fn clamp_ignore(list: Vec<String>) -> Vec<String> {
-    use opnterm_proto::level2::{MAX_IGNORE_ENTRIES, MAX_IGNORE_LEN};
-    list.into_iter()
-        .filter(|e| e.len() <= MAX_IGNORE_LEN)
-        .take(MAX_IGNORE_ENTRIES)
-        .collect()
-}
-
-/// What to tell the server about a host's alerts and checks: every
-/// Monitoring setting, as resolved here.
-pub fn scope_request(
-    m: &opnterm_core::inherit::MonitorScope,
-) -> opnterm_proto::level2::ScopeRequest {
-    opnterm_proto::level2::ScopeRequest {
-        metrics: Some(m.metrics),
-        ignore_mounts: Some(clamp_ignore(m.ignore_mounts.clone())),
-        monitor: extras_of(m),
-    }
-}
-
-/// Tells the server the host's metrics flag and ignore list (what it alerts
-/// on) without sending the credential again. Does nothing when the server
-/// keeps nothing for the host.
-pub async fn set_scope<T: Transport>(
-    client: &ServerClient<T>,
-    shared: &SharedSession,
-    host: Uuid,
-    req: &opnterm_proto::level2::ScopeRequest,
-) -> Result<(), SyncError> {
-    let _: Empty = call(
-        client,
-        shared,
-        Method::Put,
-        &paths::server_sessions_stored_scope(host),
-        Some(req),
-    )
-    .await?;
-    Ok(())
-}
-
-/// The credentials the server keeps for this account.
-pub async fn stored_credentials<T: Transport>(
-    client: &ServerClient<T>,
-    shared: &SharedSession,
-) -> Result<StoredList, SyncError> {
-    call(
-        client,
-        shared,
-        Method::Get,
-        paths::SERVER_SESSIONS_STORED,
-        NO_BODY,
-    )
-    .await
-}
-
-/// Forgets the host's credential, with its tunnels, schedules and metrics.
-pub async fn forget_credential<T: Transport>(
-    client: &ServerClient<T>,
-    shared: &SharedSession,
-    host: Uuid,
-) -> Result<(), SyncError> {
-    let _: Empty = call(
-        client,
-        shared,
-        Method::Delete,
-        &paths::server_sessions_stored(host),
-        NO_BODY,
-    )
-    .await?;
-    Ok(())
-}
 
 /// This account's tunnels on the server.
 pub async fn tunnels<T: Transport>(
@@ -324,21 +216,4 @@ pub async fn server_metrics_history<T: Transport>(
 ) -> Result<serde_json::Value, SyncError> {
     let path = format!("{}?since={since_ms}", paths::metrics_history(host));
     call(client, shared, Method::Get, &path, NO_BODY).await
-}
-
-#[cfg(test)]
-mod clamp_tests {
-    use super::clamp_ignore;
-
-    #[test]
-    fn the_ignore_list_fits_the_servers_limits() {
-        let long = "x".repeat(4097);
-        let ok = "y".repeat(4096);
-        let list = vec!["/a".to_string(), long, ok.clone()];
-        assert_eq!(clamp_ignore(list), ["/a".to_string(), ok]);
-        let many: Vec<String> = (0..70).map(|i| format!("/m{i}")).collect();
-        let got = clamp_ignore(many.clone());
-        assert_eq!(got.len(), 64);
-        assert_eq!(got[..], many[..64]);
-    }
 }

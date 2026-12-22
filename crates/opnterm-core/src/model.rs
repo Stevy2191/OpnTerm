@@ -103,122 +103,18 @@ pub enum DeviceProfile {
     Named(String),
 }
 
+/// Where a host's connections are made ("Connect from"). Only a server
+/// workspace has a server: in a Local one it is always `Direct` (see
+/// [`crate::inherit::resolve`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Route {
+    /// This device.
     Direct,
+    /// The OpnTerm server, which keeps its sessions running when the app
+    /// or the tab closes. What the server can't run (it is out of reach, or
+    /// the host needs something only the device has) connects from the
+    /// device.
     ViaServer,
-}
-
-/// Whether the OpnTerm server may connect to a host by itself ("Server
-/// sessions"). Off by default: the apps and the browser then connect
-/// end to end, and the server never sees the host's credential. Turning it
-/// on hands the server what it needs for that host only, so a compromised
-/// server can read that credential and those sessions. The apps never need
-/// the server to connect: with the server out of reach they connect
-/// directly, as with `Off`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum ServerSessions {
-    Off,
-    /// Level 1: the credential is handed over when a server session starts
-    /// and kept in the server's memory only, for that session.
-    PerSession,
-    /// Level 2: the credential is kept on the server, sealed with the
-    /// server's key, so tunnels and checks can run when no app is open.
-    Stored,
-}
-
-impl ServerSessions {
-    pub fn is_on(self) -> bool {
-        self != Self::Off
-    }
-
-    /// The setting's name in editors.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::PerSession => "Sessions on the server",
-            Self::Stored => "Credential kept on the server",
-        }
-    }
-
-    /// What the choice means, under the setting.
-    pub fn explanation(self) -> &'static str {
-        match self {
-            Self::Off => {
-                "OpnTerm connects from your device, end to end. The server never \
-                 sees this host's credential or what its sessions show."
-            }
-            Self::PerSession => {
-                "Sessions can run on your OpnTerm server and keep running when \
-                 you close the app or the tab, so you can pick them up from another device. \
-                 The credential is handed to the server for each session and kept only in its \
-                 memory. When the server can't be reached, OpnTerm connects directly as usual."
-            }
-            Self::Stored => {
-                "Like sessions on the server, and the server also keeps the \
-                 credential (sealed with its own key), so tunnels and checks can run when no \
-                 device is on. When the server can't be reached, OpnTerm connects directly as \
-                 usual."
-            }
-        }
-    }
-
-    /// The question asked before turning it on, as (title, body, button),
-    /// for one host or for the hosts in a folder. `None` for `Off`.
-    pub fn confirmation(self, folder: bool) -> Option<(String, String, &'static str)> {
-        let (this, these, is) = if folder {
-            (
-                "the hosts in this folder",
-                "these hosts (all in this folder that don\u{2019}t set their own)",
-                "are",
-            )
-        } else {
-            ("this host", "this host", "is")
-        };
-        let tail = format!(
-            "It can read everything shown in those sessions. If the server is ever \
-             compromised, so {is} {these}. Hosts left off are not affected."
-        );
-        match self {
-            Self::Off => None,
-            Self::PerSession => Some((
-                format!("Let the server connect to {this}?"),
-                format!(
-                    "Your OpnTerm server will get the credential of {these} each time a \
-                     session starts, kept only in its memory. {tail}"
-                ),
-                "Turn on",
-            )),
-            Self::Stored => Some((
-                format!("Keep the credential of {this} on the server?"),
-                format!(
-                    "Your OpnTerm server will keep the credential of {these}, sealed with the \
-                     server\u{2019}s own key, and can connect at any time, also when none of \
-                     your devices is on. {tail}"
-                ),
-                "Keep it on the server",
-            )),
-        }
-    }
-
-    /// Whether changing from `before` to `self` hands the server more (and
-    /// so asks first).
-    pub fn hands_over_more(self, before: Self) -> bool {
-        let rank = |s: Self| match s {
-            Self::Off => 0,
-            Self::PerSession => 1,
-            Self::Stored => 2,
-        };
-        rank(self) > rank(before)
-    }
-
-    /// The badge on opted-in hosts.
-    pub fn badge(self) -> Option<&'static str> {
-        match self {
-            Self::Off => None,
-            Self::PerSession | Self::Stored => Some("Server"),
-        }
-    }
 }
 
 /// What a terminal tab does when the connection drops.
@@ -328,11 +224,6 @@ pub struct HostSettings {
     /// only runs once it was approved on this computer. Added after 0.2.6;
     /// older records inherit.
     pub proxy_command: Inheritable<Option<String>>,
-    /// Let the OpnTerm server connect to the host by itself (see
-    /// [`ServerSessions`]). Folders pass it down. Importing a file always
-    /// resets it to inherit, so a file never turns it on. Added with server
-    /// sessions; older records inherit, and the app default is off.
-    pub server_sessions: Inheritable<ServerSessions>,
     /// Reach the host through a WireGuard network of the workspace
     /// (`crate::network`). `Value(None)` is none. Folders pass it down.
     /// With a jump host it carries the connection to the first jump host;
@@ -419,8 +310,6 @@ pub struct HostSettingsRecord {
     #[serde(default = "inherit")]
     pub proxy_command: Inheritable<Option<String>>,
     #[serde(default = "inherit")]
-    pub server_sessions: Inheritable<ServerSessions>,
-    #[serde(default = "inherit")]
     pub network: Inheritable<Option<NetworkId>>,
     /// Always written, like `remote_forwards`.
     #[serde(default)]
@@ -485,7 +374,6 @@ impl From<HostSettingsRecord> for HostSettings {
             start_tunnels: r.start_tunnels,
             jump_host: r.jump_host,
             proxy_command: r.proxy_command,
-            server_sessions: r.server_sessions,
             network: r.network,
             about: r.about,
         }
@@ -553,7 +441,6 @@ impl From<HostSettings> for HostSettingsRecord {
             start_tunnels: s.start_tunnels,
             jump_host: s.jump_host,
             proxy_command: s.proxy_command,
-            server_sessions: s.server_sessions,
             network: s.network,
             about: s.about,
         }
@@ -598,7 +485,6 @@ impl Default for HostSettings {
             start_tunnels: false,
             jump_host: Inheritable::Inherit,
             proxy_command: Inheritable::Inherit,
-            server_sessions: Inheritable::Inherit,
             network: Inheritable::Inherit,
             about: crate::about::HostAbout::default(),
         }
@@ -621,7 +507,7 @@ impl HostSettings {
                 kind: CredentialKind::AskEveryTime,
             })),
             device_profile: Inheritable::Value(DeviceProfile::Auto),
-            route: Inheritable::Value(Route::Direct),
+            route: Inheritable::Value(Route::ViaServer),
             algorithms: Inheritable::Value(AlgorithmPolicy::modern()),
             keepalive_secs: Inheritable::Value(30),
             scrollback: Inheritable::Value(10_000),
@@ -650,7 +536,6 @@ impl HostSettings {
             start_tunnels: false,
             jump_host: Inheritable::Value(None),
             proxy_command: Inheritable::Value(None),
-            server_sessions: Inheritable::Value(ServerSessions::Off),
             network: Inheritable::Value(None),
             about: crate::about::HostAbout::default(),
         }

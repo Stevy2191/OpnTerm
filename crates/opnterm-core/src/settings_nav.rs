@@ -969,7 +969,7 @@ static INDEX: &[Entry] = &[
         P::ServerSessions,
         "sessions.server-sessions",
         "Server sessions",
-        "sessions run by server credentials kept",
+        "sessions run by server tunnels checks",
         DW,
     ),
     e(

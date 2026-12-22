@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Routing section: where SSH is opened from, jump hosts, the network,
-//! a proxy command and server sessions.
+//! The Routing section: where SSH is opened from, jump hosts, the network
+//! and a proxy command.
 
 use super::Props;
 use super::controls::{Choice, note, select_ctl};
-use super::form::{route_value, server_of, server_value};
-use crate::modal::{Ask, ask_then, segments};
+use super::form::route_value;
+use crate::modal::segments;
 use leptos::prelude::*;
-use opnterm_web_core::core::model::{Inheritable, ServerSessions, WorkspaceKind};
+use opnterm_web_core::core::model::WorkspaceKind;
 use opnterm_web_core::editing::jump_targets;
 use opnterm_web_core::host_editor::RowId;
 
@@ -17,7 +17,6 @@ pub(super) fn control(id: RowId, p: Props) -> AnyView {
         RowId::JumpHosts => jump_hosts(p).into_any(),
         RowId::Network => network(p).into_any(),
         RowId::ProxyCommand => proxy_command(p).into_any(),
-        RowId::ServerSessions => server_sessions(p).into_any(),
         _ => ().into_any(),
     }
 }
@@ -44,8 +43,8 @@ fn open_ssh_from(p: Props) -> impl IntoView {
     let tip = (!server).then_some("Needs a server");
     view! {
         <div class="field he-seg">
-            <span class="caption sr-only">"Open SSH from"</span>
-            <div class="segments" role="radiogroup" aria-label="Open SSH from">
+            <span class="caption sr-only">"Connect from"</span>
+            <div class="segments" role="radiogroup" aria-label="Connect from">
                 {["Automatic", "This device", "Through a server"]
                     .into_iter()
                     .enumerate()
@@ -188,59 +187,6 @@ fn proxy_command(p: Props) -> impl IntoView {
                      after you approve it."
                 </span>
             </Show>
-        </div>
-    }
-}
-
-/// Server sessions, with the question before handing the server more.
-pub(super) fn server_sessions(p: Props) -> impl IntoView {
-    let (env, f) = (p.env, p.form);
-    let own = env.kind.is_host();
-    let c = Choice::new(f.server, |e| {
-        (
-            server_value(e.server_sessions.value).into(),
-            e.server_sessions.source,
-        )
-    });
-    let options = || {
-        [
-            ServerSessions::Off,
-            ServerSessions::PerSession,
-            ServerSessions::Stored,
-        ]
-        .into_iter()
-        .map(|v| (server_value(v).to_string(), v.label().to_string()))
-        .collect::<Vec<_>>()
-    };
-    // The effective choice for a value (inherit: what it inherits).
-    let effective = move |v: &str| match server_of(v) {
-        Inheritable::Value(x) => x,
-        Inheritable::Inherit => match server_of(&c.inherited(env)) {
-            Inheritable::Value(x) => x,
-            Inheritable::Inherit => ServerSessions::Off,
-        },
-    };
-    let pick = Callback::new(move |next: String| {
-        let prev = f.server.get_untracked();
-        let (before, after) = (effective(&prev), effective(&next));
-        let question = after
-            .hands_over_more(before)
-            .then(|| after.confirmation(!own))
-            .flatten();
-        match question {
-            None => f.server.set(next),
-            Some((title, body, action)) => {
-                ask_then(Ask::new(&title, &body, action, false), move || {
-                    f.server.set(next)
-                });
-            }
-        }
-    });
-    let explanation = move || effective(&f.server.get()).explanation().to_string();
-    view! {
-        <div class="he-stack">
-            {select_ctl(env, "Server sessions", c, options, Some(pick))}
-            <span class="caption">{explanation}</span>
         </div>
     }
 }

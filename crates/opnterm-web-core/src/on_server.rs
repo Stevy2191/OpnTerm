@@ -1,47 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What the web page shows of the server's sessions and kept hosts beside
-//! each host (#76): the sidebar's markers and the host menu's Attach.
-
-use std::collections::HashMap;
+//! What the web page shows of the server's sessions beside each host
+//! (#76): the host menu's Attach.
 
 use opnterm_core::ids::HostId;
-use opnterm_proto::level2::StoredList;
 use opnterm_proto::server_sessions::{Kind, RunningList};
-
-/// A host's marks in the sidebar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Marks {
-    /// A terminal or files session runs on the server for it.
-    pub running: bool,
-    /// The server keeps its credential (level 2).
-    pub kept: bool,
-}
-
-impl Marks {
-    /// The marker's tooltip, or `None` for no marker.
-    pub fn title(self) -> Option<&'static str> {
-        match (self.running, self.kept) {
-            (false, false) => None,
-            (true, false) => Some("A session runs on the server: open Server to attach"),
-            (false, true) => Some("Kept on the server: the server keeps its credential"),
-            (true, true) => {
-                Some("A session runs on the server, and the server keeps its credential")
-            }
-        }
-    }
-}
-
-/// Every host's marks, from the lists last fetched.
-pub fn marks(running: Option<&RunningList>, kept: Option<&StoredList>) -> HashMap<HostId, Marks> {
-    let mut out: HashMap<HostId, Marks> = HashMap::new();
-    for r in running.map(|r| r.sessions.as_slice()).unwrap_or_default() {
-        out.entry(HostId(r.host)).or_default().running = true;
-    }
-    for c in kept.map(|k| k.credentials.as_slice()).unwrap_or_default() {
-        out.entry(HostId(c.host)).or_default().kept = true;
-    }
-    out
-}
 
 /// The newest terminal session running on the server for `host`, to
 /// attach to from the host's menu.
@@ -82,37 +44,6 @@ mod tests {
             idle_secs: 86_400,
             idle_tmux_secs: 0,
         }
-    }
-
-    #[test]
-    fn a_host_with_a_running_session_is_marked() {
-        let l = list(vec![run(1, Kind::Terminal, 10)]);
-        let m = marks(Some(&l), None);
-        let kept = StoredList {
-            credentials: vec![],
-        };
-        assert!(marks(None, Some(&kept)).is_empty());
-        assert_eq!(
-            m.get(&HostId(uuid::Uuid::from_u128(1))),
-            Some(&Marks {
-                running: true,
-                kept: false
-            })
-        );
-        assert!(!m.contains_key(&HostId(uuid::Uuid::from_u128(2))));
-    }
-
-    #[test]
-    fn no_marks_means_no_marker() {
-        assert_eq!(Marks::default().title(), None);
-        assert!(
-            Marks {
-                running: true,
-                kept: true
-            }
-            .title()
-            .is_some()
-        );
     }
 
     #[test]

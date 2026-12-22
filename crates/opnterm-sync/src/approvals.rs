@@ -7,6 +7,8 @@
 //! than #110 answers `NotFound` to every call here; [`not_supported`] tells
 //! that apart so the apps can hide approvals.
 
+use std::collections::HashMap;
+
 use opnterm_core::approvals::Details;
 use opnterm_core::ids::HostId;
 use opnterm_core::run_history::Again;
@@ -187,7 +189,32 @@ pub async fn admin_log<T: Transport>(
     .await
 }
 
-/// Tells the server which rules hold a kept host (level 2).
+/// Tells the server which rules hold each host of `want`, so it holds what
+/// it does there by itself (a tunnel, a scheduled snippet, a session): it
+/// matches no rule to a tag, folder or workspace. Hosts sent before
+/// (`sent`) with the same rules are left out, and those no rule ever held.
+/// Each one sent goes into `done`, also when a later one fails.
+pub async fn send_held<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    want: &HashMap<HostId, Vec<Uuid>>,
+    sent: &HashMap<HostId, Vec<Uuid>>,
+    done: &mut Vec<(HostId, Vec<Uuid>)>,
+) -> Result<(), SyncError> {
+    for (h, rules) in want {
+        let same = match sent.get(h) {
+            Some(before) => before == rules,
+            None => rules.is_empty(),
+        };
+        if !same {
+            put_held(client, shared, *h, rules.clone()).await?;
+            done.push((*h, rules.clone()));
+        }
+    }
+    Ok(())
+}
+
+/// Tells the server which rules hold one host.
 pub async fn put_held<T: Transport>(
     client: &ServerClient<T>,
     shared: &SharedSession,

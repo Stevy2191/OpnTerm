@@ -80,6 +80,9 @@ pub struct HostQuickAction {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HostSectionsInfo {
+    /// The server makes the host's connections (Connect from), as set on
+    /// it or inherited.
+    pub connect_server: bool,
     /// Seconds between keepalives (0: off).
     pub keepalive: SettingText,
     pub scrollback: SettingText,
@@ -320,10 +323,12 @@ pub(crate) fn sections_info(
         ..host.clone()
     };
     let chain = folder_chain(folders, host.folder);
+    let own = resolve(host, &chain, workspace, &[]);
     let e = resolve(&bare, &chain, workspace, &[]);
     let from = |s: &Source| from_text(s, folders);
     let s = &host.settings;
     HostSectionsInfo {
+        connect_server: opnterm_core::inherit::through_server(host, &own, workspace),
         keepalive: SettingText {
             own: own_text(&s.keepalive_secs),
             inherited: format!(
@@ -842,26 +847,17 @@ impl Core {
         workspace_id: String,
         input: HostSectionsInput,
     ) -> Result<bool, MobileError> {
-        let (ws, before) = {
-            let mut data = self.data();
-            let (ws, own, _) = defaults_info(&data, &workspace_id)?;
-            let mut next = own.clone();
-            apply_sections(&mut next, &input, Protocol::Ssh)?;
-            // Defaults hold no forwards of their own.
-            next.forwards = own.forwards.clone();
-            next.start_tunnels = own.start_tunnels;
-            if next == own {
-                return Ok(false);
-            }
-            let before = Self::scopes_before(&data, ws);
-            data.save_workspace_defaults(ws, &next)?;
-            (ws, before)
-        };
-        // Hosts inheriting Monitoring settings from here: the server learns
-        // what they resolve to now.
-        if let Some(before) = before {
-            self.push_changed_scopes(ws, &before);
+        let mut data = self.data();
+        let (ws, own, _) = defaults_info(&data, &workspace_id)?;
+        let mut next = own.clone();
+        apply_sections(&mut next, &input, Protocol::Ssh)?;
+        // Defaults hold no forwards of their own.
+        next.forwards = own.forwards.clone();
+        next.start_tunnels = own.start_tunnels;
+        if next == own {
+            return Ok(false);
         }
+        data.save_workspace_defaults(ws, &next)?;
         Ok(true)
     }
 }

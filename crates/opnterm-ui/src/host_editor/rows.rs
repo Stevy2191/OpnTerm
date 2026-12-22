@@ -196,12 +196,6 @@ impl HostEditor {
             RowId::JumpHosts => self.jump_hosts_ctl(ctx, theme, cx),
             RowId::Network => self.network_ctl(ctx, theme, cx),
             RowId::ProxyCommand => self.proxy_command_ctl(ctx, theme, cx),
-            RowId::ServerSessions => {
-                if !ctx.server_workspace() {
-                    return None;
-                }
-                self.server_sessions_ctl(ctx, theme, cx)
-            }
             RowId::HostKey => self.host_key_ctl(ctx, theme, cx),
             RowId::LegacyAlgorithms => self.legacy_ctl(ctx, theme, cx),
             RowId::AlgorithmLists => self.algorithm_lists_ctl(ctx, theme, cx),

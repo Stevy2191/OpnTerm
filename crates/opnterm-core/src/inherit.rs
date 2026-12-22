@@ -5,7 +5,7 @@ use crate::ids::SnippetId;
 use crate::ids::{CredentialId, FolderId, HostId, NetworkId};
 use crate::model::{
     Credential, CredentialChoice, CredentialKind, DeviceProfile, Folder, Host, HostSettings,
-    Inheritable, OnDrop, OnExit, Route, ServerSessions, Workspace,
+    Inheritable, OnDrop, OnExit, Route, Workspace, WorkspaceKind,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,8 +48,6 @@ pub struct EffectiveSettings {
     pub jump_host: Sourced<Option<HostId>>,
     /// The command that carries the connection, if any (ProxyCommand).
     pub proxy_command: Sourced<Option<String>>,
-    /// Whether the server may connect to the host by itself.
-    pub server_sessions: Sourced<ServerSessions>,
     /// The WireGuard network to reach the host through, if any (see
     /// [`crate::network::network_route`]).
     pub network: Sourced<Option<NetworkId>>,
@@ -83,7 +81,6 @@ pub enum InheritField {
     Metrics,
     JumpHost,
     ProxyCommand,
-    ServerSessions,
     Network,
     IgnoreMounts,
     KeepaliveMaxMisses,
@@ -175,7 +172,14 @@ pub fn resolve(
     EffectiveSettings {
         credential: resolve_credential(&layers, credentials),
         device_profile: pick(&layers, |s| &s.device_profile),
-        route: pick(&layers, |s| &s.route),
+        route: match workspace.kind {
+            WorkspaceKind::Server { .. } => pick(&layers, |s| &s.route),
+            // No server to go through.
+            WorkspaceKind::Local => Sourced {
+                value: Route::Direct,
+                source: Source::App,
+            },
+        },
         algorithms: pick(&layers, |s| &s.algorithms),
         keepalive_secs: pick(&layers, |s| &s.keepalive_secs),
         scrollback: pick(&layers, |s| &s.scrollback),
@@ -186,7 +190,6 @@ pub fn resolve(
         metrics: pick(&layers, |s| &s.metrics),
         jump_host: pick(&layers, |s| &s.jump_host),
         proxy_command: pick(&layers, |s| &s.proxy_command),
-        server_sessions: pick(&layers, |s| &s.server_sessions),
         network: pick(&layers, |s| &s.network),
         ignore_mounts: pick(&layers, |s| &s.ignore_mounts),
         keepalive_max_misses: pick(&layers, |s| &s.keepalive_max_misses),
@@ -202,6 +205,15 @@ pub fn resolve(
         container_alerts: pick(&layers, |s| &s.container_alerts),
         job_alerts: pick(&layers, |s| &s.job_alerts),
     }
+}
+
+/// Whether `host` connects from the server (its Connect from): always, or
+/// (Automatic) when the device can't reach it by itself. `e`: from
+/// [`resolve`]. What the server can't run connects from the device anyway:
+/// [`crate::hub_target::server_runs`].
+pub fn through_server(host: &Host, e: &EffectiveSettings, workspace: &Workspace) -> bool {
+    matches!(workspace.kind, WorkspaceKind::Server { .. })
+        && (host.settings.about.automatic || e.route.value == Route::ViaServer)
 }
 
 /// The mounts and filesystem types `host` never alerts on: its own list,
@@ -221,8 +233,8 @@ pub fn ignore_mounts(host: &Host, folders: &[Folder], defaults: &HostSettings) -
 
 /// What monitoring does for one host, as resolved from the host, its
 /// folders, the workspace defaults and the app (the "Monitoring" section).
-/// The server gets the same values (`PUT .../stored/{host}/scope`), so a
-/// host is judged the same wherever it is checked.
+/// The server works out the same values, so a host is judged the same
+/// wherever it is checked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MonitorScope {
     pub metrics: bool,
@@ -258,70 +270,6 @@ pub fn monitor_scope(host: &Host, folders: &[Folder], defaults: &HostSettings) -
         watch_paths: host.settings.watch_paths.clone(),
         status_check_secs: pick(&layers, |s| &s.status_check_secs).value,
     }
-}
-
-/// Whether `host` keeps its credential on the server: server sessions
-/// resolve to Stored for it.
-pub fn keeps_credential(host: &Host, folders: &[Folder], defaults: &HostSettings) -> bool {
-    let app = HostSettings::app_defaults();
-    let chain = folder_chain(folders, host.folder);
-    let layers: Vec<(&HostSettings, Source)> = std::iter::once((&host.settings, Source::Host))
-        .chain(chain.iter().map(|f| (&f.defaults, Source::Folder(f.id))))
-        .chain([(defaults, Source::Workspace), (&app, Source::App)])
-        .collect();
-    pick(&layers, |s| &s.server_sessions).value == ServerSessions::Stored
-}
-
-/// A workspace's hosts, folders and Host defaults as they were before a
-/// save, for [`changed_scopes`].
-#[derive(Clone, Debug)]
-pub struct ScopeSnapshot {
-    hosts: Vec<Host>,
-    folders: Vec<Folder>,
-    defaults: HostSettings,
-}
-
-impl ScopeSnapshot {
-    pub fn new(hosts: &[Host], folders: &[Folder], defaults: &HostSettings) -> Self {
-        Self {
-            hosts: hosts.to_vec(),
-            folders: folders.to_vec(),
-            defaults: defaults.clone(),
-        }
-    }
-}
-
-/// The scope to tell the server after a save that may have changed a
-/// Monitoring setting through a folder's Host settings or the workspace's
-/// Host defaults (or the hosts themselves): each host that keeps its
-/// credential on the server (server sessions resolve to Stored, judged
-/// after the save) and whose whole resolved [`MonitorScope`] differs from
-/// before, with the new one. A host that overrides a setting resolves to
-/// the same value before and after, so it is not returned. A host that is new, or that just became Stored, is
-/// returned: the server has no scope for it yet. `before` is taken just
-/// ahead of the save with [`ScopeSnapshot::new`]; `after` is the
-/// workspace's hosts, folders and Host defaults once it is saved.
-pub fn changed_scopes(
-    before: &ScopeSnapshot,
-    after: (&[Host], &[Folder], &HostSettings),
-) -> Vec<(HostId, MonitorScope)> {
-    let (bh, bf, bd) = (&before.hosts[..], &before.folders[..], &before.defaults);
-    let (ah, af, ad) = after;
-    ah.iter()
-        .filter(|h| keeps_credential(h, af, ad))
-        .filter_map(|h| {
-            let now = monitor_scope(h, af, ad);
-            let was = bh
-                .iter()
-                .find(|b| b.id == h.id)
-                .filter(|b| keeps_credential(b, bf, bd))
-                .map(|b| monitor_scope(b, bf, bd));
-            match was {
-                Some(w) if w == now => None,
-                _ => Some((h.id, now)),
-            }
-        })
-        .collect()
 }
 
 /// The sudo password to offer for `host`: its own, else the nearest
@@ -366,7 +314,6 @@ pub fn clear_override(host: &mut Host, field: InheritField) {
         InheritField::Metrics => s.metrics = Inheritable::Inherit,
         InheritField::JumpHost => s.jump_host = Inheritable::Inherit,
         InheritField::ProxyCommand => s.proxy_command = Inheritable::Inherit,
-        InheritField::ServerSessions => s.server_sessions = Inheritable::Inherit,
         InheritField::Network => s.network = Inheritable::Inherit,
         InheritField::IgnoreMounts => s.ignore_mounts = Inheritable::Inherit,
         InheritField::KeepaliveMaxMisses => s.keepalive_max_misses = Inheritable::Inherit,

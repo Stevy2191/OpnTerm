@@ -153,7 +153,7 @@ struct Watched {
     /// The first connection goes through a WireGuard network: the up/down
     /// check goes through it too.
     network: bool,
-    /// Its sessions run on the server (Server sessions on): the server's
+    /// Its sessions run on the server (Connect from): the server's
     /// recent sample stands in when the app can't reach it (#98).
     on_server: bool,
 }
@@ -546,7 +546,7 @@ impl CollectorRunner {
                     broken_route: plan.jumps.is_err(),
                     protocol: h.protocol,
                     network: plan.network().is_some(),
-                    on_server: plan.settings.server_sessions.value.is_on(),
+                    on_server: plan.on_server,
                 };
                 if self
                     .hosts
@@ -1184,7 +1184,7 @@ fn poll_servers(data: &Entity<AppData>, now: i64, cx: &mut App) {
     for ws in due {
         let Some(rx) =
             crate::server_sessions::session_call(data, ws, cx, |client, shared| async move {
-                opnterm_sync::level2::server_metrics(&client, &shared).await
+                opnterm_sync::hub_work::server_metrics(&client, &shared).await
             })
         else {
             continue;

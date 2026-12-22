@@ -220,7 +220,7 @@ impl Core {
         for (client, shared) in live {
             let m = self
                 .runtime
-                .block_on(opnterm_sync::level2::server_metrics(&client, &shared))
+                .block_on(opnterm_sync::hub_work::server_metrics(&client, &shared))
                 .ok()
                 .and_then(|v| serde_json::from_value::<ServerMetrics>(v).ok());
             if let Some(m) = m

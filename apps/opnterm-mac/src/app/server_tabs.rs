@@ -247,7 +247,7 @@ impl Shell {
     ) {
         let on = self
             .plan_for(ws, host, cx)
-            .is_ok_and(|p| p.settings.server_sessions.value.is_on());
+            .is_ok_and(|p| p.terminal_on_server());
         let live = ServerSessions::live_for(&self.data, ws, cx);
         let (Some((client, shared)), true) = (live, on) else {
             self.start_remote(tab, INITIAL_SIZE, cx);

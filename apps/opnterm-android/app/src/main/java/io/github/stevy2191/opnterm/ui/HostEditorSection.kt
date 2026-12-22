@@ -89,7 +89,7 @@ fun SearchRows(rows: List<EditorRow>, sections: List<EditorSection>, none: Strin
 private val SSH_ONLY = setOf(
     "SignInAs", "UseAgent", "SudoPassword", "Keepalive", "KeepaliveMaxMisses", "AgentForwarding",
     "Environment", "FilesOpenIn", "Tmux", "FillSudo", "FillSu", "PortForwards", "AgentForwardingMirror",
-    "OpenSshFrom", "JumpHosts", "ProxyCommand", "ServerSessions", "HostKey", "LegacyAlgorithms",
+    "JumpHosts", "ProxyCommand", "ServerTunnels", "HostKey", "LegacyAlgorithms",
     "AlgorithmLists", "StartupSnippet",
 )
 
@@ -98,12 +98,12 @@ fun rowShown(id: String, ssh: Boolean): Boolean = ssh || id !in SSH_ONLY
 
 /**
  * Rows of the phone that are not in the shared model: the pin, this host's
- * snippets and what its server keeps. They show at the end of their section.
+ * snippets and its tunnels on the server. They show at the end of their section.
  */
 val PHONE_ROWS = listOf(
     EditorRow("Pin", "Look", "Pin to top", "Pinned hosts come first in the list and show on Home (this phone).", ""),
     EditorRow("Snippets", "Terminal", "Snippets for this host", "Those only for it, and how many show for every host.", ""),
-    EditorRow("KeptOnServer", "Routing", "Kept on the server", "Tunnels and credentials the server keeps for this host.", ""),
+    EditorRow("ServerTunnels", "Forwarding", "Tunnels on the server", "The server listens on a port and forwards each connection through this host, also with the phone off.", ""),
 )
 
 /**

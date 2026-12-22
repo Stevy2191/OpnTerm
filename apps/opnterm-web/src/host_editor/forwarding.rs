@@ -73,7 +73,7 @@ fn port_forwards(p: Props) -> impl IntoView {
         }
     };
     let tunnels = match (p.existing, p.proto.get_untracked()) {
-        (true, Protocol::Ssh) => view! { <crate::kept::HostTunnels host=p.host_id /> }.into_any(),
+        (true, Protocol::Ssh) => view! { <crate::tunnels::HostTunnels host=p.host_id /> }.into_any(),
         (true, _) => view! { <p class="caption">"Tunnels go through SSH hosts only."</p> }.into_any(),
         (false, _) => view! {
             <p class="caption">"Save the host first; then tunnels on the server can be added here."</p>

@@ -6,7 +6,9 @@
 
 use crate::algorithms::AlgorithmPolicy;
 use crate::forward::PortForward;
-use crate::inherit::{EffectiveSettings, ResolvedCredential, folder_chain, resolve};
+use crate::inherit::{
+    EffectiveSettings, ResolvedCredential, folder_chain, resolve, through_server,
+};
 use crate::jump::{JumpError, JumpHop, jump_chain};
 use crate::model::{CredentialKind, Host, Protocol, Workspace};
 use crate::repo::{KnownHostEntry, WorkspaceSnapshot};
@@ -55,11 +57,7 @@ pub fn target_for(
     ws: &Workspace,
     use_: TargetUse,
 ) -> Result<ss::Target, String> {
-    // Only SSH starts forwards.
-    if use_ == TargetUse::Session
-        && host.protocol == Protocol::Ssh
-        && !PortForward::active(&host.settings.forwards).is_empty()
-    {
+    if use_ == TargetUse::Session && starts_forwards(host) {
         return Err(has_forwards(&host.name));
     }
     target_through(
@@ -68,6 +66,26 @@ pub fn target_for(
         &jump_hops(host, snap, ws),
         &snap.known_hosts,
     )
+}
+
+/// Whether the server makes `host`'s connections: it connects from there
+/// (Connect from), and the server can sign in to it by itself. `settings`
+/// and `jumps`: from [`effective`] and [`jump_hops`]. A terminal on a
+/// device that starts the host's port forwards stays on that device (see
+/// [`starts_forwards`]).
+pub fn server_runs(
+    host: &Host,
+    settings: &EffectiveSettings,
+    jumps: &Result<Vec<JumpHop>, JumpError>,
+    ws: &Workspace,
+) -> bool {
+    through_server(host, settings, ws) && target_through(host, settings, jumps, &[]).is_ok()
+}
+
+/// Whether opening a terminal on `host` starts port forwards on the device.
+pub fn starts_forwards(host: &Host) -> bool {
+    // Only SSH starts forwards.
+    host.protocol == Protocol::Ssh && !PortForward::active(&host.settings.forwards).is_empty()
 }
 
 /// Why a session of a host with port forwards stays on the device.

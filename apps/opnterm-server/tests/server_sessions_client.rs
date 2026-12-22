@@ -9,9 +9,7 @@ mod common;
 use common::*;
 use opnterm_core::session::{CloseReason, SessionEvent, SessionHandle, SessionInput};
 use opnterm_proto::AdminSettings;
-use opnterm_proto::server_sessions::{
-    self as ss, Kind, Level, Policy, Protocol, Secret, Size, Target,
-};
+use opnterm_proto::server_sessions::{Kind, Policy, Size};
 use opnterm_sync::server_run::{Start, StartError, start};
 use opnterm_sync::*;
 use std::io::{Read, Write};
@@ -156,10 +154,10 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
             &shared,
         );
 
-        // Off on the server (a new server starts with them on): unavailable,
-        // so the app connects directly.
+        // Off on the server (a new server starts with them on): the app
+        // connects directly.
         set_levels(&c, &shared, false, false).await;
-        assert!(matches!(go(host).await, Err(StartError::Unavailable(_))));
+        assert!(matches!(go(host).await, Err(StartError::Off)));
         admin_set_settings(
             &c,
             &shared,
@@ -520,11 +518,11 @@ fn files_with(dir: &std::path::Path, needle: &[u8]) -> Vec<String> {
     hits
 }
 
-/// Level 1 keeps nothing on disk: a whole session (what the host showed and
-/// what was typed) and the handed-over credential appear in no file of the
-/// server's data directory, the database's journal included.
+/// A session is kept nowhere on disk: what the host showed and what was
+/// typed appear in no file of the server's data directory, the database's
+/// journal included.
 #[test]
-fn level_1_writes_nothing_of_a_session_to_disk() {
+fn nothing_of_a_session_is_written_to_disk() {
     let dir = tempfile::tempdir().unwrap();
     let key = b64(&KEY);
     let s = Server::start_with(
@@ -542,7 +540,6 @@ fn level_1_writes_nothing_of_a_session_to_disk() {
         admin_set_server_sessions(&c, &shared, me, true)
             .await
             .unwrap();
-        let pinned = ss::public_key(&KEY);
         let host = seed(
             |at| moved::Moved::new(&s, at, me).telnet(&s, at, port),
             &shared,
@@ -559,35 +556,9 @@ fn level_1_writes_nothing_of_a_session_to_disk() {
             .unwrap();
         read_until(&mut h, "> typed-secret-7f3a9c").await;
         end_server_session(&c, &shared, running.id).await.unwrap();
-        // A level 1 SSH handoff that is never used: its password too.
-        let b = ss::seal(
-            &pinned,
-            me,
-            Uuid::new_v4(),
-            Level::PerSession,
-            now(),
-            &Target {
-                protocol: Protocol::Ssh,
-                address: "127.0.0.1".into(),
-                port: 1,
-                username: "u".into(),
-                secret: Secret::Password {
-                    password: zeroize::Zeroizing::new("handed-over-pw-51d2".into()),
-                },
-                known_hosts: vec![],
-                jump: None,
-                algorithms: vec![],
-            },
-        )
-        .unwrap();
-        hand_off(&c, &shared, &b).await.unwrap();
     });
     s.stop();
-    for needle in [
-        &b"typed-secret-7f3a9c"[..],
-        b"handed-over-pw-51d2",
-        key.as_bytes(),
-    ] {
+    for needle in [&b"typed-secret-7f3a9c"[..], key.as_bytes()] {
         let hits = files_with(dir.path(), needle);
         assert!(
             hits.is_empty(),

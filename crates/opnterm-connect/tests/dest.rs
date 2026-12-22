@@ -239,7 +239,6 @@ fn target(known_hosts: Vec<KnownHostEntry>) -> Target {
             metrics: v(true),
             jump_host: v(None),
             proxy_command: v(None),
-            server_sessions: v(ServerSessions::Off),
             network: v(None),
             ignore_mounts: v(Vec::new()),
             keepalive_max_misses: v(3),

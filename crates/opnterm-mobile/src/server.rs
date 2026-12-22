@@ -879,12 +879,12 @@ impl Core {
             .ok_or(MobileError::Locked)?;
         let status = self
             .runtime
-            .block_on(opnterm_sync::level2::server_status(&client, &shared))
+            .block_on(opnterm_sync::hub_work::server_status(&client, &shared))
             .map_err(server_err)?;
         // Monitoring is optional: the card shows without it.
         let metrics = self
             .runtime
-            .block_on(opnterm_sync::level2::server_metrics(&client, &shared))
+            .block_on(opnterm_sync::hub_work::server_metrics(&client, &shared))
             .ok()
             .and_then(|v| serde_json::from_value::<ServerMetrics>(v).ok());
         let names: HashMap<String, String> = self

@@ -52,7 +52,6 @@ mod jobs;
 #[cfg(target_arch = "wasm32")]
 mod join;
 #[cfg(target_arch = "wasm32")]
-mod kept;
 #[cfg(target_arch = "wasm32")]
 mod look;
 #[cfg(target_arch = "wasm32")]
@@ -92,6 +91,8 @@ mod tmux;
 mod toast;
 #[cfg(target_arch = "wasm32")]
 mod topology;
+#[cfg(target_arch = "wasm32")]
+mod tunnels;
 #[cfg(target_arch = "wasm32")]
 mod welcome;
 

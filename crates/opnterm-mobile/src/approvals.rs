@@ -42,7 +42,7 @@ use crate::services::ServiceActionKind;
 
 /// How long one round of calls to a server may take.
 const CALL: Duration = Duration::from_secs(20);
-/// Kept hosts' rules are sent again this often even when unchanged (for a
+/// The hosts' rules are sent again this often even when unchanged (for a
 /// host kept from another device).
 const HELD_EVERY_MS: i64 = 10 * 60 * 1000;
 /// How many ended requests the screen lists.
@@ -65,7 +65,7 @@ struct Book {
     identity: Option<Arc<KeyPair>>,
     /// Each request's details, opened here (`None`: they do not open).
     opened: HashMap<Uuid, Option<Details>>,
-    /// The rules last sent for each kept host, when, and their signature.
+    /// The rules last sent for each host, when, and their signature.
     held_sent: HashMap<HostId, Vec<Uuid>>,
     held_sig: Option<String>,
     held_at: i64,
@@ -78,7 +78,7 @@ pub(crate) struct Approvals {
     /// Android notifications to show (taken by the app).
     pending: Vec<ApprovalNotice>,
     /// Approved requests for what the server starts itself (a server
-    /// session's terminal, kept tunnels), by host and kind: taken by the
+    /// session's terminal, tunnels), by host and kind: taken by the
     /// call that starts it.
     armed: HashMap<(Uuid, ActionKind), Uuid>,
 }
@@ -590,7 +590,7 @@ impl Core {
 
     /// Account `a`'s approvals round: its identity (once per unlock), its
     /// rules and the requests changed since the last read, then the rules
-    /// that hold its kept hosts. Call with the server work lock held.
+    /// that hold its hosts. Call with the server work lock held.
     pub(crate) fn approvals_round(&self, a: AccountId) {
         let dir = self.approvals_dir();
         let (after, have_identity) = {
@@ -708,7 +708,7 @@ impl Core {
         self.approvals_state().pending.extend(notes);
     }
 
-    /// Sends the rules that hold each kept host of account `a` when they
+    /// Sends the rules that hold each host of account `a` when they
     /// changed (or every little while). Call with the server work lock
     /// held.
     fn send_held(&self, a: AccountId, user: Uuid) {
@@ -744,39 +744,27 @@ impl Core {
         let Some((client, shared)) = self.live_session(a) else {
             return;
         };
+        let mut done = Vec::new();
         let r = self.runtime.block_on(async {
-            tokio::time::timeout(CALL, async {
-                let kept = opnterm_sync::level2::stored_credentials(&client, &shared).await?;
-                let mut out = Vec::new();
-                for k in kept.credentials {
-                    let h = HostId(k.host);
-                    let Some(rules) = want.get(&h) else { continue };
-                    let before = sent.get(&h);
-                    if before == Some(rules) || (before.is_none() && rules.is_empty()) {
-                        continue;
-                    }
-                    sa::put_held(&client, &shared, h, rules.clone()).await?;
-                    out.push((h, rules.clone()));
-                }
-                Ok::<_, SyncError>(out)
-            })
+            tokio::time::timeout(
+                CALL,
+                sa::send_held(&client, &shared, &want, &sent, &mut done),
+            )
             .await
             .unwrap_or_else(|_| Err(SyncError::Network("timed out".into())))
         });
         self.settle(a, &shared);
-        if let Ok(done) = r {
-            let mut s = self.approvals_state();
-            let b = s.book(&dir, a);
-            for (h, rules) in done {
-                b.held_sent.insert(h, rules);
-            }
+        let mut s = self.approvals_state();
+        let b = s.book(&dir, a);
+        b.held_sent.extend(done);
+        if r.is_ok() {
             b.held_sig = Some(sig);
             b.held_at = now;
         }
     }
 
     /// Takes the approved request for what the server starts on host
-    /// `host` (a server session's terminal, kept tunnels), if one is armed.
+    /// `host` (a server session's terminal, tunnels), if one is armed.
     pub(crate) fn take_armed(&self, host: Uuid, kind: ActionKind) -> Option<Uuid> {
         self.approvals_state().armed.remove(&(host, kind))
     }

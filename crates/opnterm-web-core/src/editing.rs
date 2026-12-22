@@ -42,10 +42,6 @@ pub struct Inherited {
     pub tmux_value: bool,
     /// "Auto-detect (App default)".
     pub device: String,
-    /// "Off (App default)".
-    pub server_sessions: String,
-    /// The value itself (to ask before handing the server more).
-    pub server_sessions_value: opnterm_core::model::ServerSessions,
     /// "On (From folder “Lab”)".
     pub metrics: String,
     /// The value itself.
@@ -194,12 +190,6 @@ pub fn inherited(ws: &WorkspaceView, at: Layer) -> Inherited {
             crate::look::device_label(&e.device_profile.value),
             from(&e.device_profile.source)
         ),
-        server_sessions: format!(
-            "{} ({})",
-            e.server_sessions.value.label(),
-            from(&e.server_sessions.source)
-        ),
-        server_sessions_value: e.server_sessions.value,
         metrics: format!(
             "{} ({})",
             if e.metrics.value { "On" } else { "Off" },

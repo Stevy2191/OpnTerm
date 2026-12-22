@@ -33,8 +33,8 @@ pub enum TabKind {
     /// The Nmap page: builds a command and runs it in a terminal (one per
     /// window).
     Nmap,
-    /// What runs and is kept on the OpnTerm servers for the signed-in
-    /// accounts: sessions, kept hosts, scheduled snippets (one per window,
+    /// What runs on the OpnTerm servers for the signed-in
+    /// accounts: sessions, tunnels, scheduled snippets (one per window,
     /// #86).
     Server,
     /// The script library of a workspace (one per window, #18).

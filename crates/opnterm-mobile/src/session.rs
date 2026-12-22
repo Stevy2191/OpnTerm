@@ -752,7 +752,7 @@ impl Session {
                 .filter(|_| settings.sudo_autofill.value || settings.su_autofill.value),
             Target::Local => None,
         };
-        // The server first, for a host set to server sessions (it keeps
+        // The server first, for a host that connects from it (it keeps
         // running while the phone sleeps); the phone itself when it can't,
         // saying why.
         let note = match route {
@@ -798,7 +798,7 @@ impl Session {
                         }
                         Some(why)
                     }
-                    // Connect from Automatic, and the phone reaches it.
+                    // Nothing to say: the phone connects by itself.
                     Err(RouteError::Direct) => {
                         if let Some(core) = core.upgrade() {
                             core.note_on_server(&host_id, None);

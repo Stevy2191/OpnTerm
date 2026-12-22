@@ -3,7 +3,7 @@ use opnterm_core::host_editor::*;
 use opnterm_core::inherit::{InheritField, Source, folder_chain, resolve};
 use opnterm_core::model::{Folder, Host, Workspace};
 
-const ALL_FIELDS: [InheritField; 28] = [
+const ALL_FIELDS: [InheritField; 27] = [
     InheritField::Credential,
     InheritField::DeviceProfile,
     InheritField::Route,
@@ -17,7 +17,6 @@ const ALL_FIELDS: [InheritField; 28] = [
     InheritField::Metrics,
     InheritField::JumpHost,
     InheritField::ProxyCommand,
-    InheritField::ServerSessions,
     InheritField::Network,
     InheritField::IgnoreMounts,
     InheritField::KeepaliveMaxMisses,
@@ -63,7 +62,6 @@ fn every_inherit_field_has_a_row() {
             | InheritField::Metrics
             | InheritField::JumpHost
             | InheritField::ProxyCommand
-            | InheritField::ServerSessions
             | InheritField::Network
             | InheritField::IgnoreMounts
             | InheritField::KeepaliveMaxMisses
@@ -170,5 +168,20 @@ fn summaries_for_fixture() {
             "Direct",
             "Legacy algorithms off",
         ]
+    );
+}
+
+#[test]
+fn nothing_offers_server_sessions_per_host() {
+    // The rows are named by their ids' debug text here: an id has no text
+    // of its own.
+    for r in rows() {
+        assert_ne!(format!("{:?}", r.id), "ServerSessions");
+        assert_ne!(r.label, "Server sessions");
+    }
+    assert!(
+        rows()
+            .iter()
+            .any(|r| r.field == Some(InheritField::Route) && r.label == "Connect from")
     );
 }

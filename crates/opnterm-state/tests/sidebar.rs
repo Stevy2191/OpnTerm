@@ -256,32 +256,64 @@ fn reorder_inside_alphabetical_rejected() {
     assert!(plan.order_key > b.order_key);
 }
 
+/// A host the server can sign in to by itself.
+fn with_login(mut h: Host) -> Host {
+    h.settings.credential = CredentialChoice::Own(Box::new(Credential {
+        notes: String::new(),
+        id: opnterm_core::ids::CredentialId::new(),
+        workspace: h.workspace,
+        name: "ops".into(),
+        username: "ops".into(),
+        domain: None,
+        kind: CredentialKind::VaultPassword {
+            password: "made-up".into(),
+        },
+    }));
+    h
+}
+
 #[test]
-fn hosts_set_to_server_sessions_carry_the_badge() {
-    let w = ws("Team", WorkspaceKind::Local);
-    let mut f = folder(w.id, None, "lab", SortMode::Alphabetical, 1);
-    f.defaults.server_sessions = Inheritable::Value(ServerSessions::PerSession);
-    let inside = host(w.id, Some(f.id), "inside", "x", 1);
-    let mut opted_out = host(w.id, Some(f.id), "out", "x", 2);
-    opted_out.settings.server_sessions = Inheritable::Value(ServerSessions::Off);
-    let outside = host(w.id, None, "plain", "x", 1);
-    let snap = WorkspaceSnapshot {
-        folders: vec![f.clone()],
-        hosts: vec![inside, opted_out, outside],
-        ..Default::default()
+fn every_host_whose_tab_runs_on_the_server_carries_the_badge() {
+    let kind = WorkspaceKind::Server {
+        url: "https://opnterm.example.test".into(),
     };
-    let rows = build_rows(&[view(&w, snap)], "", &[f.id].into());
-    let badges: Vec<_> = rows
-        .iter()
-        .filter_map(|r| match r {
-            Row::Host { name, badge, .. } => Some((name.as_str(), *badge)),
-            _ => None,
-        })
-        .collect();
+    let badges = |kind: WorkspaceKind| {
+        let w = ws("Team", kind);
+        let mut lab = folder(w.id, None, "lab", SortMode::Alphabetical, 1);
+        lab.defaults.route = Inheritable::Value(Route::Direct);
+        let direct = with_login(host(w.id, Some(lab.id), "direct", "x", 1));
+        let mut own = with_login(host(w.id, Some(lab.id), "own choice", "x", 2));
+        own.settings.route = Inheritable::Value(Route::ViaServer);
+        // The server can't ask for a login, and forwards run on the device.
+        let asks = host(w.id, None, "asks", "x", 1);
+        let plain = with_login(host(w.id, None, "plain", "x", 2));
+        let mut forwards = with_login(host(w.id, None, "forwards", "x", 3));
+        forwards.settings.forwards = vec![opnterm_core::forward::PortForward::local(
+            8080,
+            "localhost",
+            80,
+        )];
+        let snap = WorkspaceSnapshot {
+            folders: vec![lab.clone()],
+            hosts: vec![direct, own, asks, plain, forwards],
+            ..Default::default()
+        };
+        build_rows(&[view(&w, snap)], "", &[lab.id].into())
+            .into_iter()
+            .filter_map(|r| match r {
+                Row::Host { name, badge, .. } => badge.map(|b| (name, b)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        badges,
-        vec![("inside", Some("Server")), ("out", None), ("plain", None)]
+        badges(kind),
+        [
+            ("own choice".to_string(), "Server"),
+            ("plain".to_string(), "Server")
+        ]
     );
+    assert_eq!(badges(WorkspaceKind::Local), []);
 }
 
 #[test]

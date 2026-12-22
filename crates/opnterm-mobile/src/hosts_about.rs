@@ -371,7 +371,7 @@ impl Core {
         for (client, shared) in live {
             let m = self
                 .runtime
-                .block_on(opnterm_sync::level2::server_metrics(&client, &shared))
+                .block_on(opnterm_sync::hub_work::server_metrics(&client, &shared))
                 .ok()
                 .and_then(|v| serde_json::from_value::<ServerMetrics>(v).ok());
             if let Some(m) = m {
@@ -394,16 +394,7 @@ impl Core {
             .filter(|f| !f.is_empty())
             .map(|f| parse_id(&f).map(FolderId))
             .transpose()?;
-        // A folder's Monitoring settings may differ from the old one's: the
-        // server learns what the moved hosts resolve to now.
-        let before = Self::scopes_before(&self.data(), target);
-        let moved = move_hosts_in(&mut self.data(), &ids, target, into)?;
-        if moved > 0
-            && let Some(before) = before
-        {
-            self.push_changed_scopes(target, &before);
-        }
-        Ok(moved)
+        move_hosts_in(&mut self.data(), &ids, target, into)
     }
 
     /// Makes a folder in workspace `workspace_id` (inside `parent_id`, or

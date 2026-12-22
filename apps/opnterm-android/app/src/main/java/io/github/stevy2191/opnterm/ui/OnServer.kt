@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -50,7 +49,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.opnterm_mobile.KeptInfo
 import uniffi.opnterm_mobile.ScheduleHost
 import uniffi.opnterm_mobile.ScheduledInfo
 import uniffi.opnterm_mobile.ScheduledList
@@ -187,26 +185,22 @@ fun ServerSessionsPane(state: AppState, snackbar: SnackbarHostState, modifier: M
     }
 }
 
-/**
- * A host's "Kept on the server" part of its page (#117): shown when the
- * server keeps its credential, with its tunnels (Remove, Add tunnel) and
- * Forget.
- */
+/** A host's tunnels on the server (#117), with Remove and Add tunnel. */
 @Composable
-fun KeptOnServerSection(state: AppState, hostId: String) {
-    var kept by remember(hostId) { mutableStateOf<KeptInfo?>(null) }
+fun ServerTunnelsSection(state: AppState, hostId: String) {
+    var tunnels by remember(hostId) { mutableStateOf<ServerTunnels?>(null) }
+    var asked by remember(hostId) { mutableStateOf(false) }
     var error by remember(hostId) { mutableStateOf<String?>(null) }
     var busy by remember(hostId) { mutableStateOf(false) }
     var input by remember(hostId) { mutableStateOf("") }
-    var forgetting by remember(hostId) { mutableStateOf(false) }
     var loads by remember(hostId) { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     LaunchedEffect(hostId, loads) {
-        withContext(Dispatchers.IO) { runCatching { state.core.keptOnServer(hostId) } }
-            .onSuccess { kept = it }
+        withContext(Dispatchers.IO) { runCatching { state.core.serverTunnels(hostId) } }
+            .onSuccess { tunnels = it; error = null }
             .onFailure { error = it.message }
+        asked = true
     }
-    val k = kept ?: return
     fun call(f: () -> Unit) {
         busy = true
         scope.launch {
@@ -216,27 +210,31 @@ fun KeptOnServerSection(state: AppState, hostId: String) {
                 .onFailure { error = it.message ?: it.toString() }
         }
     }
-    // Kept tunnels, once approved when a rule holds them (#110); none
-    // kept (stopping them) is never held.
-    fun keep(targets: List<String>) {
+    // Once approved when a rule holds them (#110); stopping them is never
+    // held.
+    fun set(targets: List<String>) {
         if (targets.isEmpty()) {
-            call { state.core.setKeptTunnels(hostId, targets) }
+            call { state.core.setServerTunnels(hostId, targets) }
             return
         }
-        val what = "Keep tunnels on the server"
+        val what = "Tunnels on the server"
         val item = uniffi.opnterm_mobile.ApprovalItem(hostId, uniffi.opnterm_mobile.ApprovalAction.Tunnel, what, targets.joinToString(", "), null)
         // Runs on the server, so it does not need this screen.
         state.guard(listOf(item), what) {
             busy = true
-            val r = withContext(Dispatchers.IO) { runCatching { state.core.setKeptTunnels(hostId, targets) } }
+            val r = withContext(Dispatchers.IO) { runCatching { state.core.setServerTunnels(hostId, targets) } }
             busy = false
             r.onSuccess { error = null; loads += 1; state.serverChanged() }
                 .onFailure { error = it.message ?: it.toString() }
             r.isSuccess
         }
     }
-    HorizontalDivider()
-    Text(k.line, style = MaterialTheme.typography.labelMedium)
+    val k = tunnels
+    if (k == null) {
+        val say = error ?: if (asked) "Needs a workspace on a server that runs sessions for you." else "Asking the server…"
+        Text(say, style = MaterialTheme.typography.bodySmall, color = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
     k.tunnels.forEach { t ->
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -251,12 +249,15 @@ fun KeptOnServerSection(state: AppState, hostId: String) {
                 enabled = !busy,
                 onClick = {
                     val rest = k.tunnels.filter { it.target != t.target }.map { it.target }
-                    keep(rest)
+                    set(rest)
                 },
             ) { Text("Remove") }
         }
     }
-    if (k.ssh) {
+    val why = k.whyNot
+    if (why != null) {
+        Text(why, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    } else {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = input,
@@ -269,29 +270,13 @@ fun KeptOnServerSection(state: AppState, hostId: String) {
                 enabled = !busy && input.isNotBlank(),
                 onClick = {
                     val all = k.tunnels.map { it.target } + input.trim()
-                    keep(all)
+                    set(all)
                     input = ""
                 },
             ) { Text("Add tunnel") }
         }
     }
     error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-    TextButton(enabled = !busy, onClick = { forgetting = true }) { Text("Forget on the server") }
-    if (forgetting) {
-        AlertDialog(
-            onDismissRequest = { forgetting = false },
-            title = { Text("Forget on the server?") },
-            text = { Text("The server deletes this host’s credential, with its tunnels and scheduled snippets. Connecting again keeps it again.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    forgetting = false
-                    call { state.core.forgetKept(hostId) }
-                    kept = null
-                }) { Text("Forget") }
-            },
-            dismissButton = { TextButton(onClick = { forgetting = false }) { Text("Cancel") } },
-        )
-    }
 }
 
 /**

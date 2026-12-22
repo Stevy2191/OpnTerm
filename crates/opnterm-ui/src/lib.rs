@@ -28,7 +28,6 @@ pub mod highlight_editor;
 pub mod history_panel;
 pub mod host_editor;
 pub mod icons;
-pub mod level2_dialogs;
 pub mod library_view;
 pub mod login_unlock;
 pub mod look_sync;
@@ -55,6 +54,7 @@ pub mod server_close;
 pub mod server_dialogs;
 pub mod server_notices;
 pub mod server_sessions;
+pub mod server_tunnels;
 pub mod services_view;
 pub mod settings;
 pub mod sidebar;
@@ -222,7 +222,7 @@ gpui::actions!(
         OpenRuns,
         /// Save the active quick-connect tab's host in its workspace.
         SaveTabAsHost,
-        /// Show the Server tab (opens it if closed): sessions, kept hosts
+        /// Show the Server tab (opens it if closed): sessions, tunnels
         /// and scheduled snippets on the OpnTerm servers (#86).
         OpenServer,
         /// Focus the Dashboard's host filter.

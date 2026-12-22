@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The web client's Dashboard and host Metrics page, from what the
-//! server's monitoring serves (level 2): `GET /v1/metrics` (each host's
+//! server's monitoring serves: `GET /v1/metrics` (each host's
 //! latest sample and what needs attention) and `GET /v1/metrics/{host}`
 //! (up to 30 days of samples). A browser cannot check hosts itself, so
-//! only hosts the server monitors (credential kept on the server, Collect
-//! metrics on) have figures; the others are counted as not checked.
+//! only hosts the server monitors (Collect metrics on) have figures; the others are counted as not checked.
 //!
 //! Pure: no I/O, no clock (the caller passes the time in milliseconds).
 
 use std::collections::HashMap;
 
 use opnterm_core::ids::HostId;
-use opnterm_core::model::Host;
+use opnterm_core::model::{Host, Protocol};
 pub use opnterm_metrics::api::{NotChecking, ServerMetrics};
 pub use opnterm_metrics::containers::{
     ContainerLine, container_lines, container_text, docker_summary,
@@ -309,26 +308,23 @@ pub fn issue_text(issue: MetricsIssue) -> &'static str {
 /// What the page says when the server has no figures for a host that is
 /// not set up for monitoring.
 pub const NOT_CHECKED_TEXT: &str = "The server does not check this host. Edit the host (or its \
-    folder), set Run sessions on the server to Credential kept on the server and Collect \
-    metrics to On, and its status and metrics show here.";
+    folder), set Collect metrics to On, and its status and metrics show here.";
 
 /// Why the server has no figures for a host (#73, #79).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unchecked {
-    /// The host is not set to keep its credential on the server with
-    /// Collect metrics on.
+    /// Collect metrics is off for the host.
     Settings,
+    /// The server checks SSH and Telnet hosts only.
+    Protocol,
     /// Set up, but the server checks none of this account's hosts.
     Server(NotChecking),
     /// An admin turned monitoring off on this server (#83).
     MonitoringOff,
     /// The server's network rules refuse the host's address.
     Refused(String),
-    /// The credential is on the server; the first check is due.
+    /// The first check is due.
     FirstCheck,
-    /// Set up, but the server has no credential for the host yet: it is
-    /// handed over when the host is opened through the server.
-    NoCredential,
 }
 
 impl Unchecked {
@@ -336,14 +332,15 @@ impl Unchecked {
     pub fn text(&self) -> String {
         match self {
             Unchecked::Settings => NOT_CHECKED_TEXT.into(),
+            Unchecked::Protocol => "The server checks SSH and Telnet hosts only.".into(),
             Unchecked::Server(NotChecking::NoSessionsKey) => "The server has no sessions key, so \
-                it cannot keep credentials or check hosts. Ask the server's admin to set one up."
+                it cannot check hosts. Ask the server's admin to set one up."
                 .into(),
-            Unchecked::Server(NotChecking::KeptOff) => "Keeping credentials on the server is off \
-                for this server, so it does not check hosts. Ask the server's admin to allow it."
+            Unchecked::Server(NotChecking::KeptOff) => "Server sessions are off on this server, \
+                so it does not check hosts. Ask the server's admin to turn them on."
                 .into(),
-            Unchecked::Server(NotChecking::NotAllowed) => "Your account is not allowed to keep \
-                credentials on the server, so it does not check your hosts. Ask the server's \
+            Unchecked::Server(NotChecking::NotAllowed) => "Your account is not allowed to use \
+                server sessions, so the server does not check your hosts. Ask the server's \
                 admin to allow it."
                 .into(),
             Unchecked::Server(NotChecking::NotMoved) => {
@@ -358,9 +355,6 @@ impl Unchecked {
             Unchecked::FirstCheck => {
                 "Waiting for the server's first check (within a minute).".into()
             }
-            Unchecked::NoCredential => "The server does not have this host's credential yet. \
-                Connect to the host once (through the server) to hand it over, and checks start."
-                .into(),
         }
     }
 }
@@ -370,18 +364,22 @@ pub fn why_unchecked(ws: &WorkspaceView, m: &ServerMetrics, host: &Host) -> Unch
     if !crate::connect::wants_monitoring(ws, host) {
         return Unchecked::Settings;
     }
+    if !matches!(host.protocol, Protocol::Ssh | Protocol::Telnet) {
+        return Unchecked::Protocol;
+    }
     if let Some(n) = m.not_checking {
         return Unchecked::Server(n);
     }
     if m.monitoring_off {
         return Unchecked::MonitoringOff;
     }
+    // A host the server doesn't list yet was only just turned on.
     match m.waiting.iter().find(|w| w.host == host.id) {
         Some(w) => match &w.refused {
             Some(why) => Unchecked::Refused(why.clone()),
             None => Unchecked::FirstCheck,
         },
-        None => Unchecked::NoCredential,
+        None => Unchecked::FirstCheck,
     }
 }
 
@@ -1418,19 +1416,25 @@ mod tests {
 
     #[test]
     fn why_a_host_is_not_checked() {
-        use opnterm_core::model::{Inheritable, ServerSessions};
+        use opnterm_core::model::Inheritable;
         use opnterm_metrics::api::Waiting;
         let watched = |n, name| {
             let mut h = host(n, name);
-            h.settings.server_sessions = Inheritable::Value(ServerSessions::Stored);
             h.settings.metrics = Inheritable::Value(true);
             h
         };
+        // On by default: off for this one.
+        let mut plain = host(1, "plain");
+        plain.settings.metrics = Inheritable::Value(false);
         let w = ws(vec![
-            host(1, "plain"),
+            plain,
             watched(2, "new"),
             watched(3, "blocked"),
-            watched(4, "handed"),
+            watched(4, "listed"),
+            Host {
+                protocol: Protocol::Rdp,
+                ..watched(5, "windows")
+            },
         ]);
         let mut m = ServerMetrics {
             waiting: vec![
@@ -1459,9 +1463,10 @@ mod tests {
                     "blocked".into(),
                     Unchecked::Refused("10.0.0.0/8 is not allowed".into())
                 ),
-                ("handed".into(), Unchecked::FirstCheck),
-                ("new".into(), Unchecked::NoCredential),
+                ("listed".into(), Unchecked::FirstCheck),
+                ("new".into(), Unchecked::FirstCheck),
                 ("plain".into(), Unchecked::Settings),
+                ("windows".into(), Unchecked::Protocol),
             ]
         );
         // A reason for the whole server comes before each host's own.
@@ -1472,7 +1477,7 @@ mod tests {
         assert!(all[0].1.text().contains("admin"));
         m.not_checking = Some(NotChecking::NotMoved);
         assert!(why(&m)[0].1.text().ends_with(NOT_MOVED));
-        // Monitoring turned off (#83), with credentials kept allowed.
+        // Monitoring turned off (#83), with server sessions allowed.
         m.not_checking = None;
         m.monitoring_off = true;
         let all = why(&m);

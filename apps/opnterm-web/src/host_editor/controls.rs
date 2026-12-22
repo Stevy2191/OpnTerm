@@ -89,25 +89,6 @@ impl Choice {
             v
         }
     }
-
-    /// What it inherits, without tracking.
-    pub fn inherited(&self, env: Env) -> String {
-        env.above
-            .with_untracked(|a| a.as_ref().map(|(e, _)| (self.pick)(e).0))
-            .unwrap_or_default()
-    }
-
-    /// The value in force, without tracking.
-    pub fn value_untracked(&self, env: Env) -> String {
-        let v = self.sig.get_untracked();
-        if v == "inherit" {
-            env.above
-                .with_untracked(|a| a.as_ref().map(|(e, _)| (self.pick)(e).0))
-                .unwrap_or_default()
-        } else {
-            v
-        }
-    }
 }
 
 /// "on" or "off".

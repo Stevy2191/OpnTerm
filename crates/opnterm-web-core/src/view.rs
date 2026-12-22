@@ -227,7 +227,7 @@ pub enum Row {
         name: String,
         address: String,
         protocol: &'static str,
-        /// Set to server sessions (here or by a folder): "Server".
+        /// Its terminals run on the server (Connect from): "Server".
         badge: Option<&'static str>,
         /// Its colour, icon and tags (#103).
         look: RowLook,
@@ -404,11 +404,7 @@ fn emit_host(
     {
         return;
     }
-    let chain = folder_chain(&ws.folders, h.folder);
-    let badge = resolve(h, &chain, ws.ws(), &ws.credentials)
-        .server_sessions
-        .value
-        .badge();
+    let badge = crate::connect::runs_on_server(ws, h).then_some("Server");
     out.push(Row::Host {
         id: h.id,
         depth,

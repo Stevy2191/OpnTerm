@@ -340,7 +340,7 @@ impl RunsView {
                             let this = this.clone();
                             let Some(rx) =
                                 account_call(&data, a, cx, move |client, shared| async move {
-                                    opnterm_sync::level2::run_schedule_now(
+                                    opnterm_sync::hub_work::run_schedule_now(
                                         &client, &shared, schedule,
                                     )
                                     .await
@@ -403,7 +403,7 @@ impl RunsView {
             }
         };
         let this = cx.weak_entity();
-        let started = crate::level2_dialogs::set_server_tunnels(
+        let started = crate::server_tunnels::set_server_tunnels(
             &self.data,
             ws,
             host.0,

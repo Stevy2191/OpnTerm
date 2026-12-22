@@ -414,9 +414,10 @@ impl MetricsView {
             self.workspace,
             cx,
             move |client, shared| async move {
-                let v = opnterm_sync::level2::server_metrics_history(&client, &shared, host, since)
-                    .await
-                    .ok()?;
+                let v =
+                    opnterm_sync::hub_work::server_metrics_history(&client, &shared, host, since)
+                        .await
+                        .ok()?;
                 let h: opnterm_metrics::api::MetricsHistory = serde_json::from_value(v).ok()?;
                 Some((server_points(&h.samples), h.samples.last().map(|s| s.at_ms)))
             },

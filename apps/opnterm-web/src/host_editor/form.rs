@@ -17,7 +17,6 @@ use opnterm_web_core::core::forward::PortForward;
 use opnterm_web_core::core::ids::{CredentialId, HostId, NetworkId, SnippetId, WorkspaceId};
 use opnterm_web_core::core::model::{
     CredentialChoice, DeviceProfile, HostSettings, Inheritable, OnDrop, OnExit, QuickAction, Route,
-    ServerSessions,
 };
 use opnterm_web_core::editing::{algorithms_problem, main_mount_setting};
 use opnterm_web_core::look;
@@ -53,8 +52,6 @@ pub(crate) struct Form {
     pub device: RwSignal<String>,
     /// A profile set in the apps that the browser does not have: kept.
     pub device_kept: StoredValue<Option<String>>,
-    /// "inherit", "off", "per_session" or "stored".
-    pub server: RwSignal<String>,
     /// "inherit", "direct" or "server".
     pub route: RwSignal<String>,
     /// "inherit", "show" or "reconnect".
@@ -107,23 +104,6 @@ fn tri_of(s: &str) -> Inheritable<bool> {
     match s {
         "on" => Inheritable::Value(true),
         "off" => Inheritable::Value(false),
-        _ => Inheritable::Inherit,
-    }
-}
-
-pub(crate) fn server_value(v: ServerSessions) -> &'static str {
-    match v {
-        ServerSessions::Off => "off",
-        ServerSessions::PerSession => "per_session",
-        ServerSessions::Stored => "stored",
-    }
-}
-
-pub(crate) fn server_of(s: &str) -> Inheritable<ServerSessions> {
-    match s {
-        "off" => Inheritable::Value(ServerSessions::Off),
-        "per_session" => Inheritable::Value(ServerSessions::PerSession),
-        "stored" => Inheritable::Value(ServerSessions::Stored),
         _ => Inheritable::Inherit,
     }
 }
@@ -244,7 +224,6 @@ impl Form {
             job_alerts: sg(tri_value(&s.job_alerts).into()),
             device: sg(device),
             device_kept: StoredValue::new(device_kept),
-            server: sg(text_of(&s.server_sessions, |v| server_value(*v).into())),
             route: sg(text_of(&s.route, |v| route_value(*v).into())),
             on_drop: sg(text_of(&s.on_drop, |v| on_drop_value(*v).into())),
             on_exit: sg(text_of(&s.on_exit, |v| on_exit_value(*v).into())),
@@ -346,7 +325,6 @@ impl Form {
                 None => Inheritable::Inherit,
             },
         };
-        out.server_sessions = server_of(&self.server.get_untracked());
         out.route = match self.route.get_untracked().as_str() {
             "direct" => Inheritable::Value(Route::Direct),
             "server" => Inheritable::Value(Route::ViaServer),

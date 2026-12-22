@@ -199,14 +199,13 @@ with Browser(1300, 900) as b:
     closed(b, "the editor closed")
     print("5 scrollback, font size, logging and sudo filling edited in the browser")
 
-    # The Forwarding section: New tunnel at once, the server has the host's
-    # login with its workspace.
-    edit(b, "cred-gone", "Forwarding")
-    b.wait("!!document.querySelector('#new-tunnel')", "New tunnel", 30)
-    b.js("window.__tab('Routing')")
-    b.js("window.__pick('Server sessions', 'Credential kept on the server')")
-    b.save()
-    closed(b, "kept on the server")
+    # Nothing to set for it: hosts connect from the server.
+    edit(b, "cred-gone", "Routing")
+    assert "Server sessions" not in b.js("window.__top().innerText"), "the old setting"
+    assert b.js("[...window.__top().querySelectorAll('[aria-label=\"Connect from\"] .segment')]"
+                ".find(x => x.getAttribute('aria-checked') == 'true').innerText") == "Through a server"
+    b.cancel()
+    closed(b, "the editor closed")
     # The server's sessions key was pinned at sign-in (#75): the session runs
     # on the server without opening Settings first, and does not fall back.
     connect(b, "cred-gone")
@@ -232,10 +231,10 @@ with Browser(1300, 900) as b:
     print("6 the Forwarding section: a tunnel on the server added and removed")
 
     # The Server page (#76): the sidebar shows only hosts, each with a marker
-    # when something of it runs or is kept on the server; the title bar's
+    # when something of it runs on the server; the title bar's
     # Server button counts the running sessions and opens the page, with
     # (one dot per host row: its status; nothing more),
-    # Running sessions, Kept hosts and Scheduled snippets.
+    # Running sessions, Tunnels and Scheduled snippets.
     b.wait("!!document.querySelector('.server-toggle .server-count')", "the running count", 45)
     assert b.js("document.querySelector('.server-toggle .server-count').innerText.trim()") == "1"
     assert not b.js("!!document.querySelector('.sidebar .running-list')"), "lists left in the sidebar"
@@ -269,21 +268,22 @@ with Browser(1300, 900) as b:
     b.wait("document.querySelector('.server-toggle .server-count')?.innerText.trim() == '1'",
            "the count back", 30)
     b.shot("w17-6a-undo.png")
-    # The Kept hosts card: nothing is kept apart any more; the choice is
-    # remembered.
-    b.wait("!!" + card.format("Kept hosts"), "the Kept hosts card", 45)
-    b.js(card.format("Kept hosts") + ".click()")
-    b.wait("document.querySelector('.server-page [aria-label=\"Kept hosts\"]')"
-           "?.innerText.includes('No host is kept on the server')", "nothing kept", 45)
-    assert b.js("localStorage.getItem('opnterm.server-page-list')") == "kept"
-    b.shot("w17-6b-kept.png")
+    # The Tunnels card: every SSH host the server can sign in to, to add one
+    # to; the choice is remembered.
+    b.wait("!!" + card.format("Tunnels"), "the Tunnels card", 45)
+    b.js(card.format("Tunnels") + ".click()")
+    b.wait("[...document.querySelectorAll('.server-page [aria-label=\"Tunnels\"] tbody tr')]"
+           ".find(r => r.innerText.includes('cred-gone'))?.innerText.includes('Add tunnel')",
+           "a host to add a tunnel to", 45)
+    assert b.js("localStorage.getItem('opnterm.server-page-list')") == "tunnels"
+    b.shot("w17-6b-tunnels.png")
     b.js(card.format("Scheduled snippets") + ".click()")
     b.wait("document.querySelector('.server-page [aria-label=\"Scheduled snippets\"]')"
            "?.innerText.includes('No scheduled snippets')", "the scheduled empty state")
     b.wait("document.querySelector('.server-page [aria-label=\"Scheduled snippets\"]')"
            "?.innerText.includes('Add a snippet, and an SSH host')", "what one needs")
     b.js(card.format("Running sessions") + ".click()")
-    print("6b the Server page: cards, running (End and Undo), kept and scheduled; Attach")
+    print("6b the Server page: cards, running (End and Undo), tunnels and scheduled; Attach")
 
     # A snippet of the workspace, scheduled on a host (#131): picked, run
     # now with its output, then deleted: the schedule says so.

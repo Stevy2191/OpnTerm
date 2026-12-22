@@ -1653,7 +1653,7 @@ fn paste_images(ctx: Ctx, terms: Terms, look: Look, id: u32, images: Vec<(&'stat
         "Copying the images to the host\u{2026}"
     });
     leptos::task::spawn_local(async move {
-        let opened = if p.server_sessions.is_on() {
+        let opened = if p.on_server {
             match server::open_sftp(&net, &p, ask.clone(), None).await {
                 Ok(Ok(c)) => Ok(c),
                 Ok(Err(_)) => session::open_sftp(&net, &p, ask).await,
@@ -1938,7 +1938,7 @@ fn set_server(terms: Terms, id: u32, server: Option<uuid::Uuid>) {
 }
 
 /// Opens tab `id`: attaches to its session on the server if it has one
-/// that still runs, starts one there for a host set to server sessions,
+/// that still runs, starts one there for a host that connects from it,
 /// or connects from the tab (also when the server can't run it, saying
 /// why). Nothing is printed into a terminal attached to the server: what
 /// it shows is the server's screen.
@@ -1959,7 +1959,7 @@ async fn open_somewhere(
             Ok((s, _)) => return Ok(s),
             Err(e) => {
                 set_server(terms, id, None);
-                if !p.server_sessions.is_on() {
+                if !p.on_server {
                     return Err(format!(
                         "The session on the server can\u{2019}t be attached to: {e}"
                     ));
@@ -1976,7 +1976,7 @@ async fn open_somewhere(
     // A new tab for a host with a terminal on the server nobody is
     // attached to: offer that one first (#116).
     if server.is_none()
-        && p.server_sessions.is_on()
+        && p.on_server
         && p.tmux_session.is_none()
         && let Ok(list) = server::running(net).await
         && let Some(r) = detached_for(&list, p.host.0)
@@ -2000,7 +2000,7 @@ async fn open_somewhere(
             }
         }
     }
-    if p.server_sessions.is_on() {
+    if p.on_server {
         match server::start(net, p, Kind::Terminal, Some(size), &ask, approval).await? {
             StartOutcome::Running(r) => {
                 set_server(terms, id, Some(r.id));
@@ -2011,6 +2011,7 @@ async fn open_somewhere(
             StartOutcome::Unavailable(why) => {
                 terms.with_term(id, |t| t.say(&fallback_note(&why)));
             }
+            StartOutcome::Off => {}
             // The tab stops and lists the sessions to end one (#116).
             StartOutcome::AtLimit(why) => {
                 let list = server::running(net).await.ok();
@@ -2149,7 +2150,7 @@ fn reconnect_as(ctx: Ctx, terms: Terms, id: u32, direct: bool) {
     match planned {
         Some(Ok(mut p)) => {
             if direct {
-                p.server_sessions = opnterm_web_core::core::model::ServerSessions::Off;
+                p.on_server = false;
             }
             // Back to the same tmux session, or the same command.
             if p.tmux_session.is_some() && !mine.is_empty() {

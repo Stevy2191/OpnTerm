@@ -56,9 +56,8 @@ pub struct HostInfo {
     pub public_key: Option<String>,
     /// The host's own jump host (SSH), when it sets one.
     pub jump_host_id: Option<String>,
-    /// Server sessions are on for the host (its own setting or its
-    /// folder's): it runs on its server, which keeps it going while the
-    /// phone sleeps.
+    /// Its server makes the host's connections (Connect from), so its
+    /// sessions keep going while the phone sleeps.
     pub on_server: bool,
     /// Its folder, tags, colour and icon, parent host, Features, notes...
     /// (#103).
@@ -146,9 +145,6 @@ pub struct Core {
     pub(crate) approvals: Mutex<crate::approvals::Approvals>,
     /// Tunnels this phone started (#109), by host id.
     pub(crate) tunnels: Mutex<crate::tunnels::Tunnels>,
-    /// The scopes handed to the server after a host save, for tests.
-    #[cfg(test)]
-    pub(crate) scope_log: Mutex<Vec<(uuid::Uuid, opnterm_proto::level2::ScopeRequest)>>,
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
@@ -179,81 +175,6 @@ pub(crate) fn parse_id(id: &str) -> Result<Uuid, MobileError> {
 }
 
 impl Core {
-    /// Tells the server what it should alert on and how often to check
-    /// `host` (every Monitoring setting, as resolved here), when the host's
-    /// credential is kept there (#127). Best effort and off the caller's
-    /// thread: a phone that is not signed in, or a server that keeps
-    /// nothing for the host, changes nothing.
-    pub(crate) fn push_host_scope(&self, host: &Host) {
-        let scope = {
-            let data = self.data();
-            let (Some(snap), Some(w)) = (
-                data.snapshot(host.workspace),
-                data.workspace(host.workspace),
-            ) else {
-                return;
-            };
-            opnterm_core::inherit::keeps_credential(host, &snap.folders, &w.defaults)
-                .then(|| opnterm_core::inherit::monitor_scope(host, &snap.folders, &w.defaults))
-        };
-        if let Some(scope) = scope {
-            self.push_scope(host.id.0, &scope);
-        }
-    }
-
-    /// Tells the server the scope of each kept host of workspace `ws` whose
-    /// Collect metrics or Ignore mounts a save of a folder's Host settings
-    /// or of the Host defaults changed (`before`: taken ahead of the save).
-    /// Hosts that override the setting are left alone. Best effort.
-    pub(crate) fn push_changed_scopes(
-        &self,
-        ws: WorkspaceId,
-        before: &opnterm_core::inherit::ScopeSnapshot,
-    ) {
-        let scopes = {
-            let data = self.data();
-            let (Some(snap), Some(w)) = (data.snapshot(ws), data.workspace(ws)) else {
-                return;
-            };
-            opnterm_core::inherit::changed_scopes(before, (&snap.hosts, &snap.folders, &w.defaults))
-        };
-        for (id, scope) in scopes {
-            self.push_scope(id.0, &scope);
-        }
-    }
-
-    /// The workspace as it is now, for [`Self::push_changed_scopes`].
-    pub(crate) fn scopes_before(
-        data: &AppData,
-        ws: WorkspaceId,
-    ) -> Option<opnterm_core::inherit::ScopeSnapshot> {
-        let (snap, w) = (data.snapshot(ws)?, data.workspace(ws)?);
-        Some(opnterm_core::inherit::ScopeSnapshot::new(
-            &snap.hosts,
-            &snap.folders,
-            &w.defaults,
-        ))
-    }
-
-    fn push_scope(&self, id: uuid::Uuid, scope: &opnterm_core::inherit::MonitorScope) {
-        let req = opnterm_sync::level2::scope_request(scope);
-        #[cfg(test)]
-        self.scope_log
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((id, req.clone()));
-        let Ok((client, shared)) = self.host_account(&id.to_string()) else {
-            return;
-        };
-        self.runtime.spawn(async move {
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(8),
-                opnterm_sync::level2::set_scope(&client, &shared, id, &req),
-            )
-            .await;
-        });
-    }
-
     pub(crate) fn runs_state(&self) -> MutexGuard<'_, crate::runs::Runs> {
         self.runs.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -360,11 +281,8 @@ impl Core {
                     },
                     _ => None,
                 },
-                on_server: connect_plan(h, snap, space)
-                    .settings
-                    .server_sessions
-                    .value
-                    .is_on(),
+                // The phone starts no forwards.
+                on_server: connect_plan(h, snap, space).on_server,
                 jump_host_id: match h.settings.jump_host {
                     opnterm_core::model::Inheritable::Value(Some(j)) => Some(j.0.to_string()),
                     _ => None,
@@ -420,8 +338,6 @@ impl Core {
             inboxes: Mutex::default(),
             approvals: Mutex::default(),
             tunnels: Mutex::default(),
-            #[cfg(test)]
-            scope_log: Mutex::default(),
         }))
     }
 
@@ -540,13 +456,9 @@ impl Core {
 
     /// Saves a host; returns its id.
     pub fn save_host(&self, input: HostInput) -> Result<String, MobileError> {
-        let host = {
-            let mut data = self.data();
-            let host = Self::host_from_input(&data, input)?;
-            data.save_host(&host)?;
-            host
-        };
-        self.push_host_scope(&host);
+        let mut data = self.data();
+        let host = Self::host_from_input(&data, input)?;
+        data.save_host(&host)?;
         Ok(host.id.0.to_string())
     }
 
@@ -654,10 +566,10 @@ impl Core {
                     "Sessions run on a server for hosts in a server's workspace.".into(),
                 ));
             }
-            host.settings.server_sessions = opnterm_core::model::Inheritable::Value(if on {
-                opnterm_core::model::ServerSessions::PerSession
+            host.settings.route = opnterm_core::model::Inheritable::Value(if on {
+                opnterm_core::model::Route::ViaServer
             } else {
-                opnterm_core::model::ServerSessions::Off
+                opnterm_core::model::Route::Direct
             });
         }
         if let Some(j) = &input.jump_host_id {
@@ -978,7 +890,7 @@ impl Core {
 
     /// [`Self::server_route`]; `files`: for a Files session (the tmux
     /// list), which never attaches to a terminal's session again, so it
-    /// goes through the server only with server sessions on for the host.
+    /// goes through the server only when the host connects from there.
     pub(crate) fn server_route_with(
         self: &std::sync::Arc<Self>,
         host_id: &str,
@@ -1050,7 +962,7 @@ impl Core {
             return Ok(None);
         };
         let plan = connect_plan(host, snap, ws);
-        let on = plan.settings.server_sessions.value.is_on();
+        let on = plan.on_server;
         if !on && attached.is_none() {
             return Ok(None);
         }
@@ -1060,7 +972,7 @@ impl Core {
         let Some((client, shared)) = live else {
             return Err("this workspace isn\u{2019}t signed in to its server".into());
         };
-        let off = (!on).then(|| "server sessions are off for this host".to_string());
+        let off = (!on).then(|| "this host connects from this phone".to_string());
         Ok(Some(ServerRoute {
             client,
             shared,
@@ -1217,164 +1129,6 @@ mod tests {
             credential_id: None,
             sections: None,
         }
-    }
-
-    #[test]
-    fn saving_a_host_on_the_phone_tells_the_server_its_scope() {
-        use opnterm_core::model::{Inheritable, ServerSessions};
-        let (_dir, core) = core();
-        core.create_vault("correct horse".into()).unwrap();
-        // A host the server does not keep: nothing to tell.
-        core.save_host(input("plain")).unwrap();
-        assert!(core.scope_log.lock().unwrap().is_empty());
-        // The workspace's Host defaults keep hosts on the server, with
-        // container alerts off.
-        {
-            let mut data = core.data();
-            let ws = data.workspaces()[0].id;
-            let mut d = data.workspace(ws).unwrap().defaults.clone();
-            d.server_sessions = Inheritable::Value(ServerSessions::Stored);
-            d.container_alerts = Inheritable::Value(false);
-            data.save_workspace_defaults(ws, &d).unwrap();
-        }
-        let id = core.save_host(input("nas")).unwrap();
-        let log = core.scope_log.lock().unwrap();
-        assert_eq!(log.len(), 1);
-        let (host, req) = &log[0];
-        assert_eq!(host.to_string(), id);
-        assert_eq!(req.metrics, Some(true));
-        assert_eq!(req.monitor.containers, Some(false));
-        // 60 s is the app default interval; no main mount is an empty string.
-        assert_eq!(req.monitor.status_check_secs, Some(60));
-        assert_eq!(req.monitor.main_mount.as_deref(), Some(""));
-    }
-
-    #[test]
-    fn saving_host_defaults_on_the_phone_tells_the_server_the_hosts_they_change() {
-        use crate::host_sections::HostSectionsInput;
-        use opnterm_core::model::{Inheritable, ServerSessions};
-        let (_dir, core) = core();
-        core.create_vault("correct horse".into()).unwrap();
-        let inherits = core.save_host(input("inherits")).unwrap();
-        let overrides = core.save_host(input("overrides")).unwrap();
-        let ws_id = core.hosts().unwrap()[0].workspace_id.clone();
-        let ws = WorkspaceId(Uuid::parse_str(&ws_id).unwrap());
-        {
-            let mut data = core.data();
-            let mut d = data.workspace(ws).unwrap().defaults.clone();
-            d.server_sessions = Inheritable::Value(ServerSessions::Stored);
-            data.save_workspace_defaults(ws, &d).unwrap();
-            let mut h = data
-                .snapshot(ws)
-                .unwrap()
-                .hosts
-                .iter()
-                .find(|h| h.id.0.to_string() == overrides)
-                .cloned()
-                .unwrap();
-            h.settings.metrics = Inheritable::Value(true);
-            data.save_host(&h).unwrap();
-        }
-        core.scope_log.lock().unwrap().clear();
-        let info = core.workspace_defaults(ws_id.clone()).unwrap();
-        let same = HostSectionsInput {
-            keepalive: info.keepalive.own.clone(),
-            scrollback: info.scrollback.own.clone(),
-            font_size: info.font_size.own.clone(),
-            log_session: info.log_session.own,
-            device_profile: info.device_profile.own.clone(),
-            sudo_autofill: info.sudo_autofill.own,
-            metrics: info.metrics.own,
-            forwards: info.forwards.clone(),
-            start_tunnels: info.start_tunnels,
-            tmux: info.tmux.own,
-            use_agent: info.use_agent.own,
-            agent_forwarding: info.agent_forwarding.own,
-            command_history: info.command_history.own,
-            su_autofill: info.su_autofill.own,
-            container_alerts: info.container_alerts.own,
-            job_alerts: info.job_alerts.own,
-            keepalive_max_misses: info.keepalive_max_misses.own.clone(),
-            on_drop: info.on_drop.own.clone(),
-            on_exit: info.on_exit.own.clone(),
-            status_checks: info.status_checks.own.clone(),
-            startup_snippet: info.startup_snippet.own.clone(),
-            main_mount: info.main_mount.own.clone(),
-            proxy_command: info.proxy_command.own.clone(),
-            ignore_mounts: info.ignore_mounts.own.clone(),
-            watch_paths: info.watch_paths.clone(),
-            env: info.env.clone(),
-            quick_actions: info.quick_actions.clone(),
-            legacy_algorithms: info.legacy_algorithms.own,
-        };
-        // Something the scope does not track: nothing is sent.
-        let other = HostSectionsInput {
-            scrollback: "5000".into(),
-            ..same.clone()
-        };
-        assert!(core.save_workspace_defaults(ws_id.clone(), other).unwrap());
-        assert!(core.scope_log.lock().unwrap().is_empty());
-        // Collect metrics off in the defaults: the host that inherits it is
-        // told, the one that sets its own is not.
-        let off = HostSectionsInput {
-            metrics: Some(false),
-            ..same
-        };
-        assert!(core.save_workspace_defaults(ws_id, off).unwrap());
-        let log = core.scope_log.lock().unwrap();
-        assert_eq!(log.len(), 1);
-        assert_eq!(log[0].0.to_string(), inherits);
-        assert_eq!(log[0].1.metrics, Some(false));
-    }
-
-    #[test]
-    fn moving_hosts_into_a_folder_tells_the_server_their_new_scope() {
-        use opnterm_core::model::{Inheritable, ServerSessions};
-        let (_dir, core) = core();
-        core.create_vault("correct horse".into()).unwrap();
-        let moved = core.save_host(input("moved")).unwrap();
-        let ws_id = core.hosts().unwrap()[0].workspace_id.clone();
-        let ws = WorkspaceId(Uuid::parse_str(&ws_id).unwrap());
-        // The server keeps the hosts; a folder turns Collect metrics off.
-        let folder = core
-            .new_folder(ws_id.clone(), None, "Quiet".into())
-            .unwrap();
-        {
-            let mut data = core.data();
-            let mut d = data.workspace(ws).unwrap().defaults.clone();
-            d.server_sessions = Inheritable::Value(ServerSessions::Stored);
-            data.save_workspace_defaults(ws, &d).unwrap();
-            let mut f = data
-                .snapshot(ws)
-                .unwrap()
-                .folders
-                .iter()
-                .find(|f| f.id.0.to_string() == folder)
-                .cloned()
-                .unwrap();
-            f.defaults.metrics = Inheritable::Value(false);
-            data.save_folder(&f).unwrap();
-        }
-        core.scope_log.lock().unwrap().clear();
-        // Into the folder: the host's scope changes, so the server is told.
-        assert_eq!(
-            core.move_hosts(vec![moved.clone()], ws_id.clone(), Some(folder))
-                .unwrap(),
-            1
-        );
-        {
-            let log = core.scope_log.lock().unwrap();
-            assert_eq!(log.len(), 1);
-            assert_eq!(log[0].0.to_string(), moved);
-            assert_eq!(log[0].1.metrics, Some(false));
-        }
-        // Back to the top: the scope returns to the default.
-        core.scope_log.lock().unwrap().clear();
-        core.move_hosts(vec![moved.clone()], ws_id.clone(), None)
-            .unwrap();
-        let log = core.scope_log.lock().unwrap();
-        assert_eq!(log.len(), 1);
-        assert_eq!(log[0].1.metrics, Some(true));
     }
 
     #[test]

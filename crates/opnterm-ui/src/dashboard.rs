@@ -695,9 +695,8 @@ impl DashboardView {
                         cx.notify();
                         r
                     });
-                    match r {
-                        Ok(()) => crate::level2_dialogs::push_host_scope(&self.data, &h, cx),
-                        Err(e) => eprintln!("OpnTerm: could not save the host: {e}"),
+                    if let Err(e) = r {
+                        eprintln!("OpnTerm: could not save the host: {e}");
                     }
                 }
             }

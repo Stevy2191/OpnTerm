@@ -45,7 +45,7 @@ pub const EVERY_MS: i64 = 60_000;
 pub const WAITING_EVERY_MS: i64 = 5_000;
 /// How long after a failed read it is tried again.
 pub const RETRY_MS: i64 = 30_000;
-/// How often the kept hosts' rules are sent again even if nothing changed
+/// How often the hosts' rules are sent again even if nothing changed
 /// here (a host kept from another device).
 const HELD_EVERY_MS: i64 = 10 * 60_000;
 
@@ -79,7 +79,7 @@ struct Book {
     /// Each request's details as this device opened them (`None`: they do
     /// not open here).
     opened: HashMap<Uuid, Option<Details>>,
-    /// The rules last sent for each kept host.
+    /// The rules last sent for each host.
     held_sent: HashMap<HostId, Vec<Uuid>>,
     held_sig: Option<String>,
     held_at: i64,
@@ -970,10 +970,10 @@ fn report_done(data: &Entity<AppData>, a: AccountId, id: Uuid, cx: &mut App) {
     .detach();
 }
 
-// ----- kept hosts -----
+// ----- hosts the server works on -----
 
-/// Sends the rules that hold each kept host of account `a` when they
-/// changed (or every little while, for a host kept from another device).
+/// Sends the rules that hold each host of account `a` when they changed:
+/// the server holds what it runs there by itself.
 fn send_held(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
     let Some(user) = me(a, cx) else { return };
     let Some(rules) = book(a, cx).rules.clone() else {
@@ -1004,19 +1004,9 @@ fn send_held(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
     }
     let sent = b.held_sent.clone();
     let rx = account_call(data, a, cx, move |client, shared| async move {
-        let kept = opnterm_sync::level2::stored_credentials(&client, &shared).await?;
-        let mut out = Vec::new();
-        for k in kept.credentials {
-            let h = HostId(k.host);
-            let Some(rules) = want.get(&h) else { continue };
-            let before = sent.get(&h);
-            if before == Some(rules) || (before.is_none() && rules.is_empty()) {
-                continue;
-            }
-            sa::put_held(&client, &shared, h, rules.clone()).await?;
-            out.push((h, rules.clone()));
-        }
-        Ok::<_, SyncError>(out)
+        let mut done = Vec::new();
+        let r = sa::send_held(&client, &shared, &want, &sent, &mut done).await;
+        Ok::<_, SyncError>((done, r.is_ok()))
     });
     let Some(rx) = rx else { return };
     let b = book(a, cx);
@@ -1027,11 +1017,11 @@ fn send_held(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
             let b = book(a, cx);
             b.held_busy = false;
             b.held_at = now_ms();
-            if let Ok(Ok(out)) = r {
-                for (h, rules) in out {
-                    b.held_sent.insert(h, rules);
+            if let Ok(Ok((done, all))) = r {
+                b.held_sent.extend(done);
+                if all {
+                    b.held_sig = Some(sig);
                 }
-                b.held_sig = Some(sig);
             }
         });
     })

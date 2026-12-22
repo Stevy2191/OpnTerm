@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Server page (#76): what runs and is kept on the OpnTerm server for
-//! this account, out of the host sidebar: three cards (Running sessions,
-//! Kept hosts with their tunnels, Scheduled snippets) and the chosen
-//! card's list under them (#117). The
-//! title bar's Server button opens it, with a badge counting the running
-//! sessions; the sidebar keeps only the hosts, each with a small marker
-//! when it has a session running or a credential kept on the server.
+//! The Server page (#76): what runs on the OpnTerm server for this
+//! account, out of the host sidebar: three cards (Running sessions,
+//! Tunnels, Scheduled snippets) and the chosen card's list under them
+//! (#117). The title bar's Server button opens it, with a badge counting
+//! the running sessions.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -13,26 +11,26 @@ use std::time::Duration;
 use leptos::prelude::*;
 pub(crate) use opnterm_web_core::on_server::running_terminal;
 use opnterm_web_core::proto::server_sessions::RunningList;
-use opnterm_web_core::server::{self, Kept};
+use opnterm_web_core::server::{self, Work};
 use opnterm_web_core::session::Net;
 
 use crate::app::{Ctx, Pane};
 use opnterm_web_core::sync::server_page::{
-    Fill, ListChoice, allowed_text, fill, fill_share, kept_card, scheduled_card,
+    Fill, ListChoice, allowed_text, fill, fill_share, scheduled_card, tunnels_card,
 };
 
 /// How often "Running on the server" refreshes.
 const RUNNING_MS: u64 = 20_000;
-/// How often "Kept on the server" refreshes.
-const KEPT_MS: u64 = 30_000;
+/// How often the tunnels and schedules refresh.
+const WORK_MS: u64 = 30_000;
 
-/// What the server runs and keeps for this account, as last fetched.
+/// What the server runs for this account, as last fetched.
 /// `None`: not fetched, or the server doesn't offer it (server sessions
-/// off, level 2 off or not allowed).
+/// off or not allowed).
 #[derive(Clone, Copy)]
 pub(crate) struct OnServer {
     pub(crate) running: RwSignal<Option<RunningList>>,
-    pub(crate) kept: RwSignal<Option<Kept>>,
+    pub(crate) work: RwSignal<Option<Work>>,
     /// Sessions ended here that the server may still list (ending takes it
     /// a moment, and End waits 5 s for Undo): left out of `running` (#117).
     pub(crate) ending: RwSignal<std::collections::HashSet<uuid::Uuid>>,
@@ -42,7 +40,7 @@ impl OnServer {
     pub(crate) fn new() -> Self {
         OnServer {
             running: RwSignal::new(None),
-            kept: RwSignal::new(None),
+            work: RwSignal::new(None),
             ending: RwSignal::new(std::collections::HashSet::new()),
         }
     }
@@ -50,7 +48,7 @@ impl OnServer {
     /// Forgets both lists (lock, sign-out).
     pub(crate) fn clear(self) {
         self.running.set(None);
-        self.kept.set(None);
+        self.work.set(None);
     }
 
     /// The list as fetched, without the sessions ending here; those the
@@ -104,7 +102,7 @@ impl OnServer {
 
     /// The server offers something to show (the Server button is shown).
     pub(crate) fn offered(self) -> bool {
-        self.running.with(Option::is_some) || self.kept.with(Option::is_some)
+        self.running.with(Option::is_some) || self.work.with(Option::is_some)
     }
 }
 
@@ -128,17 +126,17 @@ pub(crate) fn load_running(ctx: Ctx) {
     });
 }
 
-/// Fetches "Kept on the server" again.
-pub(crate) fn load_kept(ctx: Ctx) {
+/// Fetches the tunnels and scheduled snippets again.
+pub(crate) fn load_work(ctx: Ctx) {
     // Nothing to ask for before the workspaces are handed over.
     if ctx.hand_over.with_untracked(Option::is_some) {
         return;
     }
     let Some(net) = net(ctx) else { return };
-    let kept = ctx.on_server.kept;
+    let work = ctx.on_server.work;
     leptos::task::spawn_local(async move {
-        // Level 2 off, or not allowed: nothing shows.
-        let _ = kept.try_set(server::kept(&net).await.ok());
+        // Server sessions off, or not allowed: nothing shows.
+        let _ = work.try_set(server::work(&net).await.ok());
     });
 }
 
@@ -152,14 +150,14 @@ pub(crate) fn watch(ctx: Ctx) {
     });
     Effect::new(move |_| {
         ctx.hand_over.track();
-        load_kept(ctx);
+        load_work(ctx);
     });
     if let Ok(h) =
         set_interval_with_handle(move || load_running(ctx), Duration::from_millis(RUNNING_MS))
     {
         on_cleanup(move || h.clear());
     }
-    if let Ok(h) = set_interval_with_handle(move || load_kept(ctx), Duration::from_millis(KEPT_MS))
+    if let Ok(h) = set_interval_with_handle(move || load_work(ctx), Duration::from_millis(WORK_MS))
     {
         on_cleanup(move || h.clear());
     }
@@ -183,7 +181,7 @@ pub(crate) fn ServerButton() -> impl IntoView {
     let has_approvals = RwSignal::from(crate::approvals::supported());
     let title = move || match (count(), on.running_of()) {
         (0, _) | (_, None) => {
-            "Server: sessions, kept hosts and scheduled snippets on the server".to_string()
+            "Server: sessions, tunnels and scheduled snippets on the server".to_string()
         }
         (_, Some(of)) => format!("Server: {of} on the server"),
     };
@@ -240,13 +238,12 @@ pub(crate) fn ServerPage() -> impl IntoView {
     let on = ctx.on_server;
     // Fresh lists when the page opens, not at the next refresh.
     load_running(ctx);
-    load_kept(ctx);
+    load_work(ctx);
     let chosen = RwSignal::new(chosen_at_start());
     let choose = move |c: ListChoice| {
         chosen.set(c);
         remember_chosen(c);
     };
-    let kept_rows = move || crate::kept::rows(ctx);
     let card = move |c: ListChoice| {
         let body = move || match c {
             ListChoice::Running => on.running.get().map(|l| {
@@ -266,17 +263,16 @@ pub(crate) fn ServerPage() -> impl IntoView {
                 }
                 .into_any()
             }),
-            ListChoice::Kept => on.kept.get().map(|_| {
-                let rows = kept_rows();
-                let (line, orphans) = kept_card(&rows);
+            ListChoice::Tunnels => on.work.get().map(|w| {
+                let (line, failed) = tunnels_card(&w.tunnels);
                 view! {
-                    <span class="card-big">{rows.len().to_string()}</span>
+                    <span class="card-big">{w.tunnels.tunnels.len().to_string()}</span>
                     <span class="card-line">{line}</span>
-                    {orphans.map(|o| view! { <span class="card-line warn">{o}</span> })}
+                    {failed.map(|f| view! { <span class="card-line warn">{f}</span> })}
                 }
                 .into_any()
             }),
-            ListChoice::Scheduled => on.kept.get().map(|k| {
+            ListChoice::Scheduled => on.work.get().map(|k| {
                 let all = k.schedules.schedules.len();
                 let enabled = k.schedules.schedules.iter().filter(|s| s.enabled).count();
                 view! {
@@ -288,7 +284,7 @@ pub(crate) fn ServerPage() -> impl IntoView {
         };
         let offered = move || match c {
             ListChoice::Running => on.running.with(Option::is_some),
-            _ => on.kept.with(Option::is_some),
+            _ => on.work.with(Option::is_some),
         };
         view! {
             <Show when=offered>
@@ -307,16 +303,15 @@ pub(crate) fn ServerPage() -> impl IntoView {
     };
     // A card the server doesn't offer can't stay chosen.
     let shown = move || match chosen.get() {
-        ListChoice::Running if on.running.with(Option::is_none) => ListChoice::Kept,
+        ListChoice::Running if on.running.with(Option::is_none) => ListChoice::Tunnels,
         c => c,
     };
     view! {
         <div class="page-body server-page">
             <h1>"Server"</h1>
             <p class="muted">
-                "What the OpnTerm server runs and keeps for you, with no device on: \
-                 sessions you can attach to again, hosts whose credential it keeps, \
-                 with their tunnels, and scheduled snippets."
+                "What the OpnTerm server runs for you, also with no device on: sessions you \
+                 can attach to again, tunnels and scheduled snippets."
             </p>
             <Show when=move || !on.offered()>
                 <p class="muted">
@@ -327,7 +322,7 @@ pub(crate) fn ServerPage() -> impl IntoView {
             <crate::approvals_view::ApprovalsSection />
             <div class="server-cards">
                 {card(ListChoice::Running)}
-                {card(ListChoice::Kept)}
+                {card(ListChoice::Tunnels)}
                 {card(ListChoice::Scheduled)}
             </div>
             {move || match shown() {
@@ -337,14 +332,14 @@ pub(crate) fn ServerPage() -> impl IntoView {
                     </Show>
                 }
                 .into_any(),
-                ListChoice::Kept => view! {
-                    <Show when=move || on.kept.with(Option::is_some)>
-                        <crate::kept::KeptHosts />
+                ListChoice::Tunnels => view! {
+                    <Show when=move || on.work.with(Option::is_some)>
+                        <crate::tunnels::TunnelsOnServer />
                     </Show>
                 }
                 .into_any(),
                 ListChoice::Scheduled => view! {
-                    <Show when=move || on.kept.with(Option::is_some)>
+                    <Show when=move || on.work.with(Option::is_some)>
                         <crate::schedules::ScheduledSnippets />
                     </Show>
                 }

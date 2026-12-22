@@ -1780,7 +1780,7 @@ fn Tunnels() -> impl IntoView {
     let list: RwSignal<Option<TunnelList>> = RwSignal::new(None);
     let reload = move || {
         ad.act(
-            |sh| async move { sync::level2::admin_tunnels(&client(), &sh).await },
+            |sh| async move { sync::hub_work::admin_tunnels(&client(), &sh).await },
             move |l| list.set(Some(l)),
         )
     };
@@ -1791,7 +1791,7 @@ fn Tunnels() -> impl IntoView {
         let publish = move |_| {
             ad.act(
                 move |sh| async move {
-                    sync::level2::admin_publish_tunnel(&client(), &sh, id, to).await
+                    sync::hub_work::admin_publish_tunnel(&client(), &sh, id, to).await
                 },
                 move |l| list.set(Some(l)),
             )

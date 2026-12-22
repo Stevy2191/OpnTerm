@@ -594,7 +594,7 @@ impl RenderOnce for TabStrip {
                 )
             })
             .tooltip(crate::widgets::tooltip(
-                "Sessions, kept hosts and scheduled snippets on the server",
+                "Sessions, tunnels and scheduled snippets on the server",
             ))
             .on_click(|_, window, cx| {
                 cx.stop_propagation();

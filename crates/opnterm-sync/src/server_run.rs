@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Starting a session on the server for a host opted in to server
-//! sessions, shared by the apps and the browser.
+//! Starting a session on the server for a host that connects from there,
+//! shared by the apps and the browser.
 //!
 //! The rule (Q8): the apps never depend on the server to connect. Anything
 //! that keeps the server from running the session (it can't be reached,
@@ -15,13 +15,10 @@
 //! login from the workspace it was handed (#131), as last synced.
 
 pub use opnterm_core::hub_target::{algorithm_names, known_keys};
-use opnterm_proto::level2::{MonitorExtras, StoreRequest};
-use opnterm_proto::server_sessions::{
-    Kind, Level, Running, Size, StartRequest, StartResponse, Status, Target,
-};
+use opnterm_proto::server_sessions::{Kind, Running, Size, StartRequest, StartResponse};
 use uuid::Uuid;
 
-use crate::{ServerClient, SharedSession, SyncError, Transport, pin};
+use crate::{ServerClient, SharedSession, SyncError, Transport};
 
 /// Why a session did not start on the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +26,9 @@ pub enum StartError {
     /// The server can't run it now (see the module docs): connect
     /// directly instead.
     Unavailable(String),
+    /// Server sessions are off on the server, or for this account: connect
+    /// directly, with nothing to say.
+    Off,
     /// The host showed a key that is not trusted yet: ask, as when
     /// connecting directly, then start again with the key trusted.
     HostKeyUnknown {
@@ -125,69 +125,10 @@ pub async fn start<T: Transport>(
         Err(e) if e.code() == Some(opnterm_proto::ErrorCode::ServerSessionsBusy) => {
             Err(StartError::AtLimit(e.user_message()))
         }
+        Err(e) if e.code() == Some(opnterm_proto::ErrorCode::ServerSessionsOff) => {
+            Err(StartError::Off)
+        }
         Err(e) => Err(unavailable(e)),
-    }
-}
-
-/// Keeps the host's credential on the server (level 2) without starting a
-/// session, so the server can check the host ("Let the server check these
-/// hosts" on the Dashboard). Errors are ready to show.
-#[allow(clippy::too_many_arguments)]
-pub async fn keep<T: Transport>(
-    client: &ServerClient<T>,
-    shared: &SharedSession,
-    pinned: Option<&[u8; 32]>,
-    user: Uuid,
-    host: Uuid,
-    target: &Target,
-    metrics: bool,
-    ignore_mounts: Vec<String>,
-    monitor: MonitorExtras,
-) -> Result<(), String> {
-    let status = crate::server_sessions(client, shared)
-        .await
-        .map_err(|e| e.user_message())?;
-    if effective_level(&status, Level::Stored) != Some(Level::Stored) {
-        return Err("The server does not keep credentials for your account.".into());
-    }
-    let bundle = pin::seal_for(
-        pinned,
-        status.key.as_ref().map(|k| k.as_bytes()),
-        user,
-        host,
-        Level::Stored,
-        crate::unix_now() as i64,
-        target,
-    )
-    .map_err(|e| match e {
-        SyncError::SessionsKey(p) => p.user_message(),
-        e => e.user_message(),
-    })?;
-    crate::store_credential(
-        client,
-        shared,
-        host,
-        &StoreRequest {
-            bundle,
-            metrics,
-            ignore_mounts: Some(crate::level2::clamp_ignore(ignore_mounts)),
-            monitor,
-        },
-    )
-    .await
-    .map_err(|e| e.user_message())
-}
-
-/// The level a start uses: the host's, or level 1 for a level 2 host while
-/// the server keeps no credentials. `None`: not on for this account.
-pub fn effective_level(status: &Status, wanted: Level) -> Option<Level> {
-    if !status.allowed {
-        return None;
-    }
-    match wanted {
-        Level::Stored if status.stored => Some(Level::Stored),
-        _ if status.per_session => Some(Level::PerSession),
-        _ => None,
     }
 }
 

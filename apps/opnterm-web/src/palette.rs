@@ -114,7 +114,7 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
         v.push(page(
             Kind::Page,
             "Server",
-            "Running sessions, kept hosts, scheduled snippets",
+            "Running sessions, tunnels, scheduled snippets",
             Target::Pane(Pane::Server),
         ));
     }

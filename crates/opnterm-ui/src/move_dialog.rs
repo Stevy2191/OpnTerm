@@ -65,19 +65,13 @@ impl MoveDialog {
 
     fn go(&mut self, target: WorkspaceId, cx: &mut Context<Self>) {
         let (source, selection) = (self.source, self.selection.clone());
-        // The target's Host defaults may differ: the server learns the scope
-        // of the hosts it keeps, as after a Host settings save.
-        let before = crate::level2_dialogs::scopes_before(&self.data, target, cx);
         let r = self.data.update(cx, |d, cx| {
             let r = d.move_to(source, target, &selection, None);
             cx.notify();
             r
         });
         match r {
-            Ok(_) => {
-                crate::level2_dialogs::push_changed_scopes(&self.data, target, before, cx);
-                cx.emit(Dismissed)
-            }
+            Ok(_) => cx.emit(Dismissed),
             Err(e) => {
                 self.error = Some(e.to_string());
                 cx.notify();

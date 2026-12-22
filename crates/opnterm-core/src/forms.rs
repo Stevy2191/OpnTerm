@@ -233,7 +233,6 @@ pub fn inherited_hint(
         InheritField::Metrics => e.metrics.source,
         InheritField::JumpHost => e.jump_host.source,
         InheritField::ProxyCommand => e.proxy_command.source,
-        InheritField::ServerSessions => e.server_sessions.source,
         InheritField::Network => e.network.source,
         InheritField::IgnoreMounts => e.ignore_mounts.source,
         InheritField::KeepaliveMaxMisses => e.keepalive_max_misses.source,

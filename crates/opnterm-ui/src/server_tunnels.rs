@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A host's tunnels on the server, and what the server is told about a
-//! host's monitoring.
+//! A host's tunnels on the server: the dialog, and setting them.
 
 use std::rc::Rc;
 
@@ -273,7 +272,7 @@ fn set_tunnels_now(
     let entry = server_tunnels_entry(ws, host, name, &forwards);
     let req = TunnelRequest { forwards, approval };
     let Some(rx) = session_call(data, ws, cx, move |client, shared| async move {
-        opnterm_sync::level2::set_tunnels(&client, &shared, host, &req).await
+        opnterm_sync::hub_work::set_tunnels(&client, &shared, host, &req).await
     }) else {
         return false;
     };
@@ -380,8 +379,8 @@ impl Render for ServerTunnelsDialog {
                         .p(px(20.0))
                         .child(title(format!("Tunnels on the server: {}", self.name)))
                         .child(caption(
-                            "Like ssh -L, run by the server with the credential it keeps, also \
-                             when no device is on. Each listens on a port of the server, \
+                            "Like ssh -L, run by the server with the host\u{2019}s saved login, \
+                             also when no device is on. Each listens on a port of the server, \
                              reachable from its Docker network only, unless an admin \
                              publishes it.",
                             &theme,
@@ -430,92 +429,5 @@ impl Render for ServerTunnelsDialog {
                         ),
                 ),
         )
-    }
-}
-
-/// Tells the server what it should alert on and how often to check `host`
-/// (every Monitoring setting, as resolved here), after any of them changed,
-/// when the host's credential is kept on the server (#127). Nothing is sent
-/// when the account is not signed in, the host is not kept there, or the
-/// server keeps nothing for it yet (the next session start stores it with
-/// these).
-pub fn push_host_scope(data: &Entity<AppData>, host: &opnterm_core::model::Host, cx: &mut App) {
-    use opnterm_core::model::ServerSessions as Kept;
-    let ws = host.workspace;
-    let (scope, kept) = {
-        let d = data.read(cx);
-        let (Some(snap), Some(w)) = (d.snapshot(ws), d.workspace(ws)) else {
-            return;
-        };
-        let e = opnterm_state::host_draft::effective(host, snap, w);
-        (
-            opnterm_core::inherit::monitor_scope(host, &snap.folders, &w.defaults),
-            e.server_sessions.value == Kept::Stored,
-        )
-    };
-    if !kept {
-        return;
-    }
-    let id = host.id.0;
-    let req = opnterm_sync::level2::scope_request(&scope);
-    let Some(rx) = session_call(data, ws, cx, move |client, shared| async move {
-        opnterm_sync::level2::set_scope(&client, &shared, id, &req).await
-    }) else {
-        return;
-    };
-    cx.spawn(async move |_| {
-        // Best effort: a refusal changes nothing the user can act on here.
-        let _ = rx.recv().await;
-    })
-    .detach();
-}
-
-/// Takes the snapshot for [`push_changed_scopes`]: call it before the save.
-pub fn scopes_before(
-    data: &Entity<AppData>,
-    ws: opnterm_core::ids::WorkspaceId,
-    cx: &App,
-) -> Option<opnterm_core::inherit::ScopeSnapshot> {
-    let d = data.read(cx);
-    let (snap, w) = (d.snapshot(ws)?, d.workspace(ws)?);
-    Some(opnterm_core::inherit::ScopeSnapshot::new(
-        &snap.hosts,
-        &snap.folders,
-        &w.defaults,
-    ))
-}
-
-/// After a save of a folder's Host settings or of the workspace's Host
-/// defaults: tells the server the scope of each kept host whose Collect
-/// metrics or Ignore mounts changed with it (hosts that override the
-/// setting, and hosts the server does not keep, are left alone). Best
-/// effort, like [`push_host_scope`].
-pub fn push_changed_scopes(
-    data: &Entity<AppData>,
-    ws: opnterm_core::ids::WorkspaceId,
-    before: Option<opnterm_core::inherit::ScopeSnapshot>,
-    cx: &mut App,
-) {
-    let Some(before) = before else {
-        return;
-    };
-    let scopes = {
-        let d = data.read(cx);
-        let (Some(snap), Some(w)) = (d.snapshot(ws), d.workspace(ws)) else {
-            return;
-        };
-        opnterm_core::inherit::changed_scopes(&before, (&snap.hosts, &snap.folders, &w.defaults))
-    };
-    for (id, scope) in scopes {
-        let req = opnterm_sync::level2::scope_request(&scope);
-        let Some(rx) = session_call(data, ws, cx, move |client, shared| async move {
-            opnterm_sync::level2::set_scope(&client, &shared, id.0, &req).await
-        }) else {
-            return;
-        };
-        cx.spawn(async move |_| {
-            let _ = rx.recv().await;
-        })
-        .detach();
     }
 }

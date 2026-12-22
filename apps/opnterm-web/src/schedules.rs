@@ -15,9 +15,9 @@ use opnterm_web_core::sync::server_page::{
 use uuid::Uuid;
 
 use crate::app::Ctx;
-use crate::kept::{Call, ago, host_name};
 use crate::modal::{Ask, ask_then};
-use crate::server_page::{load_kept, net};
+use crate::server_page::{load_work, net};
+use crate::tunnels::{Call, ago, host_name};
 
 fn run_text(r: &RunSummary) -> String {
     let how = match (&r.error, r.exit) {
@@ -67,7 +67,7 @@ impl Draft {
 }
 
 /// Where the server can run what, in the open workspaces.
-fn all_places(ctx: Ctx) -> Vec<Place> {
+pub(crate) fn all_places(ctx: Ctx) -> Vec<Place> {
     let mut out: Vec<Place> = ctx
         .with_vault(|v| v.workspaces.iter().flat_map(places).collect())
         .unwrap_or_default();
@@ -88,7 +88,7 @@ fn offered(places: &[Place], host: Option<Uuid>) -> Vec<(Uuid, String)> {
 #[component]
 pub(crate) fn ScheduledSnippets() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
-    let kept = ctx.on_server.kept;
+    let work = ctx.on_server.work;
     let error = RwSignal::new(None::<String>);
     let draft = RwSignal::new(None::<Draft>);
     let runs = RwSignal::new(None::<(Uuid, Result<Vec<Run>, String>)>);
@@ -97,7 +97,7 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
         let Some(net) = net(ctx) else { return };
         leptos::task::spawn_local(async move {
             let _ = error.try_set(f(net).await.err());
-            load_kept(ctx);
+            load_work(ctx);
         });
     };
     let show_runs = move |id: Uuid| {
@@ -125,7 +125,7 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
     };
 
     let schedules = move || {
-        let Some(k) = kept.get() else {
+        let Some(k) = work.get() else {
             return Vec::new();
         };
         let offset = browser::utc_offset_minutes();
@@ -310,7 +310,7 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
     // Something to choose for a new one.
     let offers = move || all_places(ctx).iter().any(|p| !p.snippets.is_empty());
     let no_schedules =
-        move || kept.with(|k| k.as_ref().is_none_or(|k| k.schedules.schedules.is_empty()));
+        move || work.with(|k| k.as_ref().is_none_or(|k| k.schedules.schedules.is_empty()));
     view! {
         <section class="server-list" aria-label="Scheduled snippets">
             <Show when=move || no_schedules() && draft.with(Option::is_none)>

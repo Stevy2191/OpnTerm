@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Routing section: where SSH opens from, the jump hosts in order, the
-//! WireGuard network, the proxy command and server sessions.
+//! WireGuard network and the proxy command.
 
-use opnterm_core::model::{Route, ServerSessions};
+use opnterm_core::model::Route;
 use opnterm_state::networks::{network_choices, network_outcome};
 
 use super::controls::{acc, note, select_ctl, small};
@@ -10,7 +10,7 @@ use super::rows::{Ctx, line};
 use super::*;
 
 impl HostEditor {
-    /// "Open SSH from": Automatic, This device or Through a server. Only a
+    /// "Connect from": Automatic, This device or Through a server. Only a
     /// server workspace has a server to go through.
     pub(super) fn open_ssh_from_ctl(
         &mut self,
@@ -268,113 +268,5 @@ impl HostEditor {
             ));
         }
         col.into_any_element()
-    }
-
-    /// Server sessions (server workspaces only). Handing the server more
-    /// than before asks first.
-    pub(super) fn server_sessions_ctl(
-        &mut self,
-        ctx: &Ctx,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let a = acc!(ServerSessions, server_sessions);
-        let inherited = (a.pick)(&ctx.resolved(a.field)).value;
-        let cur = self.form.settings.server_sessions.clone();
-        let now = match &cur {
-            Inheritable::Inherit => inherited,
-            Inheritable::Value(v) => *v,
-        };
-        let mut items: Vec<DropdownItem> = [
-            ServerSessions::Off,
-            ServerSessions::PerSession,
-            ServerSessions::Stored,
-        ]
-        .into_iter()
-        .map(|v| {
-            DropdownItem::new(
-                v.label(),
-                cur == Inheritable::Value(v),
-                cx.listener(move |this, _, _, cx| {
-                    this.set_dropdown(None, cx);
-                    this.choose_server_sessions(Inheritable::Value(v), inherited, cx)
-                }),
-            )
-        })
-        .collect();
-        items.push(DropdownItem::new(
-            "Use inherited",
-            cur == Inheritable::Inherit,
-            cx.listener(move |this, _, _, cx| {
-                this.set_dropdown(None, cx);
-                this.choose_server_sessions(Inheritable::Inherit, inherited, cx)
-            }),
-        ));
-        let weak = cx.weak_entity();
-        let dd = dropdown(
-            "server_sessions",
-            now.label(),
-            self.open_dropdown == Some("server_sessions"),
-            true,
-            items,
-            cx.listener(|this, _, _, cx| this.set_dropdown(Some("server_sessions"), cx)),
-            move |_, cx| {
-                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
-            },
-            theme,
-        );
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(
-                line()
-                    .child(div().w(px(230.0)).child(dd))
-                    .child(note(a, &cur, ctx, theme, cx)),
-            )
-            .child(caption(now.explanation(), theme))
-            .into_any_element()
-    }
-
-    /// Sets the server-sessions choice; one that hands the server more than
-    /// before asks first.
-    fn choose_server_sessions(
-        &mut self,
-        value: Inheritable<ServerSessions>,
-        inherited: ServerSessions,
-        cx: &mut Context<Self>,
-    ) {
-        let before = match &self.form.settings.server_sessions {
-            Inheritable::Inherit => inherited,
-            Inheritable::Value(v) => *v,
-        };
-        let after = match &value {
-            Inheritable::Inherit => inherited,
-            Inheritable::Value(v) => *v,
-        };
-        let more = after.hands_over_more(before);
-        let Some((title, body, action)) = after.confirmation(false).filter(|_| more) else {
-            self.form.settings.server_sessions = value;
-            cx.notify();
-            return;
-        };
-        let editor = cx.weak_entity();
-        let view = cx.new(|cx| {
-            ConfirmDialog::new(
-                title,
-                body,
-                action,
-                move |cx| {
-                    let value = value.clone();
-                    let _ = editor.update(cx, |this, cx| {
-                        this.form.settings.server_sessions = value;
-                        cx.notify();
-                    });
-                    Ok(())
-                },
-                cx,
-            )
-        });
-        self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 }

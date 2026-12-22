@@ -44,7 +44,7 @@ use crate::app::{Ctx, Screen, client};
 
 /// How often the account is read while an action here waits.
 const WAITING_EVERY_MS: u32 = 5_000;
-/// How often the kept hosts' rules are sent again even if nothing changed
+/// How often the hosts' rules are sent again even if nothing changed
 /// here (a host kept from another device).
 const HELD_EVERY_MS: i64 = 10 * 60_000;
 /// The id the saved copy is sealed under.
@@ -775,9 +775,9 @@ pub(crate) fn rules_changed(ctx: Ctx, list: RuleList) {
     kick(ctx);
 }
 
-// ----- kept hosts -----
+// ----- hosts -----
 
-/// Sends the rules that hold each kept host when they changed (or every
+/// Sends the rules that hold each host when they changed (or every
 /// little while, for a host kept from another device).
 async fn send_held(ctx: Ctx, user: Uuid, shared: SharedSession, rules: RuleList) {
     let Some(view) = ctx.current_view() else {
@@ -808,30 +808,14 @@ async fn send_held(ctx: Ctx, user: Uuid, shared: SharedSession, rules: RuleList)
     let Some(sent) = go else { return };
     let want: HashMap<HostId, Vec<Uuid>> = want.into_iter().collect();
     let c = client();
-    let r: Result<Vec<(HostId, Vec<Uuid>)>, _> = async {
-        let kept = opnterm_web_core::sync::level2::stored_credentials(&c, &shared).await?;
-        let mut out = Vec::new();
-        for k in kept.credentials {
-            let h = HostId(k.host);
-            let Some(rules) = want.get(&h) else { continue };
-            let before = sent.get(&h);
-            if before == Some(rules) || (before.is_none() && rules.is_empty()) {
-                continue;
-            }
-            sa::put_held(&c, &shared, h, rules.clone()).await?;
-            out.push((h, rules.clone()));
-        }
-        Ok::<_, opnterm_web_core::sync::SyncError>(out)
-    }
-    .await;
+    let mut done = Vec::new();
+    let r = sa::send_held(&c, &shared, &want, &sent, &mut done).await;
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.held_busy = false;
         s.held_at = browser::unix_ms();
-        if let Ok(out) = r {
-            for (h, rules) in out {
-                s.held_sent.insert(h, rules);
-            }
+        s.held_sent.extend(done);
+        if r.is_ok() {
             s.held_sig = Some(sig);
         }
     });

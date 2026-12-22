@@ -14,6 +14,8 @@ use crate::snippets::placeholders;
 pub struct Place {
     pub host: HostId,
     pub name: String,
+    /// "10.0.0.5:22".
+    pub address: String,
     /// The snippets it can run there: `(id, name)`, by name.
     pub snippets: Vec<(SnippetId, String)>,
 }
@@ -32,6 +34,7 @@ pub fn places(snap: &WorkspaceSnapshot, ws: &Workspace) -> Vec<Place> {
         .map(|h| Place {
             host: h.id,
             name: h.name.clone(),
+            address: format!("{}:{}", h.address, h.effective_port().unwrap_or(22)),
             snippets: snippets(snap, h.id),
         })
         .collect();

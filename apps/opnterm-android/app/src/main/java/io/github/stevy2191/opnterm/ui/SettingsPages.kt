@@ -539,7 +539,7 @@ fun WorkspacesContent(
 // ---------------------------------------------------------------------------
 
 /** Rows of Host defaults the phone cannot edit yet (they need the lists of hosts, networks or credentials). */
-private val NOT_ON_PHONE = setOf("SignInAs", "OpenSshFrom", "JumpHosts", "Network", "ServerSessions")
+private val NOT_ON_PHONE = setOf("SignInAs", "OpenSshFrom", "JumpHosts", "Network")
 
 /** The id of a row on the Host defaults page: "host-defaults.scrollback". */
 private fun defaultsKey(r: EditorRow) = "host-defaults.${r.id.lowercase()}"

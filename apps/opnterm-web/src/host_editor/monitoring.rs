@@ -4,9 +4,8 @@
 
 use super::controls::{Choice, chip, note, on_off, switch_ctl};
 use super::{Props, adder};
-use crate::modal::{Ask, ask_then};
 use leptos::prelude::*;
-use opnterm_web_core::core::model::{Inheritable, ServerSessions};
+use opnterm_web_core::core::model::Inheritable;
 use opnterm_web_core::host_editor::RowId;
 
 /// The intervals offered, in seconds.
@@ -53,71 +52,27 @@ pub(super) fn control(id: RowId, p: Props) -> AnyView {
     }
 }
 
-fn server_choice(p: Props) -> Choice {
-    Choice::new(p.form.server, |e| {
-        (
-            super::form::server_value(e.server_sessions.value).into(),
-            e.server_sessions.source,
-        )
-    })
-}
-
-/// Collect metrics. Metrics need the credential kept on the server, which
-/// is offered in the same step, with the usual question.
+/// Collect metrics: the server checks the host by itself.
 fn metrics(p: Props) -> impl IntoView {
     let (env, f) = (p.env, p.form);
-    let own = env.kind.is_host();
     let ctx = env.ctx;
     let c = Choice::new(f.metrics, |e| (on_off(e.metrics.value), e.metrics.source));
-    let server = server_choice(p);
-    let stored = move || {
-        super::form::server_of(&server.value_untracked(env))
-            == Inheritable::Value(ServerSessions::Stored)
-    };
-    let pick = Callback::new(move |next: String| {
-        f.metrics.set(next.clone());
-        let now_on = c.value_untracked(env) == "on";
-        if !now_on || stored() {
-            return;
-        }
-        match ServerSessions::Stored.confirmation(!own) {
-            Some((title, body, action)) => ask_then(
-                Ask::new(
-                    "Collect metrics needs the credential kept on the server",
-                    &format!("{title}\n\n{body}"),
-                    action,
-                    false,
-                ),
-                move || f.server.set("stored".into()),
-            ),
-            None => f.server.set("stored".into()),
-        }
-    });
     // An admin turned monitoring off on this server (#83).
     let monitoring_off = move || matches!(ctx.server.get(), crate::text::ServerState::Ready(i) if i.monitoring == Some(false));
     let text = move || {
-        let on = c.value(env) == "on";
-        let kept = server.value(env) == "stored";
-        if on && monitoring_off() {
-            return "Monitoring is off on this server, so it does not check hosts. Ask the \
-                    server's admin to turn it on (Settings, Features)."
-                .to_string();
-        }
-        match (on, kept) {
-            (true, true) => "The server checks this host and shows its status, CPU, memory, \
-                             disk and Docker on the Dashboard. It gets the credential when you \
-                             next connect, so connect once after saving."
-                .to_string(),
-            (true, false) => "Not checked yet: the server can only check a host whose \
-                              credential it keeps (Server sessions: Credential kept on the \
-                              server)."
-                .to_string(),
-            (false, _) => "Off: the server does not check this host for the Dashboard.".to_string(),
+        if c.value(env) != "on" {
+            "Off: the server does not check this host for the Dashboard."
+        } else if monitoring_off() {
+            "Monitoring is off on this server, so it does not check hosts. Ask the server's \
+             admin to turn it on (Settings, Features)."
+        } else {
+            "The server checks this host and shows its status, CPU, memory, disk and Docker on \
+             the Dashboard."
         }
     };
     view! {
         <div class="he-stack">
-            {switch_ctl(env, "Collect metrics", c, Signal::stored(true), Some(pick))}
+            {switch_ctl(env, "Collect metrics", c, Signal::stored(true), None)}
             <span class="caption">{text}</span>
         </div>
     }

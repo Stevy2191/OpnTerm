@@ -417,6 +417,48 @@ fn unknown_fields_survive_an_older_app_edit() {
     assert!(v.get("future_field").is_none());
 }
 
+/// Items saved while hosts and folders had a "Server sessions" setting
+/// (0.6 and before) load, and an edit here leaves it for the apps that
+/// still read it.
+#[test]
+fn old_items_with_the_setting_still_load() {
+    let store = Store::open_in_memory().unwrap();
+    let (ws, _, vault) = setup(&store);
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws,
+    };
+    for value in ["Off", "PerSession", "Stored"] {
+        let mut h = host(ws, value);
+        let mut json = serde_json::to_value(&h).unwrap();
+        assert!(json["settings"].get("server_sessions").is_none());
+        let old = serde_json::json!({ "Value": value });
+        json["settings"]["server_sessions"] = old.clone();
+        repo.apply_synced(
+            &[agreed(LocalRecord {
+                workspace: ws,
+                id: h.id.0,
+                kind: RecordKind::Host,
+                version: 3,
+                deleted: false,
+                payload: serde_json::to_vec(&json).unwrap(),
+                updated_at_ms: 1,
+            })],
+            None,
+        )
+        .unwrap();
+        let read = repo.hosts().unwrap();
+        assert!(read.contains(&h), "{value}");
+        h.name = "edited".into();
+        repo.save_host(&h).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_slice(&repo.record(h.id.0).unwrap().unwrap().payload).unwrap();
+        assert_eq!(v["name"], "edited");
+        assert_eq!(v["settings"]["server_sessions"], old);
+    }
+}
+
 /// Every synced model writes every field (a missing key must only ever
 /// mean an app that does not know the field): no `skip_serializing`.
 #[test]

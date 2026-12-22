@@ -13,8 +13,8 @@ use opnterm_state::{AppData, ago_text};
 use uuid::Uuid;
 
 use crate::dialogs::Dismissed;
-use crate::level2_dialogs::{OnSaved, interrupted, local_offset_minutes, not_signed_in, title};
 use crate::server_sessions::session_call;
+use crate::server_tunnels::{OnSaved, interrupted, local_offset_minutes, not_signed_in, title};
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::widgets::{
@@ -147,8 +147,10 @@ impl ScheduleDialog {
         let existing = self.existing;
         let Some(rx) = session_call(&self.data, self.ws, cx, move |client, shared| async move {
             match existing {
-                Some(id) => opnterm_sync::level2::update_schedule(&client, &shared, id, &req).await,
-                None => opnterm_sync::level2::add_schedule(&client, &shared, &req).await,
+                Some(id) => {
+                    opnterm_sync::hub_work::update_schedule(&client, &shared, id, &req).await
+                }
+                None => opnterm_sync::hub_work::add_schedule(&client, &shared, &req).await,
             }
         }) else {
             self.error = Some(not_signed_in());
@@ -378,7 +380,7 @@ impl RunsDialog {
     fn load(&mut self, cx: &mut Context<Self>) {
         let id = self.id;
         let Some(rx) = session_call(&self.data, self.ws, cx, move |client, shared| async move {
-            opnterm_sync::level2::schedule_runs(&client, &shared, id).await
+            opnterm_sync::hub_work::schedule_runs(&client, &shared, id).await
         }) else {
             self.runs = Some(Err(not_signed_in()));
             cx.notify();
@@ -518,6 +520,7 @@ mod tests {
         let place = |name: &str, snippets: Vec<(SnippetId, String)>| Place {
             host: HostId::new(),
             name: name.into(),
+            address: String::new(),
             snippets,
         };
         let all = [
