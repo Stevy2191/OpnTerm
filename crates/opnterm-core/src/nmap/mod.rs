@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The Nmap page without its screen: the options and the library to choose
+//! from, the checks, and the command line they make. OpnTerm does not
+//! include nmap: it types the command into a terminal, where a copy the
+//! user installed runs it, and never reads the results.
+
+mod library;
+mod options;
+
+pub use library::{Entry, LIBRARY};
+pub use options::{Group, OPTIONS, Opt, SPEEDS, Scan, ValueKind, clashes, option};

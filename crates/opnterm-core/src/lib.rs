@@ -38,6 +38,7 @@ pub mod metrics_store;
 pub mod model;
 pub mod moving;
 pub mod network;
+pub mod nmap;
 pub mod order;
 pub mod output_name;
 pub mod pair;
