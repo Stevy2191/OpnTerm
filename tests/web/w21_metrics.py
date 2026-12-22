@@ -76,7 +76,7 @@ def texts(b, sel):
 with Browser(1440, 1000) as b:
     b.open()
     b.sign_in()
-    # The server monitors the host once its credential is kept there.
+    # The server monitors the hosts of the workspaces it was handed.
     b.row_menu(HOST, "Edit…")
     b.dialog(HOST)
     b.js("window.__tab('Monitoring')")
@@ -90,7 +90,7 @@ with Browser(1440, 1000) as b:
            " == 'Credential kept on the server'", "kept on the server")
     b.save()
     b.wait("!document.querySelector('.modal')", "the host saved")
-    # The credential goes to the server with the first connection.
+    # The session runs on the server, whose log then names the host.
     b.js("window.__row(%s).querySelector('.term-btn').click()" % json.dumps(HOST))
     for _ in range(100):
         if b.js("!!document.querySelector('.dialog')?.innerText.includes('First connection')"):
@@ -101,11 +101,11 @@ with Browser(1440, 1000) as b:
     found = None
     for _ in range(100):
         with sqlite3.connect(DB) as c:
-            found = c.execute("SELECT host, user_id FROM stored_credentials WHERE metrics = 1").fetchone()
+            found = c.execute("SELECT host, user_id FROM server_sessions_log").fetchone()
         if found:
             break
         time.sleep(0.2)
-    assert found, "the credential was not kept on the server"
+    assert found, "the session did not run on the server"
     seed(*found)
     print("1 %s is monitored; an hour of figures seeded" % HOST)
 
@@ -203,7 +203,7 @@ with Browser(1440, 1000) as b:
     assert "+2 more" in urgent, urgent
     title = b.js("document.querySelector('.attn-title').innerText")
     assert title in ("1 host needs attention",) or title.endswith(" hosts need attention"), title
-    assert not b.js("[...document.querySelectorAll('.attn-tile')].some(t => t.innerText.includes('modern'))")
+    assert not b.js("[...document.querySelectorAll('.attn-tile')].some(t => t.innerText.split(/\\n/).includes('modern'))")
     above = b.js("(() => { const u = document.querySelector('.attn-urgent');"
                  " const g = document.querySelector('.dash-group-box');"
                  " return !g || !!(u.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING); })()")

@@ -112,7 +112,7 @@ pub async fn put(
     // Absent from an older app: the list the server has stays.
     let ignore = ignore_json(req.ignore_mounts.as_deref())?;
     let extras = Cols::of(&req.monitor)?;
-    let ended = state
+    state
         .db
         .call(move |c| {
             let now = now();
@@ -149,18 +149,9 @@ pub async fn put(
                     extras.job_alerts
                 ],
             )?;
-            // Metrics off: the server stops checking the host, so an alert
-            // it raised ends now (#127).
-            if metrics {
-                Ok(false)
-            } else {
-                crate::notify::host_state(c, &uid, host, None)
-            }
+            Ok(())
         })
         .await?;
-    if ended {
-        crate::notify::wake(&state);
-    }
     log(
         &state,
         &user.uid,
@@ -193,7 +184,7 @@ pub async fn put_scope(
     let ignore = ignore_json(req.ignore_mounts.as_deref())?;
     let extras = Cols::of(&req.monitor)?;
     let (uid, metrics) = (user.uid.clone(), req.metrics);
-    let ended = state
+    state
         .db
         .call(move |c| {
             let n = c.execute(
@@ -218,21 +209,9 @@ pub async fn put_scope(
                     extras.job_alerts
                 ],
             )?;
-            if n == 0 {
-                return Ok(false);
-            }
-            // Metrics off: the server stops checking the host, so an alert
-            // it raised ends now.
-            if metrics == Some(false) {
-                crate::notify::host_state(c, &uid, host, None)
-            } else {
-                Ok(false)
-            }
+            Ok(n)
         })
         .await?;
-    if ended {
-        crate::notify::wake(&state);
-    }
     Ok(Json(Empty {}))
 }
 
@@ -297,8 +276,6 @@ pub async fn delete(
     if gone == 0 {
         return Err(AppError::code(ErrorCode::NotFound));
     }
-    state.tunnels.stop_host(&user.uid, host);
-    state.monitor.forget_host(&user.uid, host);
     log(
         &state,
         &user.uid,
@@ -422,107 +399,6 @@ impl Cols {
     }
 }
 
-/// A host whose credential the server keeps.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Kept {
-    pub user: String,
-    pub host: Uuid,
-    pub protocol: Protocol,
-    pub metrics: bool,
-    /// Mounts and filesystem types its disk alerts skip.
-    pub ignore_mounts: Vec<String>,
-    /// Container alerts on.
-    pub containers: bool,
-    /// Scheduled job alerts on: the probe also looks for failed jobs.
-    pub job_alerts: bool,
-    /// The mount the DISK ring shows (only for the apps; alerts ignore it).
-    pub main_mount: Option<String>,
-    /// Extra paths the probe reports.
-    pub watch_paths: Vec<String>,
-    /// Seconds between status checks; `None`: off (the host is only
-    /// checked for answering).
-    pub status_secs: Option<u32>,
-}
-
-/// The status check interval of a host that never had one sent.
-pub(crate) const DEFAULT_STATUS_SECS: u32 = 60;
-
-impl Kept {
-    /// Reads the stored Monitoring columns (`NULL` is "never sent").
-    pub(crate) fn scope_from(
-        ignore: Option<String>,
-        containers: Option<bool>,
-        main_mount: Option<String>,
-        watch: Option<String>,
-        status: Option<u32>,
-    ) -> (Vec<String>, bool, Option<String>, Vec<String>, Option<u32>) {
-        let list = |j: Option<String>| -> Vec<String> {
-            j.and_then(|j| serde_json::from_str(&j).ok())
-                .unwrap_or_default()
-        };
-        (
-            list(ignore),
-            containers.unwrap_or(true),
-            main_mount.filter(|m| !m.is_empty()),
-            list(watch),
-            match status {
-                None => Some(DEFAULT_STATUS_SECS),
-                Some(0) => None,
-                Some(s) => Some(s),
-            },
-        )
-    }
-}
-
-/// Every host whose credential the server keeps.
-pub(crate) async fn all(state: &State) -> Result<Vec<Kept>, AppError> {
-    state
-        .db
-        .call(|c| {
-            let mut st = c.prepare(
-                "SELECT user_id, host, protocol, metrics, ignore_mounts, containers, main_mount,
-                 watch_paths, status_secs, job_alerts FROM stored_credentials",
-            )?;
-            let rows = st.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, bool>(3)?,
-                    r.get::<_, Option<String>>(4)?,
-                    r.get::<_, Option<bool>>(5)?,
-                    r.get::<_, Option<String>>(6)?,
-                    r.get::<_, Option<String>>(7)?,
-                    r.get::<_, Option<u32>>(8)?,
-                    r.get::<_, Option<bool>>(9)?,
-                ))
-            })?;
-            let mut out = Vec::new();
-            for row in rows {
-                let (user, h, p, metrics, ignore, containers, main_mount, watch, status, jobs) =
-                    row?;
-                let (ignore_mounts, containers, main_mount, watch_paths, status_secs) =
-                    Kept::scope_from(ignore, containers, main_mount, watch, status);
-                if let Ok(host) = Uuid::parse_str(&h) {
-                    out.push(Kept {
-                        user,
-                        host,
-                        protocol: protocol_of(&p),
-                        metrics,
-                        ignore_mounts,
-                        containers,
-                        job_alerts: jobs.unwrap_or(false),
-                        main_mount,
-                        watch_paths,
-                        status_secs,
-                    });
-                }
-            }
-            Ok(out)
-        })
-        .await
-}
-
 /// Deletes everything an account keeps at level 2 (it lost the
 /// permission or was disabled), and stops what uses it.
 pub(crate) async fn forget_user(state: &State, uid: &str) -> Result<usize, AppError> {
@@ -531,8 +407,6 @@ pub(crate) async fn forget_user(state: &State, uid: &str) -> Result<usize, AppEr
         .db
         .call(move |c| Ok(c.execute("DELETE FROM stored_credentials WHERE user_id = ?1", [&u])?))
         .await?;
-    state.tunnels.stop_user(uid);
-    state.monitor.forget_user(uid);
     if gone > 0 {
         tracing::info!("forgot {gone} kept credential(s) of an account");
     }
@@ -546,8 +420,6 @@ pub(crate) async fn forget_all(state: &State) -> Result<usize, AppError> {
         .db
         .call(|c| Ok(c.execute("DELETE FROM stored_credentials", [])?))
         .await?;
-    state.tunnels.stop_all();
-    state.monitor.forget_all();
     tracing::info!("level 2 turned off: forgot {gone} kept credential(s)");
     Ok(gone)
 }

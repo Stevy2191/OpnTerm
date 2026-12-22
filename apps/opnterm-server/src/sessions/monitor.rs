@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Monitoring on the server (level 2): the Dashboard's probe
-//! (`opnterm_metrics`), run every minute for each host whose credential is
-//! kept with "Collect metrics" on, so its status and metrics are current
-//! when no device is on. The apps show, per host, whichever sample is
-//! newer (theirs or the server's).
+//! Monitoring on the server: the Dashboard's probe (`opnterm_metrics`),
+//! run every minute for each host of the workspaces the server was handed
+//! with "Collect metrics" on, so its status and metrics are current when
+//! no device is on. The apps show, per host, whichever sample is newer
+//! (theirs or the server's).
 //!
 //! Each host is checked at its own interval (the "Status checks" setting,
 //! 30 s to an hour, 60 s unless an app says otherwise). With status checks
@@ -27,6 +27,8 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Path, Query, State as S};
 use opnterm_core::ids::HostId;
+use opnterm_core::inherit::{MonitorScope, monitor_scope};
+use opnterm_core::model::{Host, Protocol};
 use opnterm_metrics::api::{
     HISTORY_SECS, HostMetrics, MetricsHistory, NotChecking, ServerMetrics, Waiting,
 };
@@ -35,18 +37,18 @@ use opnterm_metrics::{
     probe_command_in, tcp_check_addrs,
 };
 use opnterm_proto::ErrorCode;
-use opnterm_proto::server_sessions::{Level, Protocol};
 use opnterm_ssh::client::SshClient;
+use opnterm_sync::snapshot::OpenedWorkspace;
 use rusqlite::params;
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::connect::Failure;
-use super::stored::{self, Kept};
-use super::work::{self, WorkError};
+use super::work::{self, Mark, WorkError};
 use crate::api::{AuthUser, State};
 use crate::error::AppError;
+use crate::hub::open;
 
 /// How often the monitor looks for hosts that are due. A host's own
 /// interval (30 s and up) is a multiple of it in practice.
@@ -77,7 +79,7 @@ fn now_ms() -> i64 {
 #[derive(Default)]
 struct HostState {
     /// Kept between probes, so it is one sign-in, not one a minute.
-    client: Option<Arc<SshClient>>,
+    client: Option<(Arc<SshClient>, Mark)>,
     /// A probe of it is running.
     busy: bool,
     /// When its last check started: the next one is due an interval later.
@@ -105,10 +107,6 @@ impl Default for Monitor {
 }
 
 impl Monitor {
-    pub fn forget_host(&self, uid: &str, host: Uuid) {
-        lock(&self.hosts).remove(&(uid.to_string(), host));
-    }
-
     pub fn forget_user(&self, uid: &str) {
         lock(&self.hosts).retain(|(u, _), _| u != uid);
     }
@@ -163,11 +161,73 @@ pub(crate) fn is_due(since: Option<Duration>, every: Duration, tick: Duration) -
     since.is_none_or(|s| s + tick / 2 >= every)
 }
 
-/// The time between checks of `k`: its interval, or the default one with
+/// Seconds between checks of a host with status checks off, and what an
+/// interval is kept between.
+const DEFAULT_STATUS_SECS: u32 = 60;
+const STATUS_SECS: std::ops::RangeInclusive<u32> = 30..=3600;
+
+/// A host the server checks.
+struct Watched {
+    user: String,
+    host: Uuid,
+    protocol: Protocol,
+    address: String,
+    scope: MonitorScope,
+}
+
+impl Watched {
+    fn key(&self) -> (String, Uuid) {
+        (self.user.clone(), self.host)
+    }
+}
+
+/// `host` when the server checks it: "Collect metrics" on, in the host or
+/// what its folders and workspace pass down, and SSH or Telnet.
+fn watched(uid: &str, host: &Host, w: &OpenedWorkspace) -> Option<Watched> {
+    let scope = monitor_scope(host, &w.snap.folders, &w.workspace.defaults);
+    let runs = matches!(host.protocol, Protocol::Ssh | Protocol::Telnet);
+    (scope.metrics && runs).then(|| Watched {
+        user: uid.to_string(),
+        host: host.id.0,
+        protocol: host.protocol,
+        address: host.address.trim().to_string(),
+        scope,
+    })
+}
+
+/// The hosts of `uid` the server checks.
+async fn watched_of(state: &State, uid: &str) -> Result<Vec<Watched>, AppError> {
+    let all = open::workspaces(state, uid).await?;
+    Ok(all
+        .iter()
+        .flat_map(|w| w.snap.hosts.iter().filter_map(|h| watched(uid, h, w)))
+        .collect())
+}
+
+/// "Collect metrics" was turned off for `host`: an alert the server raised
+/// ends now (#127). A deleted host's notices are left as they are.
+async fn end_alert(state: &State, uid: &str, host: Uuid) {
+    let Ok((_, h)) = open::host(state, uid, host).await else {
+        return;
+    };
+    let (u, address) = (uid.to_string(), h.address.trim().to_string());
+    let ended = state
+        .db
+        .call(move |c| crate::notify::host_state(c, &u, host, &address, None))
+        .await;
+    match ended {
+        Ok(true) => crate::notify::wake(state),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("could not end an alert: {e}"),
+    }
+}
+
+/// The time between checks: the host's interval, or the default one with
 /// status checks off (the up/down check is cheap).
-fn every(k: &Kept) -> Duration {
+fn every(scope: &MonitorScope) -> Duration {
+    let secs = scope.status_check_secs.unwrap_or(DEFAULT_STATUS_SECS);
     work::tick(Duration::from_secs(u64::from(
-        k.status_secs.unwrap_or(stored::DEFAULT_STATUS_SECS),
+        secs.clamp(*STATUS_SECS.start(), *STATUS_SECS.end()),
     )))
 }
 
@@ -202,23 +262,32 @@ pub async fn round(state: &State) {
         lock(&state.monitor.hosts).clear();
         return;
     }
-    let Ok(kept) = stored::all(state).await else {
+    let Ok(accounts) = open::moved_accounts(state).await else {
         return;
     };
-    let watched: HashSet<(String, Uuid)> = kept
-        .iter()
-        .filter(|k| k.metrics)
-        .map(|k| (k.user.clone(), k.host))
-        .collect();
+    let mut all = Vec::new();
+    for uid in accounts {
+        if super::permitted_any(state, &uid).await.unwrap_or(false) {
+            // One the server can't open has nothing to check.
+            all.extend(watched_of(state, &uid).await.unwrap_or_default());
+        }
+    }
+    let keys: HashSet<(String, Uuid)> = all.iter().map(Watched::key).collect();
     // Hosts no longer watched: close their connections.
-    lock(&state.monitor.hosts).retain(|k, _| watched.contains(k));
-    for k in kept.into_iter().filter(|k| k.metrics) {
-        let key = (k.user.clone(), k.host);
-        if !super::permitted(state, &k.user, Level::Stored)
-            .await
-            .unwrap_or(false)
-            || !state.monitor.begin(&key, every(&k))
-        {
+    let mut gone = Vec::new();
+    lock(&state.monitor.hosts).retain(|k, _| {
+        let stays = keys.contains(k);
+        if !stays {
+            gone.push(k.clone());
+        }
+        stays
+    });
+    for (uid, host) in gone {
+        end_alert(state, &uid, host).await;
+    }
+    for k in all {
+        let key = k.key();
+        if !state.monitor.begin(&key, every(&k.scope)) {
             continue;
         }
         let state = state.clone();
@@ -253,18 +322,16 @@ fn sample(host: Uuid, status: HostStatus) -> HostSample {
 /// Checks one host. `Err`: the server won't, and nothing is recorded;
 /// with why when it refused (shown on the Dashboard), `None` when it is
 /// shutting down.
-async fn check(state: &State, k: &Kept) -> Result<HostSample, Option<String>> {
+async fn check(state: &State, k: &Watched) -> Result<HostSample, Option<String>> {
     let refused = |e: WorkError| Some(e.text());
     // Telnet has no probe, and with status checks off the server does not
     // sign in to an SSH host either: it only checks that the host answers.
-    if k.protocol == Protocol::Telnet || k.status_secs.is_none() {
-        let target = stored::open(state, &k.user, k.host)
+    let ready = work::ready(state, &k.user, k.host).await.map_err(refused)?;
+    if k.protocol == Protocol::Telnet || k.scope.status_check_secs.is_none() {
+        let addrs = super::live::route(state, &k.user, k.host, None, &ready.target)
             .await
             .map_err(|e| refused(work::refused(e)))?;
-        let addrs = super::live::route(state, &k.user, k.host, Some(Level::Stored), &target)
-            .await
-            .map_err(|e| refused(work::refused(e)))?;
-        drop(target);
+        drop(ready);
         let mut s = sample(k.host, HostStatus::Down);
         if let Ok(rtt) = tcp_check_addrs(&addrs, CHECK_TIMEOUT).await {
             s.status = HostStatus::Up;
@@ -275,21 +342,22 @@ async fn check(state: &State, k: &Kept) -> Result<HostSample, Option<String>> {
     let Ok(_permit) = state.monitor.probes.clone().acquire_owned().await else {
         return Err(None);
     };
-    let key = (k.user.clone(), k.host);
+    let key = k.key();
+    // Not a connection from before the host was changed.
     let kept = lock(&state.monitor.hosts)
         .get(&key)
         .and_then(|h| h.client.clone())
-        .filter(|c| !c.is_closed());
+        .filter(|(c, mark)| !c.is_closed() && *mark == ready.mark);
     let client = match kept {
-        Some(c) => c,
-        None => match work::ssh(state, &k.user, k.host).await {
-            Ok(c) => {
+        Some((c, _)) => c,
+        None => match work::ssh_to(state, &k.user, ready).await {
+            Ok((c, mark)) => {
                 if let Some(h) = lock(&state.monitor.hosts).get_mut(&key) {
-                    h.client = Some(c.clone());
+                    h.client = Some((c.clone(), mark));
                 }
                 c
             }
-            Err(e @ WorkError::Refused(_)) => return Err(refused(e)),
+            Err(e @ (WorkError::Refused(_) | WorkError::Deleted)) => return Err(refused(e)),
             Err(WorkError::Host(f)) => {
                 return Ok(sample(
                     k.host,
@@ -307,7 +375,7 @@ async fn check(state: &State, k: &Kept) -> Result<HostSample, Option<String>> {
     let started = std::time::Instant::now();
     let out = tokio::time::timeout(
         PROBE_TIMEOUT,
-        client.exec_output(&probe_command_in(&k.watch_paths, k.job_alerts)),
+        client.exec_output(&probe_command_in(&k.scope.watch_paths, k.scope.job_alerts)),
     )
     .await;
     let mut s = sample(k.host, HostStatus::Up);
@@ -328,21 +396,20 @@ async fn check(state: &State, k: &Kept) -> Result<HostSample, Option<String>> {
     Ok(s)
 }
 
-/// What the alert rules look at for a kept host: metrics on (hosts with
-/// them off are only checked for answering), its ignore list, Container
-/// alerts and Scheduled job alerts.
-fn alert_scope(k: &Kept) -> AlertScope<'_> {
+/// What the alert rules look at for a host: metrics on, its ignore list,
+/// Container alerts and Scheduled job alerts.
+fn alert_scope(s: &MonitorScope) -> AlertScope<'_> {
     AlertScope {
-        probe: k.metrics,
-        ignore_mounts: &k.ignore_mounts,
-        containers: k.containers,
-        jobs: k.job_alerts,
-        main_mount: k.main_mount.as_deref(),
+        probe: s.metrics,
+        ignore_mounts: &s.ignore_mounts,
+        containers: s.containers,
+        jobs: s.job_alerts,
+        main_mount: s.main_mount.as_deref(),
     }
 }
 
 /// Stores a sample and updates the host's alert.
-async fn save(state: &State, k: &Kept, s: &HostSample) -> Result<(), AppError> {
+async fn save(state: &State, k: &Watched, s: &HostSample) -> Result<(), AppError> {
     let json = serde_json::to_string(s).map_err(AppError::internal)?;
     let (u, h, at) = (k.user.clone(), k.host.to_string(), s.at_ms);
     let history = state
@@ -357,20 +424,20 @@ async fn save(state: &State, k: &Kept, s: &HostSample) -> Result<(), AppError> {
         .await?;
     // Only hosts with metrics on are checked at all, so the probe rules
     // apply, minus the mounts on the host's ignore list.
-    let scope = alert_scope(k);
+    let scope = alert_scope(&k.scope);
     let reasons = attention_in(s, &history, s.at_ms, &scope);
     let needs = !reasons.is_empty();
     // A push and a notice when it starts and when it ends (#111).
     let why = reasons.first().map(reason);
-    let (u, host) = (k.user.clone(), k.host);
+    let (u, host, address) = (k.user.clone(), k.host, k.address.clone());
     let changed = state
         .db
-        .call(move |c| crate::notify::host_state(c, &u, host, why.as_deref()))
+        .call(move |c| crate::notify::host_state(c, &u, host, &address, why.as_deref()))
         .await?;
     if changed {
         crate::notify::wake(state);
     }
-    if let Some(hs) = lock(&state.monitor.hosts).get_mut(&(k.user.clone(), k.host)) {
+    if let Some(hs) = lock(&state.monitor.hosts).get_mut(&k.key()) {
         hs.alert_since = match (needs, hs.alert_since) {
             (true, None) => Some(s.at_ms),
             (true, since) => since,
@@ -441,10 +508,10 @@ pub async fn prune(state: &State) -> Result<usize, AppError> {
 }
 
 /// Why the server checks none of `uid`'s hosts, if it doesn't: the same
-/// conditions as [`super::permitted`] at level 2, said apart.
+/// conditions as [`super::permitted_any`], said apart.
 async fn not_checking(state: &State, uid: &str) -> Result<Option<NotChecking>, AppError> {
     let uid = uid.to_string();
-    let (kept_on, allowed) = state
+    let (on, allowed) = state
         .db
         .call(move |c| {
             let allowed: bool = c
@@ -454,10 +521,11 @@ async fn not_checking(state: &State, uid: &str) -> Result<Option<NotChecking>, A
                     |r| r.get(0),
                 )
                 .unwrap_or(false);
-            Ok((super::read_policy(c)?.stored, allowed))
+            let policy = super::read_policy(c)?;
+            Ok((policy.per_session || policy.stored, allowed))
         })
         .await?;
-    Ok(if !kept_on {
+    Ok(if !on {
         Some(NotChecking::KeptOff)
     } else if !allowed {
         Some(NotChecking::NotAllowed)
@@ -468,12 +536,7 @@ async fn not_checking(state: &State, uid: &str) -> Result<Option<NotChecking>, A
 
 /// A host's latest sample and the ones before it within the attention
 /// window.
-type Found = (HostSample, Vec<HostSample>, Scoped);
-
-/// What a host's alerts are judged by (its stored scope).
-type Scoped = (Vec<String>, bool, bool);
-/// A stored host's id, ignore list, Container alerts and Job alerts.
-type ScopeRow = (String, Option<String>, Option<bool>, Option<bool>);
+type Found = (HostSample, Vec<HostSample>);
 
 /// `GET /v1/metrics`: the latest sample of each host this account's
 /// server monitors, and what needs attention; for hosts it is to check
@@ -481,24 +544,24 @@ type ScopeRow = (String, Option<String>, Option<bool>, Option<bool>);
 pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMetrics>, AppError> {
     let uid = user.uid.clone();
     let now = now_ms();
-    let not_checking = not_checking(&state, &user.uid).await?;
+    let mut not_checking = not_checking(&state, &user.uid).await?;
     let monitoring_off = !state.db.call(|c| super::monitoring_on(c)).await?;
-    let rows: Vec<(Uuid, Option<Found>)> = state
+    let watched = match watched_of(&state, &user.uid).await {
+        Ok(w) => w,
+        // Said with the reasons, not as an error: the apps ask this every
+        // minute.
+        Err(AppError::Api(ErrorCode::NotMoved, _)) => {
+            not_checking.get_or_insert(NotChecking::NotMoved);
+            Vec::new()
+        }
+        Err(e) => return Err(e),
+    };
+    let rows: Vec<(Watched, Option<Found>)> = state
         .db
         .call(move |c| {
-            let mut st = c.prepare(
-                "SELECT host, ignore_mounts, containers, job_alerts FROM stored_credentials
-                 WHERE user_id = ?1 AND metrics = 1",
-            )?;
-            let hosts: Vec<ScopeRow> = st
-                .query_map([&uid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-                .collect::<Result<_, _>>()?;
             let mut out = Vec::new();
-            for (h, ignore, containers, jobs) in hosts {
-                let ignore: Vec<String> = ignore
-                    .and_then(|j| serde_json::from_str(&j).ok())
-                    .unwrap_or_default();
-                let scoped: Scoped = (ignore, containers.unwrap_or(true), jobs.unwrap_or(false));
+            for k in watched {
+                let h = k.host.to_string();
                 let last: Option<String> = c
                     .query_row(
                         "SELECT sample FROM metrics_samples WHERE user_id = ?1 AND host = ?2
@@ -507,44 +570,32 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
                         |r| r.get(0),
                     )
                     .ok();
-                let Ok(id) = Uuid::parse_str(&h) else {
-                    continue;
+                let latest = last.and_then(|j| serde_json::from_str::<HostSample>(&j).ok());
+                let found = match latest {
+                    Some(s) => {
+                        let from = s.at_ms - ATTENTION_WINDOW_MS;
+                        let history = recent(c, &uid, &h, from, s.at_ms)?;
+                        Some((s, history))
+                    }
+                    None => None,
                 };
-                let Some(latest) = last.and_then(|j| serde_json::from_str::<HostSample>(&j).ok())
-                else {
-                    out.push((id, None));
-                    continue;
-                };
-                let history = recent(
-                    c,
-                    &uid,
-                    &h,
-                    latest.at_ms - ATTENTION_WINDOW_MS,
-                    latest.at_ms,
-                )?;
-                out.push((id, Some((latest, history, scoped))));
+                out.push((k, found));
             }
             Ok(out)
         })
         .await?;
     let mut hosts = Vec::new();
     let mut waiting = Vec::new();
-    for (id, found) in rows {
-        let Some((latest, history, (ignore, containers, jobs))) = found else {
+    for (k, found) in rows {
+        let id = k.host;
+        let Some((latest, history)) = found else {
             waiting.push(Waiting {
                 host: HostId(id),
                 refused: state.monitor.refused(&user.uid, id),
             });
             continue;
         };
-        // Hosts listed here have metrics on (see the query).
-        let scope = AlertScope {
-            probe: true,
-            ignore_mounts: &ignore,
-            containers,
-            jobs,
-            main_mount: None,
-        };
+        let scope = alert_scope(&k.scope);
         let attention = attention_in(&latest, &history, now, &scope);
         hosts.push(HostMetrics {
             alert_since_ms: if attention.is_empty() {
@@ -578,6 +629,7 @@ pub async fn history(
     Query(q): Query<Since>,
 ) -> Result<Json<MetricsHistory>, AppError> {
     let host = Uuid::parse_str(&host).map_err(|_| AppError::code(ErrorCode::NotFound))?;
+    open::require_moved(&state, &user.uid).await?;
     let (uid, h) = (user.uid.clone(), host.to_string());
     let samples = state
         .db
@@ -617,40 +669,32 @@ mod tests {
         assert!(due(Some(3600), 3600));
     }
 
-    #[test]
-    fn the_stored_scope_reads_as_the_defaults_when_never_sent() {
-        let (ignore, containers, main, watch, secs) =
-            Kept::scope_from(None, None, None, None, None);
-        assert!(ignore.is_empty() && containers && main.is_none() && watch.is_empty());
-        assert_eq!(
-            secs,
-            Some(60),
-            "a host nobody sent an interval for is checked every minute"
-        );
-        // 0 is off; an empty main mount is "the fullest".
-        let (_, _, main, watch, secs) = Kept::scope_from(
-            None,
-            Some(false),
-            Some(String::new()),
-            Some(r#"["/srv"]"#.into()),
-            Some(0),
-        );
-        assert_eq!((main, watch, secs), (None, vec!["/srv".into()], None));
-    }
-
-    fn kept(job_alerts: bool) -> Kept {
-        Kept {
-            user: "u".into(),
-            host: Uuid::nil(),
-            protocol: Protocol::Ssh,
+    fn scope(job_alerts: bool) -> MonitorScope {
+        MonitorScope {
             metrics: true,
             ignore_mounts: Vec::new(),
             containers: true,
             job_alerts,
             main_mount: None,
             watch_paths: Vec::new(),
-            status_secs: Some(60),
+            status_check_secs: Some(60),
         }
+    }
+
+    #[test]
+    fn an_interval_is_kept_in_bounds() {
+        let of = |secs| {
+            every(&MonitorScope {
+                status_check_secs: secs,
+                ..scope(false)
+            })
+            .as_secs()
+        };
+        assert_eq!(of(None), 60, "off: only whether it answers");
+        assert_eq!(
+            (of(Some(5)), of(Some(300)), of(Some(90_000))),
+            (30, 300, 3600)
+        );
     }
 
     fn failing() -> HostSample {
@@ -667,7 +711,7 @@ mod tests {
     #[test]
     fn a_failed_job_raises_one_alert_each_only_where_job_alerts_is_on() {
         let s = failing();
-        let on = attention_in(&s, &[], s.at_ms, &alert_scope(&kept(true)));
+        let on = attention_in(&s, &[], s.at_ms, &alert_scope(&scope(true)));
         let names: Vec<String> = on.iter().map(reason).collect();
         assert_eq!(
             names,
@@ -676,21 +720,21 @@ mod tests {
                 "scheduled job backup failed"
             ]
         );
-        assert!(attention_in(&s, &[], s.at_ms, &alert_scope(&kept(false))).is_empty());
-        let mut no_metrics = kept(true);
+        assert!(attention_in(&s, &[], s.at_ms, &alert_scope(&scope(false))).is_empty());
+        let mut no_metrics = scope(true);
         no_metrics.metrics = false;
         assert!(attention_in(&s, &[], s.at_ms, &alert_scope(&no_metrics)).is_empty());
         let ok = HostSample {
             probe: Some(parse_probe("@@uptime\n100.0 1.0\n@@jobs\n@@end\n")),
             ..sample(Uuid::nil(), HostStatus::Up)
         };
-        assert!(attention_in(&ok, &[], ok.at_ms, &alert_scope(&kept(true))).is_empty());
+        assert!(attention_in(&ok, &[], ok.at_ms, &alert_scope(&scope(true))).is_empty());
     }
 
     #[test]
     fn the_failed_jobs_check_only_runs_where_job_alerts_is_on() {
-        let on = probe_command_in(&kept(true).watch_paths, kept(true).job_alerts);
-        let off = probe_command_in(&kept(false).watch_paths, kept(false).job_alerts);
+        let on = probe_command_in(&scope(true).watch_paths, scope(true).job_alerts);
+        let off = probe_command_in(&scope(false).watch_paths, scope(false).job_alerts);
         assert!(on.contains("@@jobs") && on.ends_with("echo '@@end'\n"));
         assert!(!off.contains("@@jobs") && !off.contains("list-timers"));
         assert_eq!(off, opnterm_metrics::probe_command(&[]));

@@ -219,7 +219,12 @@ pub const KEPT_EMPTY: &str = "No host is kept on the server. Set a host\u{2019}s
 
 pub const SCHEDULED_EMPTY_TITLE: &str = "No scheduled snippets";
 pub const SCHEDULED_EMPTY_BODY: &str =
-    "Run a snippet on a kept SSH host on a schedule, even with every device off.";
+    "Run a snippet on an SSH host on a schedule, even with every device off.";
+/// In place of New scheduled snippet, with nothing to choose.
+pub const SCHEDULED_NEEDS: &str = "Add a snippet, and an SSH host with its login: then the server \
+     can run the snippet on it.";
+/// A scheduled snippet's host that is not here any more.
+pub const NO_HOST: &str = "a deleted host";
 
 /// The Scheduled card's line: "2 on".
 pub fn scheduled_card(enabled: usize, total: usize) -> String {

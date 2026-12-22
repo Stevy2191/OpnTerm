@@ -80,18 +80,14 @@ fn the_server_always_publishes_its_sessions_key() {
         v["server_sessions"],
         json!({"per_session": true, "stored": true})
     );
-    // What the apps and the web page poll answers with empty lists, not
-    // errors.
+    // The work the server does by itself waits for the workspaces.
     for path in [
-        "/v1/server-sessions/stored",
         "/v1/server-sessions/tunnels",
         "/v1/server-sessions/schedules",
     ] {
         let (st, v) = s.get_auth(path, &a);
-        assert_eq!(st, 200, "{path}: {v}");
+        assert_eq!((st, v["code"].as_str()), (403, Some("not_moved")), "{path}");
     }
-    let (_, v) = s.get_auth("/v1/server-sessions/schedules", &a);
-    assert_eq!(v, json!({"schedules": []}));
 }
 
 #[test]

@@ -589,6 +589,79 @@ ALTER TABLE items ADD COLUMN seal INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX items_user_workspace ON items(user_id, workspace, seal);
 ALTER TABLE users ADD COLUMN hub_moved INTEGER;
 ",
+    // 26: tunnels, schedules and metrics no longer hang off a kept
+    // credential, only off the account. A schedule runs a snippet of the
+    // workspace (`crate::hub::link` finds the old ones'); `off_reason` says
+    // why the server turned it off. SQLite can't drop a foreign key, so the
+    // tables are made again; the runs are put aside first, or they would go
+    // with the schedules.
+    "
+CREATE TABLE snippet_runs_keep AS SELECT * FROM snippet_runs;
+DROP TABLE snippet_runs;
+CREATE TABLE scheduled_snippets_new (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    snippet BLOB,
+    name TEXT NOT NULL,
+    body BLOB NOT NULL,
+    key_fp TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    next_run INTEGER,
+    created INTEGER NOT NULL,
+    off_reason TEXT
+);
+INSERT INTO scheduled_snippets_new
+    (id, user_id, host, name, body, key_fp, schedule, enabled, next_run, created)
+    SELECT id, user_id, host, name, body, key_fp, schedule, enabled, next_run, created
+    FROM scheduled_snippets;
+DROP TABLE scheduled_snippets;
+ALTER TABLE scheduled_snippets_new RENAME TO scheduled_snippets;
+CREATE INDEX scheduled_snippets_due ON scheduled_snippets(enabled, next_run);
+CREATE TABLE snippet_runs (
+    id TEXT PRIMARY KEY,
+    schedule_id TEXT NOT NULL REFERENCES scheduled_snippets(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    exit INTEGER,
+    error TEXT,
+    output BLOB NOT NULL,
+    key_fp TEXT NOT NULL,
+    truncated INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO snippet_runs
+    (id, schedule_id, at, duration_ms, exit, error, output, key_fp, truncated)
+    SELECT id, schedule_id, at, duration_ms, exit, error, output, key_fp, truncated
+    FROM snippet_runs_keep;
+DROP TABLE snippet_runs_keep;
+CREATE INDEX snippet_runs_schedule ON snippet_runs(schedule_id, at);
+CREATE TABLE server_tunnels_new (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    to_host TEXT NOT NULL,
+    to_port INTEGER NOT NULL,
+    port INTEGER NOT NULL UNIQUE,
+    published INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO server_tunnels_new (id, user_id, host, to_host, to_port, port, published)
+    SELECT id, user_id, host, to_host, to_port, port, published FROM server_tunnels;
+DROP TABLE server_tunnels;
+ALTER TABLE server_tunnels_new RENAME TO server_tunnels;
+CREATE INDEX server_tunnels_host ON server_tunnels(user_id, host);
+CREATE TABLE metrics_samples_new (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    sample TEXT NOT NULL
+);
+INSERT INTO metrics_samples_new (user_id, host, at_ms, sample)
+    SELECT user_id, host, at_ms, sample FROM metrics_samples;
+DROP TABLE metrics_samples;
+ALTER TABLE metrics_samples_new RENAME TO metrics_samples;
+CREATE INDEX metrics_samples_host ON metrics_samples(user_id, host, at_ms);
+",
 ];
 
 /// The newest schema version this server knows.

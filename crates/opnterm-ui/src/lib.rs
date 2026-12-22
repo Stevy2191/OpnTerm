@@ -49,6 +49,7 @@ pub mod run_dialog;
 pub mod runs;
 pub mod runs_view;
 pub mod scan;
+pub mod schedules_dialog;
 pub mod scripts_view;
 pub mod server_close;
 pub mod server_dialogs;

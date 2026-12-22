@@ -3,7 +3,7 @@
 //! hosts made in the test.
 
 use super::*;
-use opnterm_core::ids::{CredentialId, HostId, WorkspaceId};
+use opnterm_core::ids::{CredentialId, HostId, SnippetId, WorkspaceId};
 use opnterm_core::model::*;
 use opnterm_core::order::OrderKey;
 use opnterm_core::repo::{KnownHostEntry, workspace_info_id};
@@ -36,6 +36,20 @@ pub fn host(ws: Uuid, name: &str, protocol: Protocol, address: &str, port: u16) 
         port: Some(port),
         order_key: OrderKey::first(),
         settings: HostSettings::default(),
+    }
+}
+
+pub fn snippet(ws: Uuid, name: &str, body: &str) -> Snippet {
+    Snippet {
+        id: SnippetId::new(),
+        workspace: WorkspaceId(ws),
+        name: name.into(),
+        body: body.into(),
+        profile: None,
+        order_key: OrderKey::first(),
+        hosts: Vec::new(),
+        save_output: false,
+        folder: String::new(),
     }
 }
 
@@ -76,6 +90,13 @@ pub struct Moved {
 impl Moved {
     /// Hands over an empty workspace "Lab".
     pub fn new(s: &Server, at: &str, user: Uuid) -> Moved {
+        let m = Moved::moving(s, at, user);
+        m.done(s, at);
+        m
+    }
+
+    /// The workspace "Lab" on its way: [`Moved::done`] ends the move.
+    pub fn moving(s: &Server, at: &str, user: Uuid) -> Moved {
         let ws = Uuid::new_v4();
         let m = Moved {
             ws,
@@ -93,9 +114,12 @@ impl Moved {
         );
         let info = env(ws, "workspace_info", json!({"name": "Lab"}));
         m.put(s, at, workspace_info_id(WorkspaceId(ws)), &info);
-        let (st, v) = s.post_auth(&format!("/v1/workspaces/{ws}/done"), at, &json!({}));
-        assert_eq!((st, &v["account_moved"]), (200, &json!(true)), "{v}");
         m
+    }
+
+    pub fn done(&self, s: &Server, at: &str) {
+        let (st, v) = s.post_auth(&format!("/v1/workspaces/{}/done", self.ws), at, &json!({}));
+        assert_eq!((st, &v["account_moved"]), (200, &json!(true)), "{v}");
     }
 
     /// Hands its key over (again).
@@ -128,6 +152,20 @@ impl Moved {
                        "deleted": e.deleted, "ciphertext": b64(&ct),
                        "workspace": self.ws, "seal": "workspace"})],
         );
+    }
+
+    /// Deletes the record `id`, now at version `base`.
+    pub fn delete(&self, s: &Server, at: &str, id: Uuid, base: u64, kind: &str) {
+        let mut e = env(self.ws, kind, json!(null));
+        (e.deleted, e.payload) = (true, None);
+        self.put_over(s, at, id, base, &e);
+    }
+
+    /// Files a snippet; returns its id.
+    pub fn snippet(&self, s: &Server, at: &str, name: &str, body: &str) -> Uuid {
+        let one = snippet(self.ws, name, body);
+        self.put(s, at, one.id.0, &env(self.ws, "snippet", &one));
+        one.id.0
     }
 
     pub fn put_host(&self, s: &Server, at: &str, h: &Host) -> Uuid {

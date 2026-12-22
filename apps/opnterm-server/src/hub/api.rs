@@ -246,6 +246,9 @@ pub async fn done(
             res.account_moved
         );
     }
+    if res.account_moved {
+        super::link::account(&state, &user.uid).await;
+    }
     Ok(Json(res))
 }
 

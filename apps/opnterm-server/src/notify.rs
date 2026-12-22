@@ -18,6 +18,7 @@ use axum::Json;
 use axum::extract::{Query, State as S};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64E;
+use opnterm_core::model::Host;
 use opnterm_proto::notify::{
     CHOOSABLE, DEFAULT_URL, KEEP_DAYS, Kind, MAX_PER_USER, MAX_TITLE, Notice, NoticeList,
     NoticeQuery, NtfyAuth, PAGE_MAX, PRIVATE_TITLE, PushSettings, TestResult, UserSettings, link,
@@ -162,27 +163,13 @@ pub(crate) fn host_state(
     c: &Connection,
     uid: &str,
     host: Uuid,
+    address: &str,
     needs: Option<&str>,
 ) -> Result<bool, AppError> {
-    let last: Option<String> = c
-        .query_row(
-            "SELECT kind FROM notices WHERE user_id = ?1 AND host_id = ?2
-             AND kind IN ('host_alert', 'host_ok') ORDER BY at DESC, rowid DESC LIMIT 1",
-            params![uid, host.to_string()],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let alerting = last.as_deref() == Some("host_alert");
-    let address: Option<String> = c
-        .query_row(
-            "SELECT address FROM stored_credentials WHERE user_id = ?1 AND host = ?2",
-            params![uid, host.to_string()],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let name = address.clone().unwrap_or_else(|| "A host".into());
+    let alerting = alert_of(c, uid, host)?.is_some();
+    let name = address;
     let about = About {
-        host: address,
+        host: Some(address.into()),
         host_id: Some(host),
         link: Some(link::host(host)),
     };
@@ -208,6 +195,61 @@ pub(crate) fn host_state(
             Ok(true)
         }
         _ => Ok(false),
+    }
+}
+
+/// The title of `host`'s alert, while its last such notice is one.
+fn alert_of(c: &Connection, uid: &str, host: Uuid) -> Result<Option<String>, AppError> {
+    let last: Option<(String, String)> = c
+        .query_row(
+            "SELECT kind, title FROM notices WHERE user_id = ?1 AND host_id = ?2
+             AND kind IN ('host_alert', 'host_ok') ORDER BY at DESC, rowid DESC LIMIT 1",
+            params![uid, host.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(last
+        .filter(|(kind, _)| kind == "host_alert")
+        .map(|(_, t)| t))
+}
+
+/// What the notice of a host key nobody trusted yet says.
+pub(crate) const HOST_KEY: &str = "the host key is new or changed";
+pub(crate) const HOST_KEY_NEXT: &str = "Connect once from an app to check it.";
+
+/// The work on `host` met a key that is new or changed (`trusted` false):
+/// one notice, until it connects again. Failures are only logged.
+pub(crate) async fn host_key(state: &State, uid: &str, host: &Host, trusted: bool) {
+    let (u, id) = (uid.to_string(), host.id.0);
+    // Short enough that the title is never cut before what it says.
+    let name: String = host.name.chars().take(48).collect();
+    let address = host.address.trim().to_string();
+    let r = state
+        .db
+        .call(move |c| {
+            let told = alert_of(c, &u, id)?.is_some_and(|t| t.contains(HOST_KEY));
+            if told != trusted {
+                return Ok(false);
+            }
+            let about = About {
+                host: Some(address),
+                host_id: Some(id),
+                link: Some(link::host(id)),
+            };
+            let (kind, title) = if trusted {
+                (Kind::HostOk, format!("{name} is back to normal"))
+            } else {
+                let title = format!("{name}: {HOST_KEY}. {HOST_KEY_NEXT}");
+                (Kind::HostAlert, title)
+            };
+            add(c, &u, kind, &title, &about)?;
+            Ok(true)
+        })
+        .await;
+    match r {
+        Ok(true) => wake(state),
+        Ok(false) => {}
+        Err(e) => tracing::warn!("could not keep a notice: {e}"),
     }
 }
 
@@ -828,12 +870,12 @@ mod tests {
     fn a_host_alert_starts_and_ends_once() {
         let (_d, c) = db();
         let h = Uuid::new_v4();
-        assert!(host_state(&c, "u", h, Some("it is down")).unwrap());
-        assert!(!host_state(&c, "u", h, Some("disk / is 96% full")).unwrap());
-        assert!(host_state(&c, "u", h, None).unwrap());
-        assert!(!host_state(&c, "u", h, None).unwrap());
+        assert!(host_state(&c, "u", h, "10.0.0.5", Some("it is down")).unwrap());
+        assert!(!host_state(&c, "u", h, "10.0.0.5", Some("disk / is 96% full")).unwrap());
+        assert!(host_state(&c, "u", h, "10.0.0.5", None).unwrap());
+        assert!(!host_state(&c, "u", h, "10.0.0.5", None).unwrap());
         // Another user's host of the same id is their own.
-        assert!(!host_state(&c, "v", h, None).unwrap());
+        assert!(!host_state(&c, "v", h, "10.0.0.5", None).unwrap());
         assert_eq!(kinds(&c, "u"), ["host_alert", "host_ok"]);
         let title: String = c
             .query_row(
@@ -842,7 +884,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(title, "A host needs attention: it is down");
+        assert_eq!(title, "10.0.0.5 needs attention: it is down");
     }
 
     #[test]

@@ -161,6 +161,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
             ));
         }
     }
+    hub::link::all(&state).await;
     sessions::tunnels::start_all(&state).await;
     sessions::monitor::spawn(state.clone());
     sessions::schedules::spawn(state.clone());

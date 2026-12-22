@@ -85,6 +85,14 @@ pub(crate) fn poll(ctx: Ctx, monitor: Monitor) {
             load();
         }
     });
+    // Handed over just now: what it says changes at once.
+    Effect::new(move |waited: Option<bool>| {
+        let waits = ctx.hand_over.with(Option::is_some);
+        if waited == Some(true) && !waits {
+            load();
+        }
+        waits
+    });
     if let Ok(h) = set_interval_with_handle(load, REFRESH) {
         on_cleanup(move || h.clear());
     }

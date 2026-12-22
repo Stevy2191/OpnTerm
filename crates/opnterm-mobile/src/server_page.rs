@@ -8,13 +8,14 @@
 use std::time::Duration;
 
 use opnterm_core::ids::AccountId;
+use opnterm_core::server_work::places;
 use opnterm_proto::level2::{
     Schedule, ScheduleRequest, Scheduled, TunnelForward, TunnelRequest, TunnelState,
 };
 use opnterm_proto::server_sessions::{Kind, Protocol, RunningList};
 use opnterm_sync::server_page::{
-    Fill, RUNNING_EMPTY, SCHEDULED_EMPTY_BODY, SCHEDULED_EMPTY_TITLE, allowed_text, fill,
-    fill_share, idle_line, where_text,
+    Fill, NO_HOST, RUNNING_EMPTY, SCHEDULED_EMPTY_BODY, SCHEDULED_EMPTY_TITLE, SCHEDULED_NEEDS,
+    allowed_text, fill, fill_share, idle_line, where_text,
 };
 use opnterm_sync::server_tabs::{end_all_detached_label, viewers_text};
 use uuid::Uuid;
@@ -71,24 +72,36 @@ pub struct ScheduledInfo {
     /// The server account it runs under.
     pub account_id: String,
     pub host_id: String,
-    /// The host's name, or "a host no longer kept".
+    /// The host's name, or "a deleted host".
     pub host: String,
+    /// Its snippet; `None`: it has to be picked again.
+    pub snippet_id: Option<String>,
     pub name: String,
     pub body: String,
     /// "every 30m", "daily 03:30": what the form shows.
     pub every: String,
-    /// "every 30 minutes", "every day at 03:30", "off".
+    /// "every 30 minutes", "every day at 03:30", "off", "off \u{b7} why".
     pub describe: String,
     pub enabled: bool,
+    /// The server turned it off: saving it again turns it on.
+    pub turned_off: bool,
     /// "exit 0 · 14:02 · 1.2 s", once it has run.
     pub last: Option<String>,
 }
 
-/// A kept SSH host a scheduled snippet can run on.
+/// An SSH host a scheduled snippet can run on.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct KeptHostChoice {
+pub struct ScheduleHost {
     pub account_id: String,
     pub host_id: String,
+    pub name: String,
+    /// What can run there.
+    pub snippets: Vec<ScheduleSnippet>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ScheduleSnippet {
+    pub id: String,
     pub name: String,
 }
 
@@ -96,11 +109,13 @@ pub struct KeptHostChoice {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ScheduledList {
     pub snippets: Vec<ScheduledInfo>,
-    /// The hosts New scheduled snippet offers; empty: none is kept.
-    pub hosts: Vec<KeptHostChoice>,
+    /// The hosts New scheduled snippet offers, each with a snippet.
+    pub hosts: Vec<ScheduleHost>,
+    /// What to say with no host to offer.
+    pub needs: String,
     /// "No scheduled snippets".
     pub empty_title: String,
-    /// "Run a snippet on a kept SSH host on a schedule, …".
+    /// "Run a snippet on an SSH host on a schedule, …".
     pub empty_body: String,
 }
 
@@ -179,6 +194,32 @@ impl Core {
             .filter(|ws| data.is_unlocked(*ws))
             .filter_map(|ws| data.snapshot(ws))
             .flat_map(|s| s.hosts.iter().map(|h| (h.id.0, h.name.clone())))
+            .collect()
+    }
+
+    /// What a scheduled snippet can run in account `a`'s unlocked
+    /// workspaces.
+    fn places_of(&self, a: AccountId) -> Vec<ScheduleHost> {
+        let data = self.data();
+        data.workspaces_of(a)
+            .into_iter()
+            .filter(|ws| data.is_unlocked(*ws))
+            .filter_map(|ws| Some(places(data.snapshot(ws)?, data.workspace(ws)?)))
+            .flatten()
+            .filter(|p| !p.snippets.is_empty())
+            .map(|p| ScheduleHost {
+                account_id: a.0.to_string(),
+                host_id: p.host.0.to_string(),
+                name: p.name,
+                snippets: p
+                    .snippets
+                    .into_iter()
+                    .map(|(id, name)| ScheduleSnippet {
+                        id: id.0.to_string(),
+                        name,
+                    })
+                    .collect(),
+            })
             .collect()
     }
 
@@ -344,8 +385,8 @@ impl Core {
         ))
     }
 
-    /// Every signed-in account's scheduled snippets, and the kept SSH hosts
-    /// a new one can run on. Blocks.
+    /// Every signed-in account's scheduled snippets, and what a new one can
+    /// run. Blocks.
     pub fn scheduled_snippets(&self) -> Result<ScheduledList, MobileError> {
         let accounts: Vec<AccountId> = {
             let data = self.data();
@@ -365,37 +406,25 @@ impl Core {
                     .find(|(id, _)| *id == h)
                     .map(|(_, n)| n.clone())
             };
-            // A server without level 2 has neither: skip it.
-            let Ok(stored) = self.wait(opnterm_sync::level2::stored_credentials(&client, &shared))
-            else {
+            // A server without server sessions has none: skip it.
+            let status = self.wait(opnterm_sync::server_sessions(&client, &shared));
+            if !status.is_ok_and(|s| s.allowed && (s.per_session || s.stored)) {
                 continue;
-            };
-            for c in stored
-                .credentials
-                .iter()
-                .filter(|c| c.protocol == Protocol::Ssh)
-            {
-                hosts.push(KeptHostChoice {
-                    account_id: a.0.to_string(),
-                    host_id: c.host.to_string(),
-                    name: name_of(c.host).unwrap_or_else(|| format!("{}:{}", c.address, c.port)),
-                });
             }
+            hosts.extend(self.places_of(a));
             let list = self.wait(opnterm_sync::level2::schedules(&client, &shared))?;
             snippets.extend(list.schedules.iter().map(|s| ScheduledInfo {
                 id: s.id.to_string(),
                 account_id: a.0.to_string(),
                 host_id: s.host.to_string(),
-                host: name_of(s.host).unwrap_or_else(|| "a host no longer kept".into()),
+                host: name_of(s.host).unwrap_or_else(|| NO_HOST.into()),
+                snippet_id: s.snippet.map(|i| i.to_string()),
                 name: s.name.clone(),
                 body: s.body.clone(),
                 every: s.schedule.text(),
-                describe: if s.enabled {
-                    s.schedule.describe(offset)
-                } else {
-                    "off".into()
-                },
+                describe: s.when_text(offset),
                 enabled: s.enabled,
+                turned_off: s.off_reason.is_some(),
                 last: s.last.as_ref().map(|r| {
                     let how = match (&r.error, r.exit) {
                         (Some(e), _) => format!("failed: {e}"),
@@ -414,6 +443,7 @@ impl Core {
         Ok(ScheduledList {
             snippets,
             hosts,
+            needs: SCHEDULED_NEEDS.into(),
             empty_title: SCHEDULED_EMPTY_TITLE.into(),
             empty_body: SCHEDULED_EMPTY_BODY.into(),
         })
@@ -421,29 +451,20 @@ impl Core {
 
     /// Adds a scheduled snippet (`id` `None`) or changes one, on account
     /// `account_id`'s server. `every`: "every 30m", "daily 03:30". Blocks.
-    #[allow(clippy::too_many_arguments)]
     pub fn save_scheduled(
         &self,
         account_id: String,
         id: Option<String>,
         host_id: String,
-        name: String,
-        body: String,
+        snippet_id: String,
         every: String,
         enabled: bool,
     ) -> Result<(), MobileError> {
         let (_, (client, shared)) = self.live_of(&account_id)?;
         let host = parse_id(&host_id)?;
-        if name.trim().is_empty() {
-            return Err(MobileError::Invalid("Enter a name.".into()));
-        }
-        if body.trim().is_empty() {
-            return Err(MobileError::Invalid("Enter the commands to run.".into()));
-        }
         let req = ScheduleRequest {
             host,
-            name: name.trim().to_string(),
-            body,
+            snippet: parse_id(&snippet_id)?,
             schedule: Schedule::parse(&every, local_offset_minutes())
                 .map_err(MobileError::Invalid)?,
             enabled,

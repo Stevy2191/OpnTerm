@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Scheduled snippets (level 2): a snippet the server runs on an SSH host
-//! with its kept credential, every so many minutes or daily at a time.
+//! Scheduled snippets: a snippet of a workspace the server was handed,
+//! run on one of its SSH hosts every so many minutes or daily at a time.
 //!
-//! The snippet's commands and each run's output are encrypted at rest with
-//! a key derived from the sessions key (so the database and its backups
-//! can't read them), bound to their row. Each schedule keeps its last
-//! [`RUNS_KEPT`] runs for 7 days, each with the last 64 KiB of output.
-//! A run is one `exec` (no terminal), stopped after 5 minutes.
+//! A run reads the snippet as it is then. A schedule whose host or snippet
+//! was deleted turns off and says why; it is never deleted. Each run's
+//! output is encrypted at rest with a key derived from the sessions key (so
+//! the database and its backups can't read it), bound to its row. Each
+//! schedule keeps its last [`RUNS_KEPT`] runs for 7 days, each with the
+//! last 64 KiB of output. A run is one `exec` (no terminal), stopped after
+//! 5 minutes.
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -14,21 +16,28 @@ use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::extract::{Path, State as S};
+use opnterm_core::ids::SnippetId;
+use opnterm_core::model::{Host, Protocol, Snippet};
+use opnterm_core::snippets::{placeholders, render};
 use opnterm_proto::approvals::ServerDetails;
 use opnterm_proto::level2::{
-    MAX_RUN_OUTPUT, MAX_SCHEDULES, MAX_SNIPPET_BODY, MAX_SNIPPET_NAME, RUN_TIMEOUT_SECS, RUNS_KEPT,
-    RUNS_KEPT_SECS, Run, RunList, RunSummary, Schedule, ScheduleList, ScheduleRequest, Scheduled,
-    ScheduledRun, ScheduledRunList,
+    MAX_RUN_OUTPUT, MAX_SCHEDULES, MAX_SNIPPET_BODY, RUN_TIMEOUT_SECS, RUNS_KEPT, RUNS_KEPT_SECS,
+    Run, RunList, RunSummary, Schedule, ScheduleList, ScheduleRequest, Scheduled, ScheduledRun,
+    ScheduledRunList,
 };
 use opnterm_proto::server_sessions::Level;
 use opnterm_proto::{Empty, ErrorCode};
+use opnterm_sync::snapshot::OpenedWorkspace;
 use rusqlite::{OptionalExtension, params};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use super::{SessionsKey, log, permitted};
+use super::work::{HOST_DELETED, WorkError};
+use super::{SessionsKey, allowed, log, permitted_any};
 use crate::api::{ApiJson, AuthUser, State};
 use crate::error::AppError;
+use crate::hub::link::PICK_SNIPPET;
+use crate::hub::open;
 use crate::now;
 
 /// How often due schedules are looked for.
@@ -67,27 +76,6 @@ fn parse_id(s: &str) -> Result<Uuid, AppError> {
     Uuid::parse_str(s).map_err(|_| AppError::code(ErrorCode::NotFound))
 }
 
-async fn allowed(state: &State, uid: &str) -> Result<(), AppError> {
-    if permitted(state, uid, Level::Stored).await? {
-        Ok(())
-    } else {
-        Err(AppError::Api(
-            ErrorCode::ServerSessionsOff,
-            "the server does not keep credentials for this account",
-        ))
-    }
-}
-
-fn check(req: &ScheduleRequest) -> Result<(), AppError> {
-    if req.name.trim().is_empty() || req.name.len() > MAX_SNIPPET_NAME {
-        return Err(AppError::bad_request("a name of at most 200 bytes"));
-    }
-    if req.body.trim().is_empty() || req.body.len() > MAX_SNIPPET_BODY || req.body.contains('\0') {
-        return Err(AppError::bad_request("commands of at most 16 KiB"));
-    }
-    req.schedule.check().map_err(AppError::bad_request)
-}
-
 /// The end of `out`, at most [`MAX_RUN_OUTPUT`] bytes, on a character
 /// boundary; and whether its start was dropped.
 fn tail(out: &[u8]) -> (String, bool) {
@@ -102,16 +90,86 @@ fn tail(out: &[u8]) -> (String, bool) {
     (text[start..].to_string(), true)
 }
 
-/// A row of `scheduled_snippets`, body still sealed.
+const SNIPPET_DELETED: &str = "Its snippet was deleted.";
+
+/// Why a schedule does not run.
+enum Not {
+    /// It can't any more: it turns off, with this.
+    Off(&'static str),
+    /// Not now.
+    Now(String),
+}
+
+/// What a schedule runs now, and where.
+struct Plan {
+    host: Host,
+    name: String,
+    body: String,
+}
+
+fn snippet_in(all: &[Arc<OpenedWorkspace>], id: Uuid) -> Option<&Snippet> {
+    all.iter()
+        .flat_map(|w| &w.snap.snippets)
+        .find(|s| s.id == SnippetId(id))
+}
+
+/// A snippet's commands as they run with nobody there to fill in a value.
+fn commands(s: &Snippet) -> Result<String, String> {
+    if s.body.trim().is_empty() || s.body.len() > MAX_SNIPPET_BODY || s.body.contains('\0') {
+        return Err("commands of at most 16 KiB".into());
+    }
+    render(&s.body, &Default::default()).map_err(|_| {
+        let asks: Vec<String> = placeholders(&s.body)
+            .iter()
+            .map(|n| format!("{{{n}}}"))
+            .collect();
+        format!(
+            "the snippet asks for {} each time, so it can\u{2019}t run on a schedule",
+            asks.join(", ")
+        )
+    })
+}
+
+async fn plan(state: &State, uid: &str, host: Uuid, snippet: Option<Uuid>) -> Result<Plan, Not> {
+    let now = |e: AppError| Not::Now(super::work::refused(e).text());
+    let h = match open::host(state, uid, host).await {
+        Ok((_, h)) => h,
+        Err(e @ AppError::Api(ErrorCode::NotFound, _)) => {
+            return Err(match open::deleted(state, uid, host).await {
+                Ok(true) => Not::Off(HOST_DELETED),
+                _ => now(e),
+            });
+        }
+        Err(e) => return Err(now(e)),
+    };
+    let id = snippet.ok_or(Not::Off(PICK_SNIPPET))?;
+    let all = open::workspaces(state, uid).await.map_err(now)?;
+    let Some(s) = snippet_in(&all, id) else {
+        return Err(match open::deleted(state, uid, id).await {
+            Ok(true) => Not::Off(SNIPPET_DELETED),
+            _ => Not::Now("the server could not read the snippet".into()),
+        });
+    };
+    Ok(Plan {
+        host: h,
+        name: s.name.clone(),
+        body: commands(s).map_err(Not::Now)?,
+    })
+}
+
+/// A row of `scheduled_snippets`; name and body (sealed) are only those of
+/// one without its snippet.
 struct Row {
     id: Uuid,
     host: Uuid,
+    snippet: Option<Uuid>,
     name: String,
     body: Vec<u8>,
     key_fp: String,
     schedule: Schedule,
     enabled: bool,
     next_run: Option<i64>,
+    off_reason: Option<String>,
 }
 
 fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Row>> {
@@ -128,6 +186,10 @@ fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Row>> {
     Ok(Some(Row {
         id,
         host,
+        snippet: r
+            .get::<_, Option<Vec<u8>>>(8)?
+            .and_then(|s| Uuid::from_slice(&s).ok()),
+        off_reason: r.get(9)?,
         name: r.get(2)?,
         body: r.get(3)?,
         key_fp: r.get(4)?,
@@ -137,7 +199,8 @@ fn row_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Option<Row>> {
     }))
 }
 
-const COLUMNS: &str = "id, host, name, body, key_fp, schedule, enabled, next_run";
+const COLUMNS: &str =
+    "id, host, name, body, key_fp, schedule, enabled, next_run, snippet, off_reason";
 
 fn last_run(c: &rusqlite::Connection, id: Uuid) -> Result<Option<RunSummary>, AppError> {
     Ok(c.query_row(
@@ -166,28 +229,50 @@ fn last_run(c: &rusqlite::Connection, id: Uuid) -> Result<Option<RunSummary>, Ap
     }))
 }
 
-fn shown(key: &SessionsKey, r: Row, last: Option<RunSummary>) -> Scheduled {
-    let body = if r.key_fp == key.fingerprint {
-        key.open_data(&body_context(r.id), &r.body)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-    } else {
-        None
-    }
-    .unwrap_or_default();
+/// The commands a schedule from before the workspaces kept in its row.
+pub(crate) fn kept_body(key: &SessionsKey, id: Uuid, body: &[u8], fp: &str) -> Option<String> {
+    (fp == key.fingerprint)
+        .then(|| key.open_data(&body_context(id), body))
+        .flatten()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
+/// The name of a schedule whose snippet is gone.
+const NO_SNIPPET: &str = "Deleted snippet";
+
+fn shown(
+    key: &SessionsKey,
+    all: &[Arc<OpenedWorkspace>],
+    r: Row,
+    last: Option<RunSummary>,
+) -> Scheduled {
+    let (name, body) = match r.snippet {
+        Some(id) => snippet_in(all, id).map_or_else(
+            || (NO_SNIPPET.into(), String::new()),
+            |s| (s.name.clone(), s.body.clone()),
+        ),
+        None => (
+            r.name,
+            kept_body(key, r.id, &r.body, &r.key_fp).unwrap_or_default(),
+        ),
+    };
     Scheduled {
         id: r.id,
         host: r.host,
-        name: r.name,
+        snippet: r.snippet,
+        name,
         body,
         schedule: r.schedule,
         enabled: r.enabled,
         next_run: r.next_run.filter(|_| r.enabled),
         last,
+        off_reason: r.off_reason,
     }
 }
 
 async fn one(state: &State, uid: &str, id: Uuid) -> Result<Scheduled, AppError> {
     let key = &state.sessions_key;
+    let all = open::workspaces(state, uid).await?;
     let uid = uid.to_string();
     let (row, last) = state
         .db
@@ -207,12 +292,13 @@ async fn one(state: &State, uid: &str, id: Uuid) -> Result<Scheduled, AppError> 
             Ok((row, last))
         })
         .await?;
-    Ok(shown(key, row, last))
+    Ok(shown(key, &all, row, last))
 }
 
 /// `GET /v1/server-sessions/schedules`.
 pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<ScheduleList>, AppError> {
     let key = &state.sessions_key;
+    let all = open::workspaces(&state, &user.uid).await?;
     let uid = user.uid.clone();
     let rows = state
         .db
@@ -235,27 +321,29 @@ pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<ScheduleLis
         })
         .await?;
     Ok(Json(ScheduleList {
-        schedules: rows.into_iter().map(|(r, l)| shown(key, r, l)).collect(),
+        schedules: rows
+            .into_iter()
+            .map(|(r, l)| shown(key, &all, r, l))
+            .collect(),
     }))
 }
 
-/// Checks that `host` is an SSH host whose credential is kept.
-fn kept_ssh(c: &rusqlite::Connection, uid: &str, host: Uuid) -> Result<(), AppError> {
-    let p: Option<String> = c
-        .query_row(
-            "SELECT protocol FROM stored_credentials WHERE user_id = ?1 AND host = ?2",
-            params![uid, host.to_string()],
-            |r| r.get(0),
-        )
-        .optional()?;
-    match p.as_deref() {
-        None => Err(AppError::Api(
-            ErrorCode::NotFound,
-            "keep the host's credential on the server first",
-        )),
-        Some("ssh") => Ok(()),
-        Some(_) => Err(AppError::bad_request("snippets run on SSH hosts")),
+/// Refuses a schedule that could not run: not a time, a host or snippet
+/// that is not there, or a snippet that needs someone.
+async fn check(state: &State, uid: &str, req: &ScheduleRequest) -> Result<(), AppError> {
+    allowed(state, uid).await?;
+    req.schedule.check().map_err(AppError::bad_request)?;
+    let (_, h) = open::host(state, uid, req.host).await?;
+    if h.protocol != Protocol::Ssh {
+        return Err(AppError::bad_request("snippets run on SSH hosts"));
     }
+    let all = open::workspaces(state, uid).await?;
+    let s = snippet_in(&all, req.snippet).ok_or(AppError::Api(
+        ErrorCode::NotFound,
+        "the server does not have this snippet yet: it comes with the next sync",
+    ))?;
+    commands(s).map_err(|why| AppError::Told(ErrorCode::BadRequest, why))?;
+    Ok(())
 }
 
 /// `POST /v1/server-sessions/schedules`.
@@ -264,12 +352,8 @@ pub async fn create(
     user: AuthUser,
     ApiJson(req): ApiJson<ScheduleRequest>,
 ) -> Result<Json<Scheduled>, AppError> {
-    allowed(&state, &user.uid).await?;
-    check(&req)?;
-    let key = &state.sessions_key;
+    check(&state, &user.uid, &req).await?;
     let id = Uuid::new_v4();
-    let body = key.seal_data(&body_context(id), req.body.as_bytes());
-    let fp = key.fingerprint.clone();
     let uid = user.uid.clone();
     let schedule = serde_json::to_string(&req.schedule).map_err(AppError::internal)?;
     let now = now();
@@ -277,7 +361,6 @@ pub async fn create(
     state
         .db
         .call(move |c| {
-            kept_ssh(c, &uid, req.host)?;
             let n: i64 = c.query_row(
                 "SELECT COUNT(*) FROM scheduled_snippets WHERE user_id = ?1",
                 [&uid],
@@ -287,16 +370,14 @@ pub async fn create(
                 return Err(AppError::bad_request("at most 20 scheduled snippets"));
             }
             c.execute(
-                "INSERT INTO scheduled_snippets (id, user_id, host, name, body, key_fp,
+                "INSERT INTO scheduled_snippets (id, user_id, host, snippet, name, body, key_fp,
                  schedule, enabled, next_run, created)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 VALUES (?1, ?2, ?3, ?4, '', x'', '', ?5, ?6, ?7, ?8)",
                 params![
                     id.to_string(),
                     uid,
                     req.host.to_string(),
-                    req.name.trim(),
-                    body,
-                    fp,
+                    &req.snippet.as_bytes()[..],
                     schedule,
                     req.enabled,
                     next,
@@ -327,28 +408,22 @@ pub async fn update(
     ApiJson(req): ApiJson<ScheduleRequest>,
 ) -> Result<Json<Scheduled>, AppError> {
     let id = parse_id(&id)?;
-    allowed(&state, &user.uid).await?;
-    check(&req)?;
-    let key = &state.sessions_key;
-    let body = key.seal_data(&body_context(id), req.body.as_bytes());
-    let fp = key.fingerprint.clone();
+    check(&state, &user.uid, &req).await?;
     let uid = user.uid.clone();
     let schedule = serde_json::to_string(&req.schedule).map_err(AppError::internal)?;
     let next = req.enabled.then(|| req.schedule.next_after(now()));
     state
         .db
         .call(move |c| {
-            kept_ssh(c, &uid, req.host)?;
             let n = c.execute(
-                "UPDATE scheduled_snippets SET host = ?3, name = ?4, body = ?5, key_fp = ?6,
-                 schedule = ?7, enabled = ?8, next_run = ?9 WHERE id = ?1 AND user_id = ?2",
+                "UPDATE scheduled_snippets SET host = ?3, snippet = ?4, name = '', body = x'',
+                 key_fp = '', schedule = ?5, enabled = ?6, next_run = ?7, off_reason = NULL
+                 WHERE id = ?1 AND user_id = ?2",
                 params![
                     id.to_string(),
                     uid,
                     req.host.to_string(),
-                    req.name.trim(),
-                    body,
-                    fp,
+                    &req.snippet.as_bytes()[..],
                     schedule,
                     req.enabled,
                     next
@@ -372,6 +447,7 @@ pub async fn delete(
     Path(id): Path<String>,
 ) -> Result<Json<Empty>, AppError> {
     let id = parse_id(&id)?;
+    open::require_moved(&state, &user.uid).await?;
     let uid = user.uid.clone();
     let n = state
         .db
@@ -402,6 +478,11 @@ pub async fn run_now(
     let id = parse_id(&id)?;
     allowed(&state, &user.uid).await?;
     let s = one(&state, &user.uid, id).await?;
+    // What it can't run any more is said here too.
+    if let Err(Not::Off(why)) = plan(&state, &user.uid, s.host, s.snippet).await {
+        turn_off(&state, &user.uid, id, s.host, &s.name, why).await;
+        return Err(AppError::bad_request(why));
+    }
     if !begin(&state, id) {
         return Err(AppError::Api(
             ErrorCode::ServerSessionsBusy,
@@ -419,6 +500,7 @@ pub async fn runs(
     Path(id): Path<String>,
 ) -> Result<Json<RunList>, AppError> {
     let id = parse_id(&id)?;
+    open::require_moved(&state, &user.uid).await?;
     let key = &state.sessions_key;
     let uid = user.uid.clone();
     let rows = state
@@ -488,12 +570,14 @@ pub async fn all_runs(
     S(state): S<State>,
     user: AuthUser,
 ) -> Result<Json<ScheduledRunList>, AppError> {
+    let all = open::workspaces(&state, &user.uid).await?;
     let uid = user.uid.clone();
     let rows = state
         .db
         .call(move |c| {
             let mut st = c.prepare(
-                "SELECT r.id, r.at, r.duration_ms, r.exit, r.error, s.id, s.name, s.host
+                "SELECT r.id, r.at, r.duration_ms, r.exit, r.error, s.id, s.name, s.host,
+                 s.snippet
                  FROM snippet_runs r JOIN scheduled_snippets s ON s.id = r.schedule_id
                  WHERE s.user_id = ?1 ORDER BY r.at DESC, r.id DESC",
             )?;
@@ -508,6 +592,7 @@ pub async fn all_runs(
                         r.get::<_, String>(5)?,
                         r.get::<_, String>(6)?,
                         r.get::<_, String>(7)?,
+                        r.get::<_, Option<Vec<u8>>>(8)?,
                     ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -516,10 +601,13 @@ pub async fn all_runs(
         .await?;
     let runs = rows
         .into_iter()
-        .filter_map(|(rid, at, ms, exit, error, sid, name, host)| {
+        .filter_map(|(rid, at, ms, exit, error, sid, name, host, snippet)| {
+            let snippet = snippet.and_then(|s| Uuid::from_slice(&s).ok());
             Some(ScheduledRun {
                 schedule: Uuid::parse_str(&sid).ok()?,
-                name,
+                name: snippet.map_or(name, |s| {
+                    snippet_in(&all, s).map_or_else(|| NO_SNIPPET.into(), |s| s.name.clone())
+                }),
                 host: Uuid::parse_str(&host).ok()?,
                 summary: RunSummary {
                     id: Uuid::parse_str(&rid).ok()?,
@@ -561,8 +649,9 @@ pub async fn due(state: &State) -> Result<usize, AppError> {
             let tx = c.transaction()?;
             let due: Vec<(String, String, String, String)> = {
                 let mut st = tx.prepare(
-                    "SELECT id, user_id, host, schedule FROM scheduled_snippets
-                     WHERE enabled = 1 AND next_run IS NOT NULL AND next_run <= ?1",
+                    "SELECT s.id, s.user_id, s.host, s.schedule FROM scheduled_snippets s
+                     JOIN users u ON u.id = s.user_id AND u.hub_moved IS NOT NULL
+                     WHERE s.enabled = 1 AND s.next_run IS NOT NULL AND s.next_run <= ?1",
                 )?;
                 st.query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
                     .collect::<Result<_, _>>()?
@@ -586,11 +675,7 @@ pub async fn due(state: &State) -> Result<usize, AppError> {
         .await?;
     let mut started = 0;
     for (id, user, host) in rows {
-        if !permitted(state, &user, Level::Stored)
-            .await
-            .unwrap_or(false)
-            || !begin(state, id)
-        {
+        if !permitted_any(state, &user).await.unwrap_or(false) || !begin(state, id) {
             continue;
         }
         started += 1;
@@ -609,78 +694,124 @@ pub(crate) fn start_now(state: &State, uid: &str, id: Uuid, host: Uuid) -> bool 
     true
 }
 
-/// What a held run would do (#110), for the approvers: the snippet's name
-/// and commands, and the host's address.
-pub(crate) async fn held_details(
-    state: &State,
-    uid: &str,
-    id: Uuid,
-    host: Uuid,
-) -> Result<ServerDetails, String> {
-    let key = &state.sessions_key;
+/// The snippet schedule `id` runs, if it has one.
+async fn snippet_of(state: &State, uid: &str, id: Uuid) -> Result<Option<Uuid>, String> {
     let (u, i) = (uid.to_string(), id.to_string());
-    let row: Option<(String, Vec<u8>, String, Option<String>)> = state
+    let row: Option<Option<Vec<u8>>> = state
         .db
         .call(move |c| {
             Ok(c.query_row(
-                "SELECT s.name, s.body, s.key_fp, k.address FROM scheduled_snippets s
-                 LEFT JOIN stored_credentials k ON k.user_id = s.user_id AND k.host = s.host
-                 WHERE s.id = ?1 AND s.user_id = ?2",
+                "SELECT snippet FROM scheduled_snippets WHERE id = ?1 AND user_id = ?2",
                 params![i, u],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| r.get(0),
             )
             .optional()?)
         })
         .await
         .map_err(|e| e.to_string())?;
-    let (name, sealed, fp, address) = row.ok_or("the schedule was removed")?;
-    if fp != key.fingerprint {
-        return Err("the snippet is sealed to an earlier sessions key: save it again".into());
+    let snippet = row.ok_or("the schedule was removed")?;
+    Ok(snippet.and_then(|s| Uuid::from_slice(&s).ok()))
+}
+
+/// Turns schedule `id` off because it can't run any more, and tells the
+/// account once.
+async fn turn_off(state: &State, uid: &str, id: Uuid, host: Uuid, name: &str, why: &'static str) {
+    let i = id.to_string();
+    let changed = state
+        .db
+        .call(move |c| {
+            let n = c.execute(
+                "UPDATE scheduled_snippets SET enabled = 0, next_run = NULL, off_reason = ?2
+                 WHERE id = ?1 AND off_reason IS NOT ?2",
+                params![i, why],
+            )?;
+            if n > 0 {
+                crate::approvals::cancel_for_schedule(c, id)?;
+            }
+            Ok(n > 0)
+        })
+        .await;
+    match changed {
+        Ok(true) => {
+            let title = format!(
+                "Scheduled snippet \u{201c}{}\u{201d} is off. {why}",
+                short(name)
+            );
+            notice(state, uid, host, None, title).await;
+        }
+        Ok(false) => {}
+        Err(e) => tracing::warn!("could not turn a schedule off: {e}"),
     }
-    let body = key
-        .open_data(&body_context(id), &sealed)
-        .ok_or("the snippet could not be read")?;
-    Ok(ServerDetails {
-        schedule: id,
-        name,
-        body: String::from_utf8_lossy(&body).into_owned(),
-        host,
-        address: address.unwrap_or_default(),
-    })
+}
+
+/// `name` cut so a notice never loses what it says after it.
+fn short(name: &str) -> String {
+    name.chars().take(48).collect()
 }
 
 /// Runs schedule `id` once and records the run. [`begin`] was called. A
 /// rule may hold it for approval first (#110).
 async fn run(state: State, uid: String, id: Uuid, host: Uuid) {
-    let approval = match crate::approvals::schedule_gate(&state, &uid, id, host).await {
-        crate::approvals::Gate::Run(a) => a,
-        crate::approvals::Gate::Wait => {
-            lock(&state.runs.running).remove(&id);
-            return;
+    run_held(&state, &uid, id, host).await;
+    lock(&state.runs.running).remove(&id);
+}
+
+async fn run_held(state: &State, uid: &str, id: Uuid, host: Uuid) {
+    // Worked out once: what is approved is what runs.
+    let plan = match snippet_of(state, uid, id).await {
+        Ok(s) => plan(state, uid, host, s).await,
+        Err(e) => return tracing::debug!("a scheduled run ended: {e}"),
+    };
+    let plan = match plan {
+        Ok(p) => p,
+        Err(Not::Off(why)) => {
+            let name = one(state, uid, id).await.map(|s| s.name);
+            let name = name.unwrap_or_else(|_| NO_SNIPPET.into());
+            return turn_off(state, uid, id, host, &name, why).await;
         }
-        crate::approvals::Gate::Refused(why) => {
-            let _ = record(&state, id, now(), 0, None, Some(why), &[]).await;
-            failed_notice(&state, &uid, id, host).await;
-            lock(&state.runs.running).remove(&id);
-            return;
+        Err(Not::Now(why)) => {
+            let _ = record(state, id, now(), 0, None, Some(why), &[]).await;
+            let name = one(state, uid, id).await.map(|s| s.name);
+            return failed_notice(state, uid, host, name.as_deref().unwrap_or("snippet"), None)
+                .await;
         }
     };
-    let permit = state.runs.slots.clone().acquire_owned().await;
+    let address = plan.host.address.trim().to_string();
+    let details = ServerDetails {
+        schedule: id,
+        name: plan.name.clone(),
+        body: plan.body.clone(),
+        host,
+        address: address.clone(),
+    };
+    let approval = match crate::approvals::schedule_gate(state, uid, details).await {
+        crate::approvals::Gate::Run(a) => a,
+        crate::approvals::Gate::Wait => return,
+        crate::approvals::Gate::Refused(why) => {
+            let _ = record(state, id, now(), 0, None, Some(why), &[]).await;
+            return failed_notice(state, uid, host, &plan.name, Some(address)).await;
+        }
+    };
+    let _permit = state.runs.slots.clone().acquire_owned().await;
     let started = Instant::now();
     let at = now();
-    let outcome = run_once(&state, &uid, id, host).await;
+    let outcome = run_once(state, uid, host, &plan.body).await;
     let duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+    // A host key nobody trusted yet: it did not run, and has its own notice.
+    let stopped = matches!(&outcome, Err(e) if e.host_key());
     let (exit, error, output) = match outcome {
         Ok((exit, out)) => (exit, None, out),
-        Err(e) => (None, Some(e), Vec::new()),
+        Err(e) => (None, Some(e.text()), Vec::new()),
     };
-    let _ = record(&state, id, at, duration_ms, exit, error.clone(), &output).await;
+    if !stopped {
+        let _ = record(state, id, at, duration_ms, exit, error.clone(), &output).await;
+    }
     if let Some(request) = approval {
         let ok = error.is_none() && exit.is_none_or(|e| e == 0);
-        crate::approvals::ran(&state, request, ok).await;
+        crate::approvals::ran(state, request, ok).await;
     }
-    if error.is_some() || exit.is_some_and(|e| e != 0) {
-        failed_notice(&state, &uid, id, host).await;
+    if !stopped && (error.is_some() || exit.is_some_and(|e| e != 0)) {
+        failed_notice(state, uid, host, &plan.name, Some(address)).await;
     }
     let detail = match (&error, exit) {
         (Some(e), _) => format!("failed: {e}"),
@@ -688,8 +819,8 @@ async fn run(state: State, uid: String, id: Uuid, host: Uuid) {
         (None, None) => "ended".into(),
     };
     let _ = log(
-        &state,
-        &uid,
+        state,
+        uid,
         host,
         Level::Stored,
         "snippet run",
@@ -697,95 +828,48 @@ async fn run(state: State, uid: String, id: Uuid, host: Uuid) {
         Some(detail),
     )
     .await;
-    lock(&state.runs.running).remove(&id);
-    drop(permit);
 }
 
-/// Connects, runs the snippet, returns its exit status and output
-/// (stdout, then stderr).
+/// Connects, runs `body`, returns its exit status and output (stdout, then
+/// stderr).
 async fn run_once(
     state: &State,
     uid: &str,
-    id: Uuid,
     host: Uuid,
-) -> Result<(Option<u32>, Vec<u8>), String> {
-    let key = &state.sessions_key;
-    let (u, i) = (uid.to_string(), id.to_string());
-    let row: Option<(Vec<u8>, String)> = state
-        .db
-        .call(move |c| {
-            Ok(c.query_row(
-                "SELECT body, key_fp FROM scheduled_snippets WHERE id = ?1 AND user_id = ?2",
-                params![i, u],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?)
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    let (sealed, fp) = row.ok_or("the schedule was removed")?;
-    if fp != key.fingerprint {
-        return Err("the snippet is sealed to an earlier sessions key: save it again".into());
-    }
-    let body = key
-        .open_data(&body_context(id), &sealed)
-        .ok_or("the snippet could not be read")?;
-    let body = String::from_utf8_lossy(&body).into_owned();
-    if !permitted(state, uid, Level::Stored).await.unwrap_or(false) {
-        return Err("the server no longer keeps credentials for this account".into());
-    }
-    let client = super::work::ssh(state, uid, host)
-        .await
-        .map_err(|e| e.text())?;
+    body: &str,
+) -> Result<(Option<u32>, Vec<u8>), WorkError> {
+    let (client, _) = super::work::ssh(state, uid, host).await?;
     let out = tokio::time::timeout(
         Duration::from_secs(RUN_TIMEOUT_SECS),
-        client.exec_output(&body),
+        client.exec_output(body),
     )
     .await;
     client.close().await;
+    let failed = |m: String| WorkError::Host(super::connect::Failure::Failed(m));
     match out {
         Ok(Ok(o)) => {
             let mut all = o.stdout;
             all.extend_from_slice(&o.stderr);
             Ok((o.status, all))
         }
-        Ok(Err(e)) => Err(format!("{e}")),
-        Err(_) => Err("stopped after 5 minutes".into()),
+        Ok(Err(e)) => Err(failed(format!("{e}"))),
+        Err(_) => Err(failed("stopped after 5 minutes".into())),
     }
 }
 
-/// A notice (and push) that schedule `id`'s run on `host` failed (#111):
-/// the snippet's name and the host's address, nothing of its output.
-async fn failed_notice(state: &State, uid: &str, id: Uuid, host: Uuid) {
-    use crate::notify::About;
-    let (u, sid) = (uid.to_string(), id.to_string());
-    let found = state
-        .db
-        .call(move |c| {
-            let name: Option<String> = c
-                .query_row(
-                    "SELECT name FROM scheduled_snippets WHERE id = ?1",
-                    [&sid],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let address: Option<String> = c
-                .query_row(
-                    "SELECT address FROM stored_credentials WHERE user_id = ?1 AND host = ?2",
-                    params![u, host.to_string()],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            Ok((name, address))
-        })
-        .await;
-    let Ok((name, address)) = found else { return };
+/// A notice (and push) that a run of the snippet `name` failed (#111): the
+/// host's address, nothing of its output.
+async fn failed_notice(state: &State, uid: &str, host: Uuid, name: &str, address: Option<String>) {
     let title = format!(
         "Scheduled snippet \u{201c}{}\u{201d} failed on {}",
-        name.as_deref().unwrap_or("snippet"),
+        short(name),
         address.as_deref().unwrap_or("a host")
     );
-    let about = About {
+    notice(state, uid, host, address, title).await;
+}
+
+async fn notice(state: &State, uid: &str, host: Uuid, address: Option<String>, title: String) {
+    let about = crate::notify::About {
         host: address,
         host_id: Some(host),
         link: Some(opnterm_proto::notify::link::RUNS.into()),
@@ -858,23 +942,24 @@ mod tests {
     }
 
     #[test]
-    fn requests_are_checked() {
-        let ok = ScheduleRequest {
-            host: Uuid::new_v4(),
-            name: "df".into(),
-            body: "df -h".into(),
-            schedule: Schedule::Interval { minutes: 30 },
-            enabled: true,
+    fn a_snippet_that_asks_does_not_run_by_itself() {
+        let of = |body: &str| {
+            commands(&Snippet {
+                id: SnippetId::new(),
+                workspace: opnterm_core::ids::WorkspaceId::new(),
+                name: "s".into(),
+                body: body.into(),
+                profile: None,
+                order_key: opnterm_core::order::OrderKey::first(),
+                hosts: vec![],
+                save_output: false,
+                folder: String::new(),
+            })
         };
-        assert!(check(&ok).is_ok());
-        let mut bad = ok.clone();
-        bad.body = "x".repeat(MAX_SNIPPET_BODY + 1);
-        assert!(check(&bad).is_err());
-        let mut bad = ok.clone();
-        bad.name = " ".into();
-        assert!(check(&bad).is_err());
-        let mut bad = ok;
-        bad.schedule = Schedule::Interval { minutes: 1 };
-        assert!(check(&bad).is_err());
+        assert_eq!(of("echo ${HOME} {{x}}"), Ok("echo ${HOME} {x}".into()));
+        let why = of("restart {service} on {node}").unwrap_err();
+        assert!(why.contains("{service}, {node}"), "{why}");
+        assert!(of(" ").is_err());
+        assert!(of(&"x".repeat(MAX_SNIPPET_BODY + 1)).is_err());
     }
 }

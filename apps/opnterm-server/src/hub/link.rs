@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//! What the server ran for an account before it had the account's
+//! workspaces, taken over: each schedule finds the snippet it was made
+//! from. Tunnels and metrics name a host of the workspace already.
+
+use opnterm_proto::ErrorCode;
+use rusqlite::params;
+use uuid::Uuid;
+
+use super::open;
+use crate::api::State;
+use crate::error::AppError;
+use crate::sessions::schedules::kept_body;
+
+/// Why a schedule without its snippet is off.
+pub(crate) const PICK_SNIPPET: &str = "Pick its snippet again to turn it on.";
+
+/// Links what `uid` had running and starts it, now that the account moved.
+/// Done again, it changes nothing. A failure is only logged: the server
+/// tries again when it starts.
+pub(crate) async fn account(state: &State, uid: &str) {
+    if let Err(e) = schedules(state, uid).await {
+        tracing::warn!("linking the schedules of {uid}: {e}");
+    }
+    crate::sessions::tunnels::start_user(state, uid).await;
+}
+
+/// [`account`]'s linking for every moved account (the server started).
+pub(crate) async fn all(state: &State) {
+    let accounts = match open::moved_accounts(state).await {
+        Ok(a) => a,
+        Err(e) => return tracing::warn!("linking: {e}"),
+    };
+    for uid in accounts {
+        if let Err(e) = schedules(state, &uid).await {
+            tracing::warn!("linking the schedules of {uid}: {e}");
+        }
+    }
+}
+
+struct Old {
+    id: Uuid,
+    host: Uuid,
+    name: String,
+    body: Option<String>,
+}
+
+/// Gives each of `uid`'s schedules from before the snippet of its host's
+/// workspace with the same name and commands. With none, it turns off and
+/// says so. One whose workspace the server can't read now is left for later.
+async fn schedules(state: &State, uid: &str) -> Result<(), AppError> {
+    for old in unlinked(state, uid).await? {
+        let found = match open::host(state, uid, old.host).await {
+            Ok((w, _)) => w
+                .snap
+                .snippets
+                .iter()
+                .find(|s| {
+                    s.name.trim() == old.name.trim() && Some(s.body.as_str()) == old.body.as_deref()
+                })
+                .map(|s| s.id.0),
+            Err(AppError::Api(ErrorCode::NotFound, _)) => None,
+            Err(AppError::Api(ErrorCode::NotMoved, _)) => continue,
+            Err(e) => return Err(e),
+        };
+        let id = old.id.to_string();
+        state
+            .db
+            .call(move |c| {
+                Ok(match found {
+                    // The snippet holds them now.
+                    Some(s) => c.execute(
+                        "UPDATE scheduled_snippets SET snippet = ?2, name = '', body = x'',
+                         key_fp = '' WHERE id = ?1",
+                        params![id, &s.as_bytes()[..]],
+                    )?,
+                    None => c.execute(
+                        "UPDATE scheduled_snippets SET enabled = 0, next_run = NULL,
+                         off_reason = ?2 WHERE id = ?1",
+                        params![id, PICK_SNIPPET],
+                    )?,
+                })
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+async fn unlinked(state: &State, uid: &str) -> Result<Vec<Old>, AppError> {
+    let uid = uid.to_owned();
+    let rows: Vec<(String, String, String, Vec<u8>, String)> = state
+        .db
+        .call(move |c| {
+            let mut q = c.prepare(
+                "SELECT id, host, name, body, key_fp FROM scheduled_snippets
+                 WHERE user_id = ?1 AND snippet IS NULL AND off_reason IS NULL",
+            )?;
+            let rows = q.query_map([&uid], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+        .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, host, name, body, fp)| {
+            let id = Uuid::parse_str(&id).ok()?;
+            Some(Old {
+                id,
+                host: Uuid::parse_str(&host).ok()?,
+                name,
+                body: kept_body(&state.sessions_key, id, &body, &fp),
+            })
+        })
+        .collect())
+}

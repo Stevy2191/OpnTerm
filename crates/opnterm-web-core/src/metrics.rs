@@ -20,6 +20,7 @@ use opnterm_metrics::{
     Attention, ContainerState, HistoryPoint, HostSample, HostStatus, MetricsIssue,
 };
 pub use opnterm_metrics::{BAR_COMMAND, BarPoller, DockerState};
+use opnterm_proto::hub::NOT_MOVED;
 
 use crate::view::WorkspaceView;
 
@@ -345,6 +346,9 @@ impl Unchecked {
                 credentials on the server, so it does not check your hosts. Ask the server's \
                 admin to allow it."
                 .into(),
+            Unchecked::Server(NotChecking::NotMoved) => {
+                format!("The server does not check hosts yet. {NOT_MOVED}")
+            }
             Unchecked::MonitoringOff => "Monitoring is off on this server, so it does not \
                 check hosts. Ask the server's admin to turn it on (Settings, Features)."
                 .into(),
@@ -1466,6 +1470,8 @@ mod tests {
         assert_eq!(all[0].1, Unchecked::Server(NotChecking::NotAllowed));
         assert_eq!(all[3].1, Unchecked::Settings);
         assert!(all[0].1.text().contains("admin"));
+        m.not_checking = Some(NotChecking::NotMoved);
+        assert!(why(&m)[0].1.text().ends_with(NOT_MOVED));
         // Monitoring turned off (#83), with credentials kept allowed.
         m.not_checking = None;
         m.monitoring_off = true;

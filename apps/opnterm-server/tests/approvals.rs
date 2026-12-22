@@ -5,12 +5,12 @@
 mod common;
 
 use common::*;
-use opnterm_proto::server_sessions::{self as ss, Level, Protocol, Secret, Target};
+use opnterm_core::ids::SnippetId;
+use opnterm_core::model::{CredentialChoice, Inheritable, Protocol as CoreProtocol};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
-use zeroize::Zeroizing;
 
 const SESSIONS_KEY: [u8; 32] = [9u8; 32];
 
@@ -448,8 +448,14 @@ fn approving_your_own_from_another_device() {
 
 // ----- What the server holds itself -----
 
-/// A server with level 2 on and the admin allowed: the admin's token, id,
-/// a kept SSH host at an address nothing answers on, and the admin.
+/// The snippet "uname" that [`level2`] files beside `host`.
+fn uname_of(host: Uuid) -> Uuid {
+    Uuid::from_u128(host.as_u128() ^ 1)
+}
+
+/// A server with server sessions on and the admin allowed: the admin's
+/// token, id, an SSH host of a handed over workspace at an address nothing
+/// answers on, and the admin.
 fn level2(dir: &Path) -> (Server, String, Uuid, Uuid, Account) {
     let key = b64(&SESSIONS_KEY);
     let s = Server::start_with(
@@ -485,34 +491,18 @@ fn level2(dir: &Path) -> (Server, String, Uuid, Uuid, Account) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
     };
-    let t = Target {
-        protocol: Protocol::Ssh,
-        address: "127.0.0.1".into(),
-        port,
-        username: "opnterm".into(),
-        secret: Secret::Password {
-            password: Zeroizing::new("opnterm".into()),
-        },
-        known_hosts: vec![],
-        jump: None,
-        algorithms: vec![],
-    };
-    let host = Uuid::new_v4();
-    let bundle = ss::seal(
-        &ss::public_key(&SESSIONS_KEY),
-        me,
-        host,
-        Level::Stored,
-        now(),
-        &t,
-    )
-    .unwrap();
-    let (st, v) = s.put_auth(
-        &format!("/v1/server-sessions/stored/{host}"),
-        &a,
-        &json!({"bundle": bundle, "metrics": false}),
-    );
-    assert_eq!(st, 200, "{v}");
+    // Handed over, with the snippet its schedules run. Not monitored:
+    // nothing else is to happen to it.
+    let m = moved::Moved::new(&s, &a, me);
+    let login = moved::ops_login(m.ws);
+    m.put(&s, &a, login.id.0, &moved::env(m.ws, "credential", &login));
+    let mut h = moved::host(m.ws, "web", CoreProtocol::Ssh, "127.0.0.1", port);
+    h.settings.credential = CredentialChoice::Saved(login.id);
+    h.settings.metrics = Inheritable::Value(false);
+    let host = m.put_host(&s, &a, &h);
+    let mut uname = moved::snippet(m.ws, "uname", "uname -a");
+    uname.id = SnippetId(uname_of(host));
+    m.put(&s, &a, uname.id.0, &moved::env(m.ws, "snippet", &uname));
     (s, a, me, host, admin)
 }
 
@@ -641,7 +631,7 @@ fn a_held_scheduled_run_waits_for_approval() {
     let (st, v) = s.post_auth(
         "/v1/server-sessions/schedules",
         &a,
-        &json!({"host": host, "name": "uname", "body": "uname -a",
+        &json!({"host": host, "snippet": uname_of(host),
                 "schedule": {"every": "interval", "minutes": 60}, "enabled": true}),
     );
     assert_eq!(st, 200, "{v}");
@@ -771,7 +761,7 @@ fn held_schedule(dir: &Path, approvers: Value, self_ok: bool) -> (Server, String
     let (st, v) = s.post_auth(
         "/v1/server-sessions/schedules",
         &a,
-        &json!({"host": host, "name": "uname", "body": "uname -a",
+        &json!({"host": host, "snippet": uname_of(host),
                 "schedule": {"every": "interval", "minutes": 60}, "enabled": true}),
     );
     assert_eq!(st, 200, "{v}");
@@ -809,7 +799,7 @@ fn a_held_run_is_approved_only_by_an_approver() {
     let (st, v) = s.post_auth(
         "/v1/server-sessions/schedules",
         &a,
-        &json!({"host": host, "name": "uname", "body": "uname -a",
+        &json!({"host": host, "snippet": uname_of(host),
                 "schedule": {"every": "interval", "minutes": 60}, "enabled": true}),
     );
     assert_eq!(st, 200, "{v}");
@@ -890,7 +880,7 @@ fn a_held_run_changed_after_approval_is_refused() {
     let (st, v) = s.put_auth(
         &format!("/v1/server-sessions/schedules/{sid}"),
         &a,
-        &json!({"host": host, "name": "uname", "body": "rm -rf /tmp/x",
+        &json!({"host": host, "snippet": uname_of(host),
                 "schedule": {"every": "interval", "minutes": 60}, "enabled": true}),
     );
     assert_eq!(st, 200, "{v}");

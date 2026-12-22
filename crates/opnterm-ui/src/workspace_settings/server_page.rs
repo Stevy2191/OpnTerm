@@ -9,9 +9,9 @@ use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_proto::server_sessions::{Kind, RunningList};
 use opnterm_sync::server_page::{
     Fill, KEPT_EMPTY, KeptRow, ListChoice, RUNNING_EMPTY, SCHEDULED_EMPTY_BODY,
-    SCHEDULED_EMPTY_TITLE, allowed_text, detached_ids, ended_detached_text, fill, fill_share,
-    filter_kept, idle_line, kept_card, kept_labels, kept_rows, scheduled_card, tunnels_text,
-    where_text,
+    SCHEDULED_EMPTY_TITLE, SCHEDULED_NEEDS, allowed_text, detached_ids, ended_detached_text, fill,
+    fill_share, filter_kept, idle_line, kept_card, kept_labels, kept_rows, scheduled_card,
+    tunnels_text, where_text,
 };
 use opnterm_sync::server_tabs::{end_all_detached_label, viewers_text};
 
@@ -458,7 +458,11 @@ impl WorkspacesPane {
         } else {
             out = out.child(rows);
         }
-        out.child(div().flex().flex_row().child(new_btn))
+        out = out.child(div().flex().flex_row().child(new_btn));
+        if self.places(ws, cx).iter().all(|p| p.snippets.is_empty()) {
+            out = out.child(caption(SCHEDULED_NEEDS, theme));
+        }
+        out
     }
 
     /// The Kept hosts filter, made the first time it shows.

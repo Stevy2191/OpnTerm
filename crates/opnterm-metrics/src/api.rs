@@ -121,6 +121,9 @@ pub enum NotChecking {
     KeptOff,
     /// The admin has not allowed this account server sessions.
     NotAllowed,
+    /// The server can't read the account's workspaces: it has not handed
+    /// them over, or the server lost its key to them.
+    NotMoved,
 }
 
 /// A host the server is to check (its credential is kept, with Collect

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Tunnels the server runs (level 2): a host's forwards (like `ssh -L`)
-//! on one SSH connection signed in with its kept credential, running with
-//! no device on and again after a restart.
+//! Tunnels the server runs: a host's forwards (like `ssh -L`) on one SSH
+//! connection signed in with the login its workspace has for it, running
+//! with no device on and again after a restart. They follow the host: one
+//! that changed is connected to again, one that was deleted stops them.
 //!
 //! Where they listen (Q10): on a port from `OPNTERM_TUNNELS_PORTS`, on
 //! every interface of the container, which inside Docker is the Docker
@@ -19,25 +20,28 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Path, State as S};
 use opnterm_core::forward::{ForwardKind, ForwardState, PortForward};
+use opnterm_core::model::Protocol;
 use opnterm_proto::ErrorCode;
 use opnterm_proto::level2::{
     MAX_TUNNEL_FORWARDS, PublishRequest, Tunnel, TunnelForward, TunnelList, TunnelRequest,
     TunnelState,
 };
-use opnterm_proto::server_sessions::Level;
 use opnterm_ssh::forward::{ChannelOpener, Forwards};
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
-use super::permitted;
-use super::work::{self, WorkError};
+use super::permitted_any;
+use super::work::{self, Mark, WorkError};
 use crate::api::{AdminUser, ApiJson, AuthUser, State};
 use crate::config::SessionsConfig;
 use crate::error::AppError;
+use crate::hub::open;
 
 /// Waits before trying a failed tunnel again (doubling up to the most).
 const RETRY_FIRST: Duration = Duration::from_secs(30);
 const RETRY_MOST: Duration = Duration::from_secs(5 * 60);
+/// How often a host's tunnels look whether the host changed.
+const LOOK: Duration = Duration::from_secs(30);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -89,7 +93,7 @@ impl Tunnels {
     }
 
     /// (Re)starts the tunnels of `host` from the database: after they
-    /// changed, the credential changed, or one was published.
+    /// changed, or one was published.
     pub async fn refresh(&self, state: &State, uid: &str, host: Uuid) {
         self.stop_host(uid, host);
         let rows = match rows_of(state, Some((uid, host))).await {
@@ -124,6 +128,10 @@ impl Tunnels {
             self.config.tunnels_loopback,
         ));
         lock(&self.runners).insert((uid.to_string(), host), Runner(task));
+    }
+
+    fn running(&self, uid: &str, host: Uuid) -> bool {
+        lock(&self.runners).contains_key(&(uid.to_string(), host))
     }
 
     pub fn stop_host(&self, uid: &str, host: Uuid) {
@@ -172,19 +180,35 @@ impl Tunnels {
     }
 }
 
-/// Starts every kept host's tunnels (the server started).
+/// Starts the tunnels of every moved account that may use server sessions
+/// (the server started, or an admin turned them on). What runs stays as it
+/// is.
 pub async fn start_all(state: &State) {
+    match open::moved_accounts(state).await {
+        Ok(all) => {
+            for uid in all {
+                start_user(state, &uid).await;
+            }
+        }
+        Err(e) => tracing::warn!("tunnels: {e}"),
+    }
+}
+
+/// [`start_all`] for one account.
+pub async fn start_user(state: &State, uid: &str) {
+    if open::require_moved(state, uid).await.is_err()
+        || !permitted_any(state, uid).await.unwrap_or(false)
+    {
+        return;
+    }
     let rows = match rows_of(state, None).await {
         Ok(r) => r,
-        Err(e) => {
-            tracing::warn!("tunnels: {e}");
-            return;
-        }
+        Err(e) => return tracing::warn!("tunnels: {e}"),
     };
-    let hosts: HashSet<(String, Uuid)> = rows.into_iter().map(|r| (r.user, r.host)).collect();
-    for (u, h) in hosts {
-        if permitted(state, &u, Level::Stored).await.unwrap_or(false) {
-            state.tunnels.refresh(state, &u, h).await;
+    let mine = rows.into_iter().filter(|r| r.user == uid).map(|r| r.host);
+    for host in mine.collect::<HashSet<Uuid>>() {
+        if !state.tunnels.running(uid, host) {
+            state.tunnels.refresh(state, uid, host).await;
         }
     }
 }
@@ -230,20 +254,23 @@ async fn run(
         .collect();
     let mut wait = RETRY_FIRST;
     loop {
+        let tried = mark(&state, &uid, host).await;
         match work::ssh(&state, &uid, host).await {
             Err(e) => {
                 fail_all(&status, &rows, &e.text());
-                if matches!(e, WorkError::Refused(_)) {
+                if !matches!(e, WorkError::Host(_)) {
                     wait = RETRY_MOST;
                 }
             }
-            Ok(client) => {
+            Ok((client, now)) => {
                 wait = RETRY_FIRST;
                 let opener: Arc<dyn ChannelOpener> = client.clone();
                 let fw = Forwards::start(opener, &forwards).await;
                 let mut rx = fw.subscribe();
                 let closed = client.closed();
                 tokio::pin!(closed);
+                let mut changed = false;
+                let mut look = tokio::time::interval(work::tick(LOOK));
                 loop {
                     let all = rx.borrow_and_update().clone();
                     for (r, s) in rows.iter().zip(all) {
@@ -266,20 +293,48 @@ async fn run(
                         );
                     }
                     tokio::select! {
-                        changed = rx.changed() => if changed.is_err() { break },
+                        news = rx.changed() => if news.is_err() { break },
                         why = &mut closed => {
                             fail_all(&status, &rows, &format!("the connection closed: {why}"));
                             break;
                         }
+                        _ = look.tick() => match work::ready(&state, &uid, host).await {
+                            Ok(r) if r.mark == now => {}
+                            Ok(_) => {
+                                fail_all(&status, &rows, "the host was changed: connecting again");
+                                changed = true;
+                                break;
+                            }
+                            Err(e) => {
+                                fail_all(&status, &rows, &e.text());
+                                break;
+                            }
+                        },
                     }
                 }
                 drop(fw);
                 client.close().await;
+                if changed {
+                    continue;
+                }
             }
         }
-        tokio::time::sleep(wait).await;
+        // Sooner when the host changes: its key was trusted, say.
+        let until = tokio::time::Instant::now() + wait;
+        while tokio::time::Instant::now() < until {
+            tokio::time::sleep(work::tick(LOOK).min(wait)).await;
+            if mark(&state, &uid, host).await != tried {
+                wait = RETRY_FIRST;
+                break;
+            }
+        }
         wait = (wait * 2).min(RETRY_MOST);
     }
+}
+
+/// How `host` is reached now; `None`: the server can't.
+async fn mark(state: &State, uid: &str, host: Uuid) -> Option<Mark> {
+    work::ready(state, uid, host).await.ok().map(|r| r.mark)
 }
 
 async fn rows_of(state: &State, of: Option<(&str, Uuid)>) -> Result<Vec<Row>, AppError> {
@@ -358,6 +413,7 @@ fn check(f: &TunnelForward) -> Result<(), AppError> {
 
 /// `GET /v1/server-sessions/tunnels`.
 pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<TunnelList>, AppError> {
+    open::require_moved(&state, &user.uid).await?;
     let rows = rows_of(&state, None).await?;
     let mine = rows.into_iter().filter(|r| r.user == user.uid).collect();
     Ok(Json(state.tunnels.list(mine, false)))
@@ -372,11 +428,14 @@ pub async fn put(
     ApiJson(req): ApiJson<TunnelRequest>,
 ) -> Result<Json<TunnelList>, AppError> {
     let host = Uuid::parse_str(&host).map_err(|_| AppError::code(ErrorCode::NotFound))?;
-    if !permitted(&state, &user.uid, Level::Stored).await? {
-        return Err(AppError::Api(
-            ErrorCode::ServerSessionsOff,
-            "the server does not keep credentials for this account",
-        ));
+    super::allowed(&state, &user.uid).await?;
+    open::require_moved(&state, &user.uid).await?;
+    // A deleted host's tunnels can still be removed.
+    if !req.forwards.is_empty() {
+        let (_, h) = open::host(&state, &user.uid, host).await?;
+        if h.protocol != Protocol::Ssh {
+            return Err(AppError::bad_request("tunnels go through SSH hosts"));
+        }
     }
     if req.forwards.len() > MAX_TUNNEL_FORWARDS {
         return Err(AppError::bad_request("at most 16 tunnels per host"));
@@ -399,19 +458,6 @@ pub async fn put(
         .db
         .call(move |c| {
             let tx = c.transaction()?;
-            let kept: Option<i64> = tx
-                .query_row(
-                    "SELECT 1 FROM stored_credentials WHERE user_id = ?1 AND host = ?2",
-                    params![uid, h],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if kept.is_none() {
-                return Err(AppError::Api(
-                    ErrorCode::NotFound,
-                    "keep the host's credential on the server first",
-                ));
-            }
             let mut st = tx.prepare(
                 "SELECT id, to_host, to_port FROM server_tunnels WHERE user_id = ?1 AND host = ?2",
             )?;
@@ -474,7 +520,7 @@ pub async fn put(
         })
         .await?;
     state.tunnels.refresh(&state, &user.uid, host).await;
-    tracing::info!("tunnels set for a kept host");
+    tracing::info!("tunnels set for a host");
     list(S(state), user).await
 }
 

@@ -177,12 +177,8 @@ fn open_items(
     found.pop()
 }
 
-/// The host `host` of a moved workspace of `uid`, and that workspace.
-pub(crate) async fn host(
-    state: &State,
-    uid: &str,
-    host: Uuid,
-) -> Result<(Arc<OpenedWorkspace>, Host), AppError> {
+/// Refused with [`NOT_MOVED`] until every workspace of `uid` moved.
+pub(crate) async fn require_moved(state: &State, uid: &str) -> Result<(), AppError> {
     let id = uid.to_owned();
     let moved: bool = state
         .db
@@ -194,9 +190,59 @@ pub(crate) async fn host(
             )?)
         })
         .await?;
-    if !moved {
-        return Err(not_moved());
+    if moved { Ok(()) } else { Err(not_moved()) }
+}
+
+/// Every workspace of the moved account `uid` the server can read. Refused
+/// like [`require_moved`] when there are some and it can read none (it lost
+/// its sessions key: the next unlock hands the keys over again).
+pub(crate) async fn workspaces(
+    state: &State,
+    uid: &str,
+) -> Result<Vec<Arc<OpenedWorkspace>>, AppError> {
+    require_moved(state, uid).await?;
+    let mut out = Vec::new();
+    let mut closed = None;
+    for ws in moved_workspaces(state, uid).await? {
+        match workspace(state, uid, ws).await {
+            Ok(w) => out.push(w),
+            Err(AppError::Api(ErrorCode::NotFound, _)) => {}
+            Err(e @ AppError::Api(ErrorCode::NotMoved, _)) => closed = Some(e),
+            Err(e) => return Err(e),
+        }
     }
+    match closed {
+        Some(e) if out.is_empty() => Err(e),
+        _ => Ok(out),
+    }
+}
+
+/// Whether the record `id` was deleted (or its whole workspace was), as
+/// opposed to one the server only can't read.
+pub(crate) async fn deleted(state: &State, uid: &str, id: Uuid) -> Result<bool, AppError> {
+    let uid = uid.to_owned();
+    state
+        .db
+        .call(move |c| {
+            let there: Option<bool> = c
+                .query_row(
+                    "SELECT deleted FROM items WHERE user_id = ?1 AND id = ?2",
+                    params![uid, &id.as_bytes()[..]],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            Ok(there.unwrap_or(true))
+        })
+        .await
+}
+
+/// The host `host` of a moved workspace of `uid`, and that workspace.
+pub(crate) async fn host(
+    state: &State,
+    uid: &str,
+    host: Uuid,
+) -> Result<(Arc<OpenedWorkspace>, Host), AppError> {
+    require_moved(state, uid).await?;
     // A workspace the server can't open may be the one it is in.
     let mut missing = AppError::Api(
         ErrorCode::NotFound,

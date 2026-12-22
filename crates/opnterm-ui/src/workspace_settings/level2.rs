@@ -7,19 +7,26 @@ use std::rc::Rc;
 
 use gpui::{AppContext, Context, ParentElement, Styled, div, prelude::*, px};
 use opnterm_core::ids::WorkspaceId;
+use opnterm_core::server_work::{Place, places};
 use opnterm_proto::level2::{ScheduleList, StoredList, TunnelList};
-use opnterm_proto::server_sessions::Protocol;
+use opnterm_state::AppData;
 use opnterm_sync::SyncError;
+use opnterm_sync::server_page::NO_HOST;
 use uuid::Uuid;
 
 use super::{WorkspacesPane, row, small, small_i};
 use crate::dialogs::ConfirmDialog;
-use crate::level2_dialogs::{
-    OnSaved, RunsDialog, ScheduleDialog, local_offset_minutes, run_text, tunnel_text,
-};
+use crate::level2_dialogs::{OnSaved, local_offset_minutes, tunnel_text};
+use crate::schedules_dialog::{RunsDialog, ScheduleDialog, run_text};
 use crate::server_sessions::session_call;
 use crate::theme::Theme;
 use crate::widgets::ButtonKind;
+
+/// The workspaces of the server account `ws` is in.
+fn account_workspaces(d: &AppData, ws: WorkspaceId) -> Vec<WorkspaceId> {
+    d.account_of(ws)
+        .map_or_else(|| vec![ws], |a| d.workspaces_of(a))
+}
 
 /// What the server keeps for this account.
 #[derive(Clone, Debug)]
@@ -105,12 +112,27 @@ impl WorkspacesPane {
         host: Uuid,
         cx: &Context<Self>,
     ) -> Option<String> {
-        self.data.read(cx).snapshot(ws).and_then(|s| {
-            s.hosts
+        let d = self.data.read(cx);
+        account_workspaces(d, ws).into_iter().find_map(|w| {
+            d.snapshot(w)?
+                .hosts
                 .iter()
                 .find(|h| h.id.0 == host)
                 .map(|h| h.name.clone())
         })
+    }
+
+    /// Where the server can run what, in every workspace of `ws`'s account
+    /// that is open here.
+    pub(super) fn places(&self, ws: WorkspaceId, cx: &Context<Self>) -> Vec<Place> {
+        let d = self.data.read(cx);
+        let mut out: Vec<Place> = account_workspaces(d, ws)
+            .into_iter()
+            .filter_map(|w| Some(places(d.snapshot(w)?, d.workspace(w)?)))
+            .flatten()
+            .collect();
+        out.sort_by_key(|p| p.name.to_lowercase());
+        out
     }
 
     /// Whether `host` is still set to "Kept" in this vault (directly or from
@@ -225,28 +247,17 @@ impl WorkspacesPane {
         cx: &mut Context<Self>,
         theme: &Theme,
     ) -> (gpui::Stateful<gpui::Div>, gpui::Div) {
-        let ssh_hosts: Vec<(Uuid, String)> = k
-            .stored
-            .credentials
-            .iter()
-            .filter(|c| c.protocol == Protocol::Ssh)
-            .map(|c| {
-                let name = self
-                    .host_name(ws, c.host, cx)
-                    .unwrap_or_else(|| format!("{}:{}", c.address, c.port));
-                (c.host, name)
-            })
-            .collect();
+        let places = self.places(ws, cx);
         // Scheduled snippets.
         let new_btn = small("sched-new", "New\u{2026}", ButtonKind::Secondary, theme);
-        let new_btn = if ssh_hosts.is_empty() {
+        let new_btn = if places.iter().all(|p| p.snippets.is_empty()) {
             crate::widgets::disabled(new_btn)
         } else {
-            let (data, on_saved, hosts) =
-                (self.data.clone(), self.refresher(ws, cx), ssh_hosts.clone());
+            let (data, on_saved, places) =
+                (self.data.clone(), self.refresher(ws, cx), places.clone());
             new_btn.on_click(cx.listener(move |this, _, _, cx| {
-                let (data, on_saved, hosts) = (data.clone(), on_saved.clone(), hosts.clone());
-                let view = cx.new(|cx| ScheduleDialog::new(data, ws, None, hosts, on_saved, cx));
+                let (data, on_saved, places) = (data.clone(), on_saved.clone(), places.clone());
+                let view = cx.new(|cx| ScheduleDialog::new(data, ws, None, places, on_saved, cx));
                 this.show(view, cx);
             }))
         };
@@ -256,25 +267,18 @@ impl WorkspacesPane {
         for (i, s) in k.schedules.schedules.iter().enumerate() {
             let on_host = self
                 .host_name(ws, s.host, cx)
-                .unwrap_or_else(|| "a host no longer kept".into());
-            let mut details = vec![
-                format!("on {on_host}"),
-                if s.enabled {
-                    s.schedule.describe(offset)
-                } else {
-                    "off".into()
-                },
-            ];
+                .unwrap_or_else(|| NO_HOST.into());
+            let mut details = vec![format!("on {on_host}"), s.when_text(offset)];
             if let Some(l) = &s.last {
                 details.push(format!("last: {}", run_text(l, now)));
             }
             let (id, name) = (s.id, s.name.clone());
             let (rname, dname) = (name.clone(), name.clone());
-            let (data, rdata, on_saved, hosts, existing) = (
+            let (data, rdata, on_saved, places, existing) = (
                 self.data.clone(),
                 self.data.clone(),
                 self.refresher(ws, cx),
-                ssh_hosts.clone(),
+                places.clone(),
                 s.clone(),
             );
             let control = div()
@@ -312,14 +316,14 @@ impl WorkspacesPane {
                         theme,
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        let (data, on_saved, hosts, existing) = (
+                        let (data, on_saved, places, existing) = (
                             data.clone(),
                             on_saved.clone(),
-                            hosts.clone(),
+                            places.clone(),
                             existing.clone(),
                         );
                         let view = cx.new(|cx| {
-                            ScheduleDialog::new(data, ws, Some(existing), hosts, on_saved, cx)
+                            ScheduleDialog::new(data, ws, Some(existing), places, on_saved, cx)
                         });
                         this.show(view, cx);
                     })),

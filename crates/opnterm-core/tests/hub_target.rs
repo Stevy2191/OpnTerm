@@ -232,3 +232,54 @@ fn a_telnet_host_needs_no_login() {
     assert_eq!((t.protocol, t.port), (ss::Protocol::Telnet, 23));
     assert_eq!((t.username.as_str(), t.secret), ("", ss::Secret::None));
 }
+
+fn snippet(w: &Workspace, name: &str, body: &str, hosts: Vec<HostId>) -> Snippet {
+    Snippet {
+        id: SnippetId::new(),
+        workspace: w.id,
+        name: name.into(),
+        body: body.into(),
+        profile: None,
+        order_key: OrderKey::first(),
+        hosts,
+        save_output: false,
+        folder: String::new(),
+    }
+}
+
+/// What New scheduled snippet offers: the hosts the server can sign in to,
+/// each with the snippets that need nobody.
+#[test]
+fn the_server_is_offered_only_what_it_can_run() {
+    let w = ws();
+    let (mut a, mut snap) = one(&w);
+    a.name = "beta".into();
+    let mut b = a.clone();
+    (b.id, b.name) = (HostId::new(), "Alpha".into());
+    let mut telnet = a.clone();
+    (telnet.id, telnet.protocol) = (HostId::new(), Protocol::Telnet);
+    // No login: nobody is there to type one.
+    let mut asks = a.clone();
+    (asks.id, asks.name) = (HostId::new(), "asks".into());
+    asks.settings.credential = CredentialChoice::Inherit;
+    snap.hosts = vec![a.clone(), b.clone(), telnet, asks];
+    let (up, disk) = (
+        snippet(&w, "Up", "uptime", vec![]),
+        snippet(&w, "disk", "df -h", vec![b.id]),
+    );
+    let fill = snippet(&w, "Restart", "restart {service}", vec![]);
+    snap.snippets = vec![
+        up.clone(),
+        disk.clone(),
+        fill,
+        snippet(&w, "No", " ", vec![]),
+    ];
+    let got = opnterm_core::server_work::places(&snap, &w);
+    let seen: Vec<_> = got.iter().map(|p| (p.host, p.name.as_str())).collect();
+    assert_eq!(seen, [(b.id, "Alpha"), (a.id, "beta")]);
+    assert_eq!(
+        got[0].snippets,
+        [(disk.id, "disk".into()), (up.id, "Up".into())]
+    );
+    assert_eq!(got[1].snippets, [(up.id, "Up".into())]);
+}

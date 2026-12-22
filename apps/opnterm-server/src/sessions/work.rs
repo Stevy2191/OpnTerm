@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-//! Connecting to a host with its kept credential (level 2), for the work
-//! the server does with nobody attached: tunnels, monitoring and scheduled
+//! Connecting to a host of a workspace the server was handed, for the work
+//! it does with nobody attached: tunnels, monitoring and scheduled
 //! snippets. The same checks as a session ([`super::live::route`]): the
-//! account may use level 2, and the relay's rules allow the first hop.
+//! account may use server sessions, and the relay's rules allow the first
+//! hop.
 
 use std::sync::Arc;
 
-use opnterm_proto::server_sessions::{Kind, Level, Protocol, Size};
+use opnterm_core::hub_target::{TargetUse, target_for};
+use opnterm_core::model::Host;
+use opnterm_proto::ErrorCode;
+use opnterm_proto::server_sessions::{Kind, Protocol, Size, Target};
 use opnterm_ssh::client::SshClient;
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::connect::{self, Failure, OPEN_TIMEOUT};
 use crate::api::State;
 use crate::error::AppError;
+use crate::hub::open;
 
-/// How often a level 2 loop wakes: `normal`, or in debug builds
+/// How often a loop of this work wakes: `normal`, or in debug builds
 /// `OPNTERM_TEST_LEVEL2_TICK_SECS` (tests).
 pub(crate) fn tick(normal: std::time::Duration) -> std::time::Duration {
     #[cfg(debug_assertions)]
@@ -28,10 +35,15 @@ pub(crate) fn tick(normal: std::time::Duration) -> std::time::Duration {
     normal
 }
 
+/// Why work on a host that is gone stopped.
+pub(crate) const HOST_DELETED: &str = "Its host was deleted.";
+
 /// Why the work could not connect.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WorkError {
-    /// The server won't (no credential kept, not allowed, an address its
+    /// The host was deleted.
+    Deleted,
+    /// The server won't (a login it can't use, not allowed, an address its
     /// rules refuse): nothing to try again until that changes.
     Refused(String),
     /// The host answered badly, or could not be reached.
@@ -41,13 +53,22 @@ pub(crate) enum WorkError {
 impl WorkError {
     pub(crate) fn text(&self) -> String {
         match self {
+            WorkError::Deleted => HOST_DELETED.into(),
             WorkError::Refused(m) => m.clone(),
-            WorkError::Host(Failure::HostKeyUnknown { .. }) => {
-                "the host key is not trusted yet: connect once from an app".into()
+            WorkError::Host(Failure::HostKeyUnknown { .. } | Failure::HostKeyChanged { .. }) => {
+                use crate::notify::{HOST_KEY, HOST_KEY_NEXT};
+                format!("{HOST_KEY}. {HOST_KEY_NEXT}")
             }
-            WorkError::Host(Failure::HostKeyChanged { .. }) => "the host key changed".into(),
             WorkError::Host(Failure::SignIn(m) | Failure::Failed(m)) => m.clone(),
         }
+    }
+
+    /// A key nobody trusted yet stopped it: [`ssh`] sent the notice.
+    pub(crate) fn host_key(&self) -> bool {
+        matches!(
+            self,
+            WorkError::Host(Failure::HostKeyUnknown { .. } | Failure::HostKeyChanged { .. })
+        )
     }
 }
 
@@ -60,16 +81,69 @@ pub(crate) fn refused(e: AppError) -> WorkError {
     })
 }
 
-/// An SSH connection to `host` of account `uid`, signed in with the kept
-/// credential (which is dropped once signed in).
-pub(crate) async fn ssh(state: &State, uid: &str, host: Uuid) -> Result<Arc<SshClient>, WorkError> {
-    let target = super::stored::open(state, uid, host)
-        .await
-        .map_err(refused)?;
+/// How a host is reached and signed in to, as a hash: another one means
+/// that a connection made before is not to be used any more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mark([u8; 32]);
+
+/// A host as its workspace has it now.
+pub(crate) struct Ready {
+    pub target: Target,
+    pub mark: Mark,
+    host: Host,
+}
+
+/// Works out how to reach `host` of account `uid`.
+pub(crate) async fn ready(state: &State, uid: &str, host: Uuid) -> Result<Ready, WorkError> {
+    if !super::permitted_any(state, uid).await.map_err(refused)? {
+        return Err(WorkError::Refused(
+            "server sessions are not on for your account on this server".into(),
+        ));
+    }
+    let (w, h) = match open::host(state, uid, host).await {
+        Ok(found) => found,
+        Err(e @ AppError::Api(ErrorCode::NotFound, _)) => {
+            return Err(match open::deleted(state, uid, host).await {
+                Ok(true) => WorkError::Deleted,
+                _ => refused(e),
+            });
+        }
+        Err(e) => return Err(refused(e)),
+    };
+    let target =
+        target_for(&h, &w.snap, &w.workspace, TargetUse::Unattended).map_err(WorkError::Refused)?;
+    let json =
+        Zeroizing::new(serde_json::to_vec(&target).map_err(|e| refused(AppError::internal(e)))?);
+    Ok(Ready {
+        mark: Mark(Sha256::digest(&*json).into()),
+        target,
+        host: h,
+    })
+}
+
+/// An SSH connection to `host` of account `uid`, signed in with its own
+/// login (which is dropped once signed in). A host key nobody trusted yet
+/// ends it, with one notice until it is trusted.
+pub(crate) async fn ssh(
+    state: &State,
+    uid: &str,
+    host: Uuid,
+) -> Result<(Arc<SshClient>, Mark), WorkError> {
+    let ready = ready(state, uid, host).await?;
+    ssh_to(state, uid, ready).await
+}
+
+/// [`ssh`] to a host already worked out.
+pub(crate) async fn ssh_to(
+    state: &State,
+    uid: &str,
+    ready: Ready,
+) -> Result<(Arc<SshClient>, Mark), WorkError> {
+    let Ready { target, mark, host } = ready;
     if target.protocol != Protocol::Ssh {
         return Err(WorkError::Refused("this needs an SSH host".into()));
     }
-    let addrs = super::live::route(state, uid, host, Some(Level::Stored), &target)
+    let addrs = super::live::route(state, uid, host.id.0, None, &target)
         .await
         .map_err(refused)?;
     let opened = tokio::time::timeout(
@@ -84,8 +158,14 @@ pub(crate) async fn ssh(state: &State, uid: &str, host: Uuid) -> Result<Arc<SshC
     )
     .await
     .unwrap_or_else(|_| Err(Failure::Failed("connecting took too long".into())))
-    .map_err(WorkError::Host)?;
-    opened
+    .map_err(WorkError::Host);
+    match &opened {
+        Err(e) if e.host_key() => crate::notify::host_key(state, uid, &host, false).await,
+        Ok(_) => crate::notify::host_key(state, uid, &host, true).await,
+        Err(_) => {}
+    }
+    let client = opened?
         .ssh
-        .ok_or_else(|| WorkError::Refused("this needs an SSH host".into()))
+        .ok_or_else(|| WorkError::Refused("this needs an SSH host".into()))?;
+    Ok((client, mark))
 }

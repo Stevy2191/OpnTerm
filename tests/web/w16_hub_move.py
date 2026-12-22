@@ -38,7 +38,7 @@ with Browser(1300, 900) as b:
 
     b.js("document.querySelector('.confirm-yes').click()")
     b.wait("!" + ASKED + " && !document.querySelector('.hand-over-note')", "handed over", 30)
-    assert NOT_MOVED not in b.js("document.body.innerText")
+    b.wait("!document.body.innerText.includes(%s)" % json.dumps(NOT_MOVED), "the Dashboard to follow")
     assert b.js("document.querySelectorAll('.host-row').length") >= 6
     b.open()
     b.js("window.__autoconfirm = false")

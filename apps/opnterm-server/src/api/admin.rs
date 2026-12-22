@@ -215,12 +215,15 @@ pub async fn put_settings(
         state
             .live
             .end_by_host("an admin turned server sessions off");
+        state.tunnels.stop_all();
+        state.monitor.forget_all();
+    } else {
+        crate::sessions::tunnels::start_all(&state).await;
     }
     if let Some(d) = &s.discovery {
         crate::discovery::settings_changed(&state, d);
     }
-    // Level 2 off: everything kept is deleted (credentials, tunnels,
-    // schedules and their runs, metrics).
+    // Level 2 off: the kept credentials are deleted.
     if !policy.stored {
         crate::sessions::stored::forget_all(&state).await?;
     }

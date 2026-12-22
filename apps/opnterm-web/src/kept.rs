@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! "Kept on the server" (level 2): the hosts whose credential the server
-//! keeps (Forget), their tunnels on the server, and the scheduled
-//! snippets (new, edit, run now, runs with output, delete). On the
-//! Server page (#76); the lists are fetched by `server_page::watch`.
+//! keeps (Forget), and a host's tunnels on the server. On the Server page
+//! (#76); the lists are fetched by `server_page::watch`.
 
 use leptos::prelude::*;
 use opnterm_web_core::browser;
+use opnterm_web_core::connect::cannot_run;
 use opnterm_web_core::core::ids::HostId;
-use opnterm_web_core::proto::level2::{
-    Run, RunSummary, Schedule, ScheduleRequest, Scheduled, Tunnel, TunnelForward, TunnelState,
-};
-use opnterm_web_core::proto::server_sessions::Protocol;
+use opnterm_web_core::proto::level2::{Tunnel, TunnelForward, TunnelState};
 use opnterm_web_core::server;
 use opnterm_web_core::session::Net;
 use uuid::Uuid;
@@ -19,14 +16,14 @@ use crate::app::Ctx;
 use crate::modal::{Ask, ask_then};
 use crate::server_page::{load_kept, net};
 use opnterm_web_core::sync::server_page::{
-    KEPT_EMPTY, KeptRow, SCHEDULED_EMPTY_BODY, SCHEDULED_EMPTY_TITLE, filter_kept, kept_labels,
-    kept_rows, tunnels_text,
+    KEPT_EMPTY, KeptRow, filter_kept, kept_labels, kept_rows, tunnels_text,
 };
 
 /// A call to the server made by a button.
-type Call = Box<dyn FnOnce(Net) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>>>>>;
+pub(crate) type Call =
+    Box<dyn FnOnce(Net) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>>>>>;
 
-fn ago(then: i64) -> String {
+pub(crate) fn ago(then: i64) -> String {
     let s = (browser::unix_ms() / 1000 - then).max(0);
     match s {
         0..60 => "just now".into(),
@@ -36,7 +33,7 @@ fn ago(then: i64) -> String {
     }
 }
 
-fn host_name(ctx: Ctx, host: Uuid) -> Option<String> {
+pub(crate) fn host_name(ctx: Ctx, host: Uuid) -> Option<String> {
     let id = HostId(host);
     ctx.with_vault(|v| {
         v.workspaces
@@ -60,112 +57,15 @@ fn tunnel_text(t: &Tunnel) -> String {
     format!("\u{2192} {at} \u{b7} {state}")
 }
 
-fn run_text(r: &RunSummary) -> String {
-    let how = match (&r.error, r.exit) {
-        (Some(e), _) => format!("failed: {e}"),
-        (None, Some(n)) => format!("exit {n}"),
-        (None, None) => "ended".into(),
-    };
-    format!(
-        "{how} \u{b7} {} \u{b7} {:.1} s",
-        ago(r.at),
-        r.duration_ms as f64 / 1000.0
-    )
-}
-
-/// The form of a new or changed scheduled snippet.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Draft {
-    id: Option<Uuid>,
-    host: Option<Uuid>,
-    name: String,
-    body: String,
-    when: String,
-    enabled: bool,
-}
-
-impl Draft {
-    fn of(s: &Scheduled) -> Draft {
-        Draft {
-            id: Some(s.id),
-            host: Some(s.host),
-            name: s.name.clone(),
-            body: s.body.clone(),
-            when: s.schedule.text(),
-            enabled: s.enabled,
-        }
-    }
-
-    fn request(&self) -> Result<ScheduleRequest, String> {
-        let host = self.host.ok_or("Choose a host.")?;
-        if self.name.trim().is_empty() {
-            return Err("Enter a name.".into());
-        }
-        if self.body.trim().is_empty() {
-            return Err("Enter the commands to run.".into());
-        }
-        Ok(ScheduleRequest {
-            host,
-            name: self.name.trim().to_string(),
-            body: self.body.clone(),
-            schedule: Schedule::parse(&self.when, browser::utc_offset_minutes())?,
-            enabled: self.enabled,
-        })
-    }
-}
-
-/// Which list of the Server page.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Part {
-    Hosts,
-    Scheduled,
-}
-
 /// The Kept hosts table (#117).
 #[component]
 pub(crate) fn KeptHosts() -> impl IntoView {
-    view! { <KeptOnServer part=Part::Hosts /> }
-}
-
-/// The Scheduled snippets list.
-#[component]
-pub(crate) fn ScheduledSnippets() -> impl IntoView {
-    view! { <KeptOnServer part=Part::Scheduled /> }
-}
-
-/// The Kept hosts rows, as the cards and the table show them.
-pub(crate) fn rows(ctx: Ctx) -> Vec<KeptRow> {
-    ctx.on_server.kept.with(|k| {
-        k.as_ref()
-            .map(|k| {
-                kept_rows(
-                    &k.stored,
-                    &k.tunnels,
-                    |h| host_name(ctx, h),
-                    |h| {
-                        ctx.with_vault(|v| {
-                            v.workspaces
-                                .iter()
-                                .any(|w| opnterm_web_core::connect::wants_kept(w, HostId(h)))
-                        })
-                        .unwrap_or(false)
-                    },
-                )
-            })
-            .unwrap_or_default()
-    })
-}
-
-#[component]
-fn KeptOnServer(part: Part) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let kept = ctx.on_server.kept;
     let filter = RwSignal::new(String::new());
     // The host whose tunnels the dialog shows: (id, name).
     let tunnels_for = RwSignal::new(None::<(Uuid, String)>);
     let error = RwSignal::new(None::<String>);
-    let draft = RwSignal::new(None::<Draft>);
-    let runs = RwSignal::new(None::<(Uuid, Result<Vec<Run>, String>)>);
     let tunnel_input = RwSignal::new(String::new());
     let load = move || load_kept(ctx);
     // Runs `f` on the server, then reloads; an error is shown.
@@ -227,50 +127,6 @@ fn KeptOnServer(part: Part) -> impl IntoView {
                 .unwrap_or_default()
         })
     };
-    let show_runs = move |id: Uuid| {
-        if runs.with(|r| r.as_ref().is_some_and(|(i, _)| *i == id)) {
-            runs.set(None);
-            return;
-        }
-        let Some(net) = net(ctx) else { return };
-        leptos::task::spawn_local(async move {
-            let r = server::schedule_runs(&net, id).await.map(|l| l.runs);
-            let _ = runs.try_set(Some((id, r)));
-        });
-    };
-    let save_draft = move || {
-        let Some(d) = draft.get() else { return };
-        match d.request() {
-            Err(e) => error.set(Some(e)),
-            Ok(req) => {
-                draft.set(None);
-                act(Box::new(move |net| {
-                    Box::pin(async move { server::save_schedule(&net, d.id, req).await })
-                }));
-            }
-        }
-    };
-    let ssh_hosts = move || -> Vec<(Uuid, String)> {
-        kept.with(|k| {
-            k.as_ref()
-                .map(|k| {
-                    k.stored
-                        .credentials
-                        .iter()
-                        .filter(|c| c.protocol == Protocol::Ssh)
-                        .map(|c| {
-                            (
-                                c.host,
-                                host_name(ctx, c.host)
-                                    .unwrap_or_else(|| format!("{}:{}", c.address, c.port)),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default()
-        })
-    };
-
     let hosts = move || {
         let all = rows(ctx);
         filter_kept(&all, &filter.get())
@@ -403,171 +259,9 @@ fn KeptOnServer(part: Part) -> impl IntoView {
             })
         })
     };
-    let schedules = move || {
-        let Some(k) = kept.get() else {
-            return Vec::new();
-        };
-        let offset = browser::utc_offset_minutes();
-        k.schedules
-            .schedules
-            .into_iter()
-            .map(|s| {
-                let id = s.id;
-                let on = host_name(ctx, s.host).unwrap_or_else(|| "a host no longer kept".into());
-                let mut detail = format!(
-                    "on {on} \u{b7} {}",
-                    if s.enabled { s.schedule.describe(offset) } else { "off".into() }
-                );
-                if let Some(l) = &s.last {
-                    detail.push_str(&format!(" \u{b7} last: {}", run_text(l)));
-                }
-                let (dname, edit) = (s.name.clone(), Draft::of(&s));
-                let shown_runs = move || {
-                    runs.with(|r| match r {
-                        Some((i, Ok(list))) if *i == id => Some(if list.is_empty() {
-                            view! { <p class="muted small">"It has not run yet."</p> }.into_any()
-                        } else {
-                            list.iter()
-                                .map(|r| {
-                                    let out = if r.output.is_empty() {
-                                        "(no output)".to_string()
-                                    } else if r.truncated {
-                                        format!("\u{2026} (earlier output not kept)\n{}", r.output)
-                                    } else {
-                                        r.output.clone()
-                                    };
-                                    view! {
-                                        <details>
-                                            <summary class="small">{run_text(&r.summary)}</summary>
-                                            <pre class="run-output">{out}</pre>
-                                        </details>
-                                    }
-                                })
-                                .collect_view()
-                                .into_any()
-                        }),
-                        Some((i, Err(e))) if *i == id => {
-                            Some(view! { <p class="err small">{e.clone()}</p> }.into_any())
-                        }
-                        _ => None,
-                    })
-                };
-                view! {
-                    <li class="running">
-                        <span class="name">{s.name.clone()}</span>
-                        <span class="muted small">{detail}</span>
-                        <span class="actions">
-                            <button class="secondary" on:click=move |_| act(Box::new(move |net| {
-                                Box::pin(async move { server::run_schedule(&net, id).await })
-                            }))>"Run now"</button>
-                            <button class="secondary" on:click=move |_| show_runs(id)>"Runs"</button>
-                            <button class="secondary" on:click=move |_| draft.set(Some(edit.clone()))>
-                                "Edit"
-                            </button>
-                            <button class="secondary" on:click=move |_| {
-                                let q = Ask::text(
-                                    &format!(
-                                        "Delete \u{201c}{dname}\u{201d}?\n\nIt stops running, and its runs are deleted."
-                                    ),
-                                    "Delete",
-                                    true,
-                                );
-                                ask_then(q, move || {
-                                    act(Box::new(move |net| {
-                                        Box::pin(async move { server::remove_schedule(&net, id).await })
-                                    }))
-                                });
-                            }>"Delete"</button>
-                        </span>
-                        {shown_runs}
-                    </li>
-                }
-            })
-            .collect::<Vec<_>>()
-    };
-
-    let form = move || {
-        draft.get().map(|d| {
-            let hosts = ssh_hosts();
-            let field = move |f: fn(&mut Draft, String)| {
-                move |e: leptos::ev::Event| {
-                    let v = event_target_value(&e);
-                    draft.update(|d| {
-                        if let Some(d) = d {
-                            f(d, v)
-                        }
-                    });
-                }
-            };
-            let when_hint = move || {
-                draft.with(|d| {
-                    d.as_ref().map(|d| {
-                        match Schedule::parse(&d.when, browser::utc_offset_minutes()) {
-                            Ok(s) => format!(
-                                "Runs {} on the server, as one command with no terminal, stopped \
-                                 after 5 minutes. The last 20 runs (7 days) are kept, encrypted.",
-                                s.describe(browser::utc_offset_minutes())
-                            ),
-                            Err(e) => e,
-                        }
-                    })
-                })
-            };
-            view! {
-                <form class="schedule-form" on:submit=move |e| { e.prevent_default(); save_draft(); }>
-                    <h4>{if d.id.is_some() { "Edit scheduled snippet" } else { "New scheduled snippet" }}</h4>
-                    <label>"Name"
-                        <input prop:value=d.name.clone() on:input=field(|d, v| d.name = v) />
-                    </label>
-                    <label>"Runs on"
-                        <select on:change=field(|d, v| d.host = Uuid::parse_str(&v).ok())>
-                            {hosts.into_iter().map(|(id, name)| {
-                                let sel = d.host == Some(id);
-                                view! { <option value=id.to_string() selected=sel>{name}</option> }
-                            }).collect_view()}
-                        </select>
-                    </label>
-                    <label>"Commands"
-                        <textarea class="mono" rows="4" prop:value=d.body.clone()
-                            on:input=field(|d, v| d.body = v)></textarea>
-                    </label>
-                    <label>"When"
-                        <input class="mono" placeholder="every 30m, every 2h or daily 03:30"
-                            prop:value=d.when.clone() on:input=field(|d, v| d.when = v) />
-                    </label>
-                    <p class="muted small">{when_hint}</p>
-                    <label class="check">
-                        <input type="checkbox" prop:checked=d.enabled
-                            on:change=move |e| {
-                                let on = event_target_checked(&e);
-                                draft.update(|d| if let Some(d) = d { d.enabled = on });
-                            } />
-                        "Enabled"
-                    </label>
-                    <span class="actions">
-                        <button type="button" class="secondary" on:click=move |_| draft.set(None)>"Cancel"</button>
-                        <button type="submit">"Save"</button>
-                    </span>
-                </form>
-            }
-        })
-    };
-
-    let new_schedule = move |_| {
-        let host = ssh_hosts().first().map(|h| h.0);
-        draft.set(Some(Draft {
-            host,
-            when: "every 1h".into(),
-            enabled: true,
-            ..Draft::default()
-        }));
-    };
     let no_hosts =
         move || kept.with(|k| k.as_ref().is_none_or(|k| k.stored.credentials.is_empty()));
-    let no_schedules =
-        move || kept.with(|k| k.as_ref().is_none_or(|k| k.schedules.schedules.is_empty()));
-    let kept_view = move || {
-        view! {
+    view! {
             <section class="server-list" aria-label="Kept hosts">
                 <div class="server-list-head">
                     <p class="muted small">
@@ -607,30 +301,30 @@ fn KeptOnServer(part: Part) -> impl IntoView {
                     <p class="err small" role="alert">{move || error.get()}</p>
                 </Show>
             </section>
-        }
-    };
-    if part == Part::Hosts {
-        return kept_view().into_any();
     }
-    view! {
-        <section class="server-list" aria-label="Scheduled snippets">
-            <Show when=move || no_schedules() && draft.with(Option::is_none)>
-                <div class="empty">
-                    <strong>{SCHEDULED_EMPTY_TITLE}</strong>
-                    <p class="muted">{SCHEDULED_EMPTY_BODY}</p>
-                </div>
-            </Show>
-            <ul class="rows">{schedules}</ul>
-            <Show when=move || draft.with(Option::is_none) && !ssh_hosts().is_empty()>
-                <button on:click=new_schedule>"New scheduled snippet"</button>
-            </Show>
-            {form}
-            <Show when=move || error.get().is_some()>
-                <p class="err small" role="alert">{move || error.get()}</p>
-            </Show>
-        </section>
-    }
-    .into_any()
+}
+
+/// The Kept hosts rows, as the cards and the table show them.
+pub(crate) fn rows(ctx: Ctx) -> Vec<KeptRow> {
+    ctx.on_server.kept.with(|k| {
+        k.as_ref()
+            .map(|k| {
+                kept_rows(
+                    &k.stored,
+                    &k.tunnels,
+                    |h| host_name(ctx, h),
+                    |h| {
+                        ctx.with_vault(|v| {
+                            v.workspaces
+                                .iter()
+                                .any(|w| opnterm_web_core::connect::wants_kept(w, HostId(h)))
+                        })
+                        .unwrap_or(false)
+                    },
+                )
+            })
+            .unwrap_or_default()
+    })
 }
 
 /// A host's tunnels on the server, in its editor's Forwarding tab: a web
@@ -639,7 +333,7 @@ fn KeptOnServer(part: Part) -> impl IntoView {
 #[component]
 pub fn HostTunnels(host: HostId) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
-    let state = RwSignal::new(None::<Result<(bool, Vec<Tunnel>), String>>);
+    let state = RwSignal::new(None::<Result<Vec<Tunnel>, String>>);
     let error = RwSignal::new(None::<String>);
     let input = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
@@ -655,7 +349,7 @@ pub fn HostTunnels(host: HostId) -> impl IntoView {
     }
     let forwards = move || -> Vec<TunnelForward> {
         state.with_untracked(|s| match s {
-            Some(Ok((_, list))) => list
+            Some(Ok(list)) => list
                 .iter()
                 .map(|t| TunnelForward {
                     to_host: t.to_host.clone(),
@@ -689,22 +383,27 @@ pub fn HostTunnels(host: HostId) -> impl IntoView {
         }
         Err(e) => error.set(Some(e)),
     };
+    // Why the server can't sign in to it with nobody there.
+    let why = move || {
+        ctx.with_vault(|v| {
+            v.workspaces
+                .iter()
+                .find_map(|w| w.host(host).map(|h| cannot_run(w, h)))
+        })
+        .flatten()
+        .flatten()
+    };
     let body = move || {
+        if let Some(why) = why() {
+            return view! { <p class="caption">{why}</p> }.into_any();
+        }
         match state.get() {
         None => view! { <p class="muted small">"Asking the server\u{2026}"</p> }.into_any(),
         Some(Err(e)) => view! {
             <p class="muted small">{format!("The server\u{2019}s tunnels can\u{2019}t be shown: {e}")}</p>
         }
         .into_any(),
-        Some(Ok((false, _))) => view! {
-            <p class="caption">
-                "A tunnel needs this host\u{2019}s credential kept on the server, which signs in \
-                 with it. In the Advanced tab, set Run sessions on the server to Credential kept \
-                 on the server, save, and connect once; then add tunnels here."
-            </p>
-        }
-        .into_any(),
-        Some(Ok((true, list))) => {
+        Some(Ok(list)) => {
             let rows = list
                 .into_iter()
                 .map(|t| {

@@ -199,10 +199,10 @@ with Browser(1300, 900) as b:
     closed(b, "the editor closed")
     print("5 scrollback, font size, logging and sudo filling edited in the browser")
 
-    # The Forwarding section: tunnels on the server need the credential kept
-    # there; then New tunnel.
+    # The Forwarding section: New tunnel at once, the server has the host's
+    # login with its workspace.
     edit(b, "cred-gone", "Forwarding")
-    b.wait("window.__top().innerText.includes('A tunnel needs this host')", "what a tunnel needs")
+    b.wait("!!document.querySelector('#new-tunnel')", "New tunnel", 30)
     b.js("window.__tab('Routing')")
     b.js("window.__pick('Server sessions', 'Credential kept on the server')")
     b.save()
@@ -269,20 +269,61 @@ with Browser(1300, 900) as b:
     b.wait("document.querySelector('.server-toggle .server-count')?.innerText.trim() == '1'",
            "the count back", 30)
     b.shot("w17-6a-undo.png")
-    # The Kept hosts card shows its table; the choice is kept.
+    # The Kept hosts card: nothing is kept apart any more; the choice is
+    # remembered.
     b.wait("!!" + card.format("Kept hosts"), "the Kept hosts card", 45)
     b.js(card.format("Kept hosts") + ".click()")
-    kept = ".server-page [aria-label=\"Kept hosts\"] tbody"
-    b.wait(f"document.querySelector('{kept}')?.innerText.includes('cred-gone')", "the kept host", 45)
+    b.wait("document.querySelector('.server-page [aria-label=\"Kept hosts\"]')"
+           "?.innerText.includes('No host is kept on the server')", "nothing kept", 45)
     assert b.js("localStorage.getItem('opnterm.server-page-list')") == "kept"
-    assert b.js(f"!!document.querySelector('{kept} button')"), "Forget on the row"
     b.shot("w17-6b-kept.png")
     b.js(card.format("Scheduled snippets") + ".click()")
     b.wait("document.querySelector('.server-page [aria-label=\"Scheduled snippets\"]')"
            "?.innerText.includes('No scheduled snippets')", "the scheduled empty state")
+    b.wait("document.querySelector('.server-page [aria-label=\"Scheduled snippets\"]')"
+           "?.innerText.includes('Add a snippet, and an SSH host')", "what one needs")
     b.js(card.format("Running sessions") + ".click()")
     print("6b the Server page: cards, running (End and Undo), kept and scheduled; Attach")
 
+    # A snippet of the workspace, scheduled on a host (#131): picked, run
+    # now with its output, then deleted: the schedule says so.
+    b.js("document.querySelector('.snippets-toggle').click()")
+    b.wait("!!document.querySelector('aside.snippets .new-snippet')", "the snippets panel")
+    for name, body in (("asks", "echo {word}"), ("said", "echo said-$((40+2))")):
+        b.js("document.querySelector('aside.snippets .new-snippet').click()")
+        b.dialog("New snippet", "the snippet editor")
+        b.js("window.__set('Name', %s)" % json.dumps(name))
+        b.js("window.__set('Commands', %s)" % json.dumps(body))
+        b.save()
+        closed(b, "the snippet saved")
     b.sync_now()
-    b.assert_clean("7")
+    b.js("if (!document.querySelector('.server-page')) document.querySelector('.server-toggle').click()")
+    b.wait("!!" + card.format("Scheduled snippets"), "the Server page")
+    b.js(card.format("Scheduled snippets") + ".click()")
+    scheduled = ".server-page [aria-label=\"Scheduled snippets\"]"
+    b.wait(f"[...document.querySelectorAll('{scheduled} button')].some(x => x.innerText == 'New scheduled snippet')",
+           "New scheduled snippet")
+    b.click(scheduled.replace('"', "'") + " button", "New scheduled snippet")
+    b.wait("!!document.querySelector('.schedule-form')", "the form")
+    form = ("[...document.querySelectorAll('.schedule-form label')]"
+            ".find(l => l.firstChild.textContent.trim() == '{}').querySelector('select')")
+    offered = b.js("[..." + form.format("Snippet") + ".options].map(o => o.text)")
+    assert offered == ["said"], offered
+    hosts = b.js("[..." + form.format("Runs on") + ".options].map(o => o.text)")
+    assert "cred-gone" in hosts, hosts
+    b.js("(() => { const s = %s; s.value = [...s.options].find(o => o.text == 'cred-gone').value;"
+         "s.dispatchEvent(new Event('change', {bubbles: true})) })()" % form.format("Runs on"))
+    assert b.js(form.format("Snippet") + ".selectedOptions[0].text") == "said"
+    b.shot("w17-7-schedule.png")
+    b.click(".schedule-form button", "Save")
+    b.wait(f"document.querySelector('{scheduled} ul')?.innerText.includes('on cred-gone')", "the schedule", 30)
+    b.click(scheduled.replace('"', "'") + " button", "Run now")
+    b.wait(f"document.querySelector('{scheduled} ul')?.innerText.includes('last: exit 0')", "the run", 45)
+    b.click(scheduled.replace('"', "'") + " button", "Runs")
+    b.wait("document.querySelector('.run-output')?.textContent.includes('said-42')", "its output", 30)
+    b.shot("w17-8-scheduled.png")
+    print("7 a snippet of the workspace scheduled, run on the server, and its output read")
+
+    b.sync_now()
+    b.assert_clean("8")
 print("w17_dead_ends passed")

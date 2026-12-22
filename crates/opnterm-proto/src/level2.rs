@@ -143,7 +143,7 @@ impl TunnelForward {
 }
 
 /// `PUT /v1/server-sessions/tunnels/{host}`: the host's forwards (an
-/// empty list stops and removes them). Needs its credential kept.
+/// empty list stops and removes them).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TunnelRequest {
     pub forwards: Vec<TunnelForward>,
@@ -367,11 +367,11 @@ impl Schedule {
 /// `POST /v1/server-sessions/schedules` and `PUT .../schedules/{id}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduleRequest {
-    /// An SSH host whose credential is kept.
+    /// An SSH host of a workspace the server was handed.
     pub host: Uuid,
-    pub name: String,
-    /// The commands, run as one `exec` (no terminal).
-    pub body: String,
+    /// One of the account's snippets. Each run reads its commands then, and
+    /// runs them as one `exec` (no terminal).
+    pub snippet: Uuid,
     pub schedule: Schedule,
     pub enabled: bool,
 }
@@ -406,6 +406,11 @@ pub struct Run {
 pub struct Scheduled {
     pub id: Uuid,
     pub host: Uuid,
+    /// None: a schedule from before the server had the workspaces, whose
+    /// snippet was not found there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<Uuid>,
+    /// The snippet's name and commands as they are now.
     pub name: String,
     pub body: String,
     pub schedule: Schedule,
@@ -415,6 +420,20 @@ pub struct Scheduled {
     pub next_run: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<RunSummary>,
+    /// Why the server turned it off, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off_reason: Option<String>,
+}
+
+impl Scheduled {
+    /// "every 30 minutes", "off", "off \u{b7} Its host was deleted."
+    pub fn when_text(&self, utc_offset_minutes: i16) -> String {
+        match (&self.off_reason, self.enabled) {
+            (_, true) => self.schedule.describe(utc_offset_minutes),
+            (Some(why), false) => format!("off \u{b7} {why}"),
+            (None, false) => "off".into(),
+        }
+    }
 }
 
 /// `GET /v1/server-sessions/schedules`.

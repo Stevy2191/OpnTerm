@@ -4,6 +4,5 @@
 
 pub mod api;
 pub mod keys;
-// Tunnels, checks and schedules use the rest of it next.
-#[allow(dead_code)]
+pub mod link;
 pub mod open;

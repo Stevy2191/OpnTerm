@@ -51,6 +51,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.opnterm_mobile.KeptInfo
+import uniffi.opnterm_mobile.ScheduleHost
 import uniffi.opnterm_mobile.ScheduledInfo
 import uniffi.opnterm_mobile.ScheduledList
 import uniffi.opnterm_mobile.ServerPageInfo
@@ -351,7 +352,7 @@ fun ScheduledSnippets(state: AppState, modifier: Modifier = Modifier) {
             item(key = "new") {
                 if (l.hosts.isEmpty()) {
                     Text(
-                        "Set an SSH host’s Server sessions to Kept and connect to it once: then the server can run snippets on it.",
+                        l.needs,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -364,12 +365,12 @@ fun ScheduledSnippets(state: AppState, modifier: Modifier = Modifier) {
     if ((adding || editing != null) && l != null) {
         ScheduledEditor(
             existing = editing,
-            hosts = l.hosts.map { Triple(it.accountId, it.hostId, it.name) },
+            hosts = l.hosts,
             onDismiss = { adding = false; editing = null },
-            onSave = { accountId, hostId, name, body, every, enabled, done ->
+            onSave = { host, snippetId, every, enabled, done ->
                 scope.launch {
                     val r = withContext(Dispatchers.IO) {
-                        runCatching { state.core.saveScheduled(accountId, editing?.id, hostId, name, body, every, enabled) }
+                        runCatching { state.core.saveScheduled(host.accountId, editing?.id, host.hostId, snippetId, every, enabled) }
                     }
                     done(r.exceptionOrNull()?.let { it.message ?: it.toString() })
                     if (r.isSuccess) {
@@ -400,16 +401,17 @@ fun ScheduledSnippets(state: AppState, modifier: Modifier = Modifier) {
 @Composable
 private fun ScheduledEditor(
     existing: ScheduledInfo?,
-    hosts: List<Triple<String, String, String>>,
+    hosts: List<ScheduleHost>,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, String, Boolean, (String?) -> Unit) -> Unit,
+    onSave: (ScheduleHost, String, String, Boolean, (String?) -> Unit) -> Unit,
 ) {
-    val first = hosts.firstOrNull { it.second == existing?.hostId } ?: hosts.first()
-    var host by remember { mutableStateOf(first) }
-    var name by remember { mutableStateOf(existing?.name ?: "") }
-    var body by remember { mutableStateOf(existing?.body ?: "") }
+    // A deleted host or snippet has to be picked again.
+    var host by remember { mutableStateOf(if (existing == null) hosts.first() else hosts.firstOrNull { it.hostId == existing.hostId }) }
+    var snippet by remember {
+        mutableStateOf(if (existing == null) hosts.first().snippets.first() else host?.snippets?.firstOrNull { it.id == existing.snippetId })
+    }
     var every by remember { mutableStateOf(existing?.every ?: "daily 03:30") }
-    var enabled by remember { mutableStateOf(existing?.enabled ?: true) }
+    var enabled by remember { mutableStateOf(existing == null || existing.enabled || existing.turnedOff) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     AlertDialog(
@@ -418,16 +420,12 @@ private fun ScheduledEditor(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Host", style = MaterialTheme.typography.labelMedium)
-                Picker(host.third, hosts.map { it.third to it }) { host = it }
-                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
-                    body,
-                    { body = it },
-                    label = { Text("Commands") },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    minLines = 3,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Picker(host?.name ?: "Choose a host", hosts.map { it.name to it }) { h ->
+                    host = h
+                    snippet = h.snippets.firstOrNull { it.id == snippet?.id }
+                }
+                Text("Snippet", style = MaterialTheme.typography.labelMedium)
+                Picker(snippet?.name ?: "Choose a snippet", (host?.snippets ?: emptyList()).map { it.name to it }) { snippet = it }
                 OutlinedTextField(
                     every,
                     { every = it },
@@ -445,8 +443,14 @@ private fun ScheduledEditor(
         },
         confirmButton = {
             TextButton(enabled = !busy, onClick = {
-                busy = true
-                onSave(host.first, host.second, name, body, every, enabled) { e -> busy = false; error = e }
+                val h = host
+                val s = snippet
+                if (h == null || s == null) {
+                    error = if (h == null) "Choose a host." else "Choose a snippet."
+                } else {
+                    busy = true
+                    onSave(h, s.id, every, enabled) { e -> busy = false; error = e }
+                }
             }) { Text("Save") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },

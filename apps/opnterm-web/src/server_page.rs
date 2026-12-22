@@ -130,6 +130,10 @@ pub(crate) fn load_running(ctx: Ctx) {
 
 /// Fetches "Kept on the server" again.
 pub(crate) fn load_kept(ctx: Ctx) {
+    // Nothing to ask for before the workspaces are handed over.
+    if ctx.hand_over.with_untracked(Option::is_some) {
+        return;
+    }
     let Some(net) = net(ctx) else { return };
     let kept = ctx.on_server.kept;
     leptos::task::spawn_local(async move {
@@ -146,7 +150,10 @@ pub(crate) fn watch(ctx: Ctx) {
         terms.tabs.with(|t| t.len());
         load_running(ctx);
     });
-    load_kept(ctx);
+    Effect::new(move |_| {
+        ctx.hand_over.track();
+        load_kept(ctx);
+    });
     if let Ok(h) =
         set_interval_with_handle(move || load_running(ctx), Duration::from_millis(RUNNING_MS))
     {
@@ -338,7 +345,7 @@ pub(crate) fn ServerPage() -> impl IntoView {
                 .into_any(),
                 ListChoice::Scheduled => view! {
                     <Show when=move || on.kept.with(Option::is_some)>
-                        <crate::kept::ScheduledSnippets />
+                        <crate::schedules::ScheduledSnippets />
                     </Show>
                 }
                 .into_any(),

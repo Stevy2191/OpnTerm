@@ -429,6 +429,16 @@ pub fn server_scope(
         .then(|| monitor_of(ws, host))
 }
 
+/// Why the server can't sign in to `host` with nobody there, if it can't.
+pub fn cannot_run(ws: &WorkspaceView, host: &Host) -> Option<String> {
+    opnterm_core::server_work::reachable(host, &ws.snapshot(), ws.workspace_ref()).err()
+}
+
+/// Where the server can run which snippets of `ws`.
+pub fn places(ws: &WorkspaceView) -> Vec<opnterm_core::server_work::Place> {
+    opnterm_core::server_work::places(&ws.snapshot(), ws.workspace_ref())
+}
+
 /// What the server needs to run `host` by itself, or why it can't.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn target_of(

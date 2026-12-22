@@ -601,6 +601,103 @@ async fn on_the_hub(base: &str) -> (usize, bool) {
     (l.workspaces.len(), l.moved)
 }
 
+/// Snippets' "On the server": a snippet and a host of the workspace are
+/// picked; the server names them by itself, and a deleted one is told.
+#[test]
+fn a_phone_schedules_a_snippet() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = b64(&[5u8; 32]);
+    let server = Server::start_with(
+        dir.path(),
+        &random_secret(),
+        &[
+            ("OPNTERM_SESSIONS_KEY", key.as_str()),
+            ("OPNTERM_RELAY_ALLOW", "127.0.0.1/32"),
+            ("OPNTERM_TEST_LEVEL2_TICK_SECS", "1"),
+        ],
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let addr = ServerAddress::parse(&server.base).unwrap();
+        let c = ServerClient::new(HttpTransport::new(&addr, false).unwrap());
+        let tok = JoinToken::Setup(server.setup_token.clone().unwrap());
+        create_account(&c, EMAIL, PW, "Mac", Some(tok))
+            .await
+            .unwrap();
+    });
+    let (_d, phone) = phone();
+    let ws = link(&phone, &server.base, "Phone");
+    phone.sync_servers();
+    let account = phone.linked_servers()[0].id.clone();
+    phone.answer_hand_over(account.clone(), true);
+    phone.sync_servers();
+    // Nothing to pick yet, and it says what is missing.
+    let list = phone.scheduled_snippets().unwrap();
+    assert!(
+        list.snippets.is_empty() && list.hosts.is_empty(),
+        "{list:?}"
+    );
+    assert!(list.needs.contains("Add a snippet"), "{}", list.needs);
+    let mut h = host("web", Some(ws.clone()));
+    (h.address, h.port) = ("127.0.0.1".into(), Some(9));
+    let host_id = phone.save_host(h).unwrap();
+    let snippet = |id: Option<String>, body: &str| {
+        phone
+            .save_snippet(SnippetInput {
+                host_ids: None,
+                folder: None,
+                id,
+                name: "Disk".into(),
+                body: body.into(),
+                workspace_id: Some(ws.clone()),
+            })
+            .unwrap()
+    };
+    snippet(None, "df -h");
+    phone.sync_servers();
+    let list = phone.scheduled_snippets().unwrap();
+    assert_eq!(list.hosts.len(), 1, "{list:?}");
+    let place = &list.hosts[0];
+    assert_eq!((&place.host_id, place.name.as_str()), (&host_id, "web"));
+    assert_eq!(place.snippets.len(), 1);
+    let id = place.snippets[0].id.clone();
+    let save = |schedule: Option<String>, every: &str| {
+        phone.save_scheduled(
+            account.clone(),
+            schedule,
+            host_id.clone(),
+            id.clone(),
+            every.into(),
+            true,
+        )
+    };
+    assert!(save(None, "sometimes").is_err());
+    save(None, "daily 03:30").unwrap();
+    let one = phone.scheduled_snippets().unwrap().snippets[0].clone();
+    assert_eq!((one.name.as_str(), one.body.as_str()), ("Disk", "df -h"));
+    assert_eq!(
+        (one.host.as_str(), one.every.as_str()),
+        ("web", "daily 03:30")
+    );
+    assert_eq!(one.snippet_id.as_deref(), Some(id.as_str()));
+    // Deleted: the server turns it off and says why.
+    phone.delete_snippet(id.clone()).unwrap();
+    phone.sync_servers();
+    let refused = phone.run_scheduled_now(account.clone(), one.id.clone());
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("Its snippet was deleted.")
+    );
+    let one = phone.scheduled_snippets().unwrap().snippets[0].clone();
+    assert!(one.turned_off && !one.enabled, "{one:?}");
+    assert_eq!(one.describe, "off \u{b7} Its snippet was deleted.");
+}
+
 #[test]
 fn the_phone_asks_before_handing_over() {
     let dir = tempfile::tempdir().unwrap();

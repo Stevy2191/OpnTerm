@@ -1616,11 +1616,11 @@ pub(crate) enum Gate {
     Refused(String),
 }
 
-/// Before a scheduled run of `schedule` on `host`: runs it when no rule
+/// Before a scheduled run that does `details`: runs it when no rule
 /// holds it or an approved request lets it; else makes a request (one at a
 /// time per schedule), sealed to the owner and each approver.
-pub(crate) async fn schedule_gate(state: &State, uid: &str, schedule: Uuid, host: Uuid) -> Gate {
-    let (u, s) = (uid.to_string(), schedule.to_string());
+pub(crate) async fn schedule_gate(state: &State, uid: &str, details: ServerDetails) -> Gate {
+    let (u, s, host) = (uid.to_string(), details.schedule.to_string(), details.host);
     let found = state
         .db
         .call(move |c| {
@@ -1647,10 +1647,6 @@ pub(crate) async fn schedule_gate(state: &State, uid: &str, schedule: Uuid, host
             tracing::warn!("could not check approvals for a scheduled run: {e}");
             return Gate::Wait;
         }
-    };
-    let details = match crate::sessions::schedules::held_details(state, uid, schedule, host).await {
-        Ok(d) => d,
-        Err(e) => return Gate::Refused(e),
     };
     match open {
         // An approval is for exactly what was approved: the same commands

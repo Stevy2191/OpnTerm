@@ -353,6 +353,17 @@ pub(crate) async fn permitted_any(state: &State, uid: &str) -> Result<bool, AppE
         || permitted(state, uid, Level::Stored).await?)
 }
 
+/// Refused unless [`permitted_any`].
+pub(crate) async fn allowed(state: &State, uid: &str) -> Result<(), AppError> {
+    if permitted_any(state, uid).await? {
+        return Ok(());
+    }
+    Err(AppError::Api(
+        ErrorCode::ServerSessionsOff,
+        "server sessions are not on for your account on this server",
+    ))
+}
+
 /// `GET /v1/server-sessions`.
 pub async fn status(S(state): S<State>, user: AuthUser) -> Result<Json<Status>, AppError> {
     let uid = user.uid.clone();
@@ -521,6 +532,10 @@ pub async fn set_allowed(
             .live
             .end_user(&id, "an admin took server sessions away from your account");
         stored::forget_user(&state, &id).await?;
+        state.tunnels.stop_user(&id);
+        state.monitor.forget_user(&id);
+    } else {
+        tunnels::start_user(&state, &id).await;
     }
     tracing::info!(
         "server sessions {} for an account",

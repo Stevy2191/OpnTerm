@@ -56,6 +56,7 @@ pub mod scheduled_jobs;
 pub mod scripts;
 pub mod secret;
 pub mod server_session;
+pub mod server_work;
 pub mod services;
 pub mod session;
 pub mod settings_nav;
