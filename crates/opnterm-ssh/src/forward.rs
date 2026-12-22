@@ -515,12 +515,18 @@ mod tests {
         port
     }
 
+    /// A port nothing listens on. Each call gives another one, from below
+    /// where the system picks its own: a port the system just freed may go
+    /// to a server of a test that runs at the same time.
     fn free_port() -> u16 {
-        std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
+        use std::sync::atomic::{AtomicU16, Ordering};
+        static NEXT: AtomicU16 = AtomicU16::new(21_000);
+        loop {
+            let port = NEXT.fetch_add(1, Ordering::Relaxed);
+            if std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok() {
+                return port;
+            }
+        }
     }
 
     async fn wait_until(

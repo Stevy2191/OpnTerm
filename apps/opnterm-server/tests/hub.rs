@@ -512,7 +512,9 @@ fn env(ws: Uuid, kind: &str, payload: impl serde::Serialize) -> opnterm_sync::En
     }
 }
 
-/// A workspace "Lab" with one SSH host, 192.0.2.10, that signs in as `ops`.
+/// A workspace "Lab" with one SSH host, 127.0.0.1, that signs in as `ops`.
+/// The relay's policy refuses that address by default, so a start on it
+/// connects nowhere.
 fn lab(ws: Uuid) -> (Uuid, Vec<(Uuid, opnterm_sync::Envelope)>) {
     use opnterm_core::model::*;
     let w = WorkspaceId(ws);
@@ -533,7 +535,7 @@ fn lab(ws: Uuid) -> (Uuid, Vec<(Uuid, opnterm_sync::Envelope)>) {
         folder: None,
         name: "web".into(),
         protocol: Protocol::Ssh,
-        address: "192.0.2.10".into(),
+        address: "127.0.0.1".into(),
         port: None,
         order_key: opnterm_core::order::OrderKey::first(),
         settings: HostSettings::default(),
@@ -550,8 +552,13 @@ fn lab(ws: Uuid) -> (Uuid, Vec<(Uuid, opnterm_sync::Envelope)>) {
     (host.id.0, envs)
 }
 
-fn hub_target(h: &Hub, host: Uuid) -> (u16, Value) {
-    h.s.get_auth(&format!("/v1/test/hub-target/{host}"), &h.at)
+/// A start that got as far as the host's address, which is refused.
+const READ: (u16, &str) = (403, "relay_refused");
+
+/// Starts a session on `host`: how far it gets shows what the server read.
+fn start(h: &Hub, at: &str, host: Uuid) -> (u16, Value) {
+    let body = json!({"host": host, "kind": "terminal"});
+    h.s.post_auth("/v1/server-sessions/start", at, &body)
 }
 
 #[test]
@@ -561,18 +568,19 @@ fn the_server_reads_a_moved_host() {
     let h = hub(dir.path(), &secret);
     let (host, envs) = lab(W);
     moved_with(&h, W, &envs);
-    let want = json!({"address": "192.0.2.10", "username": "ops"});
-    assert_eq!(hub_target(&h, host), (200, want.clone()));
-    let (st, v) = hub_target(&h, n(9));
+    let (st, v) = start(&h, &h.at, host);
+    assert_eq!((st, code(&v)), READ, "{v}");
+    let (st, v) = start(&h, &h.at, n(9));
     assert_eq!((st, code(&v)), (404, "not_found"));
 
     // What is kept in memory follows the account's changes.
     let mut gone = item(host, W, "workspace", 1);
     gone["deleted"] = json!(true);
     let h = h.restart(dir.path(), &secret, &[]);
-    assert_eq!(hub_target(&h, host), (200, want));
+    let (st, v) = start(&h, &h.at, host);
+    assert_eq!((st, code(&v)), READ, "{v}");
     h.push(vec![gone]);
-    assert_eq!(hub_target(&h, host).0, 404);
+    assert_eq!(start(&h, &h.at, host).0, 404);
 }
 
 #[test]
@@ -584,8 +592,7 @@ fn another_accounts_host_is_not_found() {
     set_setting(dir.path(), "registration_open", "true");
     let b = Account::new("b@example.com");
     let (_, v) = h.s.post("/v1/register", &b.register_body(None, None));
-    let path = format!("/v1/test/hub-target/{host}");
-    let (st, v) = h.s.get_auth(&path, &access(&v));
+    let (st, v) = start(&h, &access(&v), host);
     assert_eq!((st, code(&v)), (403, "not_moved"));
 }
 
@@ -597,8 +604,9 @@ fn an_item_filed_under_another_workspace_is_dropped() {
     let (stray, other) = lab(n(0xa2));
     envs.extend(other);
     moved_with(&h, W, &envs);
-    assert_eq!(hub_target(&h, host).0, 200);
-    let (st, v) = hub_target(&h, stray);
+    let (st, v) = start(&h, &h.at, host);
+    assert_eq!((st, code(&v)), READ, "{v}");
+    let (st, v) = start(&h, &h.at, stray);
     assert_eq!((st, code(&v)), (404, "not_found"));
 }
 
@@ -606,7 +614,7 @@ fn an_item_filed_under_another_workspace_is_dropped() {
 fn an_unmoved_account_is_told_to_unlock() {
     let dir = tempfile::tempdir().unwrap();
     let h = hub(dir.path(), &random_secret());
-    let (st, v) = hub_target(&h, n(1));
+    let (st, v) = start(&h, &h.at, n(1));
     assert_eq!((st, code(&v)), (403, "not_moved"));
     assert_eq!(v["message"], opnterm_proto::hub::NOT_MOVED);
 }
@@ -619,7 +627,7 @@ fn a_host_the_server_cant_run_says_why() {
     // Its credential is gone.
     envs.remove(1);
     moved_with(&h, W, &envs);
-    let (st, v) = hub_target(&h, host);
+    let (st, v) = start(&h, &h.at, host);
     assert_eq!((st, code(&v)), (403, "forbidden"));
     assert_eq!(v["message"], "the saved credential of web is missing");
 }
@@ -630,12 +638,13 @@ fn nothing_readable_reaches_disk_or_the_log() {
     let h = hub(dir.path(), &random_secret());
     let (host, envs) = lab(W);
     moved_with(&h, W, &envs);
-    assert_eq!(hub_target(&h, host).0, 200);
+    let (st, v) = start(&h, &h.at, host);
+    assert_eq!((st, code(&v)), READ, "{v}");
     let lines = h.s.lines.clone();
     assert_eq!(h.s.stop().code(), Some(0));
     let log = lines.lock().unwrap().join("\n");
     assert!(log.contains("moved"), "the log is the server's: {log}");
-    for needle in ["pw-made-up-1", "192.0.2.10", "ops login"] {
+    for needle in ["pw-made-up-1", "ops login"] {
         assert!(!log.contains(needle), "{needle} is in the log");
         for f in std::fs::read_dir(dir.path()).unwrap() {
             let f = f.unwrap().path();

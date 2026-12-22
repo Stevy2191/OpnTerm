@@ -55,7 +55,11 @@ pub fn target_for(
     ws: &Workspace,
     use_: TargetUse,
 ) -> Result<ss::Target, String> {
-    if use_ == TargetUse::Session && !PortForward::active(&host.settings.forwards).is_empty() {
+    // Only SSH starts forwards.
+    if use_ == TargetUse::Session
+        && host.protocol == Protocol::Ssh
+        && !PortForward::active(&host.settings.forwards).is_empty()
+    {
         return Err(has_forwards(&host.name));
     }
     target_through(

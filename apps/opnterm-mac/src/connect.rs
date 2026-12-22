@@ -11,7 +11,7 @@ use opnterm_core::forward::PortForward;
 use opnterm_proto::server_sessions as ss;
 use opnterm_ssh::client::SshError;
 use opnterm_state::ConnectPlan;
-pub use opnterm_state::server_route::{ServerRoute, level_of, server_target, with_note};
+pub use opnterm_state::server_route::{ServerRoute, with_note};
 
 /// The target for `plan`. `tmux_session`: start inside this tmux session
 /// (attach or create) instead of the login shell; SSH only. Starts no port
@@ -106,7 +106,7 @@ pub fn log_dir() -> PathBuf {
 /// A Files session on the server, with SFTP open on it. Closing the
 /// Files tab leaves it, and the server ends it a minute later.
 pub async fn open_files(
-    route: ServerRoute,
+    mut route: ServerRoute,
 ) -> Result<(opnterm_ssh::sftp::Sftp, crate::host_stats::ServerExec), String> {
     let running = route.start(ss::Kind::Files, None).await?;
     let opened =
@@ -136,10 +136,8 @@ pub async fn open_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opnterm_core::ids::{CredentialId, HostId};
     use opnterm_core::model::*;
     use opnterm_core::repo::{KnownHostEntry, WorkspaceSnapshot};
-    use opnterm_core::secret::Secret;
     use opnterm_state::connect_plan;
 
     #[test]
@@ -196,121 +194,6 @@ mod tests {
             }
             Target::Local => panic!("remote expected"),
         }
-    }
-
-    fn snapshot_with(hosts: Vec<Host>, creds: Vec<Credential>) -> WorkspaceSnapshot {
-        WorkspaceSnapshot {
-            hosts,
-            credentials: creds,
-            known_hosts: vec![
-                KnownHostEntry {
-                    host: "bastion.lan".into(),
-                    port: 22,
-                    algorithm: "ssh-ed25519".into(),
-                    fingerprint_sha256: "SHA256:b".into(),
-                },
-                KnownHostEntry {
-                    host: "other.lan".into(),
-                    port: 22,
-                    algorithm: "ssh-ed25519".into(),
-                    fingerprint_sha256: "SHA256:o".into(),
-                },
-            ],
-            ..Default::default()
-        }
-    }
-
-    fn host(w: &Workspace, name: &str, protocol: Protocol) -> Host {
-        Host {
-            id: HostId::new(),
-            workspace: w.id,
-            folder: None,
-            name: name.into(),
-            protocol,
-            address: format!(" {name}.lan "),
-            port: None,
-            order_key: opnterm_core::order::OrderKey::first(),
-            settings: HostSettings::default(),
-        }
-    }
-
-    #[test]
-    fn what_the_server_gets_for_server_sessions() {
-        let w = Workspace {
-            id: Default::default(),
-            name: "w".into(),
-            kind: WorkspaceKind::Local,
-            defaults: HostSettings::default(),
-        };
-        let cred = Credential {
-            notes: String::new(),
-            id: CredentialId::new(),
-            workspace: w.id,
-            name: "admin".into(),
-            username: "admin".into(),
-            domain: None,
-            kind: CredentialKind::VaultPassword {
-                password: Secret::from("pw"),
-            },
-        };
-        let mut bastion = host(&w, "bastion", Protocol::Ssh);
-        bastion.settings.credential = CredentialChoice::Saved(cred.id);
-        let mut switch = host(&w, "switch", Protocol::Telnet);
-        switch.settings.jump_host = Inheritable::Value(Some(bastion.id));
-        let snap = snapshot_with(vec![bastion.clone(), switch.clone()], vec![cred.clone()]);
-        let t = server_target(&connect_plan(&switch, &snap, &w), false).unwrap();
-        assert_eq!(
-            (t.protocol, t.address.as_str(), t.port),
-            (ss::Protocol::Telnet, "switch.lan", 23)
-        );
-        assert!(matches!(t.secret, ss::Secret::None));
-        let j = t.jump.as_deref().unwrap();
-        assert_eq!(
-            (j.address.as_str(), j.username.as_str()),
-            ("bastion.lan", "admin")
-        );
-        assert!(
-            matches!(&j.secret, ss::Secret::Password { password } if password.as_str() == "pw")
-        );
-        // Only that hop's keys.
-        assert_eq!(j.known_hosts.len(), 1);
-        assert_eq!(j.known_hosts[0].fingerprint_sha256, "SHA256:b");
-        assert!(!j.algorithms.is_empty());
-
-        // What only this computer can do stays here.
-        let plan = connect_plan(&bastion, &snap, &w);
-        assert!(
-            server_target(&plan, true)
-                .unwrap_err()
-                .contains("port forwards")
-        );
-        let mut proxied = bastion.clone();
-        proxied.settings.proxy_command = Inheritable::Value(Some("nc %h %p".into()));
-        let plan = connect_plan(&proxied, &snap, &w);
-        assert!(
-            server_target(&plan, false)
-                .unwrap_err()
-                .contains("proxy command")
-        );
-        let mut agent = cred.clone();
-        agent.kind = CredentialKind::Agent {
-            socket: None,
-            key_hint: None,
-        };
-        let snap2 = snapshot_with(vec![bastion.clone()], vec![agent]);
-        let plan = connect_plan(&bastion, &snap2, &w);
-        assert!(
-            server_target(&plan, false)
-                .unwrap_err()
-                .contains("SSH agent")
-        );
-        let lone = host(&w, "lone", Protocol::Ssh);
-        let plan = connect_plan(&lone, &snapshot_with(vec![lone.clone()], vec![]), &w);
-        assert!(
-            server_target(&plan, false)
-                .unwrap_err()
-                .contains("asks for its login")
-        );
     }
 
     #[test]

@@ -33,13 +33,7 @@ pub const BODY_LIMIT: usize = 128 * 1024;
 pub(crate) type State = Arc<AppState>;
 
 pub fn router(state: State) -> Router {
-    let routes = Router::new();
-    #[cfg(debug_assertions)]
-    let routes = routes.route(
-        "/v1/test/hub-target/{host}",
-        get(crate::hub::open::test_target),
-    );
-    routes
+    Router::new()
         .route(paths::INFO, get(info::info))
         .route(paths::STATUS, get(info::status))
         .route(paths::PRELOGIN, post(auth::prelogin))

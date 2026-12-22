@@ -198,7 +198,10 @@ pub(crate) async fn host(
         return Err(not_moved());
     }
     // A workspace the server can't open may be the one it is in.
-    let mut missing = AppError::code(ErrorCode::NotFound);
+    let mut missing = AppError::Api(
+        ErrorCode::NotFound,
+        "the server does not have this host yet: it comes with the next sync",
+    );
     for ws in moved_workspaces(state, uid).await? {
         let w = match workspace(state, uid, ws).await {
             Ok(w) => w,
@@ -257,18 +260,4 @@ pub(crate) async fn moved_workspaces(state: &State, uid: &str) -> Result<Vec<Uui
                 .collect()
         })
         .await
-}
-
-/// `GET /v1/test/hub-target/{host}`, only in debug builds: where the server
-/// would connect. Goes away once sessions start by host id.
-#[cfg(debug_assertions)]
-pub async fn test_target(
-    axum::extract::State(state): axum::extract::State<State>,
-    user: crate::api::AuthUser,
-    axum::extract::Path(id): axum::extract::Path<Uuid>,
-) -> Result<axum::Json<serde_json::Value>, AppError> {
-    let t = target(&state, &user.uid, id, TargetUse::Session).await?;
-    Ok(axum::Json(
-        serde_json::json!({"address": t.address, "username": t.username}),
-    ))
 }

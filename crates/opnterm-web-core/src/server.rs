@@ -13,11 +13,13 @@ use std::rc::Rc;
 
 use futures::StreamExt;
 use futures::channel::mpsc;
+use opnterm_core::ids::HostId;
+use opnterm_core::inherit::MonitorScope;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{CloseReason, TermSize};
 use opnterm_proto::paths;
 use opnterm_proto::server_sessions::{
-    Control, Kind, Notice, Purpose, Running, RunningList, Size, TicketRequest, close,
+    Control, Kind, Notice, Purpose, Running, RunningList, Size, Target, TicketRequest, close,
 };
 use opnterm_ssh::auth::SshError;
 use opnterm_ssh::known_hosts::HostKeyStatus;
@@ -31,6 +33,7 @@ use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket};
 use crate::connect::ConnectPlan;
 use crate::relay::{CloseNote, ws_url};
 use crate::session::{Ask, Event, Input, Net, Session, SftpConn, ssh_error};
+use crate::view::WorkspaceView;
 
 /// Bytes buffered between the WebSocket and SFTP, each way.
 const PIPE: usize = 256 * 1024;
@@ -83,21 +86,39 @@ async fn pinned_or_pin(net: &Net) -> Option<[u8; 32]> {
     pinned(net).await
 }
 
-/// Keeps `plan`'s host's credential on the server, so the server checks
+/// What the server gets to check a host by itself.
+pub struct Checks {
+    host: HostId,
+    target: Target,
+    monitor: MonitorScope,
+}
+
+impl Checks {
+    /// For `host` of `ws`, or why the server can't check it.
+    pub fn of(ws: &WorkspaceView, host: HostId) -> Result<Checks, String> {
+        let h = ws.host(host).ok_or("this host is no longer in the vault")?;
+        Ok(Checks {
+            host,
+            target: crate::connect::target_of(ws, h)?,
+            monitor: crate::connect::monitor_of(ws, h),
+        })
+    }
+}
+
+/// Keeps a host's credential on the server, so the server checks
 /// the host, without opening a session.
-pub async fn keep_for_checks(net: &Net, plan: &ConnectPlan) -> Result<(), String> {
+pub async fn keep_for_checks(net: &Net, checks: Checks) -> Result<(), String> {
     let pinned = pinned_or_pin(net).await;
-    let target = plan.server_target()?;
     server_run::keep(
         &net.client,
         &net.shared,
         pinned.as_ref(),
         net.shared.user().id,
-        plan.host.0,
-        &target,
+        checks.host.0,
+        &checks.target,
         true,
-        plan.ignore_mounts.clone(),
-        opnterm_sync::level2::extras_of(&plan.monitor),
+        checks.monitor.ignore_mounts.clone(),
+        opnterm_sync::level2::extras_of(&checks.monitor),
     )
     .await
 }
@@ -120,9 +141,10 @@ pub async fn push_scope(
     .map_err(|e| e.user_message())
 }
 
-/// Hands `plan`'s host to the server and starts a session of `kind` there.
-/// A host key the server saw for the first time is asked about here, as
-/// when connecting from the tab, and the start tried once more with it.
+/// Starts a session of `kind` on the server for `plan`'s host, which the
+/// server reads from the workspace it was handed (#131). A host key the
+/// server saw for the first time is asked about here, as when connecting
+/// from the tab, then saved and synced, and the start tried once more.
 /// `approval`: an approved request (#110), for a host a rule holds.
 pub async fn start(
     net: &Net,
@@ -132,34 +154,22 @@ pub async fn start(
     ask: &Rc<dyn Ask>,
     approval: Option<Uuid>,
 ) -> Result<StartOutcome, String> {
-    let pinned = pinned_or_pin(net).await;
-    let mut plan = plan.clone();
     let mut asked = false;
     loop {
-        let target = match plan.server_target() {
-            Ok(t) => t,
-            Err(why) => return Ok(StartOutcome::Unavailable(why)),
-        };
         let started = server_run::start(
             &net.client,
             &net.shared,
             server_run::Start {
-                pinned: pinned.as_ref(),
-                user: net.shared.user().id,
                 host: plan.host.0,
-                target: &target,
+                // A page starts none: it can't listen on a port.
+                no_forwards: true,
                 kind,
                 size: size.map(size_of),
                 command: plan.command(),
-                level: plan.level(),
-                metrics: plan.metrics,
-                ignore_mounts: plan.ignore_mounts.clone(),
-                monitor: opnterm_sync::level2::extras_of(&plan.monitor),
                 approval,
             },
         )
         .await;
-        drop(target);
         match started {
             Ok(r) => return Ok(StartOutcome::Running(r)),
             Err(StartError::Unavailable(why)) => return Ok(StartOutcome::Unavailable(why)),
@@ -172,7 +182,7 @@ pub async fn start(
                 got,
             }) => {
                 return Err(ssh_error(
-                    &hop_name(&plan, &host, port),
+                    &hop_name(plan, &host, port),
                     SshError::HostKeyMismatch { expected, got },
                 ));
             }
@@ -183,7 +193,7 @@ pub async fn start(
                 fingerprint,
                 other_key_types,
             }) => {
-                let name = hop_name(&plan, &host, port);
+                let name = hop_name(plan, &host, port);
                 if asked {
                     return Err(ssh_error(&name, SshError::HostKeyRejected));
                 }
@@ -204,8 +214,12 @@ pub async fn start(
                     algorithm,
                     fingerprint_sha256: fingerprint,
                 };
-                ask.trusted(entry.clone());
-                plan.known_hosts.push(entry);
+                // The server reads the trusted keys from the workspace.
+                if let Err(e) = ask.save_trusted(entry).await {
+                    return Ok(StartOutcome::Unavailable(format!(
+                        "the host key you trusted was not saved: {e}"
+                    )));
+                }
             }
         }
     }

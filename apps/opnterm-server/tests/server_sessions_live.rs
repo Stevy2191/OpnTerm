@@ -606,3 +606,145 @@ fn files_sessions_carry_sftp_and_jump_hosts_work() {
     // Unused, it ends by itself a minute later (checked every 30 seconds).
     assert_eq!(running(&s, &a)["sessions"].as_array().unwrap().len(), 1);
 }
+
+/// Starts a terminal on a moved workspace's host.
+fn start_host(s: &Server, a: &str, host: Uuid, more: Value) -> (u16, Value) {
+    let mut body = json!({"host": host, "kind": "terminal", "size": {"cols": 80, "rows": 24}});
+    body.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    s.post_auth("/v1/server-sessions/start", a, &body)
+}
+
+#[test]
+fn a_session_starts_by_host_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path(), &[]);
+    let sshd = ssh_host::SshHost::start();
+    let m = moved::Moved::new(&s, &a, me);
+    let host = m.ssh(&s, &a, sshd.port);
+    m.trust(&s, &a, sshd.port, &sshd.fingerprint);
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!((st, v["status"].as_str()), (200, Some("started")), "{v}");
+    assert_eq!(v["session"]["address"], "127.0.0.1");
+    assert_eq!(v["session"]["host"], json!(host));
+    let id = v["session"]["id"].as_str().unwrap();
+    let (mut ws, _, _) = attach(&s, &a, id);
+    type_line(&mut ws, "hello");
+    read_until(&mut ws, "> hello");
+    // Only one of the ways to start at once.
+    let (st, _) = start_host(&s, &a, host, json!({"stored": host}));
+    assert_eq!(st, 400);
+    // A host the server never got: the next sync brings it.
+    let (st, v) = start_host(&s, &a, Uuid::new_v4(), json!({}));
+    assert_eq!((st, v["code"].as_str()), (404, Some("not_found")), "{v}");
+}
+
+#[test]
+fn a_new_host_key_comes_back_to_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path(), &[]);
+    let sshd = ssh_host::SshHost::start();
+    let m = moved::Moved::new(&s, &a, me);
+    let host = m.ssh(&s, &a, sshd.port);
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!(
+        (st, v["status"].as_str()),
+        (200, Some("host_key_unknown")),
+        "{v}"
+    );
+    assert_eq!(v["host"], "127.0.0.1");
+    assert_eq!(v["port"], json!(sshd.port));
+    assert_eq!(v["fingerprint"], json!(sshd.fingerprint));
+    // The app asked, and its sync brought the answer.
+    m.trust(&s, &a, sshd.port, v["fingerprint"].as_str().unwrap());
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!((st, v["status"].as_str()), (200, Some("started")), "{v}");
+}
+
+#[test]
+fn a_changed_host_key_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path(), &[]);
+    let sshd = ssh_host::SshHost::start();
+    let m = moved::Moved::new(&s, &a, me);
+    let host = m.ssh(&s, &a, sshd.port);
+    let old = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    m.trust(&s, &a, sshd.port, old);
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!(
+        (st, v["status"].as_str()),
+        (200, Some("host_key_changed")),
+        "{v}"
+    );
+    assert_eq!(v["expected"], old);
+    assert_eq!(v["got"], json!(sshd.fingerprint));
+    assert_eq!(running(&s, &a)["sessions"], json!([]));
+}
+
+#[test]
+fn port_forwards_keep_a_tab_on_the_device_that_runs_them() {
+    use opnterm_core::forward::PortForward;
+    use opnterm_core::model::{CredentialChoice, Protocol};
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path(), &[]);
+    let sshd = ssh_host::SshHost::start();
+    let m = moved::Moved::new(&s, &a, me);
+    m.trust(&s, &a, sshd.port, &sshd.fingerprint);
+    let login = moved::ops_login(m.ws);
+    m.put(&s, &a, login.id.0, &moved::env(m.ws, "credential", &login));
+    let mut h = moved::host(m.ws, "web", Protocol::Ssh, "127.0.0.1", sshd.port);
+    h.settings.credential = CredentialChoice::Saved(login.id);
+    h.settings.forwards = vec![PortForward::local(8080, "127.0.0.1", 80)];
+    let host = m.put_host(&s, &a, &h);
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!((st, v["code"].as_str()), (403, Some("forbidden")), "{v}");
+    assert_eq!(
+        v["message"],
+        "web has port forwards, which run on this computer"
+    );
+    // A phone or a browser runs none of them, so nothing is lost there.
+    let (st, v) = start_host(&s, &a, host, json!({"no_forwards": true}));
+    assert_eq!((st, v["status"].as_str()), (200, Some("started")), "{v}");
+}
+
+#[test]
+fn the_admins_switches_hold_sessions_by_host_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path(), &[]);
+    let m = moved::Moved::new(&s, &a, me);
+    let host = m.telnet(&s, &a, line_server());
+    let switch = |on: bool| {
+        let (st, v) = s.put_auth(
+            "/v1/admin/settings",
+            &a,
+            &json!({"registration_open": true, "require_2fa": false,
+                    "server_sessions": {"per_session": on, "stored": false}}),
+        );
+        assert_eq!(st, 200, "{v}");
+    };
+    let count = || running(&s, &a)["sessions"].as_array().unwrap().len();
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!((st, v["status"].as_str()), (200, Some("started")), "{v}");
+    // Turning only the old level 2 off ends none of these.
+    switch(true);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(count(), 1, "still on");
+    switch(false);
+    wait_for("the session to end", || count() == 0);
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!(
+        (st, v["code"].as_str()),
+        (403, Some("server_sessions_off")),
+        "{v}"
+    );
+}
+
+#[test]
+fn an_account_that_did_not_switch_over_is_told_to() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, _) = server(dir.path(), &[]);
+    let (st, v) = start_host(&s, &a, Uuid::new_v4(), json!({}));
+    assert_eq!((st, v["code"].as_str()), (403, Some("not_moved")), "{v}");
+    assert_eq!(v["message"], opnterm_proto::hub::NOT_MOVED);
+}

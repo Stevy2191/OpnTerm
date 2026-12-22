@@ -261,7 +261,7 @@ async fn check(state: &State, k: &Kept) -> Result<HostSample, Option<String>> {
         let target = stored::open(state, &k.user, k.host)
             .await
             .map_err(|e| refused(work::refused(e)))?;
-        let addrs = super::live::route(state, &k.user, k.host, Level::Stored, &target)
+        let addrs = super::live::route(state, &k.user, k.host, Some(Level::Stored), &target)
             .await
             .map_err(|e| refused(work::refused(e)))?;
         drop(target);

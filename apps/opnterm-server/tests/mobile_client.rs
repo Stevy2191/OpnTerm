@@ -488,6 +488,11 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
 
     let (_d, phone) = phone();
     let ws = link(&phone, &server.base, "Phone");
+    // The server runs hosts of workspaces it was handed.
+    phone.sync_servers();
+    let account = phone.linked_servers()[0].id.clone();
+    phone.answer_hand_over(account, true);
+    phone.sync_servers();
     let port = line_server();
     let id = phone
         .save_host(HostInput {
@@ -518,6 +523,7 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
         .unwrap();
     assert!(h.on_server);
 
+    // Saved just now: connecting sends it to the server first.
     let term = phone
         .clone()
         .connect(id.clone(), 80, 24, std::sync::Arc::new(Quiet))

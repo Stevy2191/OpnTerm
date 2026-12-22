@@ -69,7 +69,7 @@ pub(crate) async fn ssh(state: &State, uid: &str, host: Uuid) -> Result<Arc<SshC
     if target.protocol != Protocol::Ssh {
         return Err(WorkError::Refused("this needs an SSH host".into()));
     }
-    let addrs = super::live::route(state, uid, host, Level::Stored, &target)
+    let addrs = super::live::route(state, uid, host, Some(Level::Stored), &target)
         .await
         .map_err(refused)?;
     let opened = tokio::time::timeout(

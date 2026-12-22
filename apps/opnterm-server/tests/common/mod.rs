@@ -2,6 +2,9 @@
 //! Test harness: runs the real `opnterm-server` binary on a temp data dir.
 #![allow(dead_code)]
 
+pub mod moved;
+pub mod ssh_host;
+
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use opnterm_vault::{KdfParams, VaultHeader, create_server_vault, derive_auth_key};
 use reqwest::blocking::Client;

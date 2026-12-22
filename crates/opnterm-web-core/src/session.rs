@@ -67,6 +67,9 @@ pub trait Ask {
     ) -> LocalBoxFuture<'static, Option<Vec<Secret>>>;
     /// A key the user trusted, now proved by the server: save it.
     fn trusted(&self, entry: KnownHostEntry);
+    /// Saves a key the user trusted and syncs it, for a session the server
+    /// starts: done once the server has it.
+    fn save_trusted(&self, entry: KnownHostEntry) -> LocalBoxFuture<'static, Result<(), String>>;
 }
 
 /// What a session tells the page.

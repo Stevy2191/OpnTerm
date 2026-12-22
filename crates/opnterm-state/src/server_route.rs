@@ -1,32 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Server sessions from the apps: what the server gets to run a host by
-//! itself (a sealed target), and a route that attaches to a session there
-//! (or starts one). Shared by the desktop and the phone.
+//! Server sessions from the apps: a route that attaches to a session on
+//! the server or starts one there by its host's id. The server connects
+//! with what the host's workspace says, as last synced (#131). Shared by
+//! the desktop and the phone.
 
-use opnterm_core::hub_target::{has_forwards, target_through};
 use opnterm_core::session::{SessionEvent, SessionHandle};
 use opnterm_proto::server_sessions as ss;
 
 use crate::ConnectPlan;
-
-/// The server sessions level a host's setting asks for (the server may
-/// still fall back from level 2 to level 1).
-pub fn level_of(s: opnterm_core::model::ServerSessions) -> ss::Level {
-    match s {
-        opnterm_core::model::ServerSessions::Stored => ss::Level::Stored,
-        _ => ss::Level::PerSession,
-    }
-}
-
-/// What the server needs to run `plan`'s host by itself (server
-/// sessions), or why it can't, in which case the app connects as usual.
-/// `forwards`: the host has port forwards, which run on this computer.
-pub fn server_target(plan: &ConnectPlan, forwards: bool) -> Result<ss::Target, String> {
-    if forwards {
-        return Err(has_forwards(&plan.host.name));
-    }
-    target_through(&plan.host, &plan.settings, &plan.jumps, &plan.known_hosts)
-}
 
 /// Why a tab doesn't run on the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -66,27 +47,30 @@ impl From<RouteError> for String {
     }
 }
 
+/// See [`ServerRoute::unsent`].
+pub type Unsent = std::pin::Pin<Box<dyn Future<Output = bool> + Send>>;
+
+/// How long a start waits for this device's changes to reach the server.
+pub const UNSENT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// How a host tab reaches its host through the server (server sessions).
 pub struct ServerRoute {
     pub client: std::sync::Arc<opnterm_sync::ServerClient<opnterm_sync::HttpTransport>>,
     pub shared: opnterm_sync::SharedSession,
-    /// The sessions key pinned on this computer for the account.
-    pub pinned: Option<[u8; 32]>,
     /// The host's id in the vault.
     pub host: uuid::Uuid,
-    /// What to hand over, or why it can't be (from [`server_target`]).
-    pub target: Result<ss::Target, String>,
+    /// Why no session may start there (server sessions are off for the
+    /// host); attaching again still works.
+    pub off: Option<String>,
+    /// This device starts none of the host's port forwards for the tab.
+    pub no_forwards: bool,
+    /// The host's workspace has changes the server doesn't have yet: sends
+    /// them, and says whether it has them now. A start waits for it, or it
+    /// would connect with the old address or login.
+    pub unsent: Option<Unsent>,
     pub command: Option<String>,
     /// The session this tab was attached to, to attach to again.
     pub attached: Option<uuid::Uuid>,
-    /// Level 1 (handed over per session) or 2 (kept on the server).
-    pub level: ss::Level,
-    /// Level 2: the server collects the host's metrics.
-    pub metrics: bool,
-    /// Level 2: mounts and filesystem types the server's disk alerts skip.
-    pub ignore_mounts: Vec<String>,
-    /// Level 2: the rest of the host's Monitoring settings.
-    pub monitor: opnterm_proto::level2::MonitorExtras,
     /// Connect from Automatic: where this device looks first (see
     /// [`automatic_check`]); `None`: Server.
     pub automatic: Option<Reach>,
@@ -148,9 +132,9 @@ impl ServerRoute {
     /// Attaches to the tab's session if it still runs, else starts one.
     /// `Err`: why not, and the tab connects as usual. A host key the
     /// server hasn't seen trusted is checked on this computer that way
-    /// (and handed over next time).
+    /// (and syncs to the server for next time).
     pub async fn open(
-        self,
+        mut self,
         size: opnterm_core::session::TermSize,
     ) -> Result<(uuid::Uuid, SessionHandle), RouteError> {
         use opnterm_sync::attach::attach_terminal;
@@ -165,7 +149,7 @@ impl ServerRoute {
                 Err(e) => lost = Some(e.user_message()),
             }
         }
-        if let (Err(_), Some(lost)) = (&self.target, lost) {
+        if let (Some(_), Some(lost)) = (&self.off, lost) {
             return Err(format!("its session on the server is gone: {lost}").into());
         }
         let running = self.start(ss::Kind::Terminal, Some(sz)).await?;
@@ -177,7 +161,7 @@ impl ServerRoute {
 
     /// Starts a session of `kind` on the server.
     pub async fn start(
-        &self,
+        &mut self,
         kind: ss::Kind,
         size: Option<ss::Size>,
     ) -> Result<ss::Running, RouteError> {
@@ -187,25 +171,29 @@ impl ServerRoute {
         {
             return Err(RouteError::Direct);
         }
-        let target = self
-            .target
-            .as_ref()
-            .map_err(|e| RouteError::Unavailable(e.clone()))?;
+        if let Some(why) = &self.off {
+            return Err(why.clone().into());
+        }
+        if let Some(sent) = self.unsent.take()
+            && !tokio::time::timeout(UNSENT_WAIT, sent)
+                .await
+                .unwrap_or(false)
+        {
+            return Err(
+                "it doesn\u{2019}t have this device\u{2019}s latest changes yet"
+                    .to_string()
+                    .into(),
+            );
+        }
         let started = start(
             &self.client,
             &self.shared,
             Start {
-                pinned: self.pinned.as_ref(),
-                user: self.shared.user().id,
                 host: self.host,
-                target,
+                no_forwards: self.no_forwards,
                 kind,
                 size,
                 command: self.command.clone().filter(|_| kind == ss::Kind::Terminal),
-                level: self.level,
-                metrics: self.metrics,
-                ignore_mounts: self.ignore_mounts.clone(),
-                monitor: self.monitor.clone(),
                 approval: self.approval,
             },
         )

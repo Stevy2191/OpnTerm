@@ -111,6 +111,43 @@ pub fn sync_now(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
     sync_tick(data, cx);
 }
 
+/// Sends `ws`'s changes to its server now, if it has any the server lacks;
+/// the future says whether they got there. For a start on the server, which
+/// connects with what it has.
+pub fn send_changes(
+    data: &Entity<AppData>,
+    ws: WorkspaceId,
+    cx: &mut App,
+) -> Option<opnterm_state::server_route::Unsent> {
+    let a = data.read(cx).account_of(ws)?;
+    if !data.read(cx).has_unsent(ws) {
+        return None;
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let data = data.clone();
+    // A round that runs already may have looked for changes before these.
+    let mut rounds = 1 + u8::from(SyncRunner::is_running(a, cx));
+    cx.spawn(async move |cx| {
+        let sent = loop {
+            let running = cx.update(|cx| SyncRunner::is_running(a, cx));
+            if !running {
+                let unsent = cx.update(|cx| data.read(cx).has_unsent(ws));
+                if !unsent || rounds == 0 {
+                    break !unsent;
+                }
+                rounds -= 1;
+                cx.update(|cx| sync_now(&data, a, cx));
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(50))
+                .await;
+        };
+        let _ = tx.send(sent);
+    })
+    .detach();
+    Some(Box::pin(async move { rx.await.unwrap_or(false) }))
+}
+
 /// Called about every second: tells the driver which accounts are signed
 /// in and what changed, and starts the rounds that are due.
 pub fn sync_tick(data: &Entity<AppData>, cx: &mut App) {

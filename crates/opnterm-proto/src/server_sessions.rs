@@ -221,11 +221,21 @@ pub enum Kind {
     Files,
 }
 
-/// `POST /v1/server-sessions/start`: start a session from a handoff, which
-/// it uses up, or (level 2) with the credential the server keeps for
-/// `stored` (a host id). Exactly one of the two.
+/// `POST /v1/server-sessions/start`: start a session on a host of a
+/// workspace the server was handed (#131), from a handoff, which it uses
+/// up, or (level 2) with the credential the server keeps for `stored` (a
+/// host id). Exactly one of the three.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartRequest {
+    /// The host's id: the server reads its address and login from the
+    /// workspace, as last synced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<Uuid>,
+    /// This device starts none of the host's port forwards for the session
+    /// (a phone, a browser, a Files tab), so they don't keep the session
+    /// from the server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_forwards: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -253,9 +263,9 @@ pub enum StartResponse {
     Started {
         session: Running,
     },
-    /// The host showed a key the app did not hand over: ask the person
-    /// (as when connecting directly), then hand it over again with that
-    /// key trusted.
+    /// The host showed a key that is not trusted yet: ask the person (as
+    /// when connecting directly), save and sync the answer, and start
+    /// again.
     HostKeyUnknown {
         host: String,
         port: u16,

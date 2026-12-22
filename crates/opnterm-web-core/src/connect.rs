@@ -14,7 +14,6 @@ use opnterm_core::model::{CredentialKind, Host, Protocol, ServerSessions};
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
 use opnterm_proto::RelayProtocol;
-use opnterm_proto::server_sessions::{self as ss, Target};
 
 /// How to sign in to one SSH host.
 #[derive(Clone)]
@@ -82,12 +81,6 @@ pub struct ConnectPlan {
     pub device_profile: opnterm_core::model::DeviceProfile,
     /// Whether the server runs this host's sessions (server sessions).
     pub server_sessions: ServerSessions,
-    /// "Collect metrics" (level 2: the server collects them).
-    pub metrics: bool,
-    /// Mounts and filesystem types the server's disk alerts skip.
-    pub ignore_mounts: Vec<String>,
-    /// The rest of the Monitoring settings, as resolved.
-    pub monitor: opnterm_core::inherit::MonitorScope,
     /// The host's own terminal theme (#112); `None`: the page's.
     pub terminal_theme: Option<String>,
     /// What the host's terminal does on its own (page 3, Terminal).
@@ -128,15 +121,6 @@ impl ConnectPlan {
                 .as_deref()
                 .map(opnterm_core::tmux::tmux_command)
         })
-    }
-
-    /// The server sessions level this host asks for (level 2 only when
-    /// set so; the server may still fall back to level 1).
-    pub fn level(&self) -> ss::Level {
-        match self.server_sessions {
-            ServerSessions::Stored => ss::Level::Stored,
-            _ => ss::Level::PerSession,
-        }
     }
 
     /// Telnet straight from the relay: readable by the server.
@@ -238,11 +222,6 @@ pub(crate) fn settings(ws: &WorkspaceView, host: &Host) -> EffectiveSettings {
     resolve(host, &chain, ws.workspace_ref(), &ws.credentials)
 }
 
-/// The mounts and filesystem types `host`'s disk alerts skip.
-pub(crate) fn ignore_mounts_of(ws: &WorkspaceView, host: &Host) -> Vec<String> {
-    opnterm_core::inherit::ignore_mounts(host, &ws.folders, &ws.workspace_ref().defaults)
-}
-
 /// [`MonitorScope`](opnterm_core::inherit::MonitorScope) of `host`.
 pub(crate) fn monitor_of(ws: &WorkspaceView, host: &Host) -> opnterm_core::inherit::MonitorScope {
     opnterm_core::inherit::monitor_scope(host, &ws.folders, &ws.workspace_ref().defaults)
@@ -323,7 +302,11 @@ pub fn plan_quick(
     }
     let mut copy = ws.clone();
     copy.hosts.push(host.clone());
-    plan(&copy, host.id, open_sessions)
+    // It isn't saved, so the server doesn't have it to run by itself.
+    plan(&copy, host.id, open_sessions).map(|p| ConnectPlan {
+        server_sessions: ServerSessions::Off,
+        ..p
+    })
 }
 
 /// The plan for opening `id`. `open_sessions` are the tmux session names
@@ -410,9 +393,6 @@ pub fn plan(
         } else {
             eff.server_sessions.value
         },
-        metrics: eff.metrics.value,
-        ignore_mounts: ignore_mounts_of(ws, host),
-        monitor: monitor_of(ws, host),
         terminal_theme: host.settings.about.terminal_theme.clone(),
         terminal,
     })
@@ -449,6 +429,27 @@ pub fn server_scope(
         .then(|| monitor_of(ws, host))
 }
 
+/// What the server needs to run `host` by itself, or why it can't.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn target_of(
+    ws: &WorkspaceView,
+    host: &Host,
+) -> Result<opnterm_proto::server_sessions::Target, String> {
+    let snap = opnterm_core::repo::WorkspaceSnapshot {
+        folders: ws.folders.clone(),
+        hosts: ws.hosts.clone(),
+        credentials: ws.credentials.clone(),
+        known_hosts: ws.known_hosts.clone(),
+        ..Default::default()
+    };
+    opnterm_core::hub_target::target_for(
+        host,
+        &snap,
+        ws.workspace_ref(),
+        opnterm_core::hub_target::TargetUse::Unattended,
+    )
+}
+
 /// The state to compare with after a save of a folder's Host settings or
 /// of the workspace's Host defaults: see [`server_scopes`].
 pub fn scopes_before(ws: &WorkspaceView) -> opnterm_core::inherit::ScopeSnapshot {
@@ -465,82 +466,6 @@ pub fn server_scopes(
         before,
         (&ws.hosts, &ws.folders, &ws.workspace_ref().defaults),
     )
-}
-
-/// The trusted keys for one hop.
-fn keys_for(known: &[KnownHostEntry], hop: &Hop) -> Vec<ss::KnownKey> {
-    let mine: Vec<KnownHostEntry> = known
-        .iter()
-        .filter(|k| k.port == hop.port && k.host.eq_ignore_ascii_case(&hop.address))
-        .cloned()
-        .collect();
-    opnterm_sync::server_run::known_keys(&mine)
-}
-
-fn sealed_hop(
-    hop: &Hop,
-    protocol: ss::Protocol,
-    known: &[KnownHostEntry],
-    jump: Option<Target>,
-) -> Result<Target, String> {
-    let (username, secret) = match (&hop.login, protocol) {
-        (_, ss::Protocol::Telnet) => (String::new(), ss::Secret::None),
-        (Login::Password { username, password }, _) => (
-            username.clone(),
-            ss::Secret::Password {
-                password: zeroize::Zeroizing::new(password.expose().to_string()),
-            },
-        ),
-        (
-            Login::Key {
-                username,
-                pem,
-                passphrase,
-            },
-            _,
-        ) => (
-            username.clone(),
-            ss::Secret::Key {
-                private_key: zeroize::Zeroizing::new(pem.expose().to_string()),
-                passphrase: passphrase
-                    .as_ref()
-                    .map(|p| zeroize::Zeroizing::new(p.expose().to_string())),
-            },
-        ),
-        (Login::Ask { .. }, _) => {
-            return Err(format!(
-                "{} asks for its login when connecting, which the server can\u{2019}t do",
-                hop.name
-            ));
-        }
-    };
-    Ok(Target {
-        protocol,
-        address: hop.address.clone(),
-        port: hop.port,
-        username,
-        secret,
-        known_hosts: keys_for(known, hop),
-        jump: jump.map(Box::new),
-        algorithms: opnterm_sync::server_run::algorithm_names(&hop.policy),
-    })
-}
-
-impl ConnectPlan {
-    /// What the server needs to connect to this host by itself (server
-    /// sessions), or why it can't: a login asked for when connecting
-    /// can't be handed over. Only this host and its jump hosts are in it.
-    pub fn server_target(&self) -> Result<Target, String> {
-        let mut jump = None;
-        for h in &self.jumps {
-            jump = Some(sealed_hop(h, ss::Protocol::Ssh, &self.known_hosts, jump)?);
-        }
-        let protocol = match self.protocol {
-            RelayProtocol::Telnet => ss::Protocol::Telnet,
-            _ => ss::Protocol::Ssh,
-        };
-        sealed_hop(&self.target, protocol, &self.known_hosts, jump)
-    }
 }
 
 #[cfg(test)]
@@ -798,72 +723,26 @@ mod tests {
     }
 
     #[test]
-    fn what_the_server_gets_for_server_sessions() {
+    fn which_hosts_run_on_the_server() {
         let mut w = ws();
-        let pw = |w: &WorkspaceView| {
-            own(
-                w,
-                CredentialKind::VaultPassword {
-                    password: Secret::from("pw"),
-                },
-            )
-        };
-        let bastion = add_host(&mut w, "bastion", Protocol::Ssh);
         let switch = add_host(&mut w, "switch", Protocol::Telnet);
         let other = add_host(&mut w, "other", Protocol::Ssh);
-        host_mut(&mut w, bastion).settings.credential = pw(&w);
-        host_mut(&mut w, switch).settings.jump_host = Inheritable::Value(Some(bastion));
         host_mut(&mut w, switch).settings.server_sessions =
             Inheritable::Value(ServerSessions::PerSession);
-        for (name, port) in [
-            ("bastion.lan", 22),
-            ("other.lan", 22),
-            ("bastion.lan", 2200),
-        ] {
-            w.known_hosts.push(KnownHostEntry {
-                host: name.into(),
-                port,
-                algorithm: "ssh-ed25519".into(),
-                fingerprint_sha256: format!("SHA256:{name}{port}"),
-            });
-        }
-        let p = plan(&w, switch, &[]).unwrap();
-        assert_eq!(p.server_sessions, ServerSessions::PerSession);
+        let of = |w: &WorkspaceView, h| plan(w, h, &[]).unwrap().server_sessions;
+        assert_eq!(of(&w, switch), ServerSessions::PerSession);
+        assert_eq!(of(&w, other), ServerSessions::Off, "off by default");
         // Connect from Automatic: the browser uses the relay (#103).
         host_mut(&mut w, switch).settings.about.automatic = true;
-        assert_eq!(
-            plan(&w, switch, &[]).unwrap().server_sessions,
-            ServerSessions::Off
-        );
-        host_mut(&mut w, switch).settings.about.automatic = false;
-        let t = p.server_target().unwrap();
-        // The host, with the jump host it goes through: nothing else.
-        assert_eq!(
-            (t.protocol, t.address.as_str(), t.port),
-            (ss::Protocol::Telnet, "switch.lan", 23)
-        );
-        assert!(matches!(t.secret, ss::Secret::None));
-        let j = t.jump.as_deref().unwrap();
-        assert_eq!(
-            (j.address.as_str(), j.username.as_str()),
-            ("bastion.lan", "admin")
-        );
-        assert!(
-            matches!(&j.secret, ss::Secret::Password { password } if password.as_str() == "pw")
-        );
-        // Only the keys for that hop.
-        assert_eq!(j.known_hosts.len(), 1);
-        assert_eq!(j.known_hosts[0].fingerprint_sha256, "SHA256:bastion.lan22");
-        assert!(j.jump.is_none());
-        assert!(j.algorithms.contains(&"Ed25519".to_string()));
-        // Off by default; a login asked for when connecting can't be handed over.
-        let p = plan(&w, other, &[]).unwrap();
+        assert_eq!(of(&w, switch), ServerSessions::Off);
+        // A host that isn't saved: the server doesn't have it.
+        w.workspace.as_mut().unwrap().defaults.server_sessions =
+            Inheritable::Value(ServerSessions::PerSession);
+        assert_eq!(of(&w, other), ServerSessions::PerSession);
+        let t = opnterm_core::quick::parse("ops@192.0.2.9").unwrap();
+        let quick = opnterm_core::quick::quick_host(&t, w.id());
+        let p = plan_quick(&w, &quick, &[]).unwrap();
         assert_eq!(p.server_sessions, ServerSessions::Off);
-        assert!(
-            p.server_target()
-                .unwrap_err()
-                .contains("asks for its login")
-        );
     }
 
     #[test]

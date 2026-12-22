@@ -696,6 +696,14 @@ impl AppData {
         ))
     }
 
+    /// Whether `ws` has changes its server doesn't have yet.
+    pub fn has_unsent(&self, ws: WorkspaceId) -> bool {
+        self.account_of(ws)
+            .and_then(|a| self.account_vaults.get(&a))
+            .and_then(|vault| self.store.dirty_records(vault, &[ws]).ok())
+            .is_some_and(|d| !d.is_empty())
+    }
+
     /// Between a round's pull and its push: adds the account's workspaces
     /// pulled in this round that this device lacks (dropping an empty,
     /// never-synced one in their favour), then gives every workspace of the

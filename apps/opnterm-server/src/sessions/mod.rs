@@ -346,6 +346,13 @@ pub(crate) async fn permitted(state: &State, uid: &str, level: Level) -> Result<
     Ok(allowed && on)
 }
 
+/// Whether the account may use server sessions here at all: on for the
+/// server (at either level, until the levels go) and for the account.
+pub(crate) async fn permitted_any(state: &State, uid: &str) -> Result<bool, AppError> {
+    Ok(permitted(state, uid, Level::PerSession).await?
+        || permitted(state, uid, Level::Stored).await?)
+}
+
 /// `GET /v1/server-sessions`.
 pub async fn status(S(state): S<State>, user: AuthUser) -> Result<Json<Status>, AppError> {
     let uid = user.uid.clone();

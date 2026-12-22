@@ -65,17 +65,22 @@ fn line_server() -> u16 {
     port
 }
 
-fn telnet(port: u16) -> Target {
-    Target {
-        protocol: Protocol::Telnet,
-        address: "127.0.0.1".into(),
-        port,
-        username: String::new(),
-        secret: Secret::None,
-        known_hosts: vec![],
-        jump: None,
-        algorithms: vec![],
+/// What to start on `host`.
+fn on(host: Uuid, kind: Kind) -> Start {
+    Start {
+        host,
+        no_forwards: false,
+        kind,
+        size: (kind == Kind::Terminal).then_some(SIZE),
+        command: None,
+        approval: None,
     }
+}
+
+/// Runs the harness's blocking requests inside the async tests.
+fn seed<R>(f: impl FnOnce(&str) -> R, shared: &SharedSession) -> R {
+    let at = shared.session().access_token.clone();
+    tokio::task::block_in_place(|| f(at.expose()))
 }
 
 /// Output until it holds `want`, or the close (and the output before it).
@@ -139,41 +144,22 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
         };
         let me = admin.session.user.id;
         let shared = SharedSession::new(admin.session);
-        let pinned = ss::public_key(&KEY);
-        let host = Uuid::new_v4();
-        let target = telnet(port);
-        let go = |pinned: Option<[u8; 32]>| {
-            let (c, shared, target) = (&c, &shared, &target);
-            async move {
-                start(
-                    c,
-                    shared,
-                    Start {
-                        pinned: pinned.as_ref(),
-                        user: me,
-                        host,
-                        target,
-                        kind: Kind::Terminal,
-                        size: Some(SIZE),
-                        command: None,
-                        level: Level::PerSession,
-                        metrics: false,
-                        ignore_mounts: Vec::new(),
-                        monitor: Default::default(),
-                        approval: None,
-                    },
-                )
-                .await
-            }
-        };
+        let go = |host: Uuid| start(&c, &shared, on(host, Kind::Terminal));
+
+        // Not handed over yet: unavailable, saying what to do.
+        match go(Uuid::new_v4()).await {
+            Err(StartError::Unavailable(m)) => assert_eq!(m, opnterm_proto::hub::NOT_MOVED),
+            other => panic!("{other:?}"),
+        }
+        let host = seed(
+            |at| moved::Moved::new(&s, at, me).telnet(&s, at, port),
+            &shared,
+        );
 
         // Off on the server (a new server starts with them on): unavailable,
         // so the app connects directly.
         set_levels(&c, &shared, false, false).await;
-        assert!(matches!(
-            go(Some(pinned)).await,
-            Err(StartError::Unavailable(_))
-        ));
+        assert!(matches!(go(host).await, Err(StartError::Unavailable(_))));
         admin_set_settings(
             &c,
             &shared,
@@ -202,18 +188,8 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
         admin_set_server_sessions(&c, &shared, me, true)
             .await
             .unwrap();
-        // A key that is not pinned, or another one: nothing is handed over.
-        match go(None).await {
-            Err(StartError::Unavailable(m)) => assert!(m.contains("not seen"), "{m}"),
-            other => panic!("{other:?}"),
-        }
-        match go(Some([1u8; 32])).await {
-            Err(StartError::Unavailable(m)) => assert!(m.contains("changed"), "{m}"),
-            other => panic!("{other:?}"),
-        }
-
         // Started, attached over the app's client.
-        let running = go(Some(pinned)).await.unwrap();
+        let running = go(host).await.unwrap();
         assert_eq!(running.host, host);
         let a = attach::attach_terminal(&c, &shared, running.id, SIZE)
             .await
@@ -274,26 +250,7 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
             access_expires_at: u64::MAX,
             refresh_token: "y".into(),
         });
-        let target = telnet(1);
-        let r = start(
-            &c,
-            &shared,
-            Start {
-                pinned: Some(&ss::public_key(&KEY)),
-                user: Uuid::new_v4(),
-                host: Uuid::new_v4(),
-                target: &target,
-                kind: Kind::Terminal,
-                size: None,
-                command: None,
-                level: Level::PerSession,
-                metrics: false,
-                ignore_mounts: Vec::new(),
-                monitor: Default::default(),
-                approval: None,
-            },
-        )
-        .await;
+        let r = start(&c, &shared, on(Uuid::new_v4(), Kind::Terminal)).await;
         assert!(matches!(r, Err(StartError::Unavailable(_))), "{r:?}");
     });
 }
@@ -344,12 +301,11 @@ async fn set_levels(c: &Client, shared: &SharedSession, per_session: bool, store
     .unwrap();
 }
 
-/// Level 2 from the app's side, against the SSH fixture: the credential is
-/// kept when a session starts, the session runs and is attached to, turning
-/// level 2 off deletes what was kept, and the host then falls back to level 1.
+/// An SSH host from the app's side: the app asks about its key, the answer
+/// syncs, and the session runs with the login of the workspace, which never
+/// reaches the server's disk readable.
 #[test]
-#[ignore = "needs docker"]
-fn level_2_end_to_end_with_the_apps_client() {
+fn an_ssh_host_runs_once_its_key_is_trusted() {
     let dir = tempfile::tempdir().unwrap();
     let key = b64(&KEY);
     let s = Server::start_with(
@@ -360,114 +316,47 @@ fn level_2_end_to_end_with_the_apps_client() {
             ("OPNTERM_RELAY_ALLOW", "127.0.0.1/32"),
         ],
     );
+    let sshd = ssh_host::SshHost::start();
     runtime().block_on(async {
         let (c, shared, me) = sign_up(&s).await;
-        set_levels(&c, &shared, true, true).await;
-        admin_set_server_sessions(&c, &shared, me, true)
-            .await
-            .unwrap();
-        let pinned = ss::public_key(&KEY);
-        let host = Uuid::new_v4();
-        let ssh = |known: Vec<ss::KnownKey>| Target {
-            protocol: Protocol::Ssh,
-            address: "127.0.0.1".into(),
-            port: 2222,
-            username: "opnterm".into(),
-            secret: Secret::Password {
-                password: zeroize::Zeroizing::new("opnterm".into()),
+        let (m, host) = seed(
+            |at| {
+                let m = moved::Moved::new(&s, at, me);
+                let host = m.ssh(&s, at, sshd.port);
+                (m, host)
             },
-            known_hosts: known,
-            jump: None,
-            algorithms: vec![],
-        };
-        let go = |target: Target, level: Level| {
-            let (c, shared, pinned) = (&c, &shared, &pinned);
-            async move {
-                start(
-                    c,
-                    shared,
-                    Start {
-                        pinned: Some(pinned),
-                        user: me,
-                        host,
-                        target: &target,
-                        kind: Kind::Terminal,
-                        size: Some(SIZE),
-                        command: None,
-                        level,
-                        metrics: true,
-                        ignore_mounts: Vec::new(),
-                        monitor: Default::default(),
-                        approval: None,
-                    },
-                )
-                .await
-            }
-        };
-
-        // The server has not seen the host's key trusted: the app asks.
-        let known = match go(ssh(vec![]), Level::Stored).await {
+            &shared,
+        );
+        let go = || start(&c, &shared, on(host, Kind::Terminal));
+        match go().await {
             Err(StartError::HostKeyUnknown {
                 host,
                 port,
-                algorithm,
                 fingerprint,
                 ..
-            }) => ss::KnownKey {
-                host,
-                port,
-                algorithm,
-                fingerprint_sha256: fingerprint,
-            },
+            }) => {
+                assert_eq!((host.as_str(), port), ("127.0.0.1", sshd.port));
+                seed(|at| m.trust(&s, at, port, &fingerprint), &shared);
+            }
             other => panic!("{other:?}"),
-        };
-        let running = go(ssh(vec![known.clone()]), Level::Stored).await.unwrap();
-        assert_eq!(running.level, Level::Stored);
-
-        // Kept on the server, with "Collect metrics".
-        let kept = level2::stored_credentials(&c, &shared).await.unwrap();
-        assert_eq!(kept.credentials.len(), 1);
-        assert_eq!(
-            (kept.credentials[0].host, kept.credentials[0].metrics),
-            (host, true)
-        );
-
-        // Attached over the app's client.
+        }
+        let running = go().await.unwrap();
         let mut h = attach::attach_terminal(&c, &shared, running.id, SIZE)
             .await
             .unwrap()
             .handle;
         h.input
-            .send(SessionInput::Data(b"echo kept-$((40+2))\r".to_vec().into()))
+            .send(SessionInput::Data(b"typed over ssh\r".to_vec().into()))
             .await
             .unwrap();
-        read_until(&mut h, "kept-42").await;
-        end_server_session(&c, &shared, running.id).await.unwrap();
-
-        // Level 2 off: what was kept is deleted, and the host falls back to
-        // level 1 (handed over for the session only).
-        set_levels(&c, &shared, true, false).await;
-        assert!(
-            level2::stored_credentials(&c, &shared)
-                .await
-                .unwrap()
-                .credentials
-                .is_empty()
-        );
-        let running = go(ssh(vec![known]), Level::Stored).await.unwrap();
-        assert_eq!(running.level, Level::PerSession);
-        assert!(
-            level2::stored_credentials(&c, &shared)
-                .await
-                .unwrap()
-                .credentials
-                .is_empty()
-        );
+        read_until(&mut h, "> typed over ssh").await;
         end_server_session(&c, &shared, running.id).await.unwrap();
     });
-    // The password never reached the disk.
     s.stop();
-    assert!(files_with(dir.path(), b"\"opnterm\"").is_empty());
+    for needle in [ssh_host::PASSWORD, "typed over ssh"] {
+        let hits = files_with(dir.path(), needle.as_bytes());
+        assert!(hits.is_empty(), "{needle} in {hits:?}");
+    }
 }
 
 /// The tmux browser of a host that runs on the server: commands run on a
@@ -493,57 +382,28 @@ fn commands_run_on_a_files_session() {
         admin_set_server_sessions(&c, &shared, me, true)
             .await
             .unwrap();
-        let pinned = ss::public_key(&KEY);
-        let go = |target: Target, kind: Kind| {
-            let (c, shared, pinned) = (&c, &shared, &pinned);
-            async move {
-                start(
-                    c,
-                    shared,
-                    Start {
-                        pinned: Some(pinned),
-                        user: me,
-                        host: Uuid::new_v4(),
-                        target: &target,
-                        kind,
-                        size: None,
-                        command: None,
-                        level: Level::PerSession,
-                        metrics: false,
-                        ignore_mounts: Vec::new(),
-                        monitor: Default::default(),
-                        approval: None,
-                    },
-                )
-                .await
-            }
-        };
-        let mut ssh = Target {
-            protocol: Protocol::Ssh,
-            address: "127.0.0.1".into(),
-            port: 2222,
-            username: "opnterm".into(),
-            secret: Secret::Password {
-                password: zeroize::Zeroizing::new("opnterm".into()),
+        let (m, ssh, telnet) = seed(
+            |at| {
+                let m = moved::Moved::new(&s, at, me);
+                let login = moved::login(m.ws, "opnterm", "opnterm");
+                let ssh = m.ssh_as(&s, at, 2222, &login);
+                let telnet = m.telnet(&s, at, port);
+                (m, ssh, telnet)
             },
-            known_hosts: vec![],
-            jump: None,
-            algorithms: vec![],
-        };
+            &shared,
+        );
+        let go = |host: Uuid, kind: Kind| start(&c, &shared, on(host, kind));
         if let Err(StartError::HostKeyUnknown {
-            host,
             port,
             algorithm,
             fingerprint,
             ..
-        }) = go(ssh.clone(), Kind::Files).await
+        }) = go(ssh, Kind::Files).await
         {
-            ssh.known_hosts = vec![ss::KnownKey {
-                host,
-                port,
-                algorithm,
-                fingerprint_sha256: fingerprint,
-            }];
+            let mut key = moved::known(port, &fingerprint);
+            key.algorithm = algorithm;
+            let e = moved::env(m.ws, "known_host", key);
+            seed(|at| m.put(&s, at, Uuid::new_v4(), &e), &shared);
         }
         let files = go(ssh, Kind::Files).await.unwrap();
 
@@ -628,7 +488,7 @@ fn commands_run_on_a_files_session() {
                 .await
                 .is_err()
         );
-        let telnet = go(telnet(port), Kind::Terminal).await.unwrap();
+        let telnet = go(telnet, Kind::Terminal).await.unwrap();
         assert!(
             server_session_exec(&c, &shared, telnet.id, "true")
                 .await
@@ -683,27 +543,11 @@ fn level_1_writes_nothing_of_a_session_to_disk() {
             .await
             .unwrap();
         let pinned = ss::public_key(&KEY);
-        let target = telnet(port);
-        let running = start(
-            &c,
+        let host = seed(
+            |at| moved::Moved::new(&s, at, me).telnet(&s, at, port),
             &shared,
-            Start {
-                pinned: Some(&pinned),
-                user: me,
-                host: Uuid::new_v4(),
-                target: &target,
-                kind: Kind::Terminal,
-                size: Some(SIZE),
-                command: None,
-                level: Level::PerSession,
-                metrics: false,
-                ignore_mounts: Vec::new(),
-                monitor: Default::default(),
-                approval: None,
-            },
-        )
-        .await
-        .unwrap();
+        );
+        let running = start(&c, &shared, on(host, Kind::Terminal)).await.unwrap();
         let mut h = attach::attach_terminal(&c, &shared, running.id, SIZE)
             .await
             .unwrap()

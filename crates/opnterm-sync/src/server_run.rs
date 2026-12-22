@@ -4,16 +4,15 @@
 //!
 //! The rule (Q8): the apps never depend on the server to connect. Anything
 //! that keeps the server from running the session (it can't be reached,
-//! server sessions are off or not allowed, the sessions key is not pinned
-//! or changed, too many sessions, an address it may not connect to) is
+//! server sessions are off or not allowed, the workspace is not handed over
+//! to it yet, the host needs something only this device has, an address it
+//! may not connect to) is
 //! [`StartError::Unavailable`], and the caller connects directly instead,
 //! saying why ([`fallback_note`]). Only the host itself answering badly
 //! (a host key to check, signing in failing) is reported as such.
 //!
-//! A host set to keep its credential on the server (level 2) stores it
-//! there at each start, so the server always has the current one; while
-//! the server keeps no credentials, it runs level 1 sessions instead (the
-//! credential handed over for that session only).
+//! A session starts by its host's id: the server reads the address and
+//! login from the workspace it was handed (#131), as last synced.
 
 pub use opnterm_core::hub_target::{algorithm_names, known_keys};
 use opnterm_proto::level2::{MonitorExtras, StoreRequest};
@@ -54,82 +53,43 @@ pub enum StartError {
 }
 
 /// What to start.
-pub struct Start<'a> {
-    /// The server's sessions key as pinned on this device.
-    pub pinned: Option<&'a [u8; 32]>,
-    /// This account's id on the server.
-    pub user: Uuid,
+#[derive(Debug, Clone)]
+pub struct Start {
     /// The host's id in the vault.
     pub host: Uuid,
-    pub target: &'a Target,
+    /// This device starts none of the host's port forwards for it (see
+    /// `StartRequest::no_forwards`).
+    pub no_forwards: bool,
     pub kind: Kind,
     pub size: Option<Size>,
     pub command: Option<String>,
-    /// The host's setting: level 2 keeps the credential on the server
-    /// (replacing what it kept), level 1 hands it over for this session.
-    pub level: Level,
-    /// Level 2: collect the host's metrics on the server.
-    pub metrics: bool,
-    /// Level 2: mounts and filesystem types the server's disk alerts skip.
-    pub ignore_mounts: Vec<String>,
-    /// Level 2: the rest of the host's Monitoring settings.
-    pub monitor: MonitorExtras,
     /// An approved request for this start, when a rule holds it (#110).
     pub approval: Option<Uuid>,
 }
 
+/// Why the server can't run it. For a host it can't connect to by itself
+/// (`Forbidden`), or doesn't have yet (`NotFound`), its own words say which.
 fn unavailable(e: SyncError) -> StartError {
-    StartError::Unavailable(e.user_message())
+    use opnterm_proto::ErrorCode::{Forbidden, NotFound};
+    StartError::Unavailable(match &e {
+        SyncError::Api(a) if matches!(a.code, Forbidden | NotFound) => {
+            crate::server_text(&a.message)
+        }
+        _ => e.user_message(),
+    })
 }
 
-/// Hands the host over and starts the session.
+/// Starts the session.
 pub async fn start<T: Transport>(
     client: &ServerClient<T>,
     shared: &SharedSession,
-    s: Start<'_>,
+    s: Start,
 ) -> Result<Running, StartError> {
-    let status = crate::server_sessions(client, shared)
-        .await
-        .map_err(unavailable)?;
-    let level = effective_level(&status, s.level).ok_or_else(|| {
-        StartError::Unavailable("server sessions are not on for your account on this server".into())
-    })?;
-    let bundle = pin::seal_for(
-        s.pinned,
-        status.key.as_ref().map(|k| k.as_bytes()),
-        s.user,
-        s.host,
-        level,
-        crate::unix_now() as i64,
-        s.target,
-    )
-    .map_err(|e| match e {
-        SyncError::SessionsKey(p) => StartError::Unavailable(p.user_message()),
-        e => unavailable(e),
-    })?;
-    let (handoff, stored) = match level {
-        Level::PerSession => {
-            let h = crate::hand_off(client, shared, &bundle)
-                .await
-                .map_err(unavailable)?;
-            (Some(h.handoff), None)
-        }
-        Level::Stored => {
-            let req = StoreRequest {
-                bundle,
-                metrics: s.metrics,
-                ignore_mounts: Some(crate::level2::clamp_ignore(s.ignore_mounts)),
-                monitor: s.monitor,
-            };
-            crate::store_credential(client, shared, s.host, &req)
-                .await
-                .map_err(unavailable)?;
-            (None, Some(s.host))
-        }
-    };
     let req = StartRequest {
-        handoff,
-        stored,
+        host: Some(s.host),
+        no_forwards: s.no_forwards,
+        handoff: None,
+        stored: None,
         kind: s.kind,
         size: s.size,
         command: s.command,

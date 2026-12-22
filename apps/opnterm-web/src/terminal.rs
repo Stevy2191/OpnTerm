@@ -1313,20 +1313,14 @@ impl Ask for PageAsk {
         Box::pin(async move { rx.await.ok().flatten() })
     }
 
+    fn save_trusted(&self, entry: KnownHostEntry) -> LocalBoxFuture<'static, Result<(), String>> {
+        Box::pin(save_known_host(self.ctx, self.workspace, entry))
+    }
+
     fn trusted(&self, entry: KnownHostEntry) {
         let (ctx, terms, ws, tab) = (self.ctx, self.terms, self.workspace, self.tab);
         leptos::task::spawn_local(async move {
-            let Some(mut a) = ctx.take_when_free().await else {
-                return;
-            };
-            let res = a.save_known_host(ws, &entry, browser::unix_ms()).await;
-            // Keep the stored items current (as every other change does): a
-            // reload starts from them, and would ask about the key again
-            // until its first sync had pulled the known host back.
-            let stored = (crate::app::cache_key(a.user().id), a.cache().to_json());
-            ctx.put_back(a);
-            browser::save(&stored.0, &stored.1).await;
-            if let Err(e) = res {
+            if let Err(e) = save_known_host(ctx, ws, entry).await {
                 let text =
                     format!("The host key is trusted for this session but was not saved: {e}");
                 let shown = terms.live.with_value(|l| l.contains_key(&tab));
@@ -1341,7 +1335,21 @@ impl Ask for PageAsk {
     }
 }
 
-/// Opens `host` of `workspace` in a new tab, where `place` says.
+/// Saves a trusted host key in `ws` and syncs it.
+async fn save_known_host(ctx: Ctx, ws: WorkspaceId, entry: KnownHostEntry) -> Result<(), String> {
+    let Some(mut a) = ctx.take_when_free().await else {
+        return Err("the vault is locked or busy".into());
+    };
+    let res = a.save_known_host(ws, &entry, browser::unix_ms()).await;
+    // Keep the stored items current (as every other change does): a
+    // reload starts from them, and would ask about the key again
+    // until its first sync had pulled the known host back.
+    let stored = (crate::app::cache_key(a.user().id), a.cache().to_json());
+    ctx.put_back(a);
+    browser::save(&stored.0, &stored.1).await;
+    res
+}
+
 /// The plan for `host`: a saved host's, or a quick-connect host's.
 fn plan_for(
     ctx: Ctx,

@@ -54,8 +54,8 @@ use opnterm_ui::{Rail, RailEvent};
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
 
 use crate::connect::{
-    LogAction, ServerRoute, auto_retry_text, error_text, level_of, log_action, log_dir,
-    mismatch_of, server_target, target, with_forwards, with_note,
+    LogAction, ServerRoute, auto_retry_text, error_text, log_action, log_dir, mismatch_of, target,
+    with_forwards, with_note,
 };
 use crate::install;
 use crate::menus;
@@ -3736,7 +3736,7 @@ impl Shell {
                     let why = match server {
                         None | Some(Ok(None)) => None,
                         Some(Err(why)) => Some(why),
-                        Some(Ok(Some(route))) => {
+                        Some(Ok(Some(mut route))) => {
                             match route
                                 .start(opnterm_proto::server_sessions::Kind::Files, None)
                                 .await
@@ -4400,7 +4400,7 @@ impl Shell {
                 self.forwards_elsewhere.remove(&tab);
             }
         }
-        let server = self.server_route(tab, &plan, session.as_deref(), !configured.is_empty(), cx);
+        let server = self.server_route(tab, &plan, session.as_deref(), cx);
         self.server_tabs.direct_once.remove(&tab);
         let forwards = forwards_to_start(configured, owner.is_some() || in_tunnel);
         let dialer = opnterm_ui::networks::dialer(self.data.read(cx), &plan);
@@ -4506,45 +4506,44 @@ impl Shell {
     fn server_route_for_files(
         &self,
         plan: &ConnectPlan,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> Result<Option<ServerRoute>, String> {
-        self.route_with(plan, server_target(plan, false), None, None, None, cx)
-            .map(Some)
+        if self.is_quick(plan) {
+            return Ok(None);
+        }
+        self.route_with(plan, None, None, None, None, cx).map(Some)
+    }
+
+    /// A quick-connect host: it isn't saved, so the server doesn't have it.
+    fn is_quick(&self, plan: &ConnectPlan) -> bool {
+        self.quick_hosts.contains_key(&plan.host.id)
     }
 
     fn route_with(
         &self,
         plan: &ConnectPlan,
-        target: Result<opnterm_proto::server_sessions::Target, String>,
+        off: Option<String>,
         command: Option<String>,
         attached: Option<uuid::Uuid>,
         approval: Option<uuid::Uuid>,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> Result<ServerRoute, String> {
         let ws = plan.host.workspace;
         let Some((client, shared)) = opnterm_ui::ServerSessions::live_for(&self.data, ws, cx)
         else {
             return Err("this workspace isn\u{2019}t signed in to its server".into());
         };
-        let pinned = self
-            .data
-            .read(cx)
-            .server_session(ws)
-            .ok()
-            .flatten()
-            .and_then(|r| r.sessions_key);
         Ok(ServerRoute {
             client,
             shared,
-            pinned,
             host: plan.host.id.0,
-            target,
+            off,
+            // The server says no to a terminal on a host with forwards:
+            // they run on this computer.
+            no_forwards: false,
+            unsent: opnterm_ui::sync_runner::send_changes(&self.data, ws, cx),
             command,
             attached,
-            level: level_of(plan.settings.server_sessions.value),
-            metrics: plan.metrics,
-            ignore_mounts: plan.ignore_mounts.clone(),
-            monitor: opnterm_sync::level2::extras_of(&plan.monitor),
             automatic: opnterm_state::server_route::automatic_check(plan),
             approval,
         })
@@ -4558,8 +4557,7 @@ impl Shell {
         tab: TabId,
         plan: &ConnectPlan,
         tmux: Option<&str>,
-        forwards: bool,
-        cx: &App,
+        cx: &mut Context<Self>,
     ) -> Result<Option<ServerRoute>, String> {
         // "Connect from this device" at the session limit (#116).
         if self.server_tabs.direct_once.contains(&tab) {
@@ -4567,14 +4565,10 @@ impl Shell {
         }
         let attached = self.host_tabs.get(&tab).and_then(|h| h.server);
         let on = plan.settings.server_sessions.value.is_on();
-        if !on && attached.is_none() {
+        if (!on && attached.is_none()) || self.is_quick(plan) {
             return Ok(None);
         }
-        let target = if on {
-            server_target(plan, forwards)
-        } else {
-            Err("server sessions are off for this host".into())
-        };
+        let off = (!on).then(|| "server sessions are off for this host".to_string());
         let run = self.host_tabs.get(&tab).and_then(|h| h.run.clone());
         let command = match (plan.host.protocol, tmux) {
             _ if run.is_some() => run,
@@ -4585,7 +4579,7 @@ impl Shell {
             .host_tabs
             .get(&tab)
             .and_then(|h| h.approval.first().copied());
-        self.route_with(plan, target, command, attached, approval, cx)
+        self.route_with(plan, off, command, attached, approval, cx)
             .map(Some)
     }
 

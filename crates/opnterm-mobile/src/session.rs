@@ -502,7 +502,7 @@ impl Session {
             let why = match route {
                 Ok(None) => None,
                 Err(why) => Some(why),
-                Ok(Some(route)) => match route
+                Ok(Some(mut route)) => match route
                     .start(opnterm_proto::server_sessions::Kind::Files, None)
                     .await
                 {

@@ -183,12 +183,11 @@ fn KeepLogins() -> impl IntoView {
         leptos::task::spawn_local(async move {
             let mut bad = Vec::new();
             for (id, name) in hosts {
-                let plan = ctx
-                    .with_ws(|w| opnterm_web_core::connect::plan(w, id, &[]))
-                    .ok_or_else(|| "the workspace is locked".to_string())
-                    .and_then(|p| p.map_err(|e| e.to_string()));
-                let r = match plan {
-                    Ok(plan) => opnterm_web_core::server::keep_for_checks(&net, &plan).await,
+                let checks = ctx
+                    .with_ws(|w| opnterm_web_core::server::Checks::of(w, id))
+                    .unwrap_or_else(|| Err("the workspace is locked".to_string()));
+                let r = match checks {
+                    Ok(c) => opnterm_web_core::server::keep_for_checks(&net, c).await,
                     Err(e) => Err(e),
                 };
                 if let Err(e) = r {

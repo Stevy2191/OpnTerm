@@ -826,8 +826,10 @@ impl Core {
         {
             return None;
         }
-        let route = self.server_route(&host_id, None).ok().flatten()?;
-        route.target.as_ref().ok()?;
+        let route = self.route_for(&host_id, None, false).ok().flatten()?;
+        if route.off.is_some() {
+            return None;
+        }
         let list = self
             .runtime
             .block_on(async {
@@ -967,7 +969,7 @@ impl Core {
     /// `Ok(None)` when it isn't (off for the host, nothing to attach to
     /// again), `Err` why it can't be now (the phone connects itself then).
     pub(crate) fn server_route(
-        &self,
+        self: &std::sync::Arc<Self>,
         host_id: &str,
         command: Option<String>,
     ) -> Result<Option<opnterm_state::server_route::ServerRoute>, String> {
@@ -978,12 +980,41 @@ impl Core {
     /// list), which never attaches to a terminal's session again, so it
     /// goes through the server only with server sessions on for the host.
     pub(crate) fn server_route_with(
+        self: &std::sync::Arc<Self>,
+        host_id: &str,
+        command: Option<String>,
+        files: bool,
+    ) -> Result<Option<opnterm_state::server_route::ServerRoute>, String> {
+        let mut route = self.route_for(host_id, command, files)?;
+        // The server connects with what it has: this phone's changes go
+        // there first.
+        let unsent = route.as_ref().and_then(|r| {
+            let data = self.data();
+            let ws = Self::host_workspace(&data, r.host).ok()?;
+            data.has_unsent(ws).then_some(ws)
+        });
+        if let (Some(r), Some(ws)) = (&mut route, unsent) {
+            let core = self.clone();
+            r.unsent = Some(Box::pin(async move {
+                tokio::task::spawn_blocking(move || {
+                    core.sync_servers();
+                    !core.data().has_unsent(ws)
+                })
+                .await
+                .unwrap_or(false)
+            }));
+        }
+        Ok(route)
+    }
+
+    /// [`Self::server_route_with`], without sending this phone's changes.
+    fn route_for(
         &self,
         host_id: &str,
         command: Option<String>,
         files: bool,
     ) -> Result<Option<opnterm_state::server_route::ServerRoute>, String> {
-        use opnterm_state::server_route::{ServerRoute, level_of, server_target};
+        use opnterm_state::server_route::ServerRoute;
         if host_id.starts_with(QUICK) {
             return Ok(None);
         }
@@ -1029,28 +1060,17 @@ impl Core {
         let Some((client, shared)) = live else {
             return Err("this workspace isn\u{2019}t signed in to its server".into());
         };
-        let pinned = data
-            .server_session(ws_id)
-            .ok()
-            .flatten()
-            .and_then(|r| r.sessions_key);
-        let target = if on {
-            server_target(&plan, false)
-        } else {
-            Err("server sessions are off for this host".into())
-        };
+        let off = (!on).then(|| "server sessions are off for this host".to_string());
         Ok(Some(ServerRoute {
             client,
             shared,
-            pinned,
             host: uuid,
-            target,
+            off,
+            // The phone starts no forwards.
+            no_forwards: true,
+            unsent: None,
             command: command.filter(|_| host.protocol == Protocol::Ssh),
             attached,
-            level: level_of(plan.settings.server_sessions.value),
-            metrics: plan.metrics,
-            ignore_mounts: plan.ignore_mounts.clone(),
-            monitor: opnterm_sync::level2::extras_of(&plan.monitor),
             automatic: opnterm_state::server_route::automatic_check(&plan),
             // An approved request for this terminal (#110), when a rule
             // held it.

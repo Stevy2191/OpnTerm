@@ -211,6 +211,11 @@ pub async fn put_settings(
                 .end_level(level, "an admin turned server sessions off");
         }
     }
+    if !policy.per_session && !policy.stored {
+        state
+            .live
+            .end_by_host("an admin turned server sessions off");
+    }
     if let Some(d) = &s.discovery {
         crate::discovery::settings_changed(&state, d);
     }
