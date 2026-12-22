@@ -10,7 +10,8 @@ mod options;
 mod probe;
 
 pub use command::{
-    RunAs, ShellKind, check_typed, command, needs_admin, parse_targets, script_warning,
+    RunAs, ShellKind, check_typed, command, names_address, needs_admin, parse_targets,
+    script_warning,
 };
 pub use library::{Entry, LIBRARY, NmapPrefs, SavedBody, SavedScan, fill_target, strip_target};
 pub use options::{Group, OPTIONS, Opt, SPEEDS, Scan, ValueKind, clashes, option};

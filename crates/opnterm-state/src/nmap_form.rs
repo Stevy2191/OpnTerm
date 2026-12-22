@@ -4,7 +4,7 @@
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::nmap::{
     Entry, RunAs, SavedBody, SavedScan, Scan, ShellKind, check_typed, command, fill_target,
-    needs_admin, strip_target,
+    names_address, needs_admin, strip_target,
 };
 
 /// Where the scan runs.
@@ -21,7 +21,7 @@ pub enum RunFrom {
 
 pub struct NmapForm {
     pub from: RunFrom,
-    /// What to scan, as typed.
+    /// What to scan, as typed. Change it with `set_targets`.
     pub targets: String,
     scan: Scan,
     /// The command edited by hand: it wins over the options.
@@ -43,6 +43,30 @@ impl NmapForm {
             program: local_program,
             sudo,
         }
+    }
+
+    /// Where this computer's nmap is now: it may be installed while the page
+    /// is open.
+    pub fn set_local_program(&mut self, program: String) {
+        self.program = program;
+    }
+
+    /// The target box changed. A command edited by hand follows it, where the
+    /// old target stands in it.
+    pub fn set_targets(&mut self, targets: String) {
+        if let Some(text) = &mut self.typed {
+            *text = strip_target(text, &self.targets);
+        }
+        self.targets = targets;
+    }
+
+    /// The edited command has its own target, so the target box does nothing.
+    pub fn ignores_target(&self) -> bool {
+        !self.targets.trim().is_empty()
+            && self
+                .typed
+                .as_ref()
+                .is_some_and(|t| !strip_target(t, &self.targets).contains("{target}"))
     }
 
     pub fn scan(&self) -> &Scan {
@@ -147,10 +171,13 @@ impl NmapForm {
         }
     }
 
-    /// Saving keeps an address: the text was typed and the target is not
-    /// in it.
+    /// Saving keeps an address: in the typed text or the extra flags, or the
+    /// typed text has no place for the target.
     pub fn keeps_address(&self) -> bool {
-        matches!(self.to_save(), SavedBody::Typed(t) if !t.contains("{target}"))
+        match self.to_save() {
+            SavedBody::Typed(t) => !t.contains("{target}") || names_address(&t),
+            SavedBody::Options(s) => names_address(&s.extra),
+        }
     }
 
     /// On Windows there is no `sudo` to write: the page says what to do.

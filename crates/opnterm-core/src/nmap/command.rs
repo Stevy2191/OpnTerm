@@ -113,6 +113,14 @@ fn is_ipv6(target: &str) -> bool {
     addr.parse::<Ipv6Addr>().is_ok()
 }
 
+/// Whether `text` (a command or flags) has an IP address in it. A name is not
+/// told from any other word.
+pub fn names_address(text: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || "=,'\"".contains(c))
+        .map(|w| w.trim_start_matches("-D").trim_start_matches("-S"))
+        .any(|w| is_ipv4(w) || is_ipv6(w))
+}
+
 /// An IPv4 address, range or network (nmap's `192.0.2.1-20,50` too).
 fn is_ipv4(target: &str) -> bool {
     let digits = |c: char| c.is_ascii_digit() || ".,-*/".contains(c);
@@ -297,7 +305,30 @@ pub fn check_typed(command: &str) -> Result<(), String> {
 
 /// A warning when `command` runs scripts that can disturb a device.
 pub fn script_warning(command: &str) -> Option<&'static str> {
-    const RISKY: [&str; 6] = ["intrusive", "dos", "exploit", "brute", "vuln", "fuzz"];
+    // The categories, then parts of the names of scripts in them.
+    const RISKY: [&str; 21] = [
+        "intrusive",
+        "dos",
+        "exploit",
+        "brute",
+        "vuln",
+        "fuzz",
+        "slowloris",
+        "flood",
+        "injection",
+        "backdoor",
+        "shellshock",
+        "heartbleed",
+        "poodle",
+        "xss",
+        "csrf",
+        "psexec",
+        "default-accounts",
+        "zone-transfer",
+        "http-enum",
+        "enum-users",
+        "enum-shares",
+    ];
     let words = split_words(command)
         .unwrap_or_else(|_| command.split_whitespace().map(str::to_string).collect());
     let mut words = words.iter();

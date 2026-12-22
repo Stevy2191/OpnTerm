@@ -4752,6 +4752,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         // Not typed into a later reconnect.
+        self.pending_quick.remove(&tab);
         self.pending_nmap.remove(&tab);
         Rc::make_mut(&mut self.content).messages.remove(&tab);
         if let Some(view) = self.content.terminals.get(&tab).cloned() {

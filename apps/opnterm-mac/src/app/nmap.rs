@@ -69,7 +69,7 @@ impl Shell {
                 let (data, modals) = (self.data.clone(), self.modals.clone());
                 let shell = resolve_shell(std::env::var("SHELL").ok().as_deref());
                 let kind = ShellKind::of(&shell);
-                let view = cx.new(|cx| NmapView::new(data, modals, kind, local_program(), cx));
+                let view = cx.new(|cx| NmapView::new(data, modals, kind, local_program, cx));
                 let sub = cx.subscribe(&view, |this: &mut Shell, _, ev: &NmapEvent, cx| {
                     let NmapEvent::Run { from, command } = ev;
                     this.run_nmap(*from, command.clone(), cx);

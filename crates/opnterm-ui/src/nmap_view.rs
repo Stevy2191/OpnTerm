@@ -67,6 +67,8 @@ pub struct NmapView {
     modals: Entity<ModalLayer>,
     focus: FocusHandle,
     form: NmapForm,
+    /// Finds this computer's nmap, again at each Run.
+    local_program: fn() -> String,
     targets: Entity<TextField>,
     command: Entity<TextField>,
     extra: Entity<TextField>,
@@ -126,7 +128,7 @@ impl NmapView {
         data: Entity<AppData>,
         modals: Entity<ModalLayer>,
         shell: ShellKind,
-        local_program: String,
+        local_program: fn() -> String,
         cx: &mut Context<Self>,
     ) -> Self {
         let targets = cx.new(|cx| {
@@ -150,7 +152,7 @@ impl NmapView {
                 TextFieldEvent::Submit => this.run(cx),
                 TextFieldEvent::Cancel => {}
                 TextFieldEvent::Changed => {
-                    this.form.targets = f.read(cx).text().to_string();
+                    this.form.set_targets(f.read(cx).text().to_string());
                     this.changed(cx);
                 }
             }),
@@ -201,7 +203,8 @@ impl NmapView {
             data,
             modals,
             focus: cx.focus_handle(),
-            form: NmapForm::new(shell, local_program, !cfg!(windows)),
+            form: NmapForm::new(shell, local_program(), !cfg!(windows)),
+            local_program,
             targets,
             command,
             extra,
@@ -326,6 +329,10 @@ impl NmapView {
     }
 
     fn run(&mut self, cx: &mut Context<Self>) {
+        if self.form.from == RunFrom::ThisComputer {
+            self.form.set_local_program((self.local_program)());
+            self.changed(cx);
+        }
         if let Ok(command) = self.ready(cx) {
             self.missing = None;
             cx.emit(NmapEvent::Run {
@@ -778,6 +785,11 @@ impl NmapView {
         if self.form.windows_admin_note() {
             panel = panel.child(warn(
                 "This needs Npcap, and OpnTerm may have to be started as administrator.",
+            ));
+        }
+        if self.form.ignores_target() {
+            panel = panel.child(warn(
+                "The edited command has its own target: the Target box does not change it.",
             ));
         }
         let run = button("nmap-run", "Run", ButtonKind::Primary, theme);

@@ -6,8 +6,8 @@ use std::collections::HashSet;
 
 use opnterm_core::nmap::{
     LIBRARY, NmapPrefs, OPTIONS, Os, PROBE_COMMAND, Probe, RunAs, SavedBody, Scan, ShellKind,
-    check_typed, clashes, command, fill_target, find_local, install_command, needs_admin, option,
-    parse_probe, parse_targets, script_warning, strip_target,
+    check_typed, clashes, command, fill_target, find_local, install_command, names_address,
+    needs_admin, option, parse_probe, parse_targets, script_warning, strip_target,
 };
 
 fn scan(ids: &[(&str, &str)]) -> Scan {
@@ -316,6 +316,35 @@ fn risky_scripts_warn() {
         "nmap vuln.example",
     ] {
         assert!(script_warning(c).is_none(), "{c}");
+    }
+}
+
+#[test]
+fn disturbing_scripts_without_a_telling_name_warn_too() {
+    for name in [
+        "http-slowloris",
+        "smb-flood",
+        "http-sql-injection",
+        "ftp-vsftpd-backdoor",
+    ] {
+        let c = format!("nmap --script {name} x");
+        assert!(script_warning(&c).is_some(), "{c}");
+    }
+}
+
+#[test]
+fn addresses_are_seen_in_a_command() {
+    for c in [
+        "nmap {target} 192.0.2.9",
+        "nmap --exclude=192.0.2.0/24 {target}",
+        "nmap -D192.0.2.9 {target}",
+        "nmap -6 2001:db8::1",
+        "nmap '192.0.2.9'",
+    ] {
+        assert!(names_address(c), "{c}");
+    }
+    for c in ["nmap -p 80,443 --open {target}", "nmap -p 1-100 {target}"] {
+        assert!(!names_address(c), "{c}");
     }
 }
 

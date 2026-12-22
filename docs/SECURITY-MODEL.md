@@ -459,8 +459,8 @@ copy you installed, on this computer or on an SSH host.
   or after its startup snippet, and only once a look (`command -v nmap`) found nmap there.
   An approval rule for opening terminals holds it too.
 - **Nothing is kept.** The page stores no targets, commands or results; saved scans leave
-  the target out, unless a command edited by hand has another address in it, which the
-  page says when saving. A session log or command history you turned on records the
+  the target out, but keep any other address you typed in the command or the extra
+  flags; the page says so when it sees an IP address there. A session log or command history you turned on records the
   terminal like any other.
 
 ## Updating the server

@@ -125,3 +125,49 @@ fn a_new_device_replaces_a_command_typed_for_another() {
     assert!(!f.is_typed());
     assert_eq!(f.command().unwrap(), "nmap --top-ports 100 192.0.2.9");
 }
+
+#[test]
+fn a_typed_command_follows_the_target_box() {
+    let mut f = form();
+    f.set_targets("192.0.2.5".into());
+    f.edit_command("nmap -F 192.0.2.5 --reason".into());
+    // As typed in the box, one key at a time.
+    for t in ["192.0.2.", "", "192.0.2.9"] {
+        f.set_targets(t.into());
+    }
+    assert!(f.is_typed());
+    assert_eq!(f.command().unwrap(), "nmap -F 192.0.2.9 --reason");
+    assert!(!f.ignores_target());
+}
+
+#[test]
+fn a_typed_command_with_its_own_address_says_so() {
+    let mut f = form();
+    f.set_targets("192.0.2.5".into());
+    f.edit_command("nmap -F 192.0.2.7".into());
+    assert!(f.ignores_target());
+    f.back_to_options();
+    assert!(!f.ignores_target());
+}
+
+#[test]
+fn a_second_address_is_kept_and_told() {
+    let mut f = form();
+    f.set_targets("192.0.2.5".into());
+    f.edit_command("nmap 192.0.2.5 192.0.2.9".into());
+    assert!(f.keeps_address());
+    f.back_to_options();
+    assert!(!f.keeps_address());
+    f.set_extra("--exclude 192.0.2.9".into());
+    assert!(f.keeps_address());
+}
+
+#[test]
+fn an_nmap_installed_meanwhile_is_used() {
+    let mut f = NmapForm::new(ShellKind::PowerShell, "nmap".into(), false);
+    f.pick(&LIBRARY[2]);
+    f.set_targets("192.0.2.5".into());
+    let path = r"C:\Program Files (x86)\Nmap\nmap.exe";
+    f.set_local_program(path.into());
+    assert!(f.command().unwrap().contains(path));
+}
