@@ -94,7 +94,7 @@ impl Focusable for NmapView {
 }
 
 /// What "This computer" is called here.
-fn this_computer() -> &'static str {
+pub fn this_computer() -> &'static str {
     if cfg!(target_os = "macos") {
         "This Mac"
     } else {

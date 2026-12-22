@@ -27,7 +27,7 @@ pub enum Probe {
 
 /// Run on an SSH host before a scan: only looks. Under `sh`, so it works
 /// whatever the login shell is, with Homebrew's folders on the PATH.
-pub const PROBE_COMMAND: &str = "sh -c 'PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin\"; \
+pub const PROBE_COMMAND: &str = "sh -c 'PATH=\"$PATH:/usr/local/bin:/opt/homebrew/bin:/opt/local/bin:/snap/bin\"; \
      if command -v nmap >/dev/null 2>&1; then echo opnterm-nmap=yes; \
      else echo opnterm-nmap=no; fi; \
      echo \"os=$(uname -s 2>/dev/null)\"; \
@@ -38,7 +38,14 @@ pub const PROBE_COMMAND: &str = "sh -c 'PATH=\"$PATH:/usr/local/bin:/opt/homebre
 pub const LOCAL_FOLDERS: &[&str] = if cfg!(windows) {
     &[r"C:\Program Files (x86)\Nmap", r"C:\Program Files\Nmap"]
 } else {
-    &["/usr/local/bin", "/opt/homebrew/bin"]
+    &[
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        "/opt/local/bin",
+        "/home/linuxbrew/.linuxbrew/bin",
+        "/snap/bin",
+        "/run/current-system/sw/bin",
+    ]
 };
 
 /// The system named by os-release's `ID` and `ID_LIKE`.

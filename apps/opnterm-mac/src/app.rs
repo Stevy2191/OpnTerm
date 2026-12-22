@@ -627,6 +627,9 @@ struct HostTab {
     /// A command it runs instead of the login shell: a container's shell
     /// from the Docker tool (#106). Not with tmux.
     run: Option<String>,
+    /// A bare login shell (a scan's tab): no tmux and no startup snippet,
+    /// whatever the host's settings say.
+    plain: bool,
     /// The session on the server this tab is attached to (server
     /// sessions), attached to again on reconnect. Closing the tab leaves
     /// it running there.
@@ -639,6 +642,17 @@ struct HostTab {
     /// The approved requests this tab was opened with (#110): handed to
     /// the server when it starts the session, and reported done once the
     /// tab connects.
+    approval: Vec<uuid::Uuid>,
+}
+
+/// How [`Shell::open_host_now`] opens a host's tab; see [`HostTab`].
+#[derive(Default)]
+struct Opening {
+    tmux: Option<String>,
+    server: Option<uuid::Uuid>,
+    /// The command it runs instead of the login shell, and its title.
+    run: Option<(String, String)>,
+    plain: bool,
     approval: Vec<uuid::Uuid>,
 }
 
@@ -685,6 +699,8 @@ struct Shell {
     host_tabs: HashMap<TabId, HostTab>,
     /// Quick actions waiting for their new tab to connect.
     pending_quick: HashMap<TabId, String>,
+    /// Scans waiting for their new tab to connect.
+    pending_nmap: HashMap<TabId, String>,
     /// "Send and save output" (#17): running captures by tag, and their
     /// batches.
     capture_jobs: HashMap<u64, CaptureJob>,
@@ -1020,6 +1036,7 @@ impl Shell {
             prompts,
             host_tabs: HashMap::new(),
             pending_quick: HashMap::new(),
+            pending_nmap: HashMap::new(),
             capture_jobs: HashMap::new(),
             capture_batches: HashMap::new(),
             next_capture: 0,
@@ -2891,6 +2908,7 @@ impl Shell {
             .collect();
         self.host_tabs.retain(|t, _| open.contains(t));
         self.pending_quick.retain(|t, _| open.contains(t));
+        self.pending_nmap.retain(|t, _| open.contains(t));
         self.type_later.retain(|t, _| open.contains(t));
         if !closed_hosts.is_empty() {
             self.server_tabs_closed(closed_hosts, cx);
@@ -3001,6 +3019,7 @@ impl Shell {
                 if let Some(command) = self.pending_quick.remove(&tab) {
                     view.update(cx, |v, _| v.run_quick_action(&command));
                 }
+                self.nmap_connected(tab, cx);
             }
             TerminalEvent::OpenFilesHere => self.open_files_here(tab, cx),
             TerminalEvent::PasteImages(images) => self.paste_images(tab, images.clone(), cx),
@@ -3018,6 +3037,7 @@ impl Shell {
                 // Closed before it connected: its quick action is not typed
                 // into a later reconnect.
                 self.pending_quick.remove(&tab);
+                self.pending_nmap.remove(&tab);
                 self.set_status(tab, TabStatus::Disconnected(reason.clone()), cx)
             }
             // Local tabs reconnect by starting a fresh shell; host tabs by
@@ -3896,7 +3916,14 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         if server.is_some() || self.quick_hosts.contains_key(&host) {
-            return self.open_host_now(workspace, host, tmux, server, run, Vec::new(), cx);
+            let how = Opening {
+                tmux,
+                server,
+                run,
+                ..Opening::default()
+            };
+            self.open_host_now(workspace, host, how, cx);
+            return;
         }
         let title = match &run {
             Some((command, _)) => format!("Run {command}"),
@@ -3916,32 +3943,42 @@ impl Shell {
         opnterm_ui::approvals::guard(&data, vec![item], cx, move |ids, cx| {
             let ids = ids.to_vec();
             let _ = this.update(cx, |shell, cx| {
-                shell.open_host_now(workspace, host, tmux, server, run, ids, cx)
+                let how = Opening {
+                    tmux,
+                    server,
+                    run,
+                    approval: ids,
+                    ..Opening::default()
+                };
+                shell.open_host_now(workspace, host, how, cx);
             });
             // Reported once the tab connects.
             false
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Opens the tab and connects it; `None`: the host is gone.
     fn open_host_now(
         &mut self,
         workspace: WorkspaceId,
         host: HostId,
-        tmux: Option<String>,
-        server: Option<uuid::Uuid>,
-        run: Option<(String, String)>,
-        approval: Vec<uuid::Uuid>,
+        how: Opening,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Option<TabId> {
+        let Opening {
+            tmux,
+            server,
+            run,
+            plain,
+            approval,
+        } = how;
         let name = self
             .data
             .read(cx)
             .snapshot(workspace)
             .and_then(|s| s.hosts.iter().find(|h| h.id == host))
             .or_else(|| self.quick_hosts.get(&host))
-            .map(|h| h.name.clone());
-        let Some(name) = name else { return };
+            .map(|h| h.name.clone())?;
         let (run, name) = match run {
             Some((command, title)) => (Some(command), title),
             None => (None, name),
@@ -3950,8 +3987,9 @@ impl Shell {
         self.update(cx, |w| {
             tab = Some(w.open(TabKind::Host(host), name.clone()))
         });
-        let Some(tab) = tab else { return };
-        let fresh = server.is_none() && tmux.is_none() && run.is_none();
+        let tab = tab?;
+        // A plain tab is never offered a session that runs already.
+        let fresh = server.is_none() && tmux.is_none() && run.is_none() && !plain;
         self.host_tabs.insert(
             tab,
             HostTab {
@@ -3960,6 +3998,7 @@ impl Shell {
                 connection: None,
                 tmux,
                 run,
+                plain,
                 server,
                 server_exec: None,
                 approval,
@@ -3975,6 +4014,7 @@ impl Shell {
         } else {
             self.start_remote(tab, INITIAL_SIZE, cx);
         }
+        Some(tab)
     }
 
     /// Opens the Files tab for an SSH tab's host, at the folder its shell
@@ -4311,7 +4351,7 @@ impl Shell {
         }
         self.set_status(tab, TabStatus::Connecting, cx);
         let plan = match self.plan(tab, cx) {
-            Ok(p) => p,
+            Ok(p) => self.plan_for_tab(tab, p),
             Err(e) => {
                 self.starting.remove(&tab);
                 // A locked vault or a deleted host: trying again by itself
@@ -4712,6 +4752,8 @@ impl Shell {
         text: String,
         cx: &mut Context<Self>,
     ) {
+        // Not typed into a later reconnect.
+        self.pending_nmap.remove(&tab);
         Rc::make_mut(&mut self.content).messages.remove(&tab);
         if let Some(view) = self.content.terminals.get(&tab).cloned() {
             view.update(cx, |v, cx| v.show_error(text.clone(), cx));

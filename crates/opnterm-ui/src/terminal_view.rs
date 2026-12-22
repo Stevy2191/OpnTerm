@@ -994,6 +994,12 @@ impl TerminalView {
         };
     }
 
+    /// Runs commands next to the shell, on a tab that has a connection for
+    /// it.
+    pub fn remote_exec(&self) -> Option<Rc<dyn RemoteExec>> {
+        self.host_stats.exec.clone()
+    }
+
     /// The host's CPU, memory and `/` for the status bar; `None` when the
     /// setting is off, the session ended, or the host gives none.
     pub fn host_stats(&self) -> Option<BarStats> {
