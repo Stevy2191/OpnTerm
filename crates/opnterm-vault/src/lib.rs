@@ -15,6 +15,7 @@ mod recovery;
 mod server;
 #[cfg(feature = "test-util")]
 pub mod test_util;
+mod workspace_key;
 
 pub use account_recovery::{RecoveryAuth, Reset, SEALED_ACCOUNT_KEY_LEN, open_with_recovery};
 pub use aead::{item_aad, open, seal};
@@ -29,6 +30,7 @@ pub use server::{
     AuthKey, ServerKeys, auth_key_for, create_server_vault, derive_auth_key, derive_server_keys,
     open_server_keys, seal_server_keys,
 };
+pub use workspace_key::{WorkspaceKey, workspace_item_aad};
 
 /// Header format of a local (password-only) vault.
 pub const LOCAL_FORMAT: u16 = 1;

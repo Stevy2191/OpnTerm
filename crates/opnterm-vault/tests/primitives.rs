@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use opnterm_vault::{
-    KdfParams, Key32, VaultError, derive_key, item_aad, open, open_with_passphrase, seal,
-    seal_with_passphrase,
+    KdfParams, Key32, VaultError, WorkspaceKey, derive_key, item_aad, open, open_with_passphrase,
+    seal, seal_with_passphrase, workspace_item_aad,
 };
 use uuid::Uuid;
 
@@ -165,4 +165,55 @@ fn client_minimum_is_the_default() {
     };
     assert!(!cheap.meets_client_minimum());
     assert!(cheap.at_least(&cheap));
+}
+
+#[test]
+fn workspace_items_open_only_in_their_workspace() {
+    let k = WorkspaceKey::generate();
+    let (id, ws) = (Uuid::from_u128(21), Uuid::from_u128(22));
+    let ct = k.encrypt_item(id, 3, ws, b"router");
+    assert_eq!(k.decrypt_item(id, 3, ws, &ct).unwrap(), b"router");
+    let refused = Err(VaultError::Tampered);
+    assert_eq!(k.decrypt_item(id, 3, Uuid::from_u128(23), &ct), refused);
+    assert_eq!(k.decrypt_item(id, 4, ws, &ct), refused);
+    assert_eq!(k.decrypt_item(Uuid::from_u128(24), 3, ws, &ct), refused);
+    let other = WorkspaceKey::generate();
+    assert_eq!(other.decrypt_item(id, 3, ws, &ct), refused);
+}
+
+#[test]
+fn account_and_workspace_seals_do_not_mix() {
+    let k = WorkspaceKey::from_bytes([5; 32]);
+    let (id, ws) = (Uuid::from_u128(21), Uuid::from_u128(22));
+    let acct = Key32::from_bytes([5; 32]);
+    let by_account = seal(&acct, &item_aad(id, 1), b"x");
+    assert_eq!(
+        k.decrypt_item(id, 1, ws, &by_account),
+        Err(VaultError::Tampered)
+    );
+    let by_ws = k.encrypt_item(id, 1, ws, b"x");
+    assert_eq!(
+        open(&acct, &item_aad(id, 1), &by_ws),
+        Err(VaultError::Tampered)
+    );
+    assert_eq!(&workspace_item_aad(id, 1, ws)[..24], &item_aad(id, 1)[..]);
+    assert_eq!(&workspace_item_aad(id, 1, ws)[24..], ws.as_bytes());
+}
+
+#[test]
+fn fingerprint_is_stable_and_hides_the_key() {
+    let k = WorkspaceKey::from_bytes([7; 32]);
+    assert_eq!(
+        k.fingerprint(),
+        WorkspaceKey::from_bytes([7; 32]).fingerprint()
+    );
+    assert_ne!(
+        k.fingerprint(),
+        WorkspaceKey::from_bytes([8; 32]).fingerprint()
+    );
+    assert!(k.fingerprint().starts_with("wk:"));
+    assert_eq!(k.fingerprint().len(), 3 + 32);
+    assert!(!k.fingerprint().contains(&"07".repeat(4)));
+    assert_eq!(format!("{k:?}"), "WorkspaceKey(<redacted>)");
+    assert_eq!(k.duplicate().as_bytes(), &[7; 32]);
 }
