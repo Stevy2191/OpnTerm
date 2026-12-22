@@ -7,9 +7,13 @@
 mod command;
 mod library;
 mod options;
+mod probe;
 
 pub use command::{
     RunAs, ShellKind, check_typed, command, needs_admin, parse_targets, script_warning,
 };
-pub use library::{Entry, LIBRARY};
+pub use library::{Entry, LIBRARY, NmapPrefs, SavedBody, SavedScan, fill_target, strip_target};
 pub use options::{Group, OPTIONS, Opt, SPEEDS, Scan, ValueKind, clashes, option};
+pub use probe::{
+    LOCAL_FOLDERS, Os, PROBE_COMMAND, Probe, find_local, install_command, local_os, parse_probe,
+};

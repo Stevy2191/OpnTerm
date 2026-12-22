@@ -623,3 +623,19 @@ fn workspaces_left_out_of_the_computer_login_unlock_persist() {
     let parsed = SettingsFile::parse(&format!(r#"{{"login_unlock_skip": ["nope", 3, "{id}"]}}"#));
     assert_eq!(parsed.settings.login_unlock_skip, vec![ws]);
 }
+
+#[test]
+fn nmap_scans_survive_a_restart() {
+    use opnterm_core::nmap::SavedBody;
+    let dir = tempfile::tempdir().unwrap();
+    let path = settings_path(dir.path());
+    let mut f = SettingsFile::load(&path);
+    assert!(f.settings.nmap.saved.is_empty());
+    f.settings
+        .nmap
+        .save("Mine", SavedBody::Typed("nmap -sn {target}".into()))
+        .unwrap();
+    let want = f.settings.nmap.clone();
+    f.save(&path).unwrap();
+    assert_eq!(SettingsFile::load(&path).settings.nmap, want);
+}

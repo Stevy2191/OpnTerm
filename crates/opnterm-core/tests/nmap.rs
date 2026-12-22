@@ -5,8 +5,9 @@
 use std::collections::HashSet;
 
 use opnterm_core::nmap::{
-    LIBRARY, OPTIONS, RunAs, Scan, ShellKind, check_typed, clashes, command, needs_admin, option,
-    parse_targets, script_warning,
+    LIBRARY, NmapPrefs, OPTIONS, Os, PROBE_COMMAND, Probe, RunAs, SavedBody, Scan, ShellKind,
+    check_typed, clashes, command, fill_target, find_local, install_command, needs_admin, option,
+    parse_probe, parse_targets, script_warning, strip_target,
 };
 
 fn scan(ids: &[(&str, &str)]) -> Scan {
@@ -316,4 +317,133 @@ fn risky_scripts_warn() {
     ] {
         assert!(script_warning(c).is_none(), "{c}");
     }
+}
+
+#[test]
+fn saved_scans_round_trip() {
+    let mut p = NmapPrefs::default();
+    let mut s = entry("Check a UDP port");
+    s.set("ports", "161");
+    s.extra = "--reason".into();
+    p.save("SNMP", SavedBody::Options(s.clone())).unwrap();
+    p.save("Mine", SavedBody::Typed("nmap -A {target}".into()))
+        .unwrap();
+    assert_eq!(NmapPrefs::from_json(Some(&p.to_json())), p);
+
+    let mut v = p.to_json();
+    v["saved"][0]["options"]["nope"] = "1".into();
+    v["saved"].as_array_mut().unwrap().push("junk".into());
+    assert_eq!(NmapPrefs::from_json(Some(&v)), p);
+    for junk in [serde_json::json!(3), serde_json::json!({"saved": 3})] {
+        assert_eq!(NmapPrefs::from_json(Some(&junk)), NmapPrefs::default());
+    }
+    assert_eq!(NmapPrefs::from_json(None), NmapPrefs::default());
+}
+
+#[test]
+fn saved_scans_are_named_replaced_and_limited() {
+    let body = |t: &str| SavedBody::Typed(t.into());
+    let mut p = NmapPrefs::default();
+    assert!(p.save("  ", body("a")).is_err());
+    assert!(p.save(&"n".repeat(61), body("a")).is_err());
+    assert!(p.save("Long", body(&"a".repeat(4097))).is_err());
+    p.save(" One ", body("a")).unwrap();
+    p.save("One", body("b")).unwrap();
+    assert_eq!(p.saved.len(), 1);
+    assert_eq!(p.saved[0].body, body("b"));
+    p.save("Two", body("c")).unwrap();
+    assert!(p.rename("One", "Two").is_err());
+    p.rename("One", "Three").unwrap();
+    assert!(p.saved.iter().any(|s| s.name == "Three"));
+    p.remove("Two");
+    assert_eq!(p.saved.len(), 1);
+    for i in 0..99 {
+        p.save(&format!("n{i}"), body("x")).unwrap();
+    }
+    assert!(p.save("One too many", body("x")).is_err());
+    assert!(p.save("n5", body("y")).is_ok(), "replacing still works");
+}
+
+#[test]
+fn saved_scans_keep_no_target() {
+    assert_eq!(
+        strip_target("nmap -p 80 192.0.2.5", "192.0.2.5"),
+        "nmap -p 80 {target}"
+    );
+    assert_eq!(
+        strip_target("nmap 192.0.2.55", "192.0.2.5"),
+        "nmap 192.0.2.55"
+    );
+    assert_eq!(
+        strip_target("nmap '192.0.2.*' srv.example -v", "192.0.2.* srv.example"),
+        "nmap {target} -v"
+    );
+    let sh = ShellKind::Posix;
+    assert_eq!(
+        fill_target("nmap {target} -v", "192.0.2.* srv.example", sh).unwrap(),
+        "nmap '192.0.2.*' srv.example -v"
+    );
+    assert!(fill_target("nmap {target}", "$(id)", sh).is_err());
+    assert!(fill_target("nmap {target}", "", sh).is_err());
+    assert_eq!(
+        fill_target("nmap 192.0.2.9", "", sh).unwrap(),
+        "nmap 192.0.2.9"
+    );
+}
+
+#[test]
+fn probe_answers() {
+    let missing = |rest: &str| parse_probe(&format!("opnterm-nmap=no\n{rest}\n"));
+    assert_eq!(parse_probe("opnterm-nmap=yes\nos=Linux\n"), Probe::Found);
+    assert_eq!(
+        parse_probe("Welcome!\r\nopnterm-nmap=yes\r\n"),
+        Probe::Found
+    );
+    for (rest, os) in [
+        ("os=Linux\nid=ubuntu debian", Os::Debian),
+        ("os=Linux\nid=debian ", Os::Debian),
+        ("os=Linux\nid=rocky rhel centos fedora", Os::Fedora),
+        ("os=Linux\nid=arch ", Os::Arch),
+        ("os=Linux\nid=opensuse-leap suse opensuse", Os::Suse),
+        ("os=Linux\nid=alpine ", Os::Alpine),
+        ("os=Darwin", Os::Mac),
+        ("os=FreeBSD\nid=freebsd ", Os::Other),
+        ("", Os::Other),
+    ] {
+        assert_eq!(missing(rest), Probe::Missing(os), "{rest}");
+    }
+    for none in ["% Invalid input detected", ""] {
+        assert_eq!(parse_probe(none), Probe::NoShell);
+    }
+    assert_eq!(install_command(Os::Mac), Some("brew install nmap"));
+    assert_eq!(install_command(Os::Other), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn probe_script_runs() {
+    let out = std::process::Command::new("sh")
+        .args(["-c", PROBE_COMMAND])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_ne!(
+        parse_probe(&String::from_utf8_lossy(&out.stdout)),
+        Probe::NoShell
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn find_local_looks_in_the_extra_folders() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("nmap");
+    std::fs::write(&file, "#!/bin/sh\n").unwrap();
+    let none = Some(std::ffi::OsStr::new(""));
+    assert_eq!(find_local(none, &[dir.path()]), None, "not a program");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(find_local(none, &[dir.path()]), Some(file.clone()));
+    assert_eq!(find_local(Some(dir.path().as_os_str()), &[]), Some(file));
+    assert_eq!(find_local(none, &[]), None);
 }

@@ -21,6 +21,7 @@ use crate::scrollbar::ScrollBarMode;
 use crate::sidebar::SidebarScope;
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::look::{Look, SYSTEM, clean_accent};
+use opnterm_core::nmap::NmapPrefs;
 use opnterm_skin::{Builtin, UnlockAnimation};
 pub use opnterm_sync::server_page::ListChoice as ServerPageList;
 pub use opnterm_sync::server_tabs::CloseServerTab;
@@ -240,6 +241,8 @@ pub struct Settings {
     /// The Discovery tab's columns, sort, port choice and saved address
     /// lists (never the devices found).
     pub discovery: DiscoveryPrefs,
+    /// The Nmap page's saved scans.
+    pub nmap: NmapPrefs,
     /// Settings > Appearance > Unlock animation.
     pub unlock_animation: UnlockAnimation,
     /// Where each snippet's saved output goes (#17), this computer only.
@@ -297,6 +300,7 @@ impl Default for Settings {
             start_screen: StartScreen::Dashboard,
             dashboard: DashboardPrefs::default(),
             discovery: DiscoveryPrefs::default(),
+            nmap: NmapPrefs::default(),
             snippet_output: Default::default(),
             folder_destinations: Vec::new(),
             key_rows: None,
@@ -418,6 +422,7 @@ const KNOWN: &[&str] = &[
     "start_screen",
     "dashboard",
     "discovery",
+    "nmap",
     "unlock_animation",
     "snippet_output",
     "folder_destinations",
@@ -553,6 +558,7 @@ impl SettingsFile {
                 .map_or(d.start_screen, StartScreen::from_key),
             dashboard: DashboardPrefs::from_json(get("dashboard")),
             discovery: DiscoveryPrefs::from_json(get("discovery")),
+            nmap: NmapPrefs::from_json(get("nmap")),
             unlock_animation: get("unlock_animation")
                 .and_then(Value::as_str)
                 .map_or(d.unlock_animation, UnlockAnimation::from_key),
@@ -629,6 +635,7 @@ impl SettingsFile {
             "start_screen": s.start_screen.key(),
             "dashboard": s.dashboard.to_json(),
             "discovery": s.discovery.to_json(),
+            "nmap": s.nmap.to_json(),
             "unlock_animation": s.unlock_animation.key(),
             "snippet_output": s.snippet_output.to_json(),
             "folder_destinations": s.folder_destinations,
