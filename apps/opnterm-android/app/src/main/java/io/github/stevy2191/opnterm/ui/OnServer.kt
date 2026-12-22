@@ -53,6 +53,7 @@ import uniffi.opnterm_mobile.ScheduleHost
 import uniffi.opnterm_mobile.ScheduledInfo
 import uniffi.opnterm_mobile.ScheduledList
 import uniffi.opnterm_mobile.ServerPageInfo
+import uniffi.opnterm_mobile.ServerTunnels
 
 /** Buttons a thumb can hit (#117). */
 private val TOUCH = 44.dp
