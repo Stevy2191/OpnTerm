@@ -4,8 +4,12 @@
 //! include nmap: it types the command into a terminal, where a copy the
 //! user installed runs it, and never reads the results.
 
+mod command;
 mod library;
 mod options;
 
+pub use command::{
+    RunAs, ShellKind, check_typed, command, needs_admin, parse_targets, script_warning,
+};
 pub use library::{Entry, LIBRARY};
 pub use options::{Group, OPTIONS, Opt, SPEEDS, Scan, ValueKind, clashes, option};
