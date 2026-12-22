@@ -596,7 +596,7 @@ impl SettingsFile {
     pub fn to_json(&self) -> String {
         let s = &self.settings;
         let mut obj = self.extra.clone();
-        let known = json!({
+        let mut known = json!({
             "version": self.version.max(SETTINGS_VERSION),
             "ui_font": s.ui_font,
             "terminal_font": s.terminal_font,
@@ -635,11 +635,12 @@ impl SettingsFile {
             "start_screen": s.start_screen.key(),
             "dashboard": s.dashboard.to_json(),
             "discovery": s.discovery.to_json(),
-            "nmap": s.nmap.to_json(),
             "unlock_animation": s.unlock_animation.key(),
             "snippet_output": s.snippet_output.to_json(),
             "folder_destinations": s.folder_destinations,
         });
+        // Set here: `json!` takes no more fields (its recursion limit).
+        known["nmap"] = s.nmap.to_json();
         if let Value::Object(k) = known {
             obj.extend(k);
         }
