@@ -55,8 +55,8 @@ pub use client::ServerClient;
 #[cfg(feature = "store")]
 pub use engine::AccountStore;
 pub use engine::{
-    NetRequest, NetResponse, Round, RoundReport, SessionNet, SyncNet, SyncStore, run_round,
-    sync_round,
+    NetRequest, NetResponse, Round, RoundReport, SessionNet, SyncNet, SyncStore, item_key,
+    open_kept, run_round, sync_round,
 };
 pub use envelope::Envelope;
 pub use error::{SyncError, server_text};

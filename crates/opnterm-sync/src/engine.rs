@@ -12,8 +12,12 @@
 //! transaction, so a round stopped at any point (offline, signed out,
 //! locked, the app quit) leaves nothing half-applied; the next round goes
 //! on from the last saved server revision.
+//!
+//! Items of a workspace with a key of its own (#131) are sealed with it; the
+//! key itself, the look and a workspace's deletion marker stay on the
+//! account key.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 
 #[cfg(feature = "store")]
@@ -25,22 +29,68 @@ use opnterm_core::repo::WorkspaceRepo;
 use opnterm_core::store::Store;
 use opnterm_core::store::{RecordKind, StoreError};
 use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord, SkippedKinds};
+use opnterm_core::workspace_key::{WorkspaceKeyRecord, workspace_key_id};
 use opnterm_proto::sync_limits::{MAX_ITEM_BYTES, PAGE_MAX_BYTES, PAGE_MAX_ITEMS};
 use opnterm_proto::{
-    B64, ErrorCode, PullResponse, PushItem, PushRequest, PushResponse, PushResult, SyncItem,
+    B64, ErrorCode, PullResponse, PushItem, PushRequest, PushResponse, PushResult, Seal, SyncItem,
 };
-use opnterm_vault::UnlockedVault;
+use opnterm_vault::{UnlockedVault, WorkspaceKey};
 use uuid::Uuid;
 
 use crate::SyncError;
 use crate::account::{SharedSession, pull_items, push_items};
 use crate::client::ServerClient;
-use crate::envelope::{Envelope, open, seal};
+use crate::envelope::{Envelope, ItemKey, open_with, seal_with};
 use crate::merge::{Merged, merge};
 use crate::transport::Transport;
 
 fn store_err(e: StoreError) -> SyncError {
     SyncError::Protocol(format!("local data: {e}"))
+}
+
+const KEY_MISSING: &str = "a workspace key is missing";
+
+/// The key that opens `item`, as the server filed it.
+pub fn item_key<'a>(
+    vault: &'a UnlockedVault,
+    keys: &'a HashMap<WorkspaceId, WorkspaceKey>,
+    item: &SyncItem,
+) -> Result<ItemKey<'a>, SyncError> {
+    match item.seal {
+        Seal::Account => Ok(ItemKey::Account(vault)),
+        Seal::Workspace => item
+            .workspace
+            .and_then(|ws| Some(ItemKey::Workspace(ws, keys.get(&WorkspaceId(ws))?)))
+            .ok_or_else(|| SyncError::Protocol(KEY_MISSING.into())),
+    }
+}
+
+/// Whether the server filed `item` as its workspace's key.
+fn is_key_item(item: &SyncItem) -> bool {
+    item.seal == Seal::Account
+        && item
+            .workspace
+            .is_some_and(|ws| item.id == workspace_key_id(WorkspaceId(ws)))
+}
+
+/// Opens an item whose seal nobody noted (a copy kept from an earlier sync):
+/// with its workspace's key, else the account's (it may be from before the
+/// workspace had one).
+pub fn open_kept(
+    vault: &UnlockedVault,
+    key: Option<&WorkspaceKey>,
+    ws: WorkspaceId,
+    id: Uuid,
+    version: u64,
+    ct: &[u8],
+) -> Result<Envelope, SyncError> {
+    if let Some(k) = key {
+        match open_with(ItemKey::Workspace(ws.0, k), id, version, ct) {
+            Err(SyncError::Protocol(_)) => {}
+            opened => return opened,
+        }
+    }
+    open_with(ItemKey::Account(vault), id, version, ct)
 }
 
 /// What a round needs from the device's data: the records of one account
@@ -54,6 +104,8 @@ pub trait SyncStore {
     fn record(&self, id: Uuid) -> Result<Option<LocalRecord>, StoreError>;
     /// The version last agreed with the server and its sealed envelope.
     fn base(&self, ws: WorkspaceId, id: Uuid) -> Result<Option<(u64, Vec<u8>)>, StoreError>;
+    /// The keys of the account's workspaces that have one of their own.
+    fn workspace_keys(&self) -> Result<Vec<(WorkspaceId, WorkspaceKey)>, StoreError>;
     /// Whether an item of the account may live in workspace `ws`: one of
     /// the account's, or one this device does not have yet. Never a Local
     /// workspace or another account's.
@@ -94,6 +146,22 @@ impl SyncStore for AccountStore<'_> {
 
     fn base(&self, ws: WorkspaceId, id: Uuid) -> Result<Option<(u64, Vec<u8>)>, StoreError> {
         self.store.sync_base(ws, id)
+    }
+
+    fn workspace_keys(&self) -> Result<Vec<(WorkspaceId, WorkspaceKey)>, StoreError> {
+        let mut out = Vec::new();
+        for ws in &self.workspaces {
+            let record = WorkspaceRepo {
+                store: self.store,
+                vault: self.vault,
+                workspace: *ws,
+            }
+            .workspace_key()?;
+            if let Some(k) = record.and_then(|r| r.key()) {
+                out.push((*ws, k));
+            }
+        }
+        Ok(out)
     }
 
     fn accepts_workspace(&self, ws: WorkspaceId) -> Result<bool, StoreError> {
@@ -195,7 +263,9 @@ enum Phase {
     },
     AwaitPull,
     /// Pass 1 pushes everything dirty; pass 2 only what pass 1 merged
-    /// after a conflict. A second conflict waits for the next round.
+    /// after a conflict, or what the server refused because its workspace
+    /// moved (after another pull). A second conflict waits for the next
+    /// round.
     Push {
         pass: u8,
     },
@@ -220,6 +290,12 @@ pub struct Round {
     skip: HashSet<Uuid>,
     /// A conflict was merged in this pass.
     conflicted: bool,
+    /// Another device gave a workspace a key this round has not pulled.
+    moved: bool,
+    /// The push pass that follows the pull.
+    next_pass: u8,
+    /// The workspace keys held, with those pulled in this round.
+    keys: HashMap<WorkspaceId, WorkspaceKey>,
     in_flight: Vec<Planned>,
     /// What this round's pull left out.
     skipped_now: SkippedKinds,
@@ -257,6 +333,9 @@ impl Round {
             sent: HashSet::new(),
             skip: HashSet::new(),
             conflicted: false,
+            moved: false,
+            next_pass: 1,
+            keys: HashMap::new(),
             in_flight: Vec::new(),
             skipped_now: SkippedKinds::default(),
         }
@@ -279,6 +358,24 @@ impl Round {
 
     pub fn is_done(&self) -> bool {
         self.phase == Phase::Done
+    }
+
+    /// Adds the keys in the store; one pulled in this round stays.
+    fn load_keys(&mut self, store: &dyn SyncStore) -> Result<(), SyncError> {
+        for (ws, k) in store.workspace_keys().map_err(store_err)? {
+            self.keys.entry(ws).or_insert(k);
+        }
+        Ok(())
+    }
+
+    /// The key a record is sealed with to be pushed.
+    fn push_key<'a>(&'a self, vault: &'a UnlockedVault, r: &LocalRecord) -> ItemKey<'a> {
+        let on_account = r.kind == RecordKind::WorkspaceKey
+            || (r.kind == RecordKind::WorkspaceInfo && r.deleted);
+        match self.keys.get(&r.workspace) {
+            Some(k) if !on_account => ItemKey::Workspace(r.workspace.0, k),
+            _ => ItemKey::Account(vault),
+        }
     }
 
     /// The next request to send, or `None` when the round is over.
@@ -318,8 +415,8 @@ impl Round {
                                 version: p.record.version,
                                 deleted: p.record.deleted,
                                 ciphertext: B64(p.ciphertext.clone()),
-                                workspace: None,
-                                seal: opnterm_proto::Seal::Account,
+                                workspace: Some(p.record.workspace.0),
+                                seal: p.seal,
                             })
                             .collect();
                         self.in_flight = batch
@@ -332,10 +429,16 @@ impl Round {
                         self.phase = Phase::AwaitPush { pass };
                         return Ok(Some(NetRequest::Push(PushRequest { items })));
                     }
-                    if pass == 1 && self.conflicted {
-                        self.conflicted = false;
+                    if pass == 1 && (self.conflicted || self.moved) {
                         self.sent.clear();
-                        self.phase = Phase::Push { pass: 2 };
+                        self.next_pass = 2;
+                        self.phase = if self.moved {
+                            Phase::Pull {
+                                since: self.report.server_revision,
+                            }
+                        } else {
+                            Phase::Push { pass: 2 }
+                        };
                     } else {
                         self.phase = Phase::Done;
                     }
@@ -368,12 +471,14 @@ impl Round {
                 self.phase = if more {
                     Phase::Pull { since }
                 } else {
-                    Phase::Push { pass: 1 }
+                    Phase::Push {
+                        pass: self.next_pass,
+                    }
                 };
                 Ok(())
             }
             (Phase::AwaitPush { pass }, NetResponse::Push(r)) => {
-                self.apply_push(store, vault, r)?;
+                self.apply_push(store, vault, r, pass)?;
                 self.phase = Phase::Push { pass };
                 Ok(())
             }
@@ -390,7 +495,15 @@ impl Round {
         dirty.retain(|r| {
             r.kind.is_synced() && !self.sent.contains(&r.id) && !self.skip.contains(&r.id)
         });
+        // A key is never deleted on its own: its workspace is.
+        dirty.retain(|r| r.kind != RecordKind::WorkspaceKey || !r.deleted);
+        // Keys go first, in a request of their own, so the server has a key
+        // before anything it opens.
+        if dirty.iter().any(|r| r.kind == RecordKind::WorkspaceKey) {
+            dirty.retain(|r| r.kind == RecordKind::WorkspaceKey);
+        }
         dirty.sort_by_key(|r| r.id);
+        self.load_keys(store)?;
         let mut out = Vec::new();
         let mut bytes = 0usize;
         for r in dirty {
@@ -398,7 +511,12 @@ impl Round {
                 break;
             }
             let env = Envelope::from_local(&r)?;
-            let ciphertext = seal(vault, r.id, r.version, &env);
+            let key = self.push_key(vault, &r);
+            let seal = match key {
+                ItemKey::Account(_) => Seal::Account,
+                ItemKey::Workspace(..) => Seal::Workspace,
+            };
+            let ciphertext = seal_with(key, r.id, r.version, &env);
             if ciphertext.len() > MAX_ITEM_BYTES {
                 self.skip.insert(r.id);
                 self.report
@@ -418,6 +536,7 @@ impl Round {
             out.push(PlannedItem {
                 record: r,
                 base_version,
+                seal,
                 ciphertext,
             });
         }
@@ -426,6 +545,7 @@ impl Round {
 
     /// Opens a server item and checks it may be applied here.
     fn open_item(
+        &self,
         store: &dyn SyncStore,
         vault: &UnlockedVault,
         item: &SyncItem,
@@ -433,7 +553,8 @@ impl Round {
         if item.ciphertext.0.len() > MAX_ITEM_BYTES {
             return Err(SyncError::Protocol("an item is too large".into()));
         }
-        let env = open(vault, item.id, item.version, &item.ciphertext.0)?;
+        let key = item_key(vault, &self.keys, item)?;
+        let env = open_with(key, item.id, item.version, &item.ciphertext.0)?;
         if !store
             .accepts_workspace(WorkspaceId(env.workspace))
             .map_err(store_err)?
@@ -448,15 +569,24 @@ impl Round {
     /// Combines a server item with the local record, which changed since
     /// the base. Returns what to apply and the notice to keep, if any.
     fn merge_item(
-        &mut self,
+        &self,
         vault: &UnlockedVault,
         local: &LocalRecord,
         base: Option<(u64, Vec<u8>)>,
         item: &SyncItem,
         remote: &Envelope,
     ) -> Result<(Applied, Option<ConflictNotice>), SyncError> {
+        // The server's key is the one its items are sealed with: taken
+        // whole, and never shown in a notice.
+        if local.kind == RecordKind::WorkspaceKey {
+            let theirs = remote.to_local(item.id, item.version)?;
+            return Ok((Applied::agreed(theirs, item.ciphertext.0.clone()), None));
+        }
         let base_env = match &base {
-            Some((v, ct)) => Some(open(vault, local.id, *v, ct)?),
+            Some((v, ct)) => {
+                let key = self.keys.get(&local.workspace);
+                Some(open_kept(vault, key, local.workspace, local.id, *v, ct)?)
+            }
             None => None,
         };
         let local_env = Envelope::from_local(local)?;
@@ -509,12 +639,24 @@ impl Round {
         let mut notices = Vec::new();
         let mut skipped = SkippedKinds::default();
         let mut last = self.report.server_revision;
+        self.load_keys(store)?;
+        // The keys first, whatever their place in the page: they open the
+        // rest.
+        for item in page.items.iter().filter(|i| is_key_item(i)) {
+            let env = self.open_item(store, vault, item)?;
+            let key = env
+                .payload
+                .and_then(|p| serde_json::from_value::<WorkspaceKeyRecord>(p).ok())
+                .and_then(|r| r.key())
+                .ok_or_else(|| SyncError::Protocol("a workspace key is damaged".into()))?;
+            self.keys.insert(WorkspaceId(env.workspace), key);
+        }
         for item in &page.items {
             if !seen.insert(item.id) || item.revision <= last {
                 return Err(SyncError::Protocol("items out of order".into()));
             }
             last = item.revision;
-            let remote = Self::open_item(store, vault, item)?;
+            let remote = self.open_item(store, vault, item)?;
             if !remote.known_kind() {
                 // A newer app's kind: left on the server, not applied.
                 skipped.add(item.revision, &remote.kind);
@@ -610,6 +752,7 @@ impl Round {
         store: &mut dyn SyncStore,
         vault: &UnlockedVault,
         resp: PushResponse,
+        pass: u8,
     ) -> Result<(), SyncError> {
         let planned = std::mem::take(&mut self.in_flight);
         if resp.results.len() != planned.len() {
@@ -631,8 +774,22 @@ impl Round {
                         record: p.record,
                     });
                 }
+                // Sealed with a key this device lacks: another device moved
+                // the workspace meanwhile. Pulled and pushed again.
+                PushResult::Conflict { current }
+                    if current.id == id
+                        && pass == 1
+                        && item_key(vault, &self.keys, &current).is_err() =>
+                {
+                    self.moved = true;
+                }
+                PushResult::Rejected { id: rid, code }
+                    if rid == id && pass == 1 && code == ErrorCode::WorkspaceMoved =>
+                {
+                    self.moved = true;
+                }
                 PushResult::Conflict { current } if current.id == id => {
-                    let remote = Self::open_item(store, vault, &current)?;
+                    let remote = self.open_item(store, vault, &current)?;
                     let local = store
                         .record(id)
                         .map_err(store_err)?
@@ -699,6 +856,7 @@ impl Round {
 struct PlannedItem {
     record: LocalRecord,
     base_version: u64,
+    seal: Seal,
     ciphertext: Vec<u8>,
 }
 

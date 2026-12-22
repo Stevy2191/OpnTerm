@@ -16,11 +16,11 @@ use opnterm_core::network::Network;
 use opnterm_core::order::{NodeRef, natural_cmp, sorted_children};
 use opnterm_core::repo::{KnownHostEntry, WorkspaceInfo, WorkspaceSnapshot};
 use opnterm_core::store::RecordKind;
-use opnterm_sync::{SyncError, envelope};
+use opnterm_sync::SyncError;
 use opnterm_vault::UnlockedVault;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -166,11 +166,21 @@ impl VaultView {
     pub fn decrypt(vault: &UnlockedVault, cache: &ItemCache, server_url: &str) -> VaultView {
         let mut out = VaultView::default();
         let mut parts: BTreeMap<Uuid, Parts> = BTreeMap::new();
+        let keys: HashMap<_, _> = cache.workspace_keys(vault).into_iter().collect();
         let ids: std::collections::BTreeSet<&Uuid> =
             cache.items.keys().chain(cache.pending.keys()).collect();
         for id in ids {
             let item = cache.current(id).expect("listed above");
-            let env = match envelope::open(vault, *id, item.version, &item.ciphertext.0) {
+            let ws = WorkspaceId(item.workspace.unwrap_or_default());
+            let opened = opnterm_sync::open_kept(
+                vault,
+                keys.get(&ws),
+                ws,
+                *id,
+                item.version,
+                &item.ciphertext.0,
+            );
+            let env = match opened {
                 Ok(e) => e,
                 Err(SyncError::NewerFormat { .. }) => {
                     out.newer += 1;
@@ -870,7 +880,7 @@ mod tests {
     use opnterm_core::repo::workspace_info_id;
     use opnterm_core::store::RECORD_FORMAT;
     use opnterm_proto::B64;
-    use opnterm_sync::Envelope;
+    use opnterm_sync::{Envelope, envelope};
     use opnterm_vault::{KdfParams, create_server_vault};
     use serde::Serialize;
 
@@ -912,6 +922,7 @@ mod tests {
                     version,
                     revision,
                     ciphertext: B64(ct),
+                    workspace: None,
                 },
             );
         }
@@ -953,6 +964,47 @@ mod tests {
         fn view(&self) -> VaultView {
             VaultView::decrypt(&self.vault, &self.cache, "https://s.example")
         }
+    }
+
+    #[test]
+    fn the_web_page_reads_workspace_sealed_items() {
+        use opnterm_core::workspace_key::{WorkspaceKeyRecord, workspace_key_id};
+        use opnterm_sync::envelope::ItemKey;
+        use opnterm_vault::WorkspaceKey;
+        let mut f = Fixture::new();
+        let key = WorkspaceKey::generate();
+        f.put(
+            workspace_key_id(f.ws),
+            RecordKind::WorkspaceKey,
+            &WorkspaceKeyRecord::new(&key),
+        );
+        for (n, name) in [(1, "one"), (2, "two")] {
+            let h = f.host(n, None, name, "192.0.2.1");
+            let env = Envelope {
+                workspace: f.ws.0,
+                kind: "host".into(),
+                format: RECORD_FORMAT,
+                deleted: false,
+                updated_at_ms: 1,
+                payload: Some(serde_json::to_value(&h).unwrap()),
+            };
+            let ct = envelope::seal_with(ItemKey::Workspace(f.ws.0, &key), h.id.0, 2, &env);
+            let item = f.cache.items.get_mut(&h.id.0).unwrap();
+            item.version = 2;
+            item.ciphertext = B64(ct);
+        }
+        for item in f.cache.items.values_mut() {
+            item.workspace = Some(f.ws.0);
+        }
+        let v = f.view();
+        assert_eq!((v.workspaces.len(), v.unreadable), (1, 0));
+        let mut names: Vec<_> = v.workspaces[0].hosts.iter().map(|h| &h.name).collect();
+        names.sort();
+        assert_eq!(names, ["one", "two"]);
+        // Without the key they are counted, not shown.
+        f.cache.items.remove(&workspace_key_id(f.ws));
+        let v = f.view();
+        assert_eq!((v.workspaces.len(), v.unreadable), (0, 2));
     }
 
     fn names(rows: &[Row]) -> Vec<String> {
@@ -999,6 +1051,7 @@ mod tests {
                 version: 1,
                 revision: 50,
                 ciphertext: B64(vec![1, 2, 3]),
+                workspace: None,
             },
         );
         // A workspace's key is not something to show, nor a workspace.

@@ -9,11 +9,14 @@
 //! conflict notices (which stay on this device, as in the apps) are sealed
 //! too.
 
+use opnterm_core::ids::WorkspaceId;
 use opnterm_core::sync_store::SkippedKinds;
+use opnterm_core::workspace_key::{WorkspaceKeyRecord, workspace_key_id};
 use opnterm_proto::{B64, PullResponse};
-use opnterm_sync::SyncError;
+use opnterm_sync::{Envelope, SyncError, envelope, open_kept};
+use opnterm_vault::{UnlockedVault, WorkspaceKey};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use uuid::Uuid;
 
 /// Bumped when the stored shape changes; an older cache is dropped.
@@ -24,6 +27,10 @@ pub struct CachedItem {
     pub version: u64,
     pub revision: u64,
     pub ciphertext: B64,
+    /// The workspace it is filed under, which says what key opens it.
+    /// `None`: stored before workspaces had keys of their own.
+    #[serde(default)]
+    pub workspace: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,6 +71,53 @@ impl ItemCache {
     /// server's copy.
     pub fn current(&self, id: &Uuid) -> Option<&CachedItem> {
         self.pending.get(id).or_else(|| self.items.get(id))
+    }
+
+    /// The key of `ws`, if it has one of its own (#131). The server's copy
+    /// first: the workspace's items are sealed with that one.
+    pub fn workspace_key(&self, vault: &UnlockedVault, ws: Uuid) -> Option<WorkspaceKey> {
+        let id = workspace_key_id(WorkspaceId(ws));
+        let item = self.items.get(&id).or_else(|| self.pending.get(&id))?;
+        let env = envelope::open(vault, id, item.version, &item.ciphertext.0).ok()?;
+        if env.workspace != ws {
+            return None;
+        }
+        serde_json::from_value::<WorkspaceKeyRecord>(env.payload?)
+            .ok()?
+            .key()
+    }
+
+    /// The keys of every workspace that has one of its own.
+    pub fn workspace_keys(&self, vault: &UnlockedVault) -> Vec<(WorkspaceId, WorkspaceKey)> {
+        let filed: BTreeSet<Uuid> = self
+            .items
+            .values()
+            .chain(self.pending.values())
+            .filter_map(|i| i.workspace)
+            .collect();
+        filed
+            .into_iter()
+            .filter_map(|ws| Some((WorkspaceId(ws), self.workspace_key(vault, ws)?)))
+            .collect()
+    }
+
+    /// Opens an item of this cache.
+    pub fn open(
+        &self,
+        vault: &UnlockedVault,
+        id: Uuid,
+        item: &CachedItem,
+    ) -> Result<Envelope, SyncError> {
+        let ws = item.workspace.unwrap_or_default();
+        let key = item.workspace.and_then(|ws| self.workspace_key(vault, ws));
+        open_kept(
+            vault,
+            key.as_ref(),
+            WorkspaceId(ws),
+            id,
+            item.version,
+            &item.ciphertext.0,
+        )
     }
 
     /// Whether there is anything this cache holds besides a fresh start.
@@ -116,6 +170,7 @@ impl ItemCache {
                     version: item.version,
                     revision: item.revision,
                     ciphertext: item.ciphertext.clone(),
+                    workspace: item.workspace,
                 },
             );
         }

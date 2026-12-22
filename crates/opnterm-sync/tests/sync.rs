@@ -2,9 +2,9 @@
 //! The sync engine against an in-memory server that follows the real
 //! server's rules (one account), with two devices that share the account.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+mod fake_hub;
 
+use fake_hub::{ACCESS, SyncServer};
 use opnterm_core::ids::*;
 use opnterm_core::model::*;
 use opnterm_core::order::OrderKey;
@@ -13,186 +13,25 @@ use opnterm_core::secret::Secret;
 use opnterm_core::server_session::ServerSessionRecord;
 use opnterm_core::store::Store;
 use opnterm_proto::{
-    B64, ErrorCode, PullResponse, PushRequest, PushResponse, PushResult, SyncItem, UserInfo, paths,
+    B64, ErrorCode, PullResponse, PushItem, PushRequest, Seal, SyncItem, UserInfo,
     sync_limits::MAX_ITEM_BYTES,
 };
 use opnterm_sync::testing::{Recorded, assert_nothing_secret};
 use opnterm_sync::{
     AccountStore, Method, NetRequest, NetResponse, Round, RoundReport, ServerClient, Session,
-    SharedSession, SyncError, Transport, sync_round,
+    SharedSession, SyncError, sync_round,
 };
-use opnterm_vault::{KdfParams, UnlockedVault, VaultHeader, create_server_vault};
-use serde_json::{Value, json};
+use opnterm_vault::{KdfParams, UnlockedVault, VaultHeader, WorkspaceKey, create_server_vault};
+use serde_json::json;
 use uuid::Uuid;
 
 const PASSWORD: &str = "correct-horse-battery-staple-42";
-const ACCESS: &str = "access-token-for-the-test-account";
 
 fn kdf() -> KdfParams {
     KdfParams {
         m_kib: 64,
         t: 1,
         p: 1,
-    }
-}
-
-// ----- the server -----
-
-#[derive(Default)]
-struct ServerState {
-    /// id -> (version, revision, ciphertext)
-    items: BTreeMap<Uuid, (u64, u64, Vec<u8>)>,
-    revision: u64,
-    page_size: usize,
-    offline: bool,
-    /// Answer 401 once this many more requests were served.
-    revoke_after: Option<usize>,
-    requests: Vec<Recorded>,
-}
-
-struct SyncServer(Mutex<ServerState>);
-
-impl SyncServer {
-    fn new() -> Self {
-        SyncServer(Mutex::new(ServerState {
-            page_size: 500,
-            ..Default::default()
-        }))
-    }
-
-    fn state(&self) -> std::sync::MutexGuard<'_, ServerState> {
-        self.0.lock().unwrap()
-    }
-
-    /// Stores raw bytes as a new revision of `id` (a broken or malicious
-    /// server).
-    fn put_raw(&self, id: Uuid, version: u64, ct: Vec<u8>) {
-        let mut s = self.state();
-        s.revision += 1;
-        let rev = s.revision;
-        s.items.insert(id, (version, rev, ct));
-    }
-
-    fn handle(
-        s: &mut ServerState,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-    ) -> (u16, Value) {
-        let (p, query) = path.split_once('?').unwrap_or((path, ""));
-        assert_eq!(p, paths::SYNC_ITEMS);
-        match method {
-            Method::Get => {
-                let since: u64 = query
-                    .split('&')
-                    .find_map(|kv| kv.strip_prefix("since="))
-                    .unwrap()
-                    .parse()
-                    .unwrap();
-                let mut rows: Vec<_> = s
-                    .items
-                    .iter()
-                    .filter(|(_, (_, r, _))| *r > since)
-                    .map(|(id, (v, r, ct))| SyncItem {
-                        id: *id,
-                        version: *v,
-                        revision: *r,
-                        ciphertext: B64(ct.clone()),
-                        workspace: None,
-                        seal: opnterm_proto::Seal::Account,
-                    })
-                    .collect();
-                rows.sort_by_key(|i| i.revision);
-                let has_more = rows.len() > s.page_size;
-                rows.truncate(s.page_size);
-                let resp = PullResponse {
-                    items: rows,
-                    server_revision: s.revision,
-                    has_more,
-                };
-                (200, serde_json::to_value(resp).unwrap())
-            }
-            Method::Post => {
-                let req: PushRequest = serde_json::from_value(body.unwrap()).unwrap();
-                let mut results = Vec::new();
-                for item in req.items {
-                    let id = item.id;
-                    if item.ciphertext.0.len() > MAX_ITEM_BYTES {
-                        results.push(PushResult::Rejected {
-                            id,
-                            code: ErrorCode::PayloadTooLarge,
-                        });
-                        continue;
-                    }
-                    assert!(item.version > item.base_version);
-                    match s.items.get(&id) {
-                        Some((v, r, ct)) if *v != item.base_version => {
-                            results.push(PushResult::Conflict {
-                                current: SyncItem {
-                                    id,
-                                    version: *v,
-                                    revision: *r,
-                                    ciphertext: B64(ct.clone()),
-                                    workspace: None,
-                                    seal: opnterm_proto::Seal::Account,
-                                },
-                            });
-                            continue;
-                        }
-                        None if item.base_version != 0 => {
-                            results.push(PushResult::Rejected {
-                                id,
-                                code: ErrorCode::NotFound,
-                            });
-                            continue;
-                        }
-                        _ => {}
-                    }
-                    s.revision += 1;
-                    let rev = s.revision;
-                    s.items.insert(id, (item.version, rev, item.ciphertext.0));
-                    results.push(PushResult::Accepted { id, revision: rev });
-                }
-                let resp = PushResponse {
-                    results,
-                    server_revision: s.revision,
-                };
-                (200, serde_json::to_value(resp).unwrap())
-            }
-            Method::Put | Method::Delete => (404, json!({})),
-        }
-    }
-}
-
-impl Transport for &SyncServer {
-    async fn send(
-        &self,
-        method: Method,
-        path: &str,
-        body: Option<Value>,
-        bearer: Option<&str>,
-    ) -> Result<(u16, Value), SyncError> {
-        let mut s = self.state();
-        s.requests.push(Recorded {
-            method,
-            path: path.into(),
-            body: body.clone(),
-            bearer: bearer.map(str::to_string),
-        });
-        if s.offline {
-            return Err(SyncError::Network("unreachable".into()));
-        }
-        if let Some(n) = s.revoke_after {
-            if n == 0 {
-                return Ok((
-                    401,
-                    json!({"code": "unauthorized", "message": "signed out"}),
-                ));
-            }
-            s.revoke_after = Some(n - 1);
-        }
-        assert_eq!(bearer, Some(ACCESS));
-        Ok(SyncServer::handle(&mut s, method, path, body))
     }
 }
 
@@ -286,7 +125,7 @@ fn setup() -> (SyncServer, Device, Device, WorkspaceId, String) {
     let ws = WorkspaceId::new();
     let a = Device::new(&header, account, &[ws]);
     let b = Device::new(&header, account, &[ws]);
-    (SyncServer::new(), a, b, ws, recovery.to_display())
+    (SyncServer::new(account.0), a, b, ws, recovery.to_display())
 }
 
 fn host(ws: WorkspaceId, name: &str, address: &str) -> Host {
@@ -581,7 +420,7 @@ async fn rejects_rollback() {
     let mut h = host(ws, "web", "10.0.0.1");
     a.repo(ws).save_host(&h).unwrap();
     a.round(&server).await.unwrap();
-    let v1 = server.state().items[&h.id.0].2.clone();
+    let v1 = server.state().items[&h.id.0].ciphertext.clone();
     h.address = "10.0.0.2".into();
     a.repo(ws).save_host(&h).unwrap();
     a.round(&server).await.unwrap();
@@ -605,7 +444,7 @@ async fn rejects_swapped_item() {
     let before = b.snap(ws);
     let rev_before = b.store.server_revision(b.account.0).unwrap();
     // Item one's ciphertext served under item two's id.
-    let ct1 = server.state().items[&h1.id.0].2.clone();
+    let ct1 = server.state().items[&h1.id.0].ciphertext.clone();
     server.put_raw(h2.id.0, 2, ct1);
     assert!(matches!(
         b.round(&server).await,
@@ -630,7 +469,7 @@ async fn pull_page_is_atomic() {
         .state()
         .items
         .iter()
-        .max_by_key(|(_, (_, r, _))| *r)
+        .max_by_key(|(_, s)| s.revision)
         .unwrap()
         .0;
     server.put_raw(last, 2, b"not an envelope at all".to_vec());
@@ -719,7 +558,7 @@ async fn two_workspaces_stay_separate() {
     let (_v, header, _r, _a) = create_server_vault(PASSWORD, kdf()).unwrap();
     let account = AccountId(Uuid::new_v4());
     let (w1, w2) = (WorkspaceId::new(), WorkspaceId::new());
-    let server = SyncServer::new();
+    let server = SyncServer::new(Uuid::nil());
     let a = Device::new(&header, account, &[w1, w2]);
     a.repo(w1)
         .save_host(&host(w1, "home-nas", "10.0.0.1"))
@@ -1038,4 +877,326 @@ async fn destinations_reach_a_second_device() {
     b.round(&server).await.unwrap();
     a.round(&server).await.unwrap();
     assert_eq!(a.repo(ws).destinations().unwrap(), [edited]);
+}
+
+// ----- workspaces with a key of their own (#131) -----
+
+/// `d` moves `ws` to a key of its own, as the finished move leaves it: the
+/// key registered and stored, every item sealed again with it.
+async fn move_workspace(server: &SyncServer, d: &Device, ws: WorkspaceId) -> WorkspaceKey {
+    use opnterm_core::workspace_key::{WorkspaceKeyRecord, workspace_key_id};
+    use opnterm_proto::hub::WorkspaceState;
+    use opnterm_sync::envelope::{ItemKey, reseal_raw};
+    let key = WorkspaceKey::generate();
+    server.state().workspaces.insert(
+        ws.0,
+        fake_hub::Registered {
+            state: WorkspaceState::Moving,
+            key_fp: key.fingerprint(),
+            can_open: true,
+        },
+    );
+    d.repo(ws)
+        .save_workspace_key(&WorkspaceKeyRecord::new(&key))
+        .unwrap();
+    d.round(server).await.unwrap();
+    let old: Vec<_> = server.state().items.clone().into_iter().collect();
+    for (id, s) in old {
+        if id == workspace_key_id(ws) || s.seal == Seal::Workspace {
+            continue;
+        }
+        let (ct, w) = reseal_raw(
+            ItemKey::Account(&d.vault),
+            ItemKey::Workspace(ws.0, &key),
+            id,
+            s.version,
+            s.version + 1,
+            &s.ciphertext,
+        )
+        .unwrap();
+        server.put(id, s.version + 1, ct, Some(w), Seal::Workspace);
+    }
+    {
+        let mut s = server.state();
+        s.workspaces.get_mut(&ws.0).unwrap().state = WorkspaceState::Moved;
+        s.moved = true;
+    }
+    d.round(server).await.unwrap();
+    key
+}
+
+fn key_item(ws: WorkspaceId) -> Uuid {
+    opnterm_core::workspace_key::workspace_key_id(ws)
+}
+
+fn names(d: &Device, ws: WorkspaceId) -> Vec<String> {
+    let mut n: Vec<String> = d.snap(ws).hosts.into_iter().map(|h| h.name).collect();
+    n.sort();
+    n
+}
+
+#[tokio::test]
+async fn a_new_device_reads_a_moved_workspace() {
+    let (server, a, b, ws, _) = setup();
+    for name in ["one", "two", "three"] {
+        a.repo(ws).save_host(&host(ws, name, "192.0.2.1")).unwrap();
+    }
+    let key = move_workspace(&server, &a, ws).await;
+    assert_eq!(server.state().items[&key_item(ws)].seal, Seal::Account);
+    // The key arrives on a page of its own, before the hosts.
+    server.state().page_size = 1;
+    let r = b.round(&server).await.unwrap();
+    assert_eq!(r.pulled, 4);
+    assert_eq!(names(&b, ws), ["one", "three", "two"]);
+    assert_eq!(b.snap(ws).hosts, a.snap(ws).hosts);
+    let got = b.repo(ws).workspace_key().unwrap().unwrap();
+    assert_eq!(got.fingerprint, key.fingerprint());
+    assert!(b.repo(ws).dirty_records().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_key_in_the_same_page_opens_items_after_it() {
+    let (server, a, b, ws, _) = setup();
+    for name in ["one", "two"] {
+        a.repo(ws).save_host(&host(ws, name, "192.0.2.1")).unwrap();
+    }
+    move_workspace(&server, &a, ws).await;
+    let r = b.round(&server).await.unwrap();
+    assert_eq!(r.pulled, 3);
+    assert_eq!(names(&b, ws), ["one", "two"]);
+}
+
+#[tokio::test]
+async fn edits_in_a_moved_workspace_use_its_key() {
+    use opnterm_core::workspace_key::WorkspaceKeyRecord;
+    use opnterm_proto::hub::WorkspaceState;
+    let (server, a, b, ws, _) = setup();
+    // A new workspace: registered, its key and its first host not pushed yet.
+    let key = WorkspaceKey::generate();
+    server.state().workspaces.insert(
+        ws.0,
+        fake_hub::Registered {
+            state: WorkspaceState::Moving,
+            key_fp: key.fingerprint(),
+            can_open: true,
+        },
+    );
+    let h = host(ws, "web", "192.0.2.1");
+    a.repo(ws)
+        .save_workspace_key(&WorkspaceKeyRecord::new(&key))
+        .unwrap();
+    a.repo(ws).save_host(&h).unwrap();
+    assert_eq!(a.round(&server).await.unwrap().pushed, 2);
+    let pushed = server.pushed();
+    assert_eq!(pushed.len(), 2, "the key goes first, in its own request");
+    let filed = |i: &PushItem| (i.id, i.workspace, i.seal);
+    assert_eq!(
+        pushed[0].iter().map(filed).collect::<Vec<_>>(),
+        [(key_item(ws), Some(ws.0), Seal::Account)]
+    );
+    assert_eq!(
+        pushed[1].iter().map(filed).collect::<Vec<_>>(),
+        [(h.id.0, Some(ws.0), Seal::Workspace)]
+    );
+    // The account key does not open it; the other device does.
+    let s = server.state().items[&h.id.0].clone();
+    assert!(b.vault.decrypt_item(h.id.0, 1, &s.ciphertext).is_err());
+    b.round(&server).await.unwrap();
+    // Its edit goes back the same way, and a deletion too.
+    let mut hb = b.snap(ws).hosts[0].clone();
+    hb.name = "web-b".into();
+    b.repo(ws).save_host(&hb).unwrap();
+    b.round(&server).await.unwrap();
+    a.round(&server).await.unwrap();
+    assert_eq!(names(&a, ws), ["web-b"]);
+    a.repo(ws).delete(h.id.0).unwrap();
+    a.round(&server).await.unwrap();
+    let s = server.state().items[&h.id.0].clone();
+    assert_eq!((s.deleted, s.seal), (true, Seal::Workspace));
+    b.round(&server).await.unwrap();
+    assert!(b.snap(ws).hosts.is_empty());
+}
+
+#[tokio::test]
+async fn the_look_stays_on_the_account_key() {
+    use opnterm_core::look::{Look, account_look_workspace, look_id};
+    let (server, a, _b, ws, _) = setup();
+    move_workspace(&server, &a, ws).await;
+    let look = account_look_workspace(a.account);
+    let (_v, header, _r, _a) = create_server_vault(PASSWORD, kdf()).unwrap();
+    add_workspace(&a.store, &header, a.account, look);
+    let a = Device {
+        workspaces: vec![ws, look],
+        ..a
+    };
+    a.repo(look).save_look(&Look::default()).unwrap();
+    let r = a.round(&server).await.unwrap();
+    assert_eq!((r.pushed, r.rejected.len()), (1, 0));
+    let item = server.pushed().pop().unwrap().pop().unwrap();
+    assert_eq!(
+        (item.id, item.workspace, item.seal),
+        (look_id(look), Some(look.0), Seal::Account)
+    );
+}
+
+#[tokio::test]
+async fn a_workspace_deletion_marker_uses_the_account_key() {
+    let (server, a, b, ws, _) = setup();
+    a.repo(ws)
+        .save_workspace_info(&opnterm_core::repo::WorkspaceInfo { name: "Lab".into() })
+        .unwrap();
+    move_workspace(&server, &a, ws).await;
+    b.round(&server).await.unwrap();
+    let info = opnterm_core::repo::workspace_info_id(ws);
+    a.repo(ws).delete(info).unwrap();
+    let r = a.round(&server).await.unwrap();
+    assert_eq!((r.pushed, r.rejected.len()), (1, 0));
+    let s = server.state().items[&info].clone();
+    assert_eq!((s.deleted, s.seal), (true, Seal::Account));
+    let r = b.round(&server).await.unwrap();
+    assert_eq!(r.workspace_infos, [(ws, None)]);
+}
+
+/// Pulls once for `d`, runs `then`, and finishes the round.
+async fn round_with(
+    server: &SyncServer,
+    d: &Device,
+    then: impl AsyncFnOnce(),
+) -> Result<RoundReport, SyncError> {
+    let client = ServerClient::new(server);
+    let sess = session();
+    let mut store = d.adapter();
+    let mut round = Round::new();
+    let mut then = Some(then);
+    while let Some(req) = round.next(&mut store, &d.vault)? {
+        let resp = match req {
+            NetRequest::Pull { since } => {
+                NetResponse::Pull(opnterm_sync::pull_items(&client, &sess, since).await?)
+            }
+            NetRequest::Push(p) => {
+                NetResponse::Push(opnterm_sync::push_items(&client, &sess, &p).await?)
+            }
+        };
+        round.handle(&mut store, &d.vault, resp)?;
+        if round.pull_done()
+            && let Some(f) = then.take()
+        {
+            f().await;
+        }
+    }
+    Ok(round.into_report())
+}
+
+#[tokio::test]
+async fn a_moved_answer_pulls_and_retries() {
+    let (server, a, b, ws, _) = setup();
+    let h = host(ws, "web", "192.0.2.1");
+    a.repo(ws).save_host(&h).unwrap();
+    a.round(&server).await.unwrap();
+    b.round(&server).await.unwrap();
+    let mut hb = h.clone();
+    hb.name = "web-b".into();
+    b.repo(ws).save_host(&hb).unwrap();
+    let new = host(ws, "new-on-b", "192.0.2.2");
+    b.repo(ws).save_host(&new).unwrap();
+    // A finishes the move after B's pull and before its push.
+    let r = round_with(&server, &b, async || {
+        move_workspace(&server, &a, ws).await;
+    })
+    .await
+    .unwrap();
+    assert_eq!((r.pushed, r.conflicts), (2, 0));
+    assert!(r.rejected.is_empty(), "{:?}", r.rejected);
+    assert!(b.repo(ws).dirty_records().unwrap().is_empty());
+    for id in [h.id.0, new.id.0] {
+        assert_eq!(server.state().items[&id].seal, Seal::Workspace);
+    }
+    a.round(&server).await.unwrap();
+    assert_eq!(names(&a, ws), ["new-on-b", "web-b"]);
+}
+
+#[tokio::test]
+async fn a_conflict_with_an_item_sealed_anew_pulls_and_retries() {
+    use opnterm_proto::hub::WorkspaceState;
+    let (server, a, b, ws, _) = setup();
+    let h = host(ws, "web", "192.0.2.1");
+    a.repo(ws).save_host(&h).unwrap();
+    a.round(&server).await.unwrap();
+    b.round(&server).await.unwrap();
+    let mut hb = h.clone();
+    hb.name = "web-b".into();
+    b.repo(ws).save_host(&hb).unwrap();
+    // The move still runs, so B's push is a conflict, not refused.
+    let r = round_with(&server, &b, async || {
+        move_workspace(&server, &a, ws).await;
+        let mut s = server.state();
+        s.moved = false;
+        s.workspaces.get_mut(&ws.0).unwrap().state = WorkspaceState::Moving;
+    })
+    .await
+    .unwrap();
+    assert_eq!((r.pushed, r.conflicts), (1, 0));
+    assert_eq!(server.state().items[&h.id.0].seal, Seal::Workspace);
+    a.round(&server).await.unwrap();
+    assert_eq!(names(&a, ws), ["web-b"]);
+}
+
+#[tokio::test]
+async fn a_base_from_before_the_move_still_merges() {
+    let (server, a, b, ws, _) = setup();
+    let mut h = host(ws, "web", "192.0.2.1");
+    a.repo(ws).save_host(&h).unwrap();
+    a.round(&server).await.unwrap();
+    b.round(&server).await.unwrap();
+    let mut hb = h.clone();
+    hb.address = "192.0.2.9".into();
+    b.repo(ws).save_host(&hb).unwrap();
+    h.name = "web-renamed".into();
+    a.repo(ws).save_host(&h).unwrap();
+    move_workspace(&server, &a, ws).await;
+    let r = b.round(&server).await.unwrap();
+    assert_eq!((r.pushed, r.conflicts), (1, 0));
+    let got = b.snap(ws).hosts[0].clone();
+    assert_eq!(
+        (got.name.as_str(), got.address.as_str()),
+        ("web-renamed", "192.0.2.9")
+    );
+    a.round(&server).await.unwrap();
+    assert_eq!(a.snap(ws).hosts[0], got);
+}
+
+#[tokio::test]
+async fn a_missing_key_stops_the_round_unapplied() {
+    let (server, a, b, ws, _) = setup();
+    a.repo(ws).save_host(&host(ws, "web", "192.0.2.1")).unwrap();
+    move_workspace(&server, &a, ws).await;
+    server.state().items.remove(&key_item(ws));
+    b.repo(ws)
+        .save_host(&host(ws, "mine", "192.0.2.2"))
+        .unwrap();
+    let before = b.snap(ws);
+    assert_eq!(
+        b.round(&server).await.unwrap_err(),
+        SyncError::Protocol("a workspace key is missing".into())
+    );
+    assert_eq!(b.snap(ws), before);
+    assert_eq!(b.store.server_revision(b.account.0).unwrap(), 0);
+    assert_eq!(b.repo(ws).dirty_records().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_servers_workspace_key_wins_over_one_made_here() {
+    use opnterm_core::workspace_key::WorkspaceKeyRecord;
+    let (server, a, b, ws, _) = setup();
+    let key = move_workspace(&server, &a, ws).await;
+    let mine = WorkspaceKey::generate();
+    b.repo(ws)
+        .save_workspace_key(&WorkspaceKeyRecord::new(&mine))
+        .unwrap();
+    let r = b.round(&server).await.unwrap();
+    // Taken whole, and no notice: it would show a key.
+    assert_eq!((r.pushed, r.conflicts), (0, 0));
+    let got = b.repo(ws).workspace_key().unwrap().unwrap();
+    assert_eq!(got, WorkspaceKeyRecord::new(&key));
+    assert!(b.repo(ws).dirty_records().unwrap().is_empty());
 }

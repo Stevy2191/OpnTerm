@@ -23,7 +23,7 @@ use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord, SkippedKind
 use opnterm_proto::B64;
 use opnterm_sync::engine::SyncStore;
 use opnterm_sync::{Envelope, SyncError, envelope};
-use opnterm_vault::UnlockedVault;
+use opnterm_vault::{UnlockedVault, WorkspaceKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -34,21 +34,26 @@ fn corrupt(e: impl std::fmt::Display) -> StoreError {
     StoreError::Corrupt(e.to_string())
 }
 
-fn open(vault: &UnlockedVault, id: Uuid, item: &CachedItem) -> Result<Envelope, SyncError> {
-    envelope::open(vault, id, item.version, &item.ciphertext.0)
-}
-
-fn local(vault: &UnlockedVault, id: Uuid, item: &CachedItem) -> Result<LocalRecord, StoreError> {
-    open(vault, id, item)
+fn local(
+    cache: &ItemCache,
+    vault: &UnlockedVault,
+    id: Uuid,
+    item: &CachedItem,
+) -> Result<LocalRecord, StoreError> {
+    cache
+        .open(vault, id, item)
         .and_then(|e| e.to_local(id, item.version))
         .map_err(corrupt)
 }
 
+/// Kept here sealed with the account key; the sync round seals it as its
+/// workspace needs.
 fn sealed(vault: &UnlockedVault, id: Uuid, version: u64, env: &Envelope) -> CachedItem {
     CachedItem {
         version,
         revision: 0,
         ciphertext: B64(envelope::seal(vault, id, version, env)),
+        workspace: Some(env.workspace),
     }
 }
 
@@ -111,13 +116,13 @@ impl SyncStore for Live<'_> {
         self.cache
             .pending
             .iter()
-            .map(|(id, item)| local(self.vault, *id, item))
+            .map(|(id, item)| local(self.cache, self.vault, *id, item))
             .collect()
     }
 
     fn record(&self, id: Uuid) -> Result<Option<LocalRecord>, StoreError> {
         if let Some(p) = self.cache.pending.get(&id) {
-            return local(self.vault, id, p).map(Some);
+            return local(self.cache, self.vault, id, p).map(Some);
         }
         // A server copy this version cannot read (newer format) is simply
         // replaced by what the server sends now: nothing here changed it.
@@ -125,7 +130,7 @@ impl SyncStore for Live<'_> {
             .cache
             .items
             .get(&id)
-            .and_then(|i| local(self.vault, id, i).ok()))
+            .and_then(|i| local(self.cache, self.vault, id, i).ok()))
     }
 
     fn base(&self, _ws: WorkspaceId, id: Uuid) -> Result<Option<(u64, Vec<u8>)>, StoreError> {
@@ -134,6 +139,10 @@ impl SyncStore for Live<'_> {
             .items
             .get(&id)
             .map(|i| (i.version, i.ciphertext.0.clone())))
+    }
+
+    fn workspace_keys(&self) -> Result<Vec<(WorkspaceId, WorkspaceKey)>, StoreError> {
+        Ok(self.cache.workspace_keys(self.vault))
     }
 
     fn accepts_workspace(&self, _ws: WorkspaceId) -> Result<bool, StoreError> {
@@ -152,6 +161,7 @@ impl SyncStore for Live<'_> {
                     version: a.synced_version,
                     revision,
                     ciphertext: B64(a.base_ciphertext.clone()),
+                    workspace: Some(a.record.workspace.0),
                 },
             );
             // A push answer: a change made here meanwhile stays pending.
@@ -364,17 +374,18 @@ pub fn apply(
         Change::DeleteWorkspace(ws) => {
             check_ws(view, ws, ws)?;
             let info = opnterm_core::repo::workspace_info_id(ws);
+            let key = opnterm_core::workspace_key::workspace_key_id(ws);
             let ids: std::collections::BTreeSet<Uuid> = cache
                 .items
                 .keys()
                 .chain(cache.pending.keys())
                 .copied()
-                .filter(|id| *id != info)
+                .filter(|id| *id != info && *id != key)
                 .collect();
             for id in ids {
                 let ours = cache
                     .current(&id)
-                    .and_then(|item| open(vault, id, item).ok())
+                    .and_then(|item| cache.open(vault, id, item).ok())
                     .is_some_and(|env| env.workspace == ws.0 && !env.deleted);
                 if ours {
                     delete(cache, vault, ws, id, now_ms)?;
@@ -493,7 +504,10 @@ fn known_host_id(
         .copied()
         .collect();
     ids.into_iter().find(|id| {
-        let Some(env) = cache.current(id).and_then(|i| open(vault, *id, i).ok()) else {
+        let Some(env) = cache
+            .current(id)
+            .and_then(|i| cache.open(vault, *id, i).ok())
+        else {
             return false;
         };
         env.workspace == ws.0
@@ -510,8 +524,13 @@ fn known_host_id(
     })
 }
 
-fn readable(vault: &UnlockedVault, id: Uuid, item: &CachedItem) -> Result<Envelope, ChangeError> {
-    open(vault, id, item).map_err(|e| match e {
+fn readable(
+    cache: &ItemCache,
+    vault: &UnlockedVault,
+    id: Uuid,
+    item: &CachedItem,
+) -> Result<Envelope, ChangeError> {
+    cache.open(vault, id, item).map_err(|e| match e {
         SyncError::NewerFormat { .. } => {
             "it was saved by a newer OpnTerm; update the app that serves this page".to_string()
         }
@@ -532,7 +551,7 @@ fn save(
 ) -> Result<(), ChangeError> {
     let (version, payload) = match cache.current(&id) {
         Some(item) => {
-            let env = readable(vault, id, item)?;
+            let env = readable(cache, vault, id, item)?;
             if env.workspace != ws.0 || env.kind != kind.as_str() {
                 return Err("its id belongs to another item".into());
             }
@@ -570,7 +589,7 @@ fn delete(
         return Ok(());
     }
     let item = cache.current(&id).expect("the server has it");
-    let env = readable(vault, id, item)?;
+    let env = readable(cache, vault, id, item)?;
     if env.workspace != ws.0 {
         return Err("it belongs to another workspace".into());
     }
@@ -1162,5 +1181,98 @@ mod tests {
         let old =
             r#"{"format":1,"user":"00000000-0000-0000-0000-000000000000","revision":3,"items":{}}"#;
         assert_eq!(ItemCache::from_json(old, Uuid::nil()).unwrap().revision, 3);
+    }
+
+    /// A workspace with a key of its own: what the page changes in it goes
+    /// out sealed with that key, and deleting the workspace leaves its key
+    /// alone (the rest needs it).
+    #[test]
+    fn edits_in_a_moved_workspace_use_its_key() {
+        use opnterm_core::workspace_key::{WorkspaceKeyRecord, workspace_key_id};
+        use opnterm_proto::Seal;
+        use opnterm_sync::envelope::ItemKey;
+        let v = vault();
+        let mut d = seeded(&v, &mut Server::default());
+        let key = WorkspaceKey::generate();
+        let env = |kind: RecordKind, payload: Value| Envelope {
+            workspace: WS.0,
+            kind: kind.as_str().into(),
+            format: RECORD_FORMAT,
+            deleted: false,
+            updated_at_ms: 1,
+            payload: Some(payload),
+        };
+        let h = host(1, "web");
+        let k = json(&WorkspaceKeyRecord::new(&key)).unwrap();
+        let kid = workspace_key_id(WS);
+        let kept = [
+            (
+                kid,
+                envelope::seal(&v, kid, 1, &env(RecordKind::WorkspaceKey, k)),
+            ),
+            (
+                h.id.0,
+                envelope::seal_with(
+                    ItemKey::Workspace(WS.0, &key),
+                    h.id.0,
+                    1,
+                    &env(RecordKind::Host, json(&h).unwrap()),
+                ),
+            ),
+        ];
+        for (id, ct) in kept {
+            let item = CachedItem {
+                version: 1,
+                revision: 1,
+                ciphertext: B64(ct),
+                workspace: Some(WS.0),
+            };
+            d.cache.items.insert(id, item);
+        }
+        let mut edited = h.clone();
+        edited.name = "web-2".into();
+        d.change(&v, Change::Host(Box::new(edited)), 5).unwrap();
+        let push = |d: &mut Device| {
+            let mut live = Live {
+                cache: &mut d.cache,
+                vault: &v,
+            };
+            let mut round = Round::new();
+            round.next(&mut live, &v).unwrap();
+            let page = PullResponse {
+                items: vec![],
+                server_revision: 1,
+                has_more: false,
+            };
+            round
+                .handle(&mut live, &v, NetResponse::Pull(page))
+                .unwrap();
+            match round.next(&mut live, &v).unwrap() {
+                Some(NetRequest::Push(p)) => p.items,
+                other => panic!("{other:?}"),
+            }
+        };
+        let items = push(&mut d);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            (items[0].workspace, items[0].seal),
+            (Some(WS.0), Seal::Workspace)
+        );
+        let sent = envelope::open_with(
+            ItemKey::Workspace(WS.0, &key),
+            h.id.0,
+            2,
+            &items[0].ciphertext.0,
+        )
+        .unwrap();
+        assert_eq!(sent.payload.unwrap()["name"], "web-2");
+
+        d.change(&v, Change::DeleteWorkspace(WS), 6).unwrap();
+        assert!(!d.cache.pending.contains_key(&kid));
+        let items = push(&mut d);
+        let seals: BTreeMap<Uuid, (bool, Seal)> =
+            items.iter().map(|i| (i.id, (i.deleted, i.seal))).collect();
+        assert_eq!(seals[&h.id.0], (true, Seal::Workspace));
+        assert_eq!(seals[&workspace_info_id(WS)], (true, Seal::Account));
     }
 }
