@@ -192,9 +192,6 @@ pub fn spawn(state: State) {
 /// One round: starts a check of each monitored host that is due and not
 /// still busy.
 pub async fn round(state: &State) {
-    if state.sessions_key.is_none() {
-        return;
-    }
     // Monitoring off (#83): no checks, and no connections kept open.
     if !state
         .db
@@ -446,9 +443,6 @@ pub async fn prune(state: &State) -> Result<usize, AppError> {
 /// Why the server checks none of `uid`'s hosts, if it doesn't: the same
 /// conditions as [`super::permitted`] at level 2, said apart.
 async fn not_checking(state: &State, uid: &str) -> Result<Option<NotChecking>, AppError> {
-    if state.sessions_key.is_none() {
-        return Ok(Some(NotChecking::NoSessionsKey));
-    }
     let uid = uid.to_string();
     let (kept_on, allowed) = state
         .db

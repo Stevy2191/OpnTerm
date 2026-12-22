@@ -51,13 +51,6 @@ fn hops(t: &Target) -> usize {
     1 + t.jump.as_deref().map_or(0, hops)
 }
 
-fn the_key(state: &State) -> Result<&SessionsKey, AppError> {
-    state
-        .sessions_key
-        .as_ref()
-        .ok_or(AppError::code(ErrorCode::ServerSessionsOff))
-}
-
 /// `PUT /v1/server-sessions/stored/{host}`.
 pub async fn put(
     S(state): S<State>,
@@ -92,7 +85,7 @@ pub async fn put(
             "the server does not keep credentials for this account",
         ));
     }
-    let key = the_key(&state)?;
+    let key = &state.sessions_key;
     if b.key != key.fingerprint {
         return Err(AppError::Api(
             ErrorCode::SessionsKeyChanged,
@@ -330,7 +323,7 @@ pub(crate) async fn open(state: &State, uid: &str, host: Uuid) -> Result<Target,
             "the server does not keep credentials for this account",
         ));
     }
-    let key = the_key(state)?;
+    let key = &state.sessions_key;
     let (u, h) = (uid.to_string(), host.to_string());
     let row: Option<(String, String)> = state
         .db
@@ -565,10 +558,8 @@ pub(crate) async fn forget_all(state: &State) -> Result<usize, AppError> {
 /// for the previous key again to the current one (credentials, snippet
 /// bodies and run output). Returns how many rows changed.
 pub(crate) async fn rotate(state: &State) -> Result<usize, AppError> {
-    let (Some(key), Some(prev)) = (
-        state.sessions_key.as_ref(),
-        state.sessions_key_previous.as_ref(),
-    ) else {
+    let key = &state.sessions_key;
+    let Some(prev) = state.sessions_key_previous.as_ref() else {
         return Ok(0);
     };
     if key.fingerprint == prev.fingerprint {
@@ -580,7 +571,7 @@ pub(crate) async fn rotate(state: &State) -> Result<usize, AppError> {
     state
         .db
         .call(move |c| {
-            let key = st.sessions_key.as_ref().expect("checked above");
+            let key = &st.sessions_key;
             let prev = st.sessions_key_previous.as_ref().expect("checked above");
             let tx = c.transaction()?;
             let mut changed = 0;

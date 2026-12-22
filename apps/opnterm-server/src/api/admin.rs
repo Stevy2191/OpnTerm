@@ -108,15 +108,6 @@ pub async fn put_settings(
             "keeping credentials on the server needs server sessions turned on",
         ));
     }
-    if req
-        .server_sessions
-        .is_some_and(|p| p.per_session || p.stored)
-        && state.sessions_key.is_none()
-    {
-        return Err(AppError::bad_request(
-            "server sessions need OPNTERM_SESSIONS_KEY in the server's .env (re-run install.sh to add it)",
-        ));
-    }
     if let Some(l) = &req.session_limits {
         l.check().map_err(AppError::bad_request)?;
     }
@@ -125,11 +116,6 @@ pub async fn put_settings(
     }) {
         return Err(AppError::bad_request(
             "run history is kept for 1 to 365 days",
-        ));
-    }
-    if req.account_unlock == Some(true) && state.sessions_key.is_none() {
-        return Err(AppError::bad_request(
-            "unlocking with the account needs OPNTERM_SESSIONS_KEY in the server's .env (re-run install.sh to add it)",
         ));
     }
     let req_limits = req.session_limits;

@@ -324,7 +324,7 @@ pub(crate) async fn permitted(state: &State, uid: &str, level: Level) -> Result<
         Level::PerSession => policy.per_session,
         Level::Stored => policy.stored,
     };
-    Ok(allowed && on && state.sessions_key.is_some())
+    Ok(allowed && on)
 }
 
 /// `GET /v1/server-sessions`.
@@ -345,7 +345,7 @@ pub async fn status(S(state): S<State>, user: AuthUser) -> Result<Json<Status>, 
         per_session: policy.per_session,
         stored: policy.stored,
         allowed,
-        key: state.sessions_key.as_ref().map(|k| B64(k.public.to_vec())),
+        key: Some(B64(state.sessions_key.public.to_vec())),
     }))
 }
 
@@ -378,9 +378,7 @@ pub async fn handoff(
             "server sessions are not on for this account at that level",
         ));
     }
-    let Some(key) = state.sessions_key.as_ref() else {
-        return Err(AppError::code(ErrorCode::ServerSessionsOff));
-    };
+    let key = &state.sessions_key;
     if bundle.key != key.fingerprint {
         log(
             &state,

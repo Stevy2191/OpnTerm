@@ -313,13 +313,16 @@ async fn admin_with(s: &Server) {
         assert_eq!(
             got,
             AdminSettings {
-                server_sessions: Some(Default::default()),
+                server_sessions: Some(opnterm_proto::server_sessions::Policy {
+                    per_session: true,
+                    stored: true,
+                }),
                 // The server also says its animation default and
                 // whether it looks for updates.
                 signin_animation: Some(opnterm_proto::DEFAULT_SIGNIN_ANIMATION.into()),
                 update_check: Some(false),
-                // No sessions key here, so a new server leaves them off.
-                server_sessions_new_accounts: Some(false),
+                // A new server lets new accounts use server sessions.
+                server_sessions_new_accounts: Some(true),
                 // And discovery's switches (on, not shared, no schedules).
                 discovery: Some(Default::default()),
                 // And how long "Remember me" lasts (the default).

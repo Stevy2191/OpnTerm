@@ -85,9 +85,7 @@ fn release_account(
     uid: &str,
     now: i64,
 ) -> Result<Option<AccountUnlockSecret>, AppError> {
-    let Some(key) = state.sessions_key.as_ref() else {
-        return Ok(None);
-    };
+    let key = &state.sessions_key;
     if !account_unlock_on(tx)? {
         return Ok(None);
     }
@@ -589,9 +587,7 @@ pub async fn account_unlock_enroll(
     user: AuthUser,
     ApiJson(req): ApiJson<AccountUnlockEnrollRequest>,
 ) -> Result<Json<AccountUnlockStatus>, AppError> {
-    let Some(key) = state.sessions_key.as_ref() else {
-        return Err(account_unlock_off());
-    };
+    let key = &state.sessions_key;
     if req.part.0.len() != 32 || req.sealed.0.is_empty() || req.sealed.0.len() > 4096 {
         return Err(AppError::bad_request("not an account unlock"));
     }

@@ -532,25 +532,19 @@ fn a_new_master_password_removes_passkey_unlock() {
 }
 
 #[test]
-fn unlock_with_the_account_needs_a_sessions_key_and_an_admin() {
+fn unlock_with_the_account_is_off_until_an_admin_turns_it_on() {
     let dir = tempfile::tempdir().unwrap();
     let (s, _admin, v) = with_admin(dir.path());
     let token = access(&v);
-    // Off by default, and no turning it on without a sessions key.
     let (_, info) = s.get("/v1/info");
     assert_eq!(info["account_unlock"], false, "{info}");
     let (_, mut settings) = s.get_auth("/v1/admin/settings", &token);
     assert_eq!(settings["account_unlock"], false, "{settings}");
     settings["account_unlock"] = json!(true);
     let (st, e) = s.put_auth("/v1/admin/settings", &token, &settings);
-    assert_eq!(st, 400, "{e}");
-    assert!(
-        e["message"]
-            .as_str()
-            .unwrap()
-            .contains("OPNTERM_SESSIONS_KEY"),
-        "{e}"
-    );
+    assert_eq!(st, 200, "{e}");
+    let (_, info) = s.get("/v1/info");
+    assert_eq!(info["account_unlock"], true, "{info}");
     s.stop();
 }
 

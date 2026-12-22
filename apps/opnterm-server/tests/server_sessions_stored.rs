@@ -491,7 +491,10 @@ fn a_new_sessions_key_seals_again() {
     let (status, out) = run_expect_exit_with(
         dir.path(),
         &secret,
-        &[("OPNTERM_SESSIONS_KEY_PREVIOUS", &old)],
+        &[
+            ("OPNTERM_SESSIONS_KEY", ""),
+            ("OPNTERM_SESSIONS_KEY_PREVIOUS", &old),
+        ],
     );
     assert!(!status.success(), "{out}");
     let new = b64(&NEW_KEY);

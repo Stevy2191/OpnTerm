@@ -65,31 +65,20 @@ fn hand_off(s: &Server, access: &str, b: &SealedBundle) -> (u16, Value) {
 }
 
 #[test]
-fn without_a_key_server_sessions_cannot_be_turned_on() {
+fn the_server_always_publishes_its_sessions_key() {
     let dir = tempfile::tempdir().unwrap();
     let (s, _admin, reg) = with_admin(dir.path());
     let a = access(&reg);
     let (_, info) = s.get("/v1/info");
-    assert!(info.get("sessions_key").is_none(), "{info}");
+    assert_eq!(unb64(&info["sessions_key"]).len(), 32, "{info}");
     let (st, v) = s.get_auth("/v1/server-sessions", &a);
     assert_eq!(st, 200, "{v}");
-    assert_eq!(
-        v,
-        json!({"per_session": false, "stored": false, "allowed": false})
-    );
-    let (st, v) = policy(&s, &a, true, false);
-    assert_eq!(st, 400, "{v}");
-    assert!(
-        v["message"]
-            .as_str()
-            .unwrap()
-            .contains("OPNTERM_SESSIONS_KEY"),
-        "{v}"
-    );
+    assert_eq!(v["key"], info["sessions_key"]);
+    // A new server starts with both levels on.
     let (_, v) = s.get_auth("/v1/admin/settings", &a);
     assert_eq!(
         v["server_sessions"],
-        json!({"per_session": false, "stored": false})
+        json!({"per_session": true, "stored": true})
     );
     // What the apps and the web page poll answers with empty lists, not
     // errors.

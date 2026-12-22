@@ -237,11 +237,7 @@ pub async fn register(
         device_name: device_name(&req.device_name),
         recovery,
     };
-    let sessions = state.sessions_key.is_some();
-    let (user, started) = state
-        .db
-        .call(move |c| create_user(c, new, sessions, now()))
-        .await?;
+    let (user, started) = state.db.call(move |c| create_user(c, new, now())).await?;
     if user.is_admin {
         tracing::info!("admin account created");
     } else {
@@ -328,7 +324,6 @@ enum Started {
 fn create_user(
     c: &mut Connection,
     new: NewUser,
-    sessions_key: bool,
     now: i64,
 ) -> Result<(UserInfo, Started), AppError> {
     let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -341,7 +336,7 @@ fn create_user(
     )?;
     email_free(&tx, &new.email)?;
     if is_admin {
-        new_server_defaults(&tx, sessions_key)?;
+        new_server_defaults(&tx)?;
     }
     let server_sessions = db::get_setting(&tx, crate::sessions::NEW_ACCOUNTS_SETTING)?;
     let recovery = new.recovery;
@@ -396,21 +391,17 @@ fn create_user(
 }
 
 /// What a new server starts with, written as its first admin account is
-/// made: browser terminals on and, when the server has a sessions key, both
-/// server-session levels on and new accounts allowed to use them (each host
+/// made: browser terminals on, both server-session levels on and new accounts allowed to use them (each host
 /// still opts in to keeping its credential here). Only settings never
 /// written are set, and this runs once: a server set up before keeps what
 /// it has.
-pub(crate) fn new_server_defaults(c: &Connection, sessions_key: bool) -> Result<(), AppError> {
-    let mut on = vec!["web_client"];
-    if sessions_key {
-        on.extend([
-            crate::sessions::PER_SESSION_SETTING,
-            crate::sessions::STORED_SETTING,
-            crate::sessions::NEW_ACCOUNTS_SETTING,
-        ]);
-    }
-    for k in on {
+pub(crate) fn new_server_defaults(c: &Connection) -> Result<(), AppError> {
+    for k in [
+        "web_client",
+        crate::sessions::PER_SESSION_SETTING,
+        crate::sessions::STORED_SETTING,
+        crate::sessions::NEW_ACCOUNTS_SETTING,
+    ] {
         c.execute(
             "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, 'true')",
             [k],
@@ -728,7 +719,6 @@ pub async fn account_setup(
         .await?
         .ok_or_else(AppError::unauthorized)?;
     let auth_hash = state.hasher.hash(key).await?;
-    let sessions_key = state.sessions_key.is_some();
     let (salt, kdf, header) = (req.salt.0, req.kdf, req.vault_header.0);
     let (user, started) = state
         .db
@@ -767,7 +757,7 @@ pub async fn account_setup(
                 ],
             )?;
             if user.info.is_admin {
-                new_server_defaults(&tx, sessions_key)?;
+                new_server_defaults(&tx)?;
             }
             let started = if db::get_setting(&tx, "require_2fa")? {
                 Started::TotpSetup(new_challenge(

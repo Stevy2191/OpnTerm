@@ -63,13 +63,6 @@ fn run_context(id: Uuid) -> String {
     format!("run:{id}")
 }
 
-fn the_key(state: &State) -> Result<&SessionsKey, AppError> {
-    state
-        .sessions_key
-        .as_ref()
-        .ok_or(AppError::code(ErrorCode::ServerSessionsOff))
-}
-
 fn parse_id(s: &str) -> Result<Uuid, AppError> {
     Uuid::parse_str(s).map_err(|_| AppError::code(ErrorCode::NotFound))
 }
@@ -194,7 +187,7 @@ fn shown(key: &SessionsKey, r: Row, last: Option<RunSummary>) -> Scheduled {
 }
 
 async fn one(state: &State, uid: &str, id: Uuid) -> Result<Scheduled, AppError> {
-    let key = the_key(state)?;
+    let key = &state.sessions_key;
     let uid = uid.to_string();
     let (row, last) = state
         .db
@@ -219,14 +212,7 @@ async fn one(state: &State, uid: &str, id: Uuid) -> Result<Scheduled, AppError> 
 
 /// `GET /v1/server-sessions/schedules`.
 pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<ScheduleList>, AppError> {
-    // Without a sessions key there is nothing that could run, and the
-    // other lists answer with what they hold too: an empty list, not an
-    // error the apps (and the web page's console) would show.
-    let Ok(key) = the_key(&state) else {
-        return Ok(Json(ScheduleList {
-            schedules: Vec::new(),
-        }));
-    };
+    let key = &state.sessions_key;
     let uid = user.uid.clone();
     let rows = state
         .db
@@ -280,7 +266,7 @@ pub async fn create(
 ) -> Result<Json<Scheduled>, AppError> {
     allowed(&state, &user.uid).await?;
     check(&req)?;
-    let key = the_key(&state)?;
+    let key = &state.sessions_key;
     let id = Uuid::new_v4();
     let body = key.seal_data(&body_context(id), req.body.as_bytes());
     let fp = key.fingerprint.clone();
@@ -343,7 +329,7 @@ pub async fn update(
     let id = parse_id(&id)?;
     allowed(&state, &user.uid).await?;
     check(&req)?;
-    let key = the_key(&state)?;
+    let key = &state.sessions_key;
     let body = key.seal_data(&body_context(id), req.body.as_bytes());
     let fp = key.fingerprint.clone();
     let uid = user.uid.clone();
@@ -433,7 +419,7 @@ pub async fn runs(
     Path(id): Path<String>,
 ) -> Result<Json<RunList>, AppError> {
     let id = parse_id(&id)?;
-    let key = the_key(&state)?;
+    let key = &state.sessions_key;
     let uid = user.uid.clone();
     let rows = state
         .db
@@ -497,15 +483,11 @@ pub async fn runs(
 }
 
 /// `GET /v1/server-sessions/runs`: the runs of all of the account's
-/// schedules, newest first, without output. Like the schedules list, an
-/// empty list when the server has no sessions key.
+/// schedules, newest first, without output.
 pub async fn all_runs(
     S(state): S<State>,
     user: AuthUser,
 ) -> Result<Json<ScheduledRunList>, AppError> {
-    if the_key(&state).is_err() {
-        return Ok(Json(ScheduledRunList { runs: Vec::new() }));
-    }
     let uid = user.uid.clone();
     let rows = state
         .db
@@ -572,9 +554,6 @@ pub fn spawn(state: State) {
 /// Starts each due schedule (and sets its next run first, so a slow or
 /// failing run never runs again at once).
 pub async fn due(state: &State) -> Result<usize, AppError> {
-    if state.sessions_key.is_none() {
-        return Ok(0);
-    }
     let now = now();
     let rows: Vec<(Uuid, String, Uuid)> = state
         .db
@@ -638,7 +617,7 @@ pub(crate) async fn held_details(
     id: Uuid,
     host: Uuid,
 ) -> Result<ServerDetails, String> {
-    let key = the_key(state).map_err(|_| "server sessions are off".to_string())?;
+    let key = &state.sessions_key;
     let (u, i) = (uid.to_string(), id.to_string());
     let row: Option<(String, Vec<u8>, String, Option<String>)> = state
         .db
@@ -730,7 +709,7 @@ async fn run_once(
     id: Uuid,
     host: Uuid,
 ) -> Result<(Option<u32>, Vec<u8>), String> {
-    let key = the_key(state).map_err(|_| "server sessions are off".to_string())?;
+    let key = &state.sessions_key;
     let (u, i) = (uid.to_string(), id.to_string());
     let row: Option<(Vec<u8>, String)> = state
         .db
@@ -831,7 +810,7 @@ async fn record(
     error: Option<String>,
     output: &[u8],
 ) -> Result<(), AppError> {
-    let key = the_key(state)?;
+    let key = &state.sessions_key;
     let rid = Uuid::new_v4();
     let (text, truncated) = tail(output);
     let sealed = key.seal_data(&run_context(rid), text.as_bytes());

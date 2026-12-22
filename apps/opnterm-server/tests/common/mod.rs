@@ -45,12 +45,20 @@ fn command(dir: &Path, secret: &str) -> Command {
     command_with(dir, secret, &[])
 }
 
+/// The sessions key of a test's server: made from its secret key, so it is
+/// the same after a restart.
+pub fn sessions_key(secret: &str) -> String {
+    use sha2::Digest;
+    b64(&sha2::Sha256::digest(format!("sessions {secret}")))
+}
+
 fn command_with(dir: &Path, secret: &str, extra: &[(&str, &str)]) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_opnterm-server"));
     c.env_clear()
         .env("OPNTERM_DATA", dir)
         .env("OPNTERM_PORT", "0")
         .env("OPNTERM_SECRET_KEY", secret)
+        .env("OPNTERM_SESSIONS_KEY", sessions_key(secret))
         .env("OPNTERM_PUBLIC_URL", "http://localhost/");
     for (k, v) in extra {
         c.env(k, v);

@@ -68,12 +68,12 @@ pub async fn info(S(state): S<State>) -> Result<Json<InfoResponse>, AppError> {
         registration_open,
         setup_needed: users == 0,
         require_2fa,
-        sessions_key: state.sessions_key.as_ref().map(|k| B64(k.public.to_vec())),
+        sessions_key: Some(B64(state.sessions_key.public.to_vec())),
         browser_terminals: Some(terminals && state.web_dir.is_some()),
         remember_days: Some(remember),
         monitoring: Some(monitoring),
         device_unlock: Some(device_unlock),
-        account_unlock: Some(account_unlock && state.sessions_key.is_some()),
+        account_unlock: Some(account_unlock),
         history_days: Some(history_days),
     }))
 }

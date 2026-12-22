@@ -43,8 +43,8 @@ pub(crate) struct AppState {
     pub web_dir: Option<std::path::PathBuf>,
     /// The web client's connection relay.
     pub relay: Arc<relay::Relay>,
-    /// The server-sessions key pair, when `OPNTERM_SESSIONS_KEY` is set.
-    pub sessions_key: Option<sessions::SessionsKey>,
+    /// The sessions key pair (`OPNTERM_SESSIONS_KEY`).
+    pub sessions_key: sessions::SessionsKey,
     /// Server-session handoffs, in memory only.
     pub handoffs: sessions::Handoffs,
     /// Sessions running on the server.
@@ -121,7 +121,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         backups: backups.clone(),
         web_dir: web::bundle_dir(&config.web_dir),
         relay: Arc::new(relay::Relay::new(config.relay.clone(), stop_rx)),
-        sessions_key: config.sessions_key.clone().map(sessions::SessionsKey::new),
+        sessions_key: sessions::SessionsKey::new(config.sessions_key.clone()),
         handoffs: sessions::Handoffs::default(),
         live: sessions::live::Live::new(config.sessions.clone()),
         tickets: sessions::attach::Tickets::default(),

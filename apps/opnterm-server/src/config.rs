@@ -48,8 +48,8 @@ pub struct Config {
     /// The private sessions key for server sessions (`OPNTERM_SESSIONS_KEY`,
     /// or a file named by `OPNTERM_SESSIONS_KEY_FILE`). Kept apart from the
     /// database and never put in backups, so a stolen backup can't open what
-    /// apps sealed to it. `None`: server sessions can't be turned on.
-    pub sessions_key: Option<Zeroizing<[u8; 32]>>,
+    /// apps sealed to it. Required: the server opens workspaces with it.
+    pub sessions_key: Zeroizing<[u8; 32]>,
     /// `OPNTERM_SESSIONS_KEY_PREVIOUS`: the sessions key before a change.
     /// At start, what is kept sealed to it is sealed again to the new key;
     /// remove the line afterwards.
@@ -218,10 +218,7 @@ impl std::fmt::Debug for Config {
             .field("web_dir", &self.web_dir)
             .field("relay", &self.relay)
             .field("sessions", &self.sessions)
-            .field(
-                "sessions_key",
-                &self.sessions_key.as_ref().map(|_| "<redacted>"),
-            )
+            .field("sessions_key", &"<redacted>")
             .field(
                 "sessions_key_previous",
                 &self.sessions_key_previous.as_ref().map(|_| "<redacted>"),
@@ -251,25 +248,18 @@ impl Config {
         );
         let secret_key = parse_secret(get("OPNTERM_SECRET_KEY").as_deref())?;
         let sessions_key = sessions_key(&get)?;
-        let sessions_key_previous = match get("OPNTERM_SESSIONS_KEY_PREVIOUS")
-            .filter(|s| !s.trim().is_empty())
-        {
-            None => None,
-            Some(v) => {
-                let previous = key32(&v).map_err(|_| {
-                    SESSIONS_KEY_HELP
-                        .replace("OPNTERM_SESSIONS_KEY", "OPNTERM_SESSIONS_KEY_PREVIOUS")
-                })?;
-                if sessions_key.is_none() {
-                    return Err("OPNTERM_SESSIONS_KEY_PREVIOUS needs OPNTERM_SESSIONS_KEY".into());
+        let sessions_key_previous =
+            match get("OPNTERM_SESSIONS_KEY_PREVIOUS").filter(|s| !s.trim().is_empty()) {
+                None => None,
+                Some(v) => {
+                    let previous = key32(&v).map_err(|_| {
+                        SESSIONS_KEY_HELP
+                            .replace("OPNTERM_SESSIONS_KEY", "OPNTERM_SESSIONS_KEY_PREVIOUS")
+                    })?;
+                    Some(previous)
                 }
-                Some(previous)
-            }
-        };
-        if sessions_key
-            .as_ref()
-            .is_some_and(|k| k.as_slice() == secret_key.as_slice())
-        {
+            };
+        if sessions_key.as_slice() == secret_key.as_slice() {
             return Err(
                 "OPNTERM_SESSIONS_KEY must not be the same as OPNTERM_SECRET_KEY: \
                         backups hold the secret key, and the sessions key must stay out of them"
@@ -392,14 +382,16 @@ fn sync_quota(_get: &impl Fn(&str) -> Option<String>) -> Result<SyncQuota, Strin
     Ok(SyncQuota::default())
 }
 
+const SESSIONS_KEY_MISSING: &str = "OPNTERM_SESSIONS_KEY is required. Make one with: \
+     openssl rand -base64 32, and put it in .env (deploy/install.sh does this for new \
+     installs).";
+
 const SESSIONS_KEY_HELP: &str = "OPNTERM_SESSIONS_KEY must be base64 of exactly 32 random \
      bytes (generate one with: openssl rand -base64 32)";
 
 /// `OPNTERM_SESSIONS_KEY`, or the first line of the file
 /// `OPNTERM_SESSIONS_KEY_FILE` names (a Docker secret, say).
-fn sessions_key(
-    get: &impl Fn(&str) -> Option<String>,
-) -> Result<Option<Zeroizing<[u8; 32]>>, String> {
+fn sessions_key(get: &impl Fn(&str) -> Option<String>) -> Result<Zeroizing<[u8; 32]>, String> {
     let text = match (
         get("OPNTERM_SESSIONS_KEY").filter(|s| !s.trim().is_empty()),
         get("OPNTERM_SESSIONS_KEY_FILE").filter(|s| !s.trim().is_empty()),
@@ -412,10 +404,10 @@ fn sessions_key(
             std::fs::read_to_string(path.trim())
                 .map_err(|e| format!("cannot read OPNTERM_SESSIONS_KEY_FILE {path:?}: {e}"))?,
         ),
-        (None, None) => return Ok(None),
+        (None, None) => return Err(SESSIONS_KEY_MISSING.into()),
     };
     let line = text.lines().next().unwrap_or("").trim();
-    Ok(Some(key32(line)?))
+    key32(line)
 }
 
 /// 32 bytes of base64.
@@ -795,10 +787,14 @@ mod tests {
 
     const SECRET: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; // 32 zero bytes
 
+    /// 32 bytes of 9.
+    const SESSIONS: &str = "CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk";
+
     fn cfg(vars: &[(&str, &str)]) -> Result<Config, String> {
         let mut m: HashMap<String, String> = [
             ("OPNTERM_PUBLIC_URL", "https://opnterm.example.net/"),
             ("OPNTERM_SECRET_KEY", SECRET),
+            ("OPNTERM_SESSIONS_KEY", SESSIONS),
         ]
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -868,11 +864,17 @@ mod tests {
     }
 
     #[test]
+    fn sessions_key_is_required() {
+        let e = cfg(&[("OPNTERM_SESSIONS_KEY", "")]).err().unwrap();
+        assert!(e.contains("OPNTERM_SESSIONS_KEY is required"), "{e}");
+        assert!(e.contains("openssl rand -base64 32"), "{e}");
+    }
+
+    #[test]
     fn sessions_key() {
-        assert!(cfg(&[]).unwrap().sessions_key.is_none());
         let key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"; // 32 bytes of 1
         let c = cfg(&[("OPNTERM_SESSIONS_KEY", key)]).unwrap();
-        assert_eq!(*c.sessions_key.unwrap(), [1u8; 32]);
+        assert_eq!(*c.sessions_key, [1u8; 32]);
         let c = cfg(&[("OPNTERM_SESSIONS_KEY", key)]).unwrap();
         assert!(!format!("{c:?}").contains(key));
         // From a file (a Docker secret), first line only.
@@ -880,8 +882,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("key");
         std::fs::write(&f, format!("{key}\n")).unwrap();
-        let c = cfg(&[("OPNTERM_SESSIONS_KEY_FILE", f.to_str().unwrap())]).unwrap();
-        assert_eq!(*c.sessions_key.unwrap(), [1u8; 32]);
+        let c = cfg(&[
+            ("OPNTERM_SESSIONS_KEY", ""),
+            ("OPNTERM_SESSIONS_KEY_FILE", f.to_str().unwrap()),
+        ])
+        .unwrap();
+        assert_eq!(*c.sessions_key, [1u8; 32]);
         assert!(
             cfg(&[
                 ("OPNTERM_SESSIONS_KEY", key),
@@ -961,7 +967,13 @@ mod tests {
         }
         // The previous key needs a current one.
         let key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
-        assert!(cfg(&[("OPNTERM_SESSIONS_KEY_PREVIOUS", key)]).is_err());
+        assert!(
+            cfg(&[
+                ("OPNTERM_SESSIONS_KEY", ""),
+                ("OPNTERM_SESSIONS_KEY_PREVIOUS", key)
+            ])
+            .is_err()
+        );
         let c = cfg(&[
             (
                 "OPNTERM_SESSIONS_KEY",

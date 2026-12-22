@@ -882,3 +882,15 @@ fn the_status_card_counts_failed_sign_ins() {
     let (_, card) = s.get_auth("/v1/status", &access(&v));
     assert_eq!(card["failed_sign_ins"], 4, "{card}");
 }
+
+#[test]
+fn a_server_without_a_sessions_key_stops() {
+    let dir = tempfile::tempdir().unwrap();
+    let (status, out) = run_expect_exit_with(
+        dir.path(),
+        &random_secret(),
+        &[("OPNTERM_SESSIONS_KEY", "")],
+    );
+    assert!(!status.success(), "{out}");
+    assert!(out.contains("openssl rand -base64 32"), "{out}");
+}
