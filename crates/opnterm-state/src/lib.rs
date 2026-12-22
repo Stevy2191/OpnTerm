@@ -28,6 +28,7 @@ pub mod line_edit;
 pub mod login_unlock;
 pub mod metrics_page;
 pub mod networks;
+pub mod nmap_form;
 pub mod output_save;
 pub mod paths;
 pub mod prefs;
