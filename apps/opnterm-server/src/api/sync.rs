@@ -1,18 +1,24 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! Encrypted item sync: `GET /v1/sync/items` (pull), `POST /v1/sync/items` (push).
 //!
-//! The server stores opaque items per user: id, version, the revision the
-//! account's counter gave it, and ciphertext. It never sees kinds, names or
-//! payloads, and logs nothing per item.
+//! The server stores sealed items per user: id, version, the revision the
+//! account's counter gave it, the workspace it is filed under, which key
+//! sealed it, and ciphertext. Nothing here opens an item, and nothing is
+//! logged per item. Once a workspace moved to a key of its own (#131), its
+//! items are only taken sealed with that key ([`filed_right`]).
 
 use super::{AuthUser, State, SyncJson};
 use crate::config::SyncQuota;
 use crate::{error::AppError, now};
 use axum::Json;
 use axum::extract::{RawQuery, State as S};
+use opnterm_core::ids::{AccountId, WorkspaceId};
+use opnterm_core::look::account_look_workspace;
+use opnterm_core::repo::workspace_info_id;
+use opnterm_core::workspace_key::workspace_key_id;
 use opnterm_proto::sync_limits::{MAX_ITEM_BYTES, PAGE_MAX_BYTES, PAGE_MAX_ITEMS};
 use opnterm_proto::{
-    B64, ErrorCode, PullQuery, PullResponse, PushItem, PushRequest, PushResponse, PushResult,
+    B64, ErrorCode, PullQuery, PullResponse, PushItem, PushRequest, PushResponse, PushResult, Seal,
     SyncItem,
 };
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
@@ -50,7 +56,7 @@ pub async fn pull(
                 |r| r.get(0),
             )?;
             let mut stmt = tx.prepare(
-                "SELECT id, version, revision, ciphertext FROM items
+                "SELECT id, version, revision, ciphertext, workspace, seal FROM items
                  WHERE user_id = ?1 AND revision > ?2 ORDER BY revision LIMIT ?3",
             )?;
             let mut rows = stmt.query(params![uid, since, limit as i64 + 1])?;
@@ -71,8 +77,8 @@ pub async fn pull(
                     version: r.get::<_, i64>(1)? as u64,
                     revision: r.get::<_, i64>(2)? as u64,
                     ciphertext: B64(ciphertext),
-                    workspace: None,
-                    seal: opnterm_proto::Seal::Account,
+                    workspace: r.get::<_, Option<Vec<u8>>>(4)?.map(uuid_from).transpose()?,
+                    seal: seal_from(r.get(5)?),
                 });
             }
             Ok(PullResponse {
@@ -121,9 +127,27 @@ pub async fn push(
     Ok(Json(res))
 }
 
+/// `items.seal`: before the move (the app named no workspace), then the
+/// account key or the workspace's.
+const SEAL_BEFORE: i64 = 0;
+const SEAL_ACCOUNT: i64 = 1;
+const SEAL_WORKSPACE: i64 = 2;
+
+fn seal_from(n: i64) -> Seal {
+    if n == SEAL_WORKSPACE {
+        Seal::Workspace
+    } else {
+        Seal::Account
+    }
+}
+
 /// The account's counters, kept up to date while one push runs.
 struct Account {
     uid: String,
+    /// Every server workspace of the account moved (#131).
+    moved: bool,
+    /// The hidden workspace of its look: always sealed with the account key.
+    look: Uuid,
     quota: SyncQuota,
     revision: i64,
     live_items: u64,
@@ -132,11 +156,12 @@ struct Account {
 
 impl Account {
     fn load(tx: &Transaction, uid: &str, quota: SyncQuota) -> Result<Account, AppError> {
-        let revision: i64 = tx.query_row(
-            "SELECT sync_revision FROM users WHERE id = ?1",
+        let (revision, moved): (i64, bool) = tx.query_row(
+            "SELECT sync_revision, hub_moved IS NOT NULL FROM users WHERE id = ?1",
             [uid],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let id = Uuid::parse_str(uid).map_err(AppError::internal)?;
         let (live, bytes): (i64, i64) = tx.query_row(
             "SELECT COALESCE(SUM(deleted = 0), 0), COALESCE(SUM(length(ciphertext)), 0)
              FROM items WHERE user_id = ?1",
@@ -145,6 +170,8 @@ impl Account {
         )?;
         Ok(Account {
             uid: uid.to_owned(),
+            moved,
+            look: account_look_workspace(AccountId(id)).0,
             quota,
             revision,
             live_items: live as u64,
@@ -159,19 +186,81 @@ struct Stored {
     revision: i64,
     deleted: bool,
     ciphertext: Vec<u8>,
+    workspace: Option<Uuid>,
+    seal: i64,
+}
+
+/// Whether `item` is sealed as its workspace needs, and why not:
+/// - with the workspace's key: the workspace is registered, and its key item
+///   is stored (else no other device could open the item);
+/// - with the account key: a workspace's key item, once; a workspace's
+///   deletion marker; the look; and anything in a workspace that has not
+///   moved.
+fn filed_right(
+    tx: &Transaction,
+    acct: &Account,
+    item: &PushItem,
+    stored: Option<&Stored>,
+) -> Result<Result<(), ErrorCode>, AppError> {
+    let moved = Err(ErrorCode::WorkspaceMoved);
+    let bad = Err(ErrorCode::BadRequest);
+    let Some(ws) = item.workspace else {
+        return Ok(match item.seal {
+            Seal::Workspace => bad,
+            // An app that names no workspace can't undo a workspace's seal.
+            Seal::Account if acct.moved || stored.is_some_and(|s| s.seal == SEAL_WORKSPACE) => {
+                moved
+            }
+            Seal::Account => Ok(()),
+        });
+    };
+    let key_item = workspace_key_id(WorkspaceId(ws));
+    if item.id == key_item {
+        let once = item.seal == Seal::Account && item.base_version == 0 && !item.deleted;
+        return Ok(if once { Ok(()) } else { bad });
+    }
+    let state: Option<String> = tx
+        .query_row(
+            "SELECT state FROM workspaces WHERE user_id = ?1 AND id = ?2",
+            params![acct.uid, &ws.as_bytes()[..]],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(match (item.seal, state.as_deref()) {
+        (Seal::Workspace, None) => bad,
+        (Seal::Workspace, Some(_)) => {
+            let has_key: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM items WHERE user_id = ?1 AND id = ?2)",
+                params![acct.uid, &key_item.as_bytes()[..]],
+                |r| r.get(0),
+            )?;
+            if has_key { Ok(()) } else { bad }
+        }
+        (Seal::Account, _)
+            if ws == acct.look
+                || (item.deleted && item.id == workspace_info_id(WorkspaceId(ws))) =>
+        {
+            Ok(())
+        }
+        (Seal::Account, Some("moving")) => Ok(()),
+        (Seal::Account, None) if !acct.moved => Ok(()),
+        (Seal::Account, _) => moved,
+    })
 }
 
 /// One pushed item, checked in this order:
 /// 1. ciphertext over `MAX_ITEM_BYTES`: `payload_too_large`;
 /// 2. empty ciphertext, or `version` not above `base_version`: `bad_request`;
-/// 3. the stored version differs from `base_version` (or a new item's id is
+/// 3. sealed or filed otherwise than its workspace needs ([`filed_right`]):
+///    `workspace_moved` or `bad_request`;
+/// 4. the stored version differs from `base_version` (or a new item's id is
 ///    taken): `conflict` with what is stored; a change based on an item the
 ///    server does not hold: `not_found`;
-/// 4. over the account's quota: `quota_exceeded`. A change that adds no live
+/// 5. over the account's quota: `quota_exceeded`. A change that adds no live
 ///    item and does not grow the stored bytes is always accepted, and so is
 ///    deleting a stored item (marker up to `MAX_DELETE_MARKER_BYTES`), so a
 ///    user over quota can always get back under;
-/// 5. otherwise stored with the next revision: `accepted`.
+/// 6. otherwise stored with the next revision: `accepted`.
 fn push_one(tx: &Transaction, acct: &mut Account, item: PushItem) -> Result<PushResult, AppError> {
     let id = item.id;
     let rejected = |code| Ok(PushResult::Rejected { id, code });
@@ -190,7 +279,7 @@ fn push_one(tx: &Transaction, acct: &mut Account, item: PushItem) -> Result<Push
     }
     let stored: Option<Stored> = tx
         .query_row(
-            "SELECT version, revision, deleted, ciphertext FROM items
+            "SELECT version, revision, deleted, ciphertext, workspace, seal FROM items
              WHERE user_id = ?1 AND id = ?2",
             params![acct.uid, &id.as_bytes()[..]],
             |r| {
@@ -199,10 +288,17 @@ fn push_one(tx: &Transaction, acct: &mut Account, item: PushItem) -> Result<Push
                     revision: r.get(1)?,
                     deleted: r.get(2)?,
                     ciphertext: r.get(3)?,
+                    workspace: r
+                        .get::<_, Option<Vec<u8>>>(4)?
+                        .and_then(|b| Uuid::from_slice(&b).ok()),
+                    seal: r.get(5)?,
                 })
             },
         )
         .optional()?;
+    if let Err(code) = filed_right(tx, acct, &item, stored.as_ref())? {
+        return rejected(code);
+    }
     match &stored {
         Some(s) if s.version != base => {
             return Ok(PushResult::Conflict {
@@ -211,8 +307,8 @@ fn push_one(tx: &Transaction, acct: &mut Account, item: PushItem) -> Result<Push
                     version: s.version as u64,
                     revision: s.revision as u64,
                     ciphertext: B64(s.ciphertext.clone()),
-                    workspace: None,
-                    seal: opnterm_proto::Seal::Account,
+                    workspace: s.workspace,
+                    seal: seal_from(s.seal),
                 },
             });
         }
@@ -238,11 +334,13 @@ fn push_one(tx: &Transaction, acct: &mut Account, item: PushItem) -> Result<Push
     }
     acct.revision += 1;
     tx.execute(
-        "INSERT INTO items (user_id, id, version, revision, deleted, ciphertext, updated)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO items (user_id, id, version, revision, deleted, ciphertext, updated,
+                            workspace, seal)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
          ON CONFLICT (user_id, id) DO UPDATE SET version = excluded.version,
              revision = excluded.revision, deleted = excluded.deleted,
-             ciphertext = excluded.ciphertext, updated = excluded.updated",
+             ciphertext = excluded.ciphertext, updated = excluded.updated,
+             workspace = excluded.workspace, seal = excluded.seal",
         params![
             acct.uid,
             &id.as_bytes()[..],
@@ -250,7 +348,13 @@ fn push_one(tx: &Transaction, acct: &mut Account, item: PushItem) -> Result<Push
             acct.revision,
             item.deleted,
             item.ciphertext.0,
-            now()
+            now(),
+            item.workspace.as_ref().map(|w| &w.as_bytes()[..]),
+            match (item.seal, item.workspace) {
+                (Seal::Workspace, _) => SEAL_WORKSPACE,
+                (Seal::Account, Some(_)) => SEAL_ACCOUNT,
+                (Seal::Account, None) => SEAL_BEFORE,
+            }
         ],
     )?;
     acct.live_items = live_items;

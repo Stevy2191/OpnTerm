@@ -6,7 +6,8 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use uuid::Uuid;
 
-pub const API_VERSION: u32 = 1;
+/// 2: items are filed by workspace and sealed with its key (#131).
+pub const API_VERSION: u32 = 2;
 /// Sent by the client on every /v1 request except GET /v1/info.
 pub const API_VERSION_HEADER: &str = "OpnTerm-Api";
 

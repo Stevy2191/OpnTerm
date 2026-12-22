@@ -42,7 +42,7 @@ impl AppError {
             ErrorCode::SetupTokenInvalid => "the setup link is not valid",
             ErrorCode::EmailTaken => "an account with this email already exists",
             ErrorCode::UsernameTaken => "another account has this user name",
-            ErrorCode::UnsupportedApiVersion => "unsupported API version; update the app",
+            ErrorCode::UnsupportedApiVersion => opnterm_proto::hub::UPDATE_TO_SYNC,
             ErrorCode::NotFound => "not found",
             ErrorCode::Unauthorized => "sign in again",
             ErrorCode::Forbidden => "this needs an admin account",

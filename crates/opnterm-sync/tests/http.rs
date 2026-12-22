@@ -73,7 +73,7 @@ fn transport(base: &str) -> HttpTransport {
     HttpTransport::new(&ServerAddress::parse(base).unwrap(), false).unwrap()
 }
 
-const INFO: &str = r#"{"server_version":"0.3.0","api_version":1,"registration_open":false,"setup_needed":true,"require_2fa":false}"#;
+const INFO: &str = r#"{"server_version":"0.3.0","api_version":2,"registration_open":false,"setup_needed":true,"require_2fa":false}"#;
 
 #[tokio::test]
 async fn version_header_on_v1_calls_but_not_info() {
@@ -96,7 +96,7 @@ async fn version_header_on_v1_calls_but_not_info() {
     c.prelogin("me@example.com").await.unwrap();
     let pre = rx.recv().unwrap();
     assert_eq!(pre.request_line, "POST /v1/prelogin HTTP/1.1");
-    assert_eq!(pre.header("OpnTerm-Api"), Some("1"));
+    assert_eq!(pre.header("OpnTerm-Api"), Some("2"));
     assert_eq!(pre.header("Authorization"), None);
     let body: serde_json::Value = serde_json::from_str(&pre.body).unwrap();
     assert_eq!(body, json!({"email": "me@example.com"}));

@@ -112,7 +112,12 @@ fn check_errors_are_shown() {
     f.submit_address("opnterm.example.net");
     f.server_checked(Err(SyncError::UnsupportedServer { server_api: 9 }));
     assert_eq!(f.step, ServerStep::Address);
-    assert!(f.error.as_deref().unwrap().contains("Update the app"));
+    assert!(
+        f.error
+            .as_deref()
+            .unwrap()
+            .contains(opnterm_proto::hub::UPDATE_TO_SYNC)
+    );
     assert!(!f.busy);
 }
 

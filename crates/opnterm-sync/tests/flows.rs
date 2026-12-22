@@ -213,11 +213,16 @@ async fn bad_email_never_reaches_the_server() {
 #[tokio::test]
 async fn unsupported_api_version() {
     let c = client();
-    c.transport().set_api_version(2);
+    c.transport()
+        .set_api_version(opnterm_proto::API_VERSION + 1);
     let e = check_server(&c).await.unwrap_err();
-    assert_eq!(e, SyncError::UnsupportedServer { server_api: 2 });
-    assert!(e.user_message().contains("newer"), "{}", e.user_message());
-    assert!(e.user_message().contains("Update the app"));
+    assert_eq!(
+        e,
+        SyncError::UnsupportedServer {
+            server_api: opnterm_proto::API_VERSION + 1
+        }
+    );
+    assert_eq!(e.user_message(), opnterm_proto::hub::UPDATE_TO_SYNC);
     c.transport().set_api_version(0);
     let e = check_server(&c).await.unwrap_err();
     assert!(e.user_message().contains("Update the server"));
@@ -432,7 +437,7 @@ fn error_messages() {
     assert!(
         api(ErrorCode::UnsupportedApiVersion, None)
             .user_message()
-            .contains("Update the app or the server")
+            .contains(opnterm_proto::hub::UPDATE_TO_SYNC)
     );
     assert!(api(ErrorCode::Unauthorized, None).is_signed_out());
     assert!(!api(ErrorCode::InvalidCredentials, None).is_signed_out());

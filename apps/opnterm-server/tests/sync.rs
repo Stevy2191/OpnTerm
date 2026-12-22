@@ -342,7 +342,7 @@ fn request_limits() {
     let sent = s
         .client
         .post(format!("{}{ITEMS}", s.base))
-        .header("OpnTerm-Api", "1")
+        .header("OpnTerm-Api", "2")
         .header("Connection", "close")
         .bearer_auth(&at)
         .json(&json!({ "items": big }))
@@ -486,7 +486,7 @@ fn a_page_of_maximum_size_items_stays_under_both_caps() {
     let r = s
         .client
         .get(format!("{}{ITEMS}?since=0", s.base))
-        .header("OpnTerm-Api", "1")
+        .header("OpnTerm-Api", "2")
         .bearer_auth(&at)
         .send()
         .unwrap();
@@ -512,11 +512,13 @@ fn migration_3_from_a_3_1_database() {
     assert_eq!(st, 200);
     assert_eq!(s.stop().code(), Some(0));
     // Turn it back into exactly the 3.1 (schema 2) database (dropping what
-    // migrations 3 to 24 added).
+    // migrations 3 to 25 added).
     {
         let c = rusqlite::Connection::open(db_path(dir.path())).unwrap();
         c.execute_batch(
-            "DROP TABLE approval_held;
+            "ALTER TABLE users DROP COLUMN hub_moved;
+             DROP TABLE workspaces;
+             DROP TABLE approval_held;
              DROP TABLE approvals_log;
              DROP TABLE approval_votes;
              DROP TABLE approval_boxes;
@@ -579,7 +581,7 @@ fn migration_3_from_a_3_1_database() {
     let ver: u32 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(ver, 24);
+    assert_eq!(ver, 25);
 }
 
 #[test]
@@ -600,7 +602,10 @@ fn server_stores_only_opaque_items_and_logs_nothing_per_item() {
             "revision",
             "deleted",
             "ciphertext",
-            "updated"
+            "updated",
+            // Filing only: an id and which key.
+            "workspace",
+            "seal"
         ]
     );
     drop(stmt);
@@ -614,4 +619,292 @@ fn server_stores_only_opaque_items_and_logs_nothing_per_item() {
     ] {
         assert!(!out.contains(&leak), "{leak} in log: {out}");
     }
+}
+
+// ---- workspaces with a key of their own (#131)
+
+const WS: Uuid = Uuid::from_u128(0xa1);
+
+fn sql(dir: &Path, sql: &str, params: impl rusqlite::Params) {
+    let c = rusqlite::Connection::open(db_path(dir)).unwrap();
+    c.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    c.execute(sql, params).unwrap();
+}
+
+fn user_of(dir: &Path) -> Uuid {
+    let c = rusqlite::Connection::open(db_path(dir)).unwrap();
+    let id: String = c
+        .query_row("SELECT id FROM users", [], |r| r.get(0))
+        .unwrap();
+    id.parse().unwrap()
+}
+
+fn mark_moved(dir: &Path) {
+    sql(dir, "UPDATE users SET hub_moved = 1", []);
+}
+
+fn add_workspace(dir: &Path, ws: Uuid, state: &str) {
+    sql(
+        dir,
+        "INSERT INTO workspaces (user_id, id, state, key_fp, sealed, sealed_to, created)
+         VALUES (?1, ?2, ?3, 'wk:00', '{}', 'SHA256:x', 1)",
+        rusqlite::params![user_of(dir).to_string(), &ws.as_bytes()[..], state],
+    );
+}
+
+/// `item` filed under a workspace, with the seal named.
+fn filed(mut item: Value, ws: Uuid, seal: &str) -> Value {
+    item["workspace"] = json!(ws);
+    item["seal"] = json!(seal);
+    item
+}
+
+fn with_id(mut item: Value, id: Uuid) -> Value {
+    item["id"] = json!(id);
+    item
+}
+
+fn key_item(ws: Uuid) -> Uuid {
+    opnterm_core::workspace_key::workspace_key_id(opnterm_core::ids::WorkspaceId(ws))
+}
+
+fn info(ws: Uuid) -> Uuid {
+    opnterm_core::repo::workspace_info_id(opnterm_core::ids::WorkspaceId(ws))
+}
+
+fn push_key_item(s: &Server, at: &str, ws: Uuid) {
+    let v = push(
+        s,
+        at,
+        vec![filed(
+            with_id(item(0, 0, 1, b"key"), key_item(ws)),
+            ws,
+            "account",
+        )],
+    );
+    assert_eq!(statuses(&v), ["accepted"]);
+}
+
+#[test]
+fn an_unmoved_account_syncs_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, at) = admin_server(dir.path());
+    let v = push(&s, &at, vec![item(1, 0, 1, b"old app")]);
+    assert_eq!(statuses(&v), ["accepted"]);
+    let v = pull(&s, &at, 0);
+    assert_eq!(v["items"][0]["seal"], "account");
+    assert!(v["items"][0].get("workspace").is_none(), "{v}");
+    // Naming the workspace is fine too, and it is kept.
+    let v = push(
+        &s,
+        &at,
+        vec![filed(item(2, 0, 1, b"new app"), WS, "account")],
+    );
+    assert_eq!(statuses(&v), ["accepted"]);
+    let v = pull(&s, &at, 1);
+    assert_eq!(v["items"][0]["workspace"], json!(WS));
+    assert_eq!(v["items"][0]["seal"], "account");
+}
+
+#[test]
+fn a_moved_account_needs_the_workspace_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, at) = admin_server(dir.path());
+    mark_moved(dir.path());
+    let v = push(
+        &s,
+        &at,
+        vec![
+            item(1, 0, 1, b"no workspace"),
+            // A workspace nobody handed over: the account has none left.
+            filed(item(2, 0, 1, b"unknown workspace"), WS, "account"),
+        ],
+    );
+    assert_eq!(
+        statuses(&v),
+        ["rejected:workspace_moved", "rejected:workspace_moved"]
+    );
+    assert_eq!(pull(&s, &at, 0)["items"], json!([]));
+}
+
+#[test]
+fn a_moved_workspace_takes_only_its_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, at) = admin_server(dir.path());
+    add_workspace(dir.path(), WS, "moving");
+    push_key_item(&s, &at, WS);
+    // While it moves, both seals are taken.
+    let v = push(
+        &s,
+        &at,
+        vec![
+            filed(item(1, 0, 1, b"old seal"), WS, "account"),
+            filed(item(2, 0, 1, b"new seal"), WS, "workspace"),
+        ],
+    );
+    assert_eq!(statuses(&v), ["accepted", "accepted"]);
+    sql(dir.path(), "UPDATE workspaces SET state = 'moved'", []);
+    let v = push(
+        &s,
+        &at,
+        vec![
+            filed(item(1, 1, 2, b"old seal again"), WS, "account"),
+            filed(item(1, 1, 2, b"new seal"), WS, "workspace"),
+            // An app that names no workspace can't undo the seal.
+            item(2, 1, 2, b"no workspace"),
+        ],
+    );
+    assert_eq!(
+        statuses(&v),
+        [
+            "rejected:workspace_moved",
+            "accepted",
+            "rejected:workspace_moved"
+        ]
+    );
+    let v = pull(&s, &at, 3);
+    let items = v["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["seal"], "workspace");
+    assert_eq!(items[0]["workspace"], json!(WS));
+    // A conflict says how its copy is sealed, too.
+    let v = push(
+        &s,
+        &at,
+        vec![filed(item(1, 1, 2, b"late"), WS, "workspace")],
+    );
+    assert_eq!(v["results"][0]["current"]["seal"], "workspace");
+    assert_eq!(v["results"][0]["current"]["workspace"], json!(WS));
+}
+
+#[test]
+fn workspace_seal_needs_a_registered_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, at) = admin_server(dir.path());
+    let mut nowhere = item(1, 0, 1, b"x");
+    nowhere["seal"] = json!("workspace");
+    let named = filed(item(1, 0, 1, b"x"), WS, "workspace");
+    let v = push(&s, &at, vec![nowhere, named.clone()]);
+    assert_eq!(
+        statuses(&v),
+        ["rejected:bad_request", "rejected:bad_request"]
+    );
+    // Registered, but no device could open it yet: its key item comes first.
+    add_workspace(dir.path(), WS, "moving");
+    let v = push(&s, &at, vec![named.clone()]);
+    assert_eq!(statuses(&v), ["rejected:bad_request"]);
+    push_key_item(&s, &at, WS);
+    assert_eq!(statuses(&push(&s, &at, vec![named])), ["accepted"]);
+    // Another account's workspace is as unknown as none.
+    let b = second_user(&s, dir.path(), "b@example.com");
+    let v = push(&s, &b, vec![filed(item(9, 0, 1, b"x"), WS, "workspace")]);
+    assert_eq!(statuses(&v), ["rejected:bad_request"]);
+}
+
+#[test]
+fn the_look_stays_account_sealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, at) = admin_server(dir.path());
+    mark_moved(dir.path());
+    let look = opnterm_core::look::account_look_workspace(opnterm_core::ids::AccountId(user_of(
+        dir.path(),
+    )));
+    let v = push(
+        &s,
+        &at,
+        vec![filed(item(1, 0, 1, b"look"), look.0, "account")],
+    );
+    assert_eq!(statuses(&v), ["accepted"]);
+}
+
+#[test]
+fn the_key_item_is_written_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, at) = admin_server(dir.path());
+    mark_moved(dir.path());
+    add_workspace(dir.path(), WS, "moved");
+    push_key_item(&s, &at, WS);
+    let key = |base, seal| {
+        filed(
+            with_id(item(0, base, base + 1, b"k2"), key_item(WS)),
+            WS,
+            seal,
+        )
+    };
+    let mut gone = key(1, "account");
+    gone["deleted"] = json!(true);
+    let v = push(
+        &s,
+        &at,
+        vec![
+            key(1, "account"),
+            gone,
+            key(1, "workspace"),
+            key(0, "account"),
+        ],
+    );
+    // A second device that made its own key learns which one was kept.
+    assert_eq!(
+        statuses(&v),
+        [
+            "rejected:bad_request",
+            "rejected:bad_request",
+            "rejected:bad_request",
+            "conflict"
+        ]
+    );
+    assert_eq!(unb64(&v["results"][3]["current"]["ciphertext"]), b"key");
+}
+
+#[test]
+fn a_workspace_deletion_marker_may_use_the_account_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, at) = admin_server(dir.path());
+    mark_moved(dir.path());
+    add_workspace(dir.path(), WS, "moved");
+    let name = |deleted: bool| {
+        let base = if deleted {
+            tombstone(0, 0, 1)
+        } else {
+            item(0, 0, 1, b"name")
+        };
+        filed(with_id(base, info(WS)), WS, "account")
+    };
+    let v = push(&s, &at, vec![name(false), name(true)]);
+    assert_eq!(statuses(&v), ["rejected:workspace_moved", "accepted"]);
+}
+
+#[test]
+fn old_rows_pull_as_account_sealed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, at) = admin_server(dir.path());
+    sql(
+        dir.path(),
+        "INSERT INTO items (user_id, id, version, revision, deleted, ciphertext, updated)
+         VALUES (?1, ?2, 1, 1, 0, x'01', 1)",
+        rusqlite::params![
+            user_of(dir.path()).to_string(),
+            &Uuid::from_u128(1).as_bytes()[..]
+        ],
+    );
+    let v = pull(&s, &at, 0);
+    assert_eq!(v["items"][0]["seal"], "account");
+    assert!(v["items"][0].get("workspace").is_none(), "{v}");
+}
+
+#[test]
+fn an_old_app_is_told_to_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, at) = admin_server(dir.path());
+    let r = s
+        .client
+        .get(format!("{}{ITEMS}", s.base))
+        .header("OpnTerm-Api", "1")
+        .bearer_auth(&at)
+        .send()
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 400);
+    let v: Value = serde_json::from_str(&r.text().unwrap()).unwrap();
+    assert_eq!(code(&v), "unsupported_api_version");
+    assert_eq!(v["message"], opnterm_proto::hub::UPDATE_TO_SYNC);
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Client errors and the text the app shows for them.
 
+use opnterm_proto::hub::UPDATE_TO_SYNC;
 use opnterm_proto::{API_VERSION, ApiError, ErrorCode};
 use opnterm_vault::VaultError;
 
@@ -101,15 +102,11 @@ fn wait_text(secs: u64) -> String {
 
 fn version_text(server_api: Option<u32>) -> String {
     match server_api {
-        Some(v) if v > API_VERSION => "This server speaks a newer version of OpnTerm\u{2019}s \
-             protocol. Update the app."
-            .into(),
+        Some(v) if v > API_VERSION => UPDATE_TO_SYNC.into(),
         Some(_) => "This server speaks an older version of OpnTerm\u{2019}s protocol. Update \
              the server."
             .into(),
-        None => "This server speaks another version of OpnTerm\u{2019}s protocol. Update the \
-             app or the server."
-            .into(),
+        None => UPDATE_TO_SYNC.into(),
     }
 }
 

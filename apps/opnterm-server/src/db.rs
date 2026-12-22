@@ -567,6 +567,28 @@ ALTER TABLE stored_credentials ADD COLUMN status_secs INTEGER;
     "
 ALTER TABLE stored_credentials ADD COLUMN job_alerts INTEGER;
 ",
+    // Server workspaces with keys of their own (#131). `sealed` is the
+    // workspace's key sealed to the sessions key `sealed_to` names. An
+    // item's `seal`: 0 before the move (no workspace known), 1 the account
+    // key, 2 its workspace's key. `hub_moved`: when every workspace of the
+    // account had moved.
+    "
+CREATE TABLE workspaces (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    id BLOB NOT NULL,
+    state TEXT NOT NULL,
+    key_fp TEXT NOT NULL,
+    sealed TEXT NOT NULL,
+    sealed_to TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    moved_at INTEGER,
+    PRIMARY KEY (user_id, id)
+);
+ALTER TABLE items ADD COLUMN workspace BLOB;
+ALTER TABLE items ADD COLUMN seal INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX items_user_workspace ON items(user_id, workspace, seal);
+ALTER TABLE users ADD COLUMN hub_moved INTEGER;
+",
 ];
 
 /// The newest schema version this server knows.

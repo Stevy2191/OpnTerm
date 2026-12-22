@@ -143,7 +143,7 @@ impl Server {
         let r = self
             .client
             .get(format!("{}{path}", self.base))
-            .header("OpnTerm-Api", "1")
+            .header("OpnTerm-Api", "2")
             .send()
             .unwrap();
         parse(r)
@@ -153,7 +153,7 @@ impl Server {
         let r = self
             .client
             .get(format!("{}{path}", self.base))
-            .header("OpnTerm-Api", "1")
+            .header("OpnTerm-Api", "2")
             .bearer_auth(access)
             .send()
             .unwrap();
@@ -164,7 +164,7 @@ impl Server {
         let r = self
             .client
             .post(format!("{}{path}", self.base))
-            .header("OpnTerm-Api", "1")
+            .header("OpnTerm-Api", "2")
             .json(body)
             .send()
             .unwrap();
@@ -175,7 +175,7 @@ impl Server {
         let r = self
             .client
             .post(format!("{}{path}", self.base))
-            .header("OpnTerm-Api", "1")
+            .header("OpnTerm-Api", "2")
             .bearer_auth(access)
             .json(body)
             .send()
@@ -187,7 +187,7 @@ impl Server {
         let r = self
             .client
             .put(format!("{}{path}", self.base))
-            .header("OpnTerm-Api", "1")
+            .header("OpnTerm-Api", "2")
             .bearer_auth(access)
             .json(body)
             .send()
@@ -199,7 +199,7 @@ impl Server {
         let r = self
             .client
             .delete(format!("{}{path}", self.base))
-            .header("OpnTerm-Api", "1")
+            .header("OpnTerm-Api", "2")
             .bearer_auth(access)
             .send()
             .unwrap();
@@ -211,7 +211,7 @@ impl Server {
         let r = self
             .client
             .post(format!("{}{path}", self.base))
-            .header("OpnTerm-Api", "1")
+            .header("OpnTerm-Api", "2")
             .header("X-Forwarded-For", ip)
             .json(body)
             .send()
@@ -223,7 +223,7 @@ impl Server {
     pub fn post_raw(&self, path: &str, body: &Value) -> reqwest::blocking::Response {
         self.client
             .post(format!("{}{path}", self.base))
-            .header("OpnTerm-Api", "1")
+            .header("OpnTerm-Api", "2")
             .json(body)
             .send()
             .unwrap()
