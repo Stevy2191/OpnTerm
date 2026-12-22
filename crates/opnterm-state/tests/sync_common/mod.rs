@@ -115,7 +115,7 @@ pub fn round(d: &mut AppData, a: AccountId, server: &Server) -> RoundReport {
         round.handle(&mut store, vault, resp).unwrap();
     }
     let report = round.into_report();
-    d.sync_round_done(a, &report.changed).unwrap();
+    d.sync_round_done(a, &report.changed, &[]).unwrap();
     report
 }
 

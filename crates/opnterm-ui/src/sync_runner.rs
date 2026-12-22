@@ -6,15 +6,24 @@
 //! busy guard, so locking waits for it like for any server call; a round
 //! that finds its account locked between steps stops there.
 
-use gpui::{App, Entity, Global};
+use std::sync::Arc;
+
+use gpui::{App, AsyncApp, Entity, Global};
 use opnterm_core::ids::AccountId;
-use opnterm_state::{AppData, RemovedWorkspace, ServerStatus, SyncDriver, SyncStatus, now_ms};
+use opnterm_core::ids::WorkspaceId;
+use opnterm_proto::ErrorCode;
+use opnterm_state::{
+    AppData, HandOver, RemovedWorkspace, ServerStatus, SyncDriver, SyncStatus, now_ms,
+};
+use opnterm_sync::hub_move::{
+    HubNet, Move, MoveNet, MoveReport, MoveRequest, MoveState, delete_workspace,
+};
 use opnterm_sync::{
-    NetRequest, NetResponse, Round, RoundReport, SyncError, pull_items, push_items,
+    NetRequest, NetResponse, Round, RoundReport, SharedSession, SyncError, pull_items, push_items,
 };
 
 use crate::offload::spawn_async;
-use crate::server_sessions::{ServerSessions, settle};
+use crate::server_sessions::{Client, ServerSessions, settle};
 
 #[derive(Default)]
 pub struct SyncRunner {
@@ -22,6 +31,8 @@ pub struct SyncRunner {
     /// Workspaces deleted on another device, for the window to close
     /// their tabs and say so.
     removed: Vec<RemovedWorkspace>,
+    /// Handing the accounts' workspaces to their server (#131).
+    hand_over: HandOver,
 }
 
 impl Global for SyncRunner {}
@@ -56,9 +67,42 @@ impl SyncRunner {
         std::mem::take(&mut cx.default_global::<SyncRunner>().removed)
     }
 
+    /// Why the account's workspaces are not handed over, for the
+    /// workspace's header and Settings; and whether the person said "Not
+    /// now" (Settings can ask again).
+    pub fn hand_over_note(a: AccountId, cx: &App) -> Option<(String, bool)> {
+        let h = &cx.try_global::<SyncRunner>()?.hand_over;
+        Some((h.note(a)?.to_string(), h.declined(a)))
+    }
+
+    /// The next account to ask "Hand your server workspaces to this
+    /// server?", with the fingerprint; [`answer_hand_over`] settles it.
+    pub fn hand_over_question(cx: &App) -> Option<(AccountId, String)> {
+        let h = &cx.try_global::<SyncRunner>()?.hand_over;
+        h.questions().next().map(|(a, fp)| (a, fp.to_string()))
+    }
+
     fn driver(cx: &mut App) -> &mut SyncDriver {
         &mut cx.default_global::<SyncRunner>().driver
     }
+}
+
+/// The answer to the question of [`SyncRunner::hand_over_question`].
+pub fn answer_hand_over(data: &Entity<AppData>, a: AccountId, yes: bool, cx: &mut App) {
+    let r = cx.default_global::<SyncRunner>();
+    if yes {
+        r.hand_over.agree(a);
+        sync_now(data, a, cx);
+    } else {
+        r.hand_over.decline(a);
+    }
+    data.update(cx, |_, cx| cx.notify());
+}
+
+/// Asks again after "Not now".
+pub fn ask_hand_over_again(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
+    cx.default_global::<SyncRunner>().hand_over.ask_again(a);
+    sync_now(data, a, cx);
 }
 
 /// "Sync now" for an account.
@@ -88,15 +132,18 @@ pub fn sync_tick(data: &Entity<AppData>, cx: &mut App) {
         (ready, changed)
     };
     let all: Vec<AccountId> = data.read(cx).accounts().iter().map(|r| r.id).collect();
-    let driver = SyncRunner::driver(cx);
+    let runner = cx.default_global::<SyncRunner>();
+    let driver = &mut runner.driver;
     let mut locked = Vec::new();
     for a in &all {
         if ready.contains(a) {
             if !driver.knows(*a) {
                 driver.on_unlock(*a);
+                runner.hand_over.on_unlock(*a);
             }
         } else if driver.knows(*a) {
             driver.on_lock(*a);
+            runner.hand_over.on_lock(*a);
             locked.push(*a);
         }
     }
@@ -114,12 +161,23 @@ pub fn sync_tick(data: &Entity<AppData>, cx: &mut App) {
     }
 }
 
-fn finish(data: &Entity<AppData>, a: AccountId, r: Result<RoundReport, SyncError>, cx: &mut App) {
+fn local(e: opnterm_state::DataError) -> SyncError {
+    SyncError::Protocol(format!("local data: {e}"))
+}
+
+/// `kept`: deleted workspaces the server still has to remove.
+fn finish(
+    data: &Entity<AppData>,
+    a: AccountId,
+    r: Result<RoundReport, SyncError>,
+    kept: &[WorkspaceId],
+    cx: &mut App,
+) {
     let mut r = r;
     if let Ok(report) = &r {
         let changed = report.changed.clone();
         let done = data.update(cx, |d, cx| {
-            let r = d.sync_round_done(a, &changed);
+            let r = d.sync_round_done(a, &changed, kept);
             cx.notify();
             r
         });
@@ -128,7 +186,7 @@ fn finish(data: &Entity<AppData>, a: AccountId, r: Result<RoundReport, SyncError
                 cx.default_global::<SyncRunner>().removed.extend(removed);
                 crate::look_sync::after_round(data, a, cx);
             }
-            Err(e) => r = Err(SyncError::Protocol(format!("local data: {e}"))),
+            Err(e) => r = Err(local(e)),
         }
     }
     SyncRunner::driver(cx).on_round_done(a, r.as_ref(), now_ms());
@@ -147,8 +205,7 @@ fn step_next(
         if !*hooked && round.pull_done() {
             *hooked = true;
             let infos = round.report().workspace_infos.clone();
-            d.sync_pull_done(a, &infos)
-                .map_err(|e| SyncError::Protocol(format!("local data: {e}")))?;
+            d.sync_pull_done(a, &infos).map_err(local)?;
         }
         let (mut store, vault) = d.account_store(a).ok_or(SyncError::SignedOut)?;
         round.next(&mut store, vault)
@@ -168,6 +225,121 @@ fn step_handle(
     })
 }
 
+/// Runs a call of the round on the app's runtime, then stores a rotated
+/// refresh token (or signs out) right away.
+async fn call<R: Send + 'static>(
+    data: &Entity<AppData>,
+    a: AccountId,
+    cx: &mut AsyncApp,
+    f: impl Future<Output = Result<R, SyncError>> + Send + 'static,
+) -> Result<R, SyncError> {
+    let rx = cx.update(|cx| spawn_async(cx, f));
+    let r = rx
+        .recv()
+        .await
+        .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
+    cx.update(|cx| settle(data, a, cx));
+    r
+}
+
+/// Whether a workspace of the account has no key yet.
+fn has_unregistered(data: &Entity<AppData>, a: AccountId, cx: &App) -> bool {
+    data.read(cx).unregistered(a).is_ok_and(|w| !w.is_empty())
+}
+
+/// Hands the account's workspaces to the server (#131). `None`: the person
+/// has to be asked first.
+async fn run_move(
+    data: &Entity<AppData>,
+    a: AccountId,
+    client: &Arc<Client>,
+    shared: &SharedSession,
+    cx: &mut AsyncApp,
+) -> Result<Option<MoveReport>, SyncError> {
+    let input = cx.update(|cx| data.read(cx).move_input(a).map_err(local))?;
+    let mut m = Move::new(input);
+    loop {
+        let state = cx.update(|cx| {
+            let d = data.read(cx);
+            let (_, vault) = d.account_store(a).ok_or(SyncError::SignedOut)?;
+            m.next(vault)
+        })?;
+        match state {
+            MoveState::Send(req) => {
+                // Looking whether anything is to do is not a switch-over.
+                if req != MoveRequest::List {
+                    cx.update(|cx| {
+                        SyncRunner::driver(cx).on_moving(a, true);
+                        data.update(cx, |_, cx| cx.notify());
+                    });
+                }
+                let (c, s) = (client.clone(), shared.clone());
+                let resp = call(data, a, cx, async move {
+                    let net = HubNet {
+                        client: &*c,
+                        shared: &s,
+                    };
+                    net.send(req).await
+                })
+                .await?;
+                cx.update(|cx| {
+                    let d = data.read(cx);
+                    let (_, vault) = d.account_store(a).ok_or(SyncError::SignedOut)?;
+                    m.handle(vault, resp)
+                })?;
+            }
+            MoveState::NeedsConfirm { fingerprint } => {
+                let answer = cx.update(|cx| {
+                    cx.default_global::<SyncRunner>()
+                        .hand_over
+                        .answer(a, &fingerprint)
+                });
+                match answer {
+                    Some(yes) => m.confirm(yes),
+                    None => return Ok(None),
+                }
+            }
+            MoveState::Finished(r) => return Ok(Some(r)),
+        }
+    }
+}
+
+/// The move before a round, when one is due.
+async fn move_first(
+    data: &Entity<AppData>,
+    a: AccountId,
+    client: &Arc<Client>,
+    shared: &SharedSession,
+    cx: &mut AsyncApp,
+) -> Result<(), SyncError> {
+    let due = cx.update(|cx| {
+        let unregistered = has_unregistered(data, a, cx);
+        cx.default_global::<SyncRunner>()
+            .hand_over
+            .due(a, unregistered)
+    });
+    if !due {
+        return Ok(());
+    }
+    let r = run_move(data, a, client, shared, cx).await;
+    cx.update(|cx| {
+        let r = match r {
+            Ok(None) => Ok(()),
+            Ok(Some(report)) => {
+                cx.default_global::<SyncRunner>()
+                    .hand_over
+                    .finished(a, &report);
+                data.update(cx, |d, _| d.finish_move(a, report).map_err(local))
+            }
+            Err(e) if cx.default_global::<SyncRunner>().hand_over.failed(a, &e) => Ok(()),
+            Err(e) => Err(e),
+        };
+        SyncRunner::driver(cx).on_moving(a, false);
+        data.update(cx, |_, cx| cx.notify());
+        r
+    })
+}
+
 fn run_round(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
     let Some((client, shared, busy)) = ServerSessions::live_busy(a, cx) else {
         SyncRunner::driver(cx).on_round_done(a, Err(&SyncError::SignedOut), now_ms());
@@ -178,39 +350,56 @@ fn run_round(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut round = Round::new();
         let mut hooked = false;
+        let mut kept = Vec::new();
+        let before = cx.update(|cx| has_unregistered(&data, a, cx));
         let result: Result<RoundReport, SyncError> = async {
+            move_first(&data, a, &client, &shared, cx).await?;
             loop {
                 let req = cx.update(|cx| step_next(&data, a, &mut round, &mut hooked, cx))?;
                 let Some(req) = req else {
                     break;
                 };
                 let (c, s) = (client.clone(), shared.clone());
-                let rx = cx.update(|cx| {
-                    spawn_async(cx, async move {
-                        match req {
-                            NetRequest::Pull { since } => {
-                                pull_items(&c, &s, since).await.map(NetResponse::Pull)
-                            }
-                            NetRequest::Push(r) => {
-                                push_items(&c, &s, &r).await.map(NetResponse::Push)
-                            }
+                let resp = call(&data, a, cx, async move {
+                    match req {
+                        NetRequest::Pull { since } => {
+                            pull_items(&c, &s, since).await.map(NetResponse::Pull)
                         }
-                    })
-                });
-                let resp = rx
-                    .recv()
-                    .await
-                    .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
-                // Store a rotated refresh token (or sign out) right away.
-                cx.update(|cx| settle(&data, a, cx));
-                let resp = resp?;
+                        NetRequest::Push(r) => push_items(&c, &s, &r).await.map(NetResponse::Push),
+                    }
+                })
+                .await?;
                 cx.update(|cx| step_handle(&data, a, &mut round, resp, cx))?;
+            }
+            // The server removes what is left of deleted workspaces.
+            let gone = cx.update(|cx| data.read(cx).deleted_workspaces(a).map_err(local))?;
+            for ws in gone {
+                let (c, s) = (client.clone(), shared.clone());
+                let r = call(
+                    &data,
+                    a,
+                    cx,
+                    async move { delete_workspace(&c, &s, ws.0).await },
+                )
+                .await;
+                match r {
+                    Ok(()) => {}
+                    // It never knew it, or forgot it already.
+                    Err(SyncError::Api(e)) if e.code == ErrorCode::NotFound => {}
+                    Err(_) => kept.push(ws),
+                }
             }
             Ok(round.report().clone())
         }
         .await;
         cx.update(|cx| {
-            finish(&data, a, result, cx);
+            let ok = result.is_ok();
+            finish(&data, a, result, &kept, cx);
+            // The account's first workspace just got its name: hand it over
+            // now, not at the next check.
+            if ok && !before && has_unregistered(&data, a, cx) {
+                SyncRunner::driver(cx).request(a);
+            }
             drop(busy);
         });
     })

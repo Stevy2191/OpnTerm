@@ -27,6 +27,8 @@ pub enum SyncStatus {
         last: Option<i64>,
     },
     Syncing,
+    /// Its workspaces are being handed to the server (#131).
+    Moving,
     /// The server could not be reached; changes wait here.
     Offline,
     Error(String),
@@ -135,6 +137,20 @@ impl SyncDriver {
         out
     }
 
+    /// The round that started hands the account's workspaces over first
+    /// (`true`), or is done with that.
+    pub fn on_moving(&mut self, a: AccountId, moving: bool) {
+        if let Some(e) = self.accounts.get_mut(&a)
+            && e.running
+        {
+            e.status = Some(if moving {
+                SyncStatus::Moving
+            } else {
+                SyncStatus::Syncing
+            });
+        }
+    }
+
     /// A round of `a` ended.
     pub fn on_round_done(&mut self, a: AccountId, r: Result<&RoundReport, &SyncError>, now: i64) {
         let Some(e) = self.accounts.get_mut(&a) else {
@@ -199,7 +215,11 @@ pub fn sync_dot(server: Option<ServerStatus>, sync: Option<&SyncStatus>) -> (Sta
         (Some(ServerStatus::SignedOut), _) => {
             (StatusTone::Bad, "Signed out - sign in again".into())
         }
-        (Some(ServerStatus::Connecting), _) | (_, Some(SyncStatus::Syncing)) => {
+        (Some(ServerStatus::SignedIn), Some(SyncStatus::Moving)) => {
+            (StatusTone::Busy, "Switching over\u{2026}".into())
+        }
+        (Some(ServerStatus::Connecting), _)
+        | (_, Some(SyncStatus::Syncing | SyncStatus::Moving)) => {
             (StatusTone::Busy, "Syncing\u{2026}".into())
         }
         (Some(ServerStatus::Offline), _) | (_, Some(SyncStatus::Offline)) => (

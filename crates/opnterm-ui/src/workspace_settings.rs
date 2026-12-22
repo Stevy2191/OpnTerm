@@ -44,7 +44,7 @@ use crate::modal::ModalLayer;
 use crate::offload::spawn_async;
 use crate::server_dialogs::AddWorkspaceDialog;
 use crate::server_sessions::{ServerSessions, client_for, retry, session_call};
-use crate::sync_runner::{SyncRunner, sync_now};
+use crate::sync_runner::{SyncRunner, ask_hand_over_again, sync_now};
 use crate::theme::Theme;
 use crate::vault_dialogs::UnlockDialog;
 use crate::widgets::{ButtonKind, button, caption, disabled, error_text, pill, switch};
@@ -1449,6 +1449,7 @@ impl WorkspacesPane {
         };
         let state = match &status {
             Some(SyncStatus::Syncing) => "Syncing\u{2026}".to_string(),
+            Some(SyncStatus::Moving) => "Switching over\u{2026}".into(),
             Some(SyncStatus::Offline) => {
                 "Offline - changes will sync when the server is reachable".into()
             }
@@ -1479,6 +1480,25 @@ impl WorkspacesPane {
             button,
             theme,
         ));
+        if let Some((note, declined)) = SyncRunner::hand_over_note(a, cx) {
+            let control = div().when(declined, |d| {
+                d.child(
+                    small(
+                        "hand-over",
+                        "Switch over\u{2026}",
+                        ButtonKind::Secondary,
+                        theme,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        ask_hand_over_again(&this.data.clone(), a, cx);
+                        cx.notify();
+                    })),
+                )
+            });
+            out = out.child(
+                row("Not switched over yet", Some(note), control, theme).text_color(theme.warning),
+            );
+        }
         if !conflicts.is_empty() {
             let n_conflicts = conflicts.len();
             let mut list = div().flex().flex_col();

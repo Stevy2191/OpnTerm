@@ -11,7 +11,7 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
 };
-use opnterm_core::ids::WorkspaceId;
+use opnterm_core::ids::{AccountId, WorkspaceId};
 use opnterm_core::model::WorkspaceKind;
 use opnterm_core::secret::Secret;
 use opnterm_core::server_session::ServerSessionRecord;
@@ -1376,6 +1376,100 @@ impl Render for AddWorkspaceDialog {
                 )
                 .child(div().px(px(24.0)).py(px(14.0)).child(body))
                 .child(footer),
+        )
+    }
+}
+
+/// "Hand your server workspaces to this server?" with the server's key
+/// (#131). Escape means "Not now".
+pub struct HandOverDialog {
+    data: Entity<AppData>,
+    account: AccountId,
+    /// "you@example.net \u{b7} server.example.net"
+    place: String,
+    fingerprint: String,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<Dismissed> for HandOverDialog {}
+
+impl Focusable for HandOverDialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl HandOverDialog {
+    pub fn new(
+        data: Entity<AppData>,
+        account: AccountId,
+        fingerprint: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let place = data
+            .read(cx)
+            .account(account)
+            .map(|r| format!("{} \u{b7} {}", r.email, opnterm_state::server_host(&r.url)))
+            .unwrap_or_default();
+        Self {
+            data,
+            account,
+            place,
+            fingerprint,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    fn answer(&mut self, yes: bool, cx: &mut Context<Self>) {
+        crate::sync_runner::answer_hand_over(&self.data.clone(), self.account, yes, cx);
+        cx.emit(Dismissed);
+    }
+}
+
+impl Render for HandOverDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        backdrop().child(
+            modal_panel(460.0, &theme)
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                    // Enter does nothing: handing keys over takes a click.
+                    if e.keystroke.key == "escape" {
+                        this.answer(false, cx);
+                    }
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .p(px(20.0))
+                        .child(div().child(opnterm_proto::hub::HAND_OVER_QUESTION.trim_end()))
+                        .child(
+                            div()
+                                .font_family(theme.mono_font.clone())
+                                .text_size(px(12.0))
+                                .child(self.fingerprint.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(theme.text_muted)
+                                .child(self.place.clone()),
+                        ),
+                )
+                .child(
+                    modal_footer(&theme)
+                        .child(div().flex_1())
+                        .child(
+                            button("hand-over-no", "Not now", ButtonKind::Secondary, &theme)
+                                .on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))),
+                        )
+                        .child(
+                            button("hand-over-yes", "Hand over", ButtonKind::Primary, &theme)
+                                .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
+                        ),
+                ),
         )
     }
 }

@@ -120,9 +120,42 @@ impl Device {
         .await;
         self.requests.extend(client.transport().requests());
         r?;
+        for ws in self.data.deleted_workspaces(a).unwrap() {
+            hub_move::delete_workspace(&client, &self.shared, ws.0).await?;
+        }
         let report = round.into_report();
-        self.data.sync_round_done(a, &report.changed).unwrap();
+        self.data.sync_round_done(a, &report.changed, &[]).unwrap();
         Ok(report)
+    }
+
+    /// The move before a round, as the app runs it (the person agrees).
+    async fn hand_over(&mut self, base: &str) -> bool {
+        use opnterm_sync::hub_move::*;
+        let client = connect(base);
+        let mut m = Move::new(self.data.move_input(self.account).unwrap());
+        let report = loop {
+            let state = {
+                let (_, v) = self.data.account_store(self.account).unwrap();
+                m.next(v).unwrap()
+            };
+            match state {
+                MoveState::Send(r) => {
+                    let net = HubNet {
+                        client: &client,
+                        shared: &self.shared,
+                    };
+                    let resp = net.send(r).await.unwrap();
+                    let (_, v) = self.data.account_store(self.account).unwrap();
+                    m.handle(v, resp).unwrap();
+                }
+                MoveState::NeedsConfirm { .. } => m.confirm(true),
+                MoveState::Finished(r) => break r,
+            }
+        };
+        self.requests.extend(client.transport().requests());
+        let moved = report.moved;
+        self.data.finish_move(self.account, report).unwrap();
+        moved
     }
 
     fn hosts(&self, ws: WorkspaceId) -> Vec<Host> {
@@ -944,5 +977,66 @@ fn the_look_and_imported_skins_reach_every_device_and_the_web() {
         assert_eq!(web.view().look, Some(dark));
         assert_eq!(web.view().skins, vec![skin]);
         assert_eq!(web.view().workspaces.len(), 1);
+    });
+}
+
+/// Two devices of an account that is handed over (#131): a new one takes no
+/// stray workspace along, edits and a new workspace reach the other, and a
+/// deleted one leaves nothing on the server but its marker.
+#[test]
+fn devices_of_a_moved_account_stay_in_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(async {
+        let (me, _) = first_admin(&s).await;
+        let mut a = Device::from(&s.base, me, "Mac A");
+        let home = a.only_ws();
+        a.data.save_host(&host(home, "nas", "10.0.0.1")).unwrap();
+        a.sync(&s.base).await.unwrap();
+        assert!(a.hand_over(&s.base).await);
+        a.sync(&s.base).await.unwrap();
+        assert!(a.data.unregistered(a.account).unwrap().is_empty());
+
+        let again = sign_in_again(&s.base, EMAIL, "Mac B").await;
+        let mut b = Device::from(&s.base, again, "Mac B");
+        assert!(b.hand_over(&s.base).await, "nothing to do");
+        b.sync(&s.base).await.unwrap();
+        assert_eq!(b.ws(), vec![home]);
+        assert_eq!(b.hosts(home)[0].name, "nas");
+        assert!(b.data.unregistered(b.account).unwrap().is_empty());
+
+        // B makes a workspace: handed over before its records go.
+        let work = b.data.create_server_workspace(b.account, "Work").unwrap();
+        b.data.save_host(&host(work, "jira", "10.1.0.1")).unwrap();
+        assert_eq!(b.data.unregistered(b.account).unwrap(), vec![work]);
+        assert!(b.hand_over(&s.base).await);
+        assert!(b.sync(&s.base).await.unwrap().rejected.is_empty());
+        a.sync(&s.base).await.unwrap();
+        assert_eq!(a.hosts(work)[0].name, "jira");
+        assert!(a.data.unregistered(a.account).unwrap().is_empty());
+
+        // Deleted on A.
+        a.data.delete_workspace(work).unwrap();
+        let r = a.sync(&s.base).await.unwrap();
+        assert!(r.rejected.is_empty(), "{:?}", r.rejected);
+        assert_eq!(a.ws(), vec![home]);
+        b.sync(&s.base).await.unwrap();
+        assert_eq!(b.ws(), vec![home]);
+        // One handed over, then deleted before anything of it was pushed.
+        let brief = b.data.create_server_workspace(b.account, "Brief").unwrap();
+        assert!(b.hand_over(&s.base).await);
+        b.data.delete_workspace(brief).unwrap();
+        b.sync(&s.base).await.unwrap();
+        let stored = b.data.store().workspaces().unwrap();
+        assert!(stored.iter().all(|(w, _)| w.id != brief));
+        let client = connect(&s.base);
+        let l = opnterm_sync::hub_move::list_workspaces(&client, &a.shared)
+            .await
+            .unwrap();
+        assert!(l.moved);
+        assert_eq!(
+            l.workspaces.iter().map(|w| w.id).collect::<Vec<_>>(),
+            [home.0]
+        );
     });
 }

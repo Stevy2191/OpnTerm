@@ -42,13 +42,13 @@ use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
     AddWorkspaceDialog, AppSettings, CheckForUpdates, CloseTab, ConfirmDialog, Connector,
     ConnectorHandle, DashboardView, FilesEvent, FilesView, FocusHostSearch, ForwardsDialog,
-    HostKeyChangedDialog, ImportHosts, InstallUpdate, KeyboardAt, LockVault, ModalLayer,
-    ModalsClosed, NetworkScanner, NewLocalTab, NextTab, Offload, OpenDashboard, OpenFilesHere,
-    OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit,
-    ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView, SetupDialog, ShowForwards,
-    ShowNetworks, ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent, SnippetsPanel, SplitDown,
-    SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar, ToggleSnippets,
-    UnlockDialog, UpdateCheck, apply_appearance, moves_to_page, skinned_status_bar,
+    HandOverDialog, HostKeyChangedDialog, ImportHosts, InstallUpdate, KeyboardAt, LockVault,
+    ModalLayer, ModalsClosed, NetworkScanner, NewLocalTab, NextTab, Offload, OpenDashboard,
+    OpenFilesHere, OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest,
+    Quit, ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView, SetupDialog,
+    ShowForwards, ShowNetworks, ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent,
+    SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar,
+    ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance, moves_to_page, skinned_status_bar,
 };
 use opnterm_ui::{Rail, RailEvent};
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
@@ -994,6 +994,7 @@ impl Shell {
                     // Dashboard checks: start what is due, follow (un)locks.
                     opnterm_ui::collector_runner::collector_tick(&shell.data.clone(), cx);
                     shell.refresh_networks_line(cx);
+                    shell.ask_hand_over(cx);
                     for r in opnterm_ui::sync_runner::SyncRunner::take_removed(cx) {
                         shell.workspace_removed(&r.name, &r.hosts, true, cx);
                     }
@@ -4929,6 +4930,19 @@ impl Shell {
         have.retain(|t, _| tabs.contains(t));
         for t in tabs {
             have.entry(t).or_insert_with(|| cx.focus_handle());
+        }
+    }
+
+    /// Asks whether to hand an account's workspaces to its server (#131),
+    /// once no other dialog is open.
+    fn ask_hand_over(&mut self, cx: &mut Context<Self>) {
+        if self.modals.read(cx).is_open() {
+            return;
+        }
+        if let Some((a, fp)) = opnterm_ui::sync_runner::SyncRunner::hand_over_question(cx) {
+            let data = self.data.clone();
+            let view = cx.new(|cx| HandOverDialog::new(data, a, fp, cx));
+            self.modals.update(cx, |m, cx| m.show(view, cx));
         }
     }
 

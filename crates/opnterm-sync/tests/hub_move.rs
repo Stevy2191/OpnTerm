@@ -605,3 +605,98 @@ async fn local_workspaces_are_never_registered() {
         assert!(!req.path.contains(&id) && !body.contains(&id));
     }
 }
+
+/// The app's order for a workspace made after the move: the move, then the
+/// round. Its key's item goes first (it opens the rest for other devices).
+#[tokio::test]
+async fn a_new_server_workspace_is_registered_before_its_first_push() {
+    use opnterm_core::model::{HostSettings, Workspace, WorkspaceKind};
+    use opnterm_core::repo::WorkspaceInfo;
+    use opnterm_core::repo::WorkspaceRepo;
+    use opnterm_core::store::{RecordKind, Store};
+    use opnterm_core::sync_store::{Applied, LocalRecord};
+    use opnterm_sync::{AccountStore, NetRequest, NetResponse, Round, pull_items, push_items};
+    let (v, header) = vault();
+    let server = SyncServer::new(USER);
+    account(&server, &v);
+    let first = drive(&mut Move::new(input(&[W1, W2])), &server, &v, true)
+        .await
+        .unwrap();
+    server.state().requests.clear();
+
+    let w3 = WorkspaceId(n(0xa3));
+    let store = Store::open_in_memory().unwrap();
+    let url = "https://opnterm.example.test".to_string();
+    let w = Workspace {
+        id: w3,
+        name: "New".into(),
+        kind: WorkspaceKind::Server { url },
+        defaults: HostSettings::default(),
+    };
+    store.create_workspace(&w, &header).unwrap();
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &v,
+        workspace: w3,
+    };
+    repo.save_workspace_info(&WorkspaceInfo { name: "New".into() })
+        .unwrap();
+    let r = drive(
+        &mut Move::new(MoveInput {
+            pinned: first.pin,
+            ..input(&[w3])
+        }),
+        &server,
+        &v,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(r.moved, "{r:?}");
+    let (_, key, version) = &r.new_keys[0];
+    let rec = LocalRecord {
+        workspace: w3,
+        id: workspace_key_id(w3),
+        kind: RecordKind::WorkspaceKey,
+        version: *version,
+        deleted: false,
+        payload: serde_json::to_vec(&WorkspaceKeyRecord::new(key)).unwrap(),
+        updated_at_ms: 1,
+    };
+    store
+        .apply_synced(&v, &[Applied::agreed(rec, vec![1])], None)
+        .unwrap();
+
+    let (client, shared) = (ServerClient::new(&server), session());
+    let mut st = AccountStore {
+        store: &store,
+        vault: &v,
+        account: AccountId(USER),
+        workspaces: vec![w3, W1, W2],
+    };
+    let mut round = Round::new();
+    while let Some(req) = round.next(&mut st, &v).unwrap() {
+        let resp = match req {
+            NetRequest::Pull { since } => {
+                NetResponse::Pull(pull_items(&client, &shared, since).await.unwrap())
+            }
+            NetRequest::Push(p) => {
+                NetResponse::Push(push_items(&client, &shared, &p).await.unwrap())
+            }
+        };
+        round.handle(&mut st, &v, resp).unwrap();
+    }
+    assert!(round.report().rejected.is_empty());
+    let info = workspace_info_id(w3);
+    assert_eq!(moved_items(&server, &v, w3).len(), 1);
+    let s = server.state();
+    let at = |f: &dyn Fn(&opnterm_sync::testing::Recorded) -> bool| {
+        s.requests.iter().position(f).expect("was sent")
+    };
+    let register = at(&|r| r.path.ends_with(&w3.0.to_string()));
+    let pushed = at(&|r| {
+        let b = r.body.as_ref().map(Value::to_string).unwrap_or_default();
+        b.contains(&info.to_string())
+    });
+    assert!(register < pushed, "{register} {pushed}");
+}

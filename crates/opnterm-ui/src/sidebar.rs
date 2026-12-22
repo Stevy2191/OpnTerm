@@ -1796,7 +1796,8 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let status = self.data.read(cx).account_status(account);
-        div()
+        let note = crate::sync_runner::SyncRunner::hand_over_note(account, cx);
+        let header = div()
             .id(("acct", index))
             .flex()
             .flex_row()
@@ -1865,7 +1866,20 @@ impl SidebarView {
                             this.new_server_workspace(account, cx)
                         })),
                 )
-            })
+            });
+        div()
+            .flex()
+            .flex_col()
+            .child(header)
+            // Not handed to the server yet (#131).
+            .children(note.map(|(note, _)| {
+                div()
+                    .px(px(8.0))
+                    .pb(px(4.0))
+                    .text_size(px(11.0))
+                    .text_color(theme.warning)
+                    .child(note)
+            }))
             .into_any_element()
     }
 

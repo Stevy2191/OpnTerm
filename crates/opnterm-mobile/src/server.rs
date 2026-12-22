@@ -531,7 +531,7 @@ impl Core {
         }
         let report = round.into_report();
         self.data()
-            .sync_round_done(a, &report.changed)
+            .sync_round_done(a, &report.changed, &[])
             .map_err(local)?;
         Ok(report)
     }

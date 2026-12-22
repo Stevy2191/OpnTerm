@@ -242,3 +242,19 @@ fn a_locked_account_has_no_store_for_sync() {
     d.lock(ws);
     assert!(d.account_store(AccountId(user)).is_none());
 }
+
+#[test]
+fn a_move_before_the_round_shows_as_switching_over() {
+    let mut d = SyncDriver::default();
+    d.on_unlock(a());
+    d.on_moving(a(), true);
+    assert_eq!(d.status(a()), None, "not running");
+    assert_eq!(d.on_tick(0), vec![a()]);
+    d.on_moving(a(), true);
+    assert_eq!(
+        sync_dot(Some(ServerStatus::SignedIn), d.status(a())),
+        (StatusTone::Busy, "Switching over\u{2026}".into())
+    );
+    d.on_moving(a(), false);
+    assert_eq!(d.status(a()), Some(&SyncStatus::Syncing));
+}

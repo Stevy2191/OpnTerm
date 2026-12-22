@@ -555,3 +555,198 @@ fn running_on_the_server_rows() {
     assert!(row.details.starts_with("Files"));
     assert!(!row.can_attach);
 }
+
+// ----- handing workspaces to the server (#131) -----
+
+/// An unlocked account with one named workspace, signed in.
+fn hub_account(sessions_key: Option<[u8; 32]>) -> (AppData, AccountId, WorkspaceId) {
+    let (v, header, ..) = create_server_vault(PW, KDF).unwrap();
+    let mut d = AppData::new(opnterm_core::store::Store::open_in_memory().unwrap()).unwrap();
+    let mut rec = record("token");
+    rec.sessions_key = sessions_key;
+    let first = d
+        .add_server_workspace("Home", URL, v, header, &rec)
+        .unwrap();
+    let a = d.account_of(first).unwrap();
+    let ws = d.create_server_workspace(a, "Lab").unwrap();
+    (d, a, ws)
+}
+
+fn key_of(d: &AppData, ws: WorkspaceId) -> Option<String> {
+    let v = d.account_store(d.account_of(ws).unwrap()).unwrap().1;
+    opnterm_core::repo::WorkspaceRepo {
+        store: d.store(),
+        vault: v,
+        workspace: ws,
+    }
+    .workspace_key()
+    .unwrap()
+    .map(|k| k.fingerprint)
+}
+
+#[test]
+fn finishing_a_move_saves_keys_and_pin() {
+    use opnterm_core::workspace_key::workspace_key_id;
+    let (mut d, a, ws) = hub_account(None);
+    assert_eq!(d.unregistered(a).unwrap(), vec![ws]);
+    let key = opnterm_vault::WorkspaceKey::generate();
+    let fp = key.fingerprint();
+    d.finish_move(
+        a,
+        opnterm_sync::hub_move::MoveReport {
+            moved: true,
+            pin: Some([7; 32]),
+            new_keys: vec![(ws, key, 3)],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(key_of(&d, ws), Some(fp.clone()));
+    let v = d.account_store(d.account_of(ws).unwrap()).unwrap().1;
+    let id = workspace_key_id(ws);
+    // As synced, at the version the server has.
+    let rec = d.store().sync_record(v, ws, id).unwrap().unwrap();
+    assert_eq!(rec.version, 3);
+    assert_eq!(d.store().sync_base(ws, id).unwrap().unwrap().0, 3);
+    let dirty = d.store().dirty_records(v, &[ws]).unwrap();
+    assert!(dirty.iter().all(|r| r.id != id));
+    assert_eq!(
+        d.account_session(a).unwrap().unwrap().sessions_key,
+        Some([7; 32])
+    );
+    assert!(d.unregistered(a).unwrap().is_empty());
+    let input = d.move_input(a).unwrap();
+    assert_eq!((input.user, input.pinned), (a.0, Some([7; 32])));
+    assert_eq!(input.keys[&ws].fingerprint(), fp);
+}
+
+#[test]
+fn a_dropped_key_is_deleted_locally() {
+    let (mut d, a, ws) = hub_account(None);
+    d.finish_move(
+        a,
+        opnterm_sync::hub_move::MoveReport {
+            new_keys: vec![(ws, opnterm_vault::WorkspaceKey::generate(), 1)],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    d.finish_move(
+        a,
+        opnterm_sync::hub_move::MoveReport {
+            dropped: vec![ws],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(key_of(&d, ws), None);
+    // Without a trace that would be pushed or keep the server's away.
+    let v = d.account_store(d.account_of(ws).unwrap()).unwrap().1;
+    let id = opnterm_core::workspace_key::workspace_key_id(ws);
+    assert!(d.store().sync_record(v, ws, id).unwrap().is_none());
+    assert!(d.store().sync_base(ws, id).unwrap().is_none());
+    assert_eq!(d.unregistered(a).unwrap(), vec![ws]);
+}
+
+/// The empty workspace a sign-in makes goes when the account's own arrive:
+/// it is never handed over. Nor is a Local one.
+#[test]
+fn only_real_server_workspaces_are_handed_over() {
+    let (mut d, a, ws) = hub_account(None);
+    d.create_local_workspace("Private", "a long local password", KDF)
+        .unwrap();
+    assert_eq!(d.workspaces().len(), 3);
+    assert_eq!(d.unregistered(a).unwrap(), vec![ws]);
+    assert_eq!(d.move_input(a).unwrap().server_workspaces, vec![ws]);
+}
+
+#[test]
+fn a_deleted_workspace_waits_until_the_server_forgot_it() {
+    let (mut d, a, ws) = hub_account(None);
+    d.finish_move(
+        a,
+        opnterm_sync::hub_move::MoveReport {
+            new_keys: vec![(ws, opnterm_vault::WorkspaceKey::generate(), 1)],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let info = opnterm_core::repo::workspace_info_id(ws);
+    d.delete_workspace(ws).unwrap();
+    assert!(
+        d.deleted_workspaces(a).unwrap().is_empty(),
+        "not pushed yet"
+    );
+    let stored = |d: &AppData| {
+        let all = d.store().workspaces().unwrap();
+        all.iter().any(|(w, _)| w.id == ws)
+    };
+    // The server took everything (its key record is never pushed).
+    let (batch, v) = {
+        let (_, v) = d.account_store(a).unwrap();
+        let batch: Vec<_> = d
+            .store()
+            .dirty_records(v, &[ws])
+            .unwrap()
+            .into_iter()
+            .map(|r| opnterm_core::sync_store::Applied::agreed(r, vec![1]))
+            .collect();
+        (batch, v)
+    };
+    assert!(batch.iter().any(|b| b.record.id == info));
+    d.store().apply_synced(v, &batch, None).unwrap();
+    assert_eq!(d.deleted_workspaces(a).unwrap(), vec![ws]);
+    // The call to the server failed: it is tried again after the next round.
+    d.sync_round_done(a, &[], &[ws]).unwrap();
+    assert!(stored(&d));
+    assert_eq!(d.deleted_workspaces(a).unwrap(), vec![ws]);
+    d.sync_round_done(a, &[], &[]).unwrap();
+    assert!(!stored(&d));
+}
+
+#[test]
+fn hand_over_asks_once_and_remembers_the_answer() {
+    use opnterm_sync::hub_move::{MoveReport, NOT_FINISHED};
+    let not_moved = opnterm_proto::hub::NOT_MOVED;
+    let a = AccountId(Uuid::from_u128(1));
+    let mut h = HandOver::default();
+    assert!(!h.due(a, false), "locked");
+    h.on_unlock(a);
+    assert!(h.due(a, false));
+    // It asks, and rounds go on meanwhile without starting a move again.
+    assert_eq!(h.answer(a, "SHA256:x"), None);
+    assert_eq!(h.question(a), Some("SHA256:x"));
+    assert_eq!(h.note(a), Some(not_moved));
+    assert!(!h.due(a, false) && !h.due(a, true));
+    // Not now: quiet until asked again or the next unlock.
+    h.decline(a);
+    assert_eq!((h.question(a), h.note(a)), (None, Some(not_moved)));
+    assert!(!h.due(a, true));
+    h.ask_again(a);
+    assert!(h.due(a, false));
+    assert_eq!(h.answer(a, "SHA256:x"), None);
+    h.agree(a);
+    assert!(h.due(a, false) && h.question(a).is_none());
+    assert_eq!(h.answer(a, "SHA256:x"), Some(true));
+    // Another key than the one agreed to asks again.
+    assert_eq!(h.answer(a, "SHA256:y"), None);
+    h.agree(a);
+    let report = |note| MoveReport {
+        note,
+        ..Default::default()
+    };
+    h.finished(a, &report(Some(NOT_FINISHED)));
+    assert_eq!(h.note(a), Some(NOT_FINISHED));
+    assert!(h.due(a, false), "goes on at the next sync");
+    h.finished(a, &report(None));
+    assert_eq!(h.note(a), None);
+    assert!(!h.due(a, false) && h.due(a, true), "a new workspace");
+    // A key problem is shown, and tried again.
+    let p = SyncError::SessionsKey(opnterm_sync::pin::KeyProblem::NoKey);
+    assert!(h.failed(a, &p));
+    assert!(h.note(a).unwrap().contains("no sessions key") && h.due(a, false));
+    // Any other error is the round's.
+    assert!(!h.failed(a, &SyncError::Network("x".into())));
+    h.on_lock(a);
+    assert!(h.note(a).is_none() && !h.due(a, true));
+}

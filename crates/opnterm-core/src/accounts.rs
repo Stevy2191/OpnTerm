@@ -235,6 +235,20 @@ impl Store {
         Ok(())
     }
 
+    /// Removes one record and what was agreed about it, as if it had never
+    /// been here (nothing is pushed).
+    pub fn forget_record(&self, ws: WorkspaceId, id: uuid::Uuid) -> Result<(), StoreError> {
+        let tx = self.tx()?;
+        let p = params![id.as_bytes().as_slice(), ws.0.as_bytes().as_slice()];
+        tx.execute("DELETE FROM records WHERE id = ?1 AND workspace = ?2", p)?;
+        tx.execute(
+            "DELETE FROM sync_state WHERE record_id = ?1 AND workspace = ?2",
+            p,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Whether the workspace holds any live record that would sync.
     pub fn workspace_has_records(&self, ws: WorkspaceId) -> Result<bool, StoreError> {
         let kinds: Vec<&str> = RecordKind::ALL

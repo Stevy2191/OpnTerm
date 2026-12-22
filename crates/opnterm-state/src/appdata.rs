@@ -22,9 +22,12 @@ use opnterm_core::repo::{
     KnownHostEntry, WorkspaceInfo, WorkspaceRepo, WorkspaceSnapshot, workspace_info_id,
 };
 use opnterm_core::server_session::ServerSessionRecord;
-use opnterm_core::store::{Store, StoreError};
-use opnterm_core::sync_store::ConflictNotice;
+use opnterm_core::store::{RecordKind, Store, StoreError};
+use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord};
+use opnterm_core::workspace_key::{WorkspaceKeyRecord, workspace_key_id};
 use opnterm_sync::AccountStore;
+use opnterm_sync::envelope::{Envelope, seal};
+use opnterm_sync::hub_move::{MoveInput, MoveReport};
 use opnterm_vault::{KdfParams, RecoveryKey, UnlockedVault, VaultError, VaultHeader, create_vault};
 use uuid::Uuid;
 
@@ -729,17 +732,121 @@ impl AppData {
         Ok(())
     }
 
+    /// The account's workspaces whose deletion (made here or on another
+    /// device) the server has: it can be told to remove what is left of
+    /// them. Whatever else of them was not pushed yet no longer matters.
+    pub fn deleted_workspaces(&self, a: AccountId) -> Result<Vec<WorkspaceId>, DataError> {
+        let vault = self.account_vaults.get(&a).ok_or(DataError::Locked)?;
+        let mut out = Vec::new();
+        for ws in self.sync_workspaces_of(a) {
+            let id = workspace_info_id(ws);
+            let pushed = match self.store.sync_record(vault, ws, id)? {
+                Some(r) if r.deleted => self
+                    .store
+                    .sync_base(ws, id)?
+                    .is_some_and(|(v, _)| v >= r.version),
+                _ => false,
+            };
+            if pushed {
+                out.push(ws);
+            }
+        }
+        Ok(out)
+    }
+
+    // ----- handing workspaces to the server (#131) -----
+
+    /// The account's workspaces to hand over. Not the empty one a sign-in
+    /// makes, as long as nothing was saved in it: the account's own may
+    /// still arrive and take its place.
+    fn server_workspaces(&self, a: AccountId) -> Result<Vec<WorkspaceId>, DataError> {
+        let mut out = Vec::new();
+        for ws in self.workspaces_of(a) {
+            if self.store.workspace_ever_synced(ws)? || self.store.workspace_has_records(ws)? {
+                out.push(ws);
+            }
+        }
+        Ok(out)
+    }
+
+    /// What a move of the (unlocked, signed-in) account starts from.
+    pub fn move_input(&self, a: AccountId) -> Result<MoveInput, DataError> {
+        let session = self.account_session(a)?.ok_or(DataError::Locked)?;
+        let server_workspaces = self.server_workspaces(a)?;
+        let mut keys = HashMap::new();
+        for ws in &server_workspaces {
+            if let Some(k) = self.repo(*ws)?.workspace_key()?.and_then(|r| r.key()) {
+                keys.insert(*ws, k);
+            }
+        }
+        Ok(MoveInput {
+            user: session.user_id,
+            pinned: session.sessions_key,
+            server_workspaces,
+            keys,
+        })
+    }
+
+    /// Keeps what a move ended with: the keys (as synced: the server has
+    /// them), the server's key the person agreed to, and not the keys it
+    /// refused.
+    pub fn finish_move(&mut self, a: AccountId, r: MoveReport) -> Result<(), DataError> {
+        for (ws, key, version) in &r.new_keys {
+            let vault = self.account_vaults.get(&a).ok_or(DataError::Locked)?;
+            let record = LocalRecord {
+                workspace: *ws,
+                id: workspace_key_id(*ws),
+                kind: RecordKind::WorkspaceKey,
+                version: *version,
+                deleted: false,
+                payload: serde_json::to_vec(&WorkspaceKeyRecord::new(key))
+                    .map_err(|e| StoreError::Corrupt(e.to_string()))?,
+                updated_at_ms: crate::now_ms(),
+            };
+            let env =
+                Envelope::from_local(&record).map_err(|e| StoreError::Corrupt(e.user_message()))?;
+            let base = seal(vault, record.id, *version, &env);
+            let batch = [Applied::agreed(record, base)];
+            self.store.apply_synced(vault, &batch, None)?;
+        }
+        for ws in &r.dropped {
+            self.store.forget_record(*ws, workspace_key_id(*ws))?;
+        }
+        if let Some(pin) = r.pin {
+            let mut session = self.account_session(a)?.ok_or(DataError::Locked)?;
+            session.sessions_key = Some(pin);
+            self.save_account_session(a, &session)?;
+        }
+        Ok(())
+    }
+
+    /// The account's workspaces that still have to be handed over.
+    pub fn unregistered(&self, a: AccountId) -> Result<Vec<WorkspaceId>, DataError> {
+        let mut out = Vec::new();
+        for ws in self.server_workspaces(a)? {
+            if self.repo(ws)?.workspace_key()?.is_none() {
+                out.push(ws);
+            }
+        }
+        Ok(out)
+    }
+
     /// After a round: workspaces deleted on another device go (returned,
     /// so the app can close their tabs), deletions made here that reached
     /// the server are finished, names follow their synced records, and
-    /// changed workspaces are reloaded.
+    /// changed workspaces are reloaded. `kept`: those of
+    /// [`Self::deleted_workspaces`] the server could not be told to remove;
+    /// they wait here for the next round.
     pub fn sync_round_done(
         &mut self,
         a: AccountId,
         changed: &[WorkspaceId],
+        kept: &[WorkspaceId],
     ) -> Result<Vec<RemovedWorkspace>, DataError> {
         let mut removed = Vec::new();
-        let vault = self.account_vaults.get(&a).ok_or(DataError::Locked)?;
+        if !self.account_vaults.contains_key(&a) {
+            return Err(DataError::Locked);
+        }
         for ws in self.workspaces_of(a) {
             if self.store.workspace_info_deleted(ws)? {
                 let w = self.workspace(ws).cloned().ok_or(DataError::Locked)?;
@@ -759,14 +866,8 @@ impl AppData {
                 self.revision += 1;
             }
         }
-        let pending: Vec<WorkspaceId> = self
-            .pending_delete
-            .iter()
-            .filter(|(_, (acct, _))| *acct == a)
-            .map(|(w, _)| *w)
-            .collect();
-        for ws in pending {
-            if self.store.dirty_records(vault, &[ws])?.is_empty() {
+        for ws in self.deleted_workspaces(a)? {
+            if !kept.contains(&ws) {
                 self.store.remove_workspace(ws)?;
                 self.pending_delete.remove(&ws);
                 self.ws_account.remove(&ws);
@@ -878,8 +979,10 @@ impl AppData {
         let repo = self.repo(ws)?;
         let info = workspace_info_id(ws);
         // The name last, so a stop half-way leaves a workspace, not a
-        // deleted name over live records.
-        for id in ids.iter().filter(|id| **id != info) {
+        // deleted name over live records. The workspace's key stays until
+        // the deletions, sealed with it, are pushed.
+        let key = workspace_key_id(ws);
+        for id in ids.iter().filter(|id| ![info, key].contains(id)) {
             repo.delete(*id)?;
         }
         repo.delete(info)?;
@@ -890,6 +993,22 @@ impl AppData {
                 name: String::new(),
             })?;
             repo.delete(info)?;
+        }
+        // A deletion of something never pushed is not pushed either. This
+        // one must be, when only the workspace's key reached the server.
+        if self.store.sync_base(ws, info)?.is_none() {
+            let vault = self.account_vaults.get(&a).ok_or(DataError::Locked)?;
+            if let Some(record) = self.store.sync_record(vault, ws, info)? {
+                let env = Envelope::from_local(&record)
+                    .map_err(|e| StoreError::Corrupt(e.user_message()))?;
+                let nothing = Applied {
+                    synced_version: 0,
+                    base_ciphertext: seal(vault, info, 0, &env),
+                    record,
+                    only_if_version: None,
+                };
+                self.store.apply_synced(vault, &[nothing], None)?;
+            }
         }
         self.note_change(ws);
         let w = self.workspace(ws).cloned().ok_or(DataError::Locked)?;

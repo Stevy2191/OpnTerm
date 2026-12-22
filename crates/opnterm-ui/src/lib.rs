@@ -99,7 +99,7 @@ pub use panes::{KeyboardAt, PaneContent, PaneView, moves_to_page};
 pub use profiles::Profiles;
 pub use rail::{Rail, RailEvent};
 pub use scan::{NetworkScanner, ScanEvents, ScanHandle, ScannerHandle};
-pub use server_dialogs::AddWorkspaceDialog;
+pub use server_dialogs::{AddWorkspaceDialog, HandOverDialog};
 pub use server_sessions::{ServerSessions, resume_sessions};
 pub use settings::{
     AppSettings, PendingUpdate, SettingsView, UpdateCheck, UpdateOffer, UserSkins,
