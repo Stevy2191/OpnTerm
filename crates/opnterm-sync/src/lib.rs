@@ -21,6 +21,7 @@ pub mod envelope;
 mod error;
 mod flows;
 pub mod history;
+pub mod hub_move;
 pub mod level2;
 pub mod merge;
 pub mod notify;

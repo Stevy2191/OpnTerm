@@ -393,3 +393,95 @@ fn the_admin_list_shows_who_is_moved() {
     h.done(W);
     assert_eq!(moved(), true);
 }
+
+#[test]
+fn an_unlocked_app_moves_an_account_end_to_end() {
+    use opnterm_core::store::RECORD_FORMAT;
+    use opnterm_sync::envelope::{ItemKey, open_with, seal};
+    use opnterm_sync::hub_move::{HubNet, Move, MoveInput, MoveNet, MoveState, delete_workspace};
+    use opnterm_sync::*;
+    let dir = tempfile::tempdir().unwrap();
+    let h = hub(dir.path(), &random_secret());
+    let ws = WorkspaceId(W);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let addr = ServerAddress::parse(&h.s.base).unwrap();
+    let client =
+        ServerClient::new(HttpTransport::new(&addr, false).unwrap()).with_kdf_floor(client_kdf());
+    let me = match rt
+        .block_on(sign_in(&client, &h.admin.email, PASSWORD, "Mac"))
+        .unwrap()
+    {
+        SignInOutcome::SignedIn(s) => s,
+        other => panic!("{other:?}"),
+    };
+    let (vault, shared) = (me.vault, SharedSession::new(me.session));
+    // What an app from before the move stored.
+    let env = |kind: &str, payload: Value| Envelope {
+        workspace: W,
+        kind: kind.into(),
+        format: RECORD_FORMAT,
+        deleted: false,
+        updated_at_ms: 1,
+        payload: Some(payload),
+    };
+    let old = |id: Uuid, e: &Envelope| {
+        json!({"id": id, "base_version": 0, "version": 1, "deleted": false,
+                   "ciphertext": b64(&seal(&vault, id, 1, e))})
+    };
+    let info = env("workspace_info", json!({"name": "Lab"}));
+    let host = env("host", json!({"name": "web"}));
+    h.push(vec![old(workspace_info_id(ws), &info), old(n(1), &host)]);
+
+    let mut m = Move::new(MoveInput {
+        user: h.user,
+        pinned: None,
+        server_workspaces: vec![ws],
+        keys: Default::default(),
+    });
+    let net = HubNet {
+        client: &client,
+        shared: &shared,
+    };
+    let report = loop {
+        match m.next(&vault).unwrap() {
+            MoveState::Send(r) => {
+                let resp = rt.block_on(net.send(r)).unwrap();
+                m.handle(&vault, resp).unwrap();
+            }
+            MoveState::NeedsConfirm { fingerprint } => {
+                assert_eq!(fingerprint, pin::fingerprint(&h.sessions_key()));
+                m.confirm(true);
+            }
+            MoveState::Finished(r) => break r,
+        }
+    };
+    assert!(report.moved, "{report:?}");
+    let v = h.list();
+    assert_eq!(v["moved"], true);
+    assert_eq!(v["workspaces"][0]["state"], "moved");
+    let (_, key, _) = &report.new_keys[0];
+    let got = h
+        .pull()
+        .into_iter()
+        .find(|i| i["id"] == json!(n(1)))
+        .unwrap();
+    assert_eq!(
+        (&got["seal"], &got["version"]),
+        (&json!("workspace"), &json!(2))
+    );
+    let k = ItemKey::Workspace(W, key);
+    let opened = open_with(k, n(1), 2, &unb64(&got["ciphertext"])).unwrap();
+    assert_eq!(opened, host);
+
+    // Its deletion, once the marker is there.
+    let e = rt
+        .block_on(delete_workspace(&client, &shared, W))
+        .unwrap_err();
+    assert!(matches!(e, SyncError::Api(_)), "{e:?}");
+    let mut m = item(workspace_info_id(ws), W, "account", 2);
+    m["deleted"] = json!(true);
+    h.push(vec![m]);
+    rt.block_on(delete_workspace(&client, &shared, W)).unwrap();
+    assert_eq!(h.list()["workspaces"], json!([]));
+    assert_eq!(h.pull().len(), 1);
+}

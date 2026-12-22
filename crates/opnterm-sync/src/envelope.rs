@@ -160,6 +160,27 @@ pub fn open(
     open_with(ItemKey::Account(vault), id, version, ct)
 }
 
+/// An item's workspace and whether it is a deletion marker, read without
+/// minding its format or kind.
+pub(crate) fn peek(
+    key: ItemKey<'_>,
+    id: Uuid,
+    version: u64,
+    ct: &[u8],
+) -> Result<(Uuid, bool), SyncError> {
+    #[derive(Deserialize)]
+    struct Peek {
+        w: Uuid,
+        #[serde(default)]
+        x: bool,
+    }
+    let plain = key.decrypt(id, version, ct)?;
+    let Peek { w, x } = serde_json::from_slice(&plain)
+        .map_err(|_| SyncError::Protocol("an item is not an envelope".into()))?;
+    key.check(w)?;
+    Ok((w, x))
+}
+
 /// Seals an item again with another key: opens it with `from`, seals the
 /// same bytes with `to` at `to_version`, and returns them with the
 /// envelope's workspace. It reads nothing but the workspace, so items of a
