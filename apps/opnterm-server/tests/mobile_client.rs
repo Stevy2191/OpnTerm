@@ -580,3 +580,76 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
     assert_eq!(running(&rt), 0);
     direct.disconnect();
 }
+
+/// The account's workspaces the server holds a key of, and whether the
+/// whole account is handed over.
+async fn on_the_hub(base: &str) -> (usize, bool) {
+    let addr = ServerAddress::parse(base).unwrap();
+    let c = ServerClient::new(HttpTransport::new(&addr, false).unwrap());
+    let SignInOutcome::SignedIn(me) = sign_in(&c, EMAIL, PW, "Check").await.unwrap() else {
+        panic!("not signed in");
+    };
+    let shared = SharedSession::new(me.session);
+    let l = hub_move::list_workspaces(&c, &shared).await.unwrap();
+    sign_out(&c, &shared).await.unwrap();
+    (l.workspaces.len(), l.moved)
+}
+
+#[test]
+fn the_phone_asks_before_handing_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path(), &random_secret());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let addr = ServerAddress::parse(&server.base).unwrap();
+        let c = ServerClient::new(HttpTransport::new(&addr, false).unwrap());
+        let tok = JoinToken::Setup(server.setup_token.clone().unwrap());
+        create_account(&c, EMAIL, PW, "Mac", Some(tok))
+            .await
+            .unwrap();
+    });
+    let check = || rt.block_on(on_the_hub(&server.base));
+    let (_d, phone) = phone();
+    let ws = link(&phone, &server.base, "Phone");
+    phone.save_host(host("router", Some(ws))).unwrap();
+    phone.sync_servers();
+    // Asked, with the hosts synced meanwhile; nothing is handed over yet.
+    let id = phone.linked_servers()[0].id.clone();
+    let fp = phone.pending_hand_over(id.clone()).expect("a question");
+    assert!(fp.starts_with("SHA256:"), "{fp}");
+    assert_eq!(names(&phone), [(EMAIL.to_string(), "router".to_string())]);
+    phone.sync_servers();
+    assert_eq!(check(), (0, false));
+    // "Not now": quiet until asked again, and the card says why.
+    phone.answer_hand_over(id.clone(), false);
+    phone.sync_servers();
+    assert_eq!(phone.pending_hand_over(id.clone()), None);
+    let s = phone.linked_servers().remove(0);
+    assert_eq!(
+        (s.hand_over_note.as_deref(), s.can_hand_over),
+        (Some(opnterm_proto::hub::NOT_MOVED), true)
+    );
+    assert_eq!(check(), (0, false));
+    phone.ask_hand_over_again(id.clone());
+    phone.sync_servers();
+    assert_eq!(phone.pending_hand_over(id.clone()), Some(fp));
+    // Handed over.
+    phone.answer_hand_over(id.clone(), true);
+    phone.sync_servers();
+    assert_eq!(phone.pending_hand_over(id.clone()), None);
+    let s = phone.linked_servers().remove(0);
+    assert_eq!((s.hand_over_note, s.can_hand_over), (None, false));
+    assert_eq!((s.error, check()), (None, (1, true)));
+    // Another unlock doesn't ask again, and the hosts still sync.
+    phone.lock();
+    phone.unlock(PW.into()).unwrap();
+    phone.sync_servers();
+    assert_eq!(phone.pending_hand_over(id), None);
+    let (_d2, other) = self::phone();
+    link(&other, &server.base, "Phone B");
+    other.sync_servers();
+    assert_eq!(names(&other), [(EMAIL.to_string(), "router".to_string())]);
+}

@@ -38,6 +38,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -356,4 +357,23 @@ private fun unlockWithPassword(state: AppState, password: String, activity: Frag
             state.biometric.enable(activity, password) {}
         }
     }
+}
+
+/** Hand the account's workspaces to its server (#131)? The app works meanwhile. */
+@Composable
+fun HandOverDialog(state: AppState) {
+    val prompt by state.handOver.handOverPrompt.collectAsStateWithLifecycle()
+    val text = prompt ?: return
+    AlertDialog(
+        // Only the buttons answer: a stray tap or Back must not.
+        onDismissRequest = {},
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = { state.answerHandOver(true) }, modifier = Modifier.testTag("hand-over-yes")) { Text("Hand over") }
+        },
+        dismissButton = {
+            TextButton(onClick = { state.answerHandOver(false) }, modifier = Modifier.testTag("hand-over-no")) { Text("Not now") }
+        },
+        modifier = Modifier.testTag("hand-over"),
+    )
 }

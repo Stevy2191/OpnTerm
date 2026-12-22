@@ -11,8 +11,11 @@ use opnterm_core::ids::{AccountId, WorkspaceId};
 use opnterm_core::server_session::ServerSessionRecord;
 use opnterm_metrics::Attention;
 use opnterm_metrics::api::ServerMetrics;
+use opnterm_proto::ErrorCode;
 use opnterm_state::account::{apply_sign_in_again, workspace_of_account};
 use opnterm_state::server_flow::{ServerStatus, server_workspace_name};
+use opnterm_sync::hand_over::HandOver;
+use opnterm_sync::hub_move::{HubNet, Move, MoveNet, MoveReport, MoveState, delete_workspace};
 use opnterm_sync::{
     HttpTransport, NetRequest, NetResponse, PendingSignIn, Round, RoundReport, ServerAddress,
     ServerClient, SharedSession, SignInOutcome, SignedIn, SyncError, UrlSecurity, check_server,
@@ -53,6 +56,8 @@ pub(crate) struct Servers {
     live: HashMap<AccountId, Live>,
     link: Option<Link>,
     last: HashMap<AccountId, Last>,
+    /// Handing the workspaces to their server (#131).
+    hand_over: HandOver,
 }
 
 impl Servers {
@@ -104,6 +109,11 @@ pub struct ServerInfo {
     pub last_sync: Option<i64>,
     /// What went wrong in the last sync or sign-in, ready to show.
     pub error: Option<String>,
+    /// Why its workspaces are not handed to the server (#131), ready to
+    /// show.
+    pub hand_over_note: Option<String>,
+    /// The person said "Not now": offer [`Core::ask_hand_over_again`].
+    pub can_hand_over: bool,
 }
 
 /// A workspace hosts can be saved to.
@@ -201,6 +211,10 @@ fn status_card(
     }
 }
 
+fn local(e: opnterm_state::DataError) -> SyncError {
+    SyncError::Protocol(format!("local data: {e}"))
+}
+
 fn server_err(e: SyncError) -> MobileError {
     MobileError::Invalid(e.user_message())
 }
@@ -259,6 +273,8 @@ impl Core {
         let mut s = self.servers();
         s.live.clear();
         s.link = None;
+        // The next unlock asks again.
+        s.hand_over = HandOver::default();
     }
 
     /// After the vault is unlocked with `password`: every locked account
@@ -273,8 +289,10 @@ impl Core {
                 .collect()
         };
         for (a, header) in locked {
-            if let Ok(vault) = header.unlock(password) {
-                let _ = self.data().unlock_account_with(a, vault);
+            if let Ok(vault) = header.unlock(password)
+                && self.data().unlock_account_with(a, vault).is_ok()
+            {
+                self.servers().hand_over.on_unlock(a);
             }
         }
     }
@@ -331,6 +349,7 @@ impl Core {
                     },
                 );
                 servers.last.insert(a, Last::default());
+                servers.hand_over.on_unlock(a);
                 Ok(LinkStep::Done {
                     workspace_id: ws.0.to_string(),
                 })
@@ -489,6 +508,70 @@ impl Core {
         data.set_account_status(a, ServerStatus::SignedOut);
     }
 
+    /// Hands account `a`'s workspaces to its server (#131). `None`: the
+    /// person is being asked first.
+    fn run_move(
+        &self,
+        a: AccountId,
+        client: &Client,
+        shared: &SharedSession,
+    ) -> Result<Option<MoveReport>, SyncError> {
+        let input = self.data().move_input(a).map_err(local)?;
+        let mut m = Move::new(input);
+        loop {
+            let state = {
+                let data = self.data();
+                let (_, vault) = data.account_store(a).ok_or(SyncError::SignedOut)?;
+                m.next(vault)?
+            };
+            match state {
+                MoveState::Send(req) => {
+                    let net = HubNet { client, shared };
+                    let resp = self.runtime.block_on(net.send(req));
+                    self.settle(a, shared);
+                    let resp = resp?;
+                    let data = self.data();
+                    let (_, vault) = data.account_store(a).ok_or(SyncError::SignedOut)?;
+                    m.handle(vault, resp)?;
+                }
+                MoveState::NeedsConfirm { fingerprint } => {
+                    let answer = self.servers().hand_over.answer(a, &fingerprint);
+                    match answer {
+                        Some(yes) => m.confirm(yes),
+                        None => return Ok(None),
+                    }
+                }
+                MoveState::Finished(r) => return Ok(Some(r)),
+            }
+        }
+    }
+
+    fn has_unregistered(&self, a: AccountId) -> bool {
+        self.data().unregistered(a).is_ok_and(|w| !w.is_empty())
+    }
+
+    /// The move before a round, when one is due.
+    fn move_first(
+        &self,
+        a: AccountId,
+        client: &Client,
+        shared: &SharedSession,
+    ) -> Result<(), SyncError> {
+        let unregistered = self.has_unregistered(a);
+        if !self.servers().hand_over.due(a, unregistered) {
+            return Ok(());
+        }
+        match self.run_move(a, client, shared) {
+            Ok(None) => Ok(()),
+            Ok(Some(report)) => {
+                self.servers().hand_over.finished(a, &report);
+                self.data().finish_move(a, report).map_err(local)
+            }
+            Err(e) if self.servers().hand_over.failed(a, &e) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
     /// One sync round of account `a`, as the desktop's runner does it.
     fn round(&self, a: AccountId) -> Result<RoundReport, SyncError> {
         let (client, shared) = {
@@ -496,7 +579,7 @@ impl Core {
             let l = s.live.get(&a).ok_or(SyncError::SignedOut)?;
             (l.client.clone(), l.shared.clone())
         };
-        let local = |e: opnterm_state::DataError| SyncError::Protocol(format!("local data: {e}"));
+        self.move_first(a, &client, &shared)?;
         let mut round = Round::new();
         let mut hooked = false;
         loop {
@@ -530,8 +613,23 @@ impl Core {
             round.handle(&mut store, vault, resp)?;
         }
         let report = round.into_report();
+        // The server removes what is left of deleted workspaces.
+        let mut kept = Vec::new();
+        let gone = self.data().deleted_workspaces(a).map_err(local)?;
+        for ws in gone {
+            let r = self
+                .runtime
+                .block_on(delete_workspace(&client, &shared, ws.0));
+            self.settle(a, &shared);
+            match r {
+                Ok(()) => {}
+                // It never knew it, or forgot it already.
+                Err(SyncError::Api(e)) if e.code == ErrorCode::NotFound => {}
+                Err(_) => kept.push(ws),
+            }
+        }
         self.data()
-            .sync_round_done(a, &report.changed, &[])
+            .sync_round_done(a, &report.changed, &kept)
             .map_err(local)?;
         Ok(report)
     }
@@ -760,6 +858,8 @@ impl Core {
                         .collect(),
                     last_sync: last.ok,
                     error: last.error,
+                    hand_over_note: servers.hand_over.note(a).map(str::to_string),
+                    can_hand_over: servers.hand_over.declined(a),
                 }
             })
             .collect()
@@ -849,7 +949,34 @@ impl Core {
             .ok_or(MobileError::NotFound)?;
         let vault = header.unlock(&password)?;
         self.data().unlock_account_with(a, vault)?;
+        self.servers().hand_over.on_unlock(a);
         Ok(())
+    }
+
+    /// The server key to ask about before the account's workspaces are
+    /// handed to its server (#131): show the question with it, then call
+    /// [`Self::answer_hand_over`].
+    pub fn pending_hand_over(&self, id: String) -> Option<String> {
+        let a = account_id(&id).ok()?;
+        self.servers().hand_over.question(a).map(str::to_string)
+    }
+
+    /// The answer; after a yes the next sync hands them over.
+    pub fn answer_hand_over(&self, id: String, yes: bool) {
+        let Ok(a) = account_id(&id) else { return };
+        let mut s = self.servers();
+        if yes {
+            s.hand_over.agree(a);
+        } else {
+            s.hand_over.decline(a);
+        }
+    }
+
+    /// Takes "Not now" back: the next sync asks again.
+    pub fn ask_hand_over_again(&self, id: String) {
+        if let Ok(a) = account_id(&id) {
+            self.servers().hand_over.ask_again(a);
+        }
     }
 
     /// Resumes the sessions of unlocked accounts, then runs a sync round
@@ -875,7 +1002,18 @@ impl Core {
         let _ = self.data().take_changed_accounts();
         let mut changed = false;
         for a in ready {
-            match self.round(a) {
+            let before = self.has_unregistered(a);
+            let mut r = self.round(a);
+            // The account's first workspace just got its name: hand it over
+            // now, not with the next sync.
+            if let Ok(first) = &r
+                && !before
+                && self.has_unregistered(a)
+            {
+                changed |= !first.changed.is_empty() || first.pulled > 0;
+                r = self.round(a);
+            }
+            match r {
                 Ok(report) => {
                     // Run history (#108), notices (#111) and approvals
                     // (#110) go with each round.
@@ -1119,5 +1257,21 @@ mod passkey_tests {
         assert_eq!(answer.authenticator_data, vec![1, 2]);
         assert_eq!(answer.signature, vec![0x30, 0x45]);
         assert!(passkey_answer("{}").is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The app builds the question from its own copy of the text.
+    #[test]
+    fn the_apps_question_is_the_shared_text() {
+        let kt = include_str!(
+            "../../../apps/opnterm-android/app/src/main/java/io/github/stevy2191/opnterm/HandOverPrompt.kt"
+        );
+        let want = format!(
+            "HAND_OVER_QUESTION = \"{}\"",
+            opnterm_proto::hub::HAND_OVER_QUESTION
+        );
+        assert!(kt.contains(&want), "{want}");
     }
 }

@@ -24,6 +24,7 @@ use opnterm_web_core::core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::lock::{AutoLock, CLIPBOARD_CLEAR_MS};
 use opnterm_web_core::passkey::PasskeyRecord;
+use opnterm_web_core::proto::hub::HAND_OVER_QUESTION;
 use opnterm_web_core::sync::{
     JoinToken, PendingAccountSetup, PendingSignIn, ServerClient, SyncError, check_server,
 };
@@ -172,6 +173,11 @@ pub(crate) struct Ctx {
     pub(crate) error_fix: RwSignal<Option<(String, WorkspaceId, PlanFix)>>,
     /// The tab the next host editor opens on (then back to General).
     pub(crate) editor_tab: StoredValue<usize>,
+    /// Why the workspaces are not handed to the server (#131), and whether
+    /// the person said "Not now".
+    pub(crate) hand_over: RwSignal<Option<(String, bool)>>,
+    /// The question is open (or waits for another one to close).
+    asking_hand_over: StoredValue<bool>,
     /// A short note in the status bar ("Address copied").
     pub(crate) note: RwSignal<Option<String>>,
     /// Shown on the sign-in screen (after a password reset).
@@ -305,6 +311,8 @@ impl Ctx {
             error: RwSignal::new(None),
             error_fix: RwSignal::new(None),
             editor_tab: StoredValue::new(0),
+            hand_over: RwSignal::new(None),
+            asking_hand_over: StoredValue::new(false),
             note: RwSignal::new(None),
             signin_note: RwSignal::new(None),
             remember_me: RwSignal::new(false),
@@ -422,6 +430,7 @@ impl Ctx {
         self.filter.set(String::new());
         self.expanded.set(HashSet::new());
         self.note.set(None);
+        self.hand_over.set(None);
     }
 
     /// Signed in: use the stored items, show the vault, then sync.
@@ -517,9 +526,17 @@ impl Ctx {
             Ok(report) => {
                 browser::save(&cache_key(a.user().id), &a.cache().to_json()).await;
                 let codes: Vec<_> = report.rejected.iter().map(|(_, c)| *c).collect();
-                self.error
-                    .set((!codes.is_empty()).then(|| rejected_text(&codes)));
+                // Locked meanwhile: the lock screen's own error stays.
+                if self.screen.get_untracked() == Screen::Vault {
+                    self.error
+                        .set((!codes.is_empty()).then(|| rejected_text(&codes)));
+                }
+                self.hand_over.set(a.hand_over_note());
+                let question = a.hand_over_question().map(str::to_string);
                 self.put_back(a);
+                if let Some(fp) = question {
+                    leptos::task::spawn_local(self.ask_hand_over(fp));
+                }
                 crate::notices::kick(self);
                 crate::approvals::kick(self);
             }
@@ -534,6 +551,57 @@ impl Ctx {
                 self.put_back(a);
             }
         }
+    }
+
+    /// Asks whether to hand the workspaces to the server whose key has
+    /// this fingerprint. The vault works meanwhile.
+    async fn ask_hand_over(self, fingerprint: String) {
+        if self.asking_hand_over.get_value() {
+            return;
+        }
+        self.asking_hand_over.set_value(true);
+        // Another question is answered first, not pushed aside.
+        while crate::modal::asking() {
+            browser::sleep_ms(300).await;
+        }
+        let yes = self.screen.get_untracked() == Screen::Vault
+            && crate::modal::ask(
+                crate::modal::Ask::new(
+                    &format!("{HAND_OVER_QUESTION}{fingerprint}"),
+                    "",
+                    "Hand over",
+                    false,
+                )
+                .no("Not now")
+                .careful(),
+            )
+            .await;
+        self.asking_hand_over.set_value(false);
+        // Locking closes the question: the next unlock asks again.
+        if self.screen.get_untracked() != Screen::Vault {
+            return;
+        }
+        let Some(mut a) = self.take_when_free().await else {
+            return;
+        };
+        a.answer_hand_over(yes);
+        self.hand_over.set(a.hand_over_note());
+        self.put_back(a);
+        if yes {
+            self.sync().await;
+        }
+    }
+
+    /// "Switch over…" after a "Not now".
+    pub(crate) fn hand_over_again(self) {
+        leptos::task::spawn_local(async move {
+            let Some(mut a) = self.take_when_free().await else {
+                return;
+            };
+            a.ask_hand_over_again();
+            self.put_back(a);
+            self.sync().await;
+        });
     }
 
     pub(crate) fn lock(&self) {
@@ -947,6 +1015,20 @@ pub fn App() -> impl IntoView {
                             </button>
                         </p>
                     </Show>
+                    {move || ctx.hand_over.get().map(|(note, again)| view! {
+                        <p class="banner warn hand-over-note" role="status">
+                            {note}
+                            {again.then(|| view! {
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    on:click=move |_| ctx.hand_over_again()
+                                >
+                                    "Switch over\u{2026}"
+                                </button>
+                            })}
+                        </p>
+                    })}
                     <div class="work">
                         <Show when=page_shown>
                             <crate::frame::Page />

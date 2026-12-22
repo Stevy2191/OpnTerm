@@ -141,6 +141,7 @@ fun ServersScreen(state: AppState) {
                     onSignIn = { linkUrl = s.url; linkLogin = s.email; linking = true },
                     onSignOut = { state.signOutServer(s.id) },
                     onRemove = { removing = s },
+                    onHandOver = { state.askHandOverAgain(s.id) },
                 )
             }
         }
@@ -194,6 +195,7 @@ private fun ServerCard(
     onSignIn: () -> Unit,
     onSignOut: () -> Unit,
     onRemove: () -> Unit,
+    onHandOver: () -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -230,6 +232,15 @@ private fun ServerCard(
                 )
             }
             s.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            s.handOverNote?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("hand-over-note"),
+                )
+                if (s.canHandOver) TextButton(onClick = onHandOver) { Text("Switch over\u2026") }
+            }
             Spacer(Modifier.height(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 when (s.status) {

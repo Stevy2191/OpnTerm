@@ -40,6 +40,9 @@ opnterm-skin = { path = "../opnterm-skin", default-features = false }
 
 [dev-dependencies]
 opnterm-skin = { path = "../opnterm-skin", default-features = false }
+# The in-memory server of the sync crate's own tests.
+opnterm-sync = { path = "../opnterm-sync", default-features = false, features = ["test-util"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 opnterm-telnet = { path = "../opnterm-telnet", default-features = false }

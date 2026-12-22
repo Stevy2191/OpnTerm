@@ -90,6 +90,8 @@ pub(crate) struct Ask {
     pub(crate) no: Option<String>,
     /// Offer "Don't ask again" ([`ask_remembering`]).
     pub(crate) remember: bool,
+    /// Yes takes a click: Enter says no (it may open while someone types).
+    pub(crate) careful: bool,
 }
 
 impl Ask {
@@ -108,7 +110,13 @@ impl Ask {
             danger,
             no: None,
             remember: false,
+            careful: false,
         }
+    }
+
+    pub(crate) fn careful(mut self) -> Ask {
+        self.careful = true;
+        self
     }
 
     /// The no button says `label` (an answer, not a way out).
@@ -175,9 +183,14 @@ fn answer(yes: bool) {
     }
 }
 
+/// Whether a question is open.
+pub(crate) fn asking() -> bool {
+    asker().is_some_and(|a| a.shown.try_get_untracked().flatten().is_some())
+}
+
 /// Closes an open question ("no"), on lock and sign-out.
 pub(crate) fn dismiss_question() {
-    if asker().is_some_and(|a| a.shown.try_get_untracked().flatten().is_some()) {
+    if asking() {
         answer(false);
     }
 }
@@ -453,8 +466,10 @@ pub(crate) fn Dialogs() -> impl IntoView {
 /// The apps' confirm dialog: the question, Cancel and the action.
 fn question(q: Ask, remembered: RwSignal<bool>) -> impl IntoView {
     let yes: NodeRef<leptos::html::Button> = NodeRef::new();
+    let no: NodeRef<leptos::html::Button> = NodeRef::new();
+    let careful = q.careful;
     Effect::new(move |_| {
-        if let Some(b) = yes.get() {
+        if let Some(b) = if careful { no.get() } else { yes.get() } {
             let _ = b.focus();
         }
     });
@@ -492,7 +507,7 @@ fn question(q: Ask, remembered: RwSignal<bool>) -> impl IntoView {
                 </div>
                 <div class="modal-foot">
                     <span class="spacer"></span>
-                    <button type="button" class="secondary confirm-no" on:click=move |_| answer(false)>
+                    <button type="button" class="secondary confirm-no" node_ref=no on:click=move |_| answer(false)>
                         {q.no.unwrap_or_else(|| "Cancel".to_string())}
                     </button>
                     <button

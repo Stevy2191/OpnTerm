@@ -11,15 +11,18 @@
 use crate::cache::ItemCache;
 use crate::edit::{Change, Live};
 use crate::view::VaultView;
-use opnterm_core::ids::WorkspaceId;
+use opnterm_core::ids::{AccountId, WorkspaceId};
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_proto::UserInfo;
+use opnterm_sync::hand_over::HandOver;
+use opnterm_sync::hub_move::{HubNet, Move, MoveInput, MoveNet, MoveState, delete_workspace};
 use opnterm_sync::{
     NetRequest, NetResponse, PendingAccountSetup, PendingSignIn, Round, RoundReport, ServerClient,
     SharedSession, SignInOutcome, SignedIn, SyncError, Transport, complete_totp, pull_items,
     push_items, sign_in, sign_in_with_keys, sign_out,
 };
 use opnterm_vault::{ServerKeys, UnlockedVault, VaultHeader};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The name the server lists this session under (admins see it).
@@ -76,6 +79,29 @@ pub async fn check_sessions_key<T: Transport>(
 #[cfg(target_arch = "wasm32")]
 pub async fn trust_sessions_key(user: uuid::Uuid, key: &[u8; 32]) {
     crate::browser::save(&sessions_pin_name(user), &encode_pin(key)).await;
+}
+
+/// The sessions key this browser pinned for `user`.
+#[cfg(target_arch = "wasm32")]
+pub async fn pinned_sessions_key(user: uuid::Uuid) -> Option<[u8; 32]> {
+    decode_pin(&crate::browser::load(&sessions_pin_name(user)).await?)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// Outside a browser (tests) pins are kept in memory.
+    static PINS: std::cell::RefCell<std::collections::HashMap<uuid::Uuid, [u8; 32]>> =
+        std::cell::RefCell::default();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn trust_sessions_key(user: uuid::Uuid, key: &[u8; 32]) {
+    PINS.with(|p| p.borrow_mut().insert(user, *key));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub async fn pinned_sessions_key(user: uuid::Uuid) -> Option<[u8; 32]> {
+    PINS.with(|p| p.borrow().get(&user).copied())
 }
 
 /// Where a sign-in got to.
@@ -213,12 +239,17 @@ pub struct WebAccount<T> {
     /// account.
     view: Arc<VaultView>,
     server_url: String,
+    /// Handing the workspaces to the server (#131).
+    hand_over: HandOver,
 }
 
 impl<T: Transport> WebAccount<T> {
     pub(crate) fn new(client: ServerClient<T>, s: SignedIn, server_url: &str) -> Self {
         let user = s.session.user.id;
+        let mut hand_over = HandOver::default();
+        hand_over.on_unlock(AccountId(user));
         WebAccount {
+            hand_over,
             client,
             shared: SharedSession::new(s.session),
             header: s.header,
@@ -238,6 +269,7 @@ impl<T: Transport> WebAccount<T> {
     ) -> Self {
         let user = session.user.id;
         WebAccount {
+            hand_over: HandOver::default(),
             client,
             shared: SharedSession::new(session),
             header,
@@ -330,6 +362,7 @@ impl<T: Transport> WebAccount<T> {
     pub fn lock(&mut self) {
         self.vault = None;
         self.view = Arc::default();
+        self.hand_over.on_lock(AccountId(self.user().id));
     }
 
     /// The account's vault header (for setting up a passkey).
@@ -343,16 +376,20 @@ impl<T: Transport> WebAccount<T> {
             .header
             .unlock_with_server_keys(keys)
             .map_err(|_| SyncError::PasswordChangedElsewhere)?;
-        self.vault = Some(vault);
-        self.redecrypt();
+        self.opened(vault);
         Ok(())
+    }
+
+    fn opened(&mut self, vault: UnlockedVault) {
+        self.vault = Some(vault);
+        self.hand_over.on_unlock(AccountId(self.user().id));
+        self.redecrypt();
     }
 
     /// Unlocks with the master password, on this device only.
     pub fn unlock(&mut self, password: &str) -> Result<(), SyncError> {
         let vault = self.header.unlock(password)?;
-        self.vault = Some(vault);
-        self.redecrypt();
+        self.opened(vault);
         Ok(())
     }
 
@@ -397,12 +434,125 @@ impl<T: Transport> WebAccount<T> {
         Ok(())
     }
 
+    /// Hand the workspaces to this server? The fingerprint to ask about,
+    /// after [`Self::sync`]; [`Self::answer_hand_over`] settles it.
+    pub fn hand_over_question(&self) -> Option<&str> {
+        self.hand_over.question(AccountId(self.user().id))
+    }
+
+    /// The answer; after a yes the next sync hands them over.
+    pub fn answer_hand_over(&mut self, yes: bool) {
+        let a = AccountId(self.user().id);
+        if yes {
+            self.hand_over.agree(a);
+        } else {
+            self.hand_over.decline(a);
+        }
+    }
+
+    /// Takes "Not now" back: the next sync asks again.
+    pub fn ask_hand_over_again(&mut self) {
+        self.hand_over.ask_again(AccountId(self.user().id));
+    }
+
+    /// Why the workspaces are not handed over, and whether the person said
+    /// "Not now".
+    pub fn hand_over_note(&self) -> Option<(String, bool)> {
+        let a = AccountId(self.user().id);
+        Some((
+            self.hand_over.note(a)?.to_string(),
+            self.hand_over.declined(a),
+        ))
+    }
+
+    /// Before a round: hands over what the server has no key of, once the
+    /// person agreed. Keys made here come back with the round's pull.
+    async fn hand_over_first(&mut self) -> Result<(), SyncError> {
+        let Some(vault) = self.vault.as_ref() else {
+            return Ok(());
+        };
+        let user = self.shared.user().id;
+        let a = AccountId(user);
+        let server_workspaces: Vec<WorkspaceId> =
+            self.view.workspaces.iter().map(|w| w.id()).collect();
+        let keys: HashMap<_, _> = self.cache.workspace_keys(vault).into_iter().collect();
+        let unregistered = server_workspaces.iter().any(|w| !keys.contains_key(w));
+        if !self.hand_over.due(a, unregistered) {
+            return Ok(());
+        }
+        let mut m = Move::new(MoveInput {
+            user,
+            pinned: pinned_sessions_key(user).await,
+            server_workspaces,
+            keys,
+        });
+        let net = HubNet {
+            client: &self.client,
+            shared: &self.shared,
+        };
+        let ended: Result<_, SyncError> = async {
+            loop {
+                match m.next(vault)? {
+                    MoveState::Send(r) => m.handle(vault, net.send(r).await?)?,
+                    MoveState::NeedsConfirm { fingerprint } => {
+                        match self.hand_over.answer(a, &fingerprint) {
+                            Some(yes) => m.confirm(yes),
+                            None => return Ok(None),
+                        }
+                    }
+                    MoveState::Finished(r) => return Ok(Some(r)),
+                }
+            }
+        }
+        .await;
+        match ended {
+            Ok(None) => Ok(()),
+            Ok(Some(r)) => {
+                if let Some(pin) = &r.pin {
+                    trust_sessions_key(user, pin).await;
+                }
+                self.hand_over.finished(a, &r);
+                Ok(())
+            }
+            Err(e) if self.hand_over.failed(a, &e) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// After a round: the server removes what is left of deleted
+    /// workspaces (`known`: those there might be a deletion of).
+    async fn remove_deleted(&mut self, known: Vec<uuid::Uuid>) {
+        let Some(vault) = self.vault.as_ref() else {
+            return;
+        };
+        for ws in known {
+            if self.cache.workspace_deleted(vault, ws) {
+                self.cache.removing.insert(ws);
+            }
+        }
+        for ws in self.cache.removing.clone() {
+            match delete_workspace(&self.client, &self.shared, ws).await {
+                Ok(()) => self.cache.workspace_removed(ws),
+                // It never knew it, or forgot it already.
+                Err(SyncError::Api(e)) if e.code == opnterm_proto::ErrorCode::NotFound => {
+                    self.cache.workspace_removed(ws)
+                }
+                // With the next sync.
+                Err(_) => {}
+            }
+        }
+    }
+
     /// One sync round, as the apps run it: pull every item stored since
     /// the last one (merging into changes made here), then push those
     /// changes. While locked it only pulls, and not at all with changes
     /// waiting (they need the key to merge). A server whose revision went
     /// backwards (restored from a backup) is pulled again from the start.
     pub async fn sync(&mut self) -> Result<RoundReport, SyncError> {
+        self.hand_over_first().await?;
+        let known: Vec<uuid::Uuid> = (self.view.workspaces.iter().map(|w| w.id().0))
+            .chain(self.cache.pending.values().filter_map(|i| i.workspace))
+            .collect();
         let Some(vault) = self.vault.as_ref() else {
             if self.cache.pending.is_empty() {
                 self.pull_locked().await?;
@@ -436,6 +586,7 @@ impl<T: Transport> WebAccount<T> {
             }
             break round.into_report();
         };
+        self.remove_deleted(known).await;
         self.redecrypt();
         Ok(report)
     }

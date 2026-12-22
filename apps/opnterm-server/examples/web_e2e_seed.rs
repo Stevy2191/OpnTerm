@@ -18,11 +18,13 @@ use opnterm_core::order::OrderKey;
 use opnterm_core::repo::{WorkspaceInfo, workspace_info_id};
 use opnterm_core::store::{RECORD_FORMAT, RecordKind};
 use opnterm_proto::{AdminSettings, B64, PushItem, PushRequest};
+use opnterm_sync::hub_move::{HubNet, Move, MoveInput, MoveNet, MoveState};
 use opnterm_sync::{
     Envelope, HttpTransport, JoinToken, ServerAddress, ServerClient, SharedSession, SignInOutcome,
-    admin_set_server_sessions, admin_set_settings, admin_users, create_account, envelope,
-    push_items,
+    admin_create_invite, admin_set_server_sessions, admin_set_settings, admin_users,
+    create_account, envelope, push_items,
 };
+use opnterm_vault::UnlockedVault;
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -84,6 +86,33 @@ fn signs_in_with(c: &Credential) -> HostSettings {
     }
 }
 
+/// Hands `ws` to the server, as an app does once the person agreed.
+async fn hand_over(
+    c: &ServerClient<HttpTransport>,
+    shared: &SharedSession,
+    v: &UnlockedVault,
+    ws: WorkspaceId,
+) {
+    let mut m = Move::new(MoveInput {
+        user: shared.user().id,
+        pinned: None,
+        server_workspaces: vec![ws],
+        keys: Default::default(),
+    });
+    let net = HubNet { client: c, shared };
+    let r = loop {
+        match m.next(v).expect("the next step") {
+            MoveState::Send(r) => {
+                let resp = net.send(r).await.expect("an answer");
+                m.handle(v, resp).expect("a good answer");
+            }
+            MoveState::NeedsConfirm { .. } => m.confirm(true),
+            MoveState::Finished(r) => break r,
+        }
+    };
+    assert!(r.moved, "{r:?}");
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -117,7 +146,11 @@ async fn main() {
             registration_open: false,
             require_2fa: false,
             web_client: Some(true),
-            server_sessions: None,
+            // A new server has them on; the tests that use them ask below.
+            server_sessions: Some(opnterm_proto::server_sessions::Policy {
+                per_session: false,
+                stored: false,
+            }),
             signin_animation: None,
             update_check: None,
             server_sessions_new_accounts: None,
@@ -275,4 +308,20 @@ async fn main() {
         .await
         .expect("the items stored");
     println!("seeded {} items", r.results.len());
+    // OPNTERM_SEED_UNMOVED=1: the account has not handed its workspaces to
+    // the server (#131), nor has a second one.
+    if std::env::var_os("OPNTERM_SEED_UNMOVED").is_some() {
+        let invite = admin_create_invite(&c, &shared).await.expect("an invite");
+        create_account(
+            &c,
+            "second@example.com",
+            PASSWORD,
+            "web e2e seed",
+            Some(JoinToken::Invite(invite.token)),
+        )
+        .await
+        .expect("a second account");
+    } else {
+        hand_over(&c, &shared, v, ws).await;
+    }
 }

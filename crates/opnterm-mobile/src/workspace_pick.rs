@@ -112,6 +112,8 @@ mod tests {
             status: "signed_in".into(),
             workspaces: ws,
             last_sync: None,
+            hand_over_note: None,
+            can_hand_over: false,
             error: None,
         }
     }

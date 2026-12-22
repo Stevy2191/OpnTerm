@@ -823,6 +823,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     fun lock() {
         core.lock()
+        handOver.ask(null, null)
         _hosts.value = emptyList()
         _servers.value = core.linkedServers()
         go(Screen.Unlock)
@@ -832,6 +833,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun autoLock() {
         if (core.isUnlocked()) {
             core.lock()
+            handOver.ask(null, null)
             _hosts.value = emptyList()
             if (_screen.value !is Screen.Terminal) go(Screen.Unlock)
         }
@@ -930,6 +932,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
                 }
                 withContext(Dispatchers.Default) {
                     _servers.value = core.linkedServers()
+                    reloadHandOver()
                     if (core.isUnlocked()) followAccountLook()
                     if (changed && core.isUnlocked()) {
                         _hosts.value = core.hosts()
@@ -943,6 +946,35 @@ class AppState(app: Application) : AndroidViewModel(app) {
                 _syncing.value = false
             }
         }
+    }
+
+    /**
+     * Whether to hand a server account's workspaces to its server (#131).
+     * Asked over the unlocked app, never over the unlock screen.
+     */
+    val handOver = HandOverPrompt { id, yes -> core.answerHandOver(id, yes) }
+
+    private fun reloadHandOver() {
+        val asked = if (!core.isUnlocked()) null else _servers.value.firstNotNullOfOrNull { s ->
+            core.pendingHandOver(s.id)?.let { s.id to it }
+        }
+        handOver.ask(asked?.first, asked?.second)
+    }
+
+    fun answerHandOver(yes: Boolean) = run {
+        withContext(Dispatchers.Default) {
+            handOver.answerHandOver(yes)
+            _servers.value = core.linkedServers()
+            // Another server may be waiting for its answer.
+            reloadHandOver()
+        }
+        if (yes) syncNow()
+    }
+
+    /** "Switch over…" after a "Not now". */
+    fun askHandOverAgain(id: String) = run {
+        withContext(Dispatchers.Default) { core.askHandOverAgain(id) }
+        syncNow()
     }
 
     fun linkCheck(url: String, plainHttpOk: Boolean, done: (LinkCheck) -> Unit) = run {

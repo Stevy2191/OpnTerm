@@ -53,8 +53,10 @@ fi
 # wherever it is built, so builds compare equal and carry no builder's home
 # folder.
 CARGO_DIR="$(cd "${CARGO_HOME:-$HOME/.cargo}" 2>/dev/null && pwd || echo /cargo)"
+# erase_components: Leptos keeps views behind one type instead of compiling
+# code for every combination of tags (600 KiB less, gzipped).
 cargo build --locked -p opnterm-web --target wasm32-unknown-unknown --profile web \
-  --config "target.wasm32-unknown-unknown.rustflags=[\"--remap-path-prefix=$ROOT=/opnterm\", \"--remap-path-prefix=$CARGO_DIR=/cargo\"]"
+  --config "target.wasm32-unknown-unknown.rustflags=[\"--cfg=erase_components\", \"--remap-path-prefix=$ROOT=/opnterm\", \"--remap-path-prefix=$CARGO_DIR=/cargo\"]"
 rm -rf "$OUT"
 mkdir -p "$OUT/pkg"
 # Without the function names (about 10 MB), which wasm-opt would drop

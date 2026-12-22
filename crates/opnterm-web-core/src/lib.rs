@@ -57,6 +57,8 @@ pub mod editing;
 #[cfg(target_arch = "wasm32")]
 mod fetch;
 pub mod filetree;
+#[cfg(test)]
+mod hub_move_tests;
 pub mod import;
 pub mod join;
 pub mod keys;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! When an account's server workspaces are handed to the server
-//! ([`opnterm_sync::hub_move`], #131), and what the person said to the
-//! question. Pure, like [`crate::SyncDriver`]: the app runs the move before
+//! ([`crate::hub_move`], #131), and what the person said to the
+//! question. Pure: the app runs the move before
 //! a sync round when [`HandOver::due`] says so.
 //!
 //! The question never holds up a sync round (or locking): the move stops,
@@ -11,8 +11,9 @@ use std::collections::HashMap;
 
 use opnterm_core::ids::AccountId;
 use opnterm_proto::hub::NOT_MOVED;
-use opnterm_sync::SyncError;
-use opnterm_sync::hub_move::{MoveReport, NOT_FINISHED};
+
+use crate::SyncError;
+use crate::hub_move::{MoveReport, NOT_FINISHED};
 
 #[derive(Debug, Default)]
 struct Entry {

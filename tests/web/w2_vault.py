@@ -80,6 +80,9 @@ with Browser(1100, 700) as b:
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
     time.sleep(0.3)
     left = b.js(CACHE % ("getAllKeys", "g.result"), await_promise=True) or []
+    # The server's public key stays pinned (as the apps keep it), so that
+    # another key at the next sign-in is noticed.
+    left = [k for k in left if not k.startswith("sessions-key:")]
     assert not left, f"left in the cache after signing out: {left}"
     print("11 signed out; the cache is empty")
 

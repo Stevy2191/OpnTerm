@@ -10,6 +10,7 @@
 //! too.
 
 use opnterm_core::ids::WorkspaceId;
+use opnterm_core::repo::workspace_info_id;
 use opnterm_core::sync_store::SkippedKinds;
 use opnterm_core::workspace_key::{WorkspaceKeyRecord, workspace_key_id};
 use opnterm_proto::{B64, PullResponse};
@@ -52,6 +53,9 @@ pub struct ItemCache {
     /// (see `SkippedKinds`). Older caches have none.
     #[serde(default)]
     pub skipped: Option<SkippedKinds>,
+    /// Deleted workspaces the server still has to be told to remove (#131).
+    #[serde(default)]
+    pub removing: BTreeSet<Uuid>,
 }
 
 impl ItemCache {
@@ -64,7 +68,28 @@ impl ItemCache {
             pending: BTreeMap::new(),
             notices: BTreeMap::new(),
             skipped: None,
+            removing: BTreeSet::new(),
         }
+    }
+
+    /// Whether `ws` was deleted and the server has the deletion.
+    pub fn workspace_deleted(&self, vault: &UnlockedVault, ws: Uuid) -> bool {
+        let id = workspace_info_id(WorkspaceId(ws));
+        !self.pending.contains_key(&id)
+            && self
+                .items
+                .get(&id)
+                .and_then(|i| self.open(vault, id, i).ok())
+                .is_some_and(|e| e.deleted)
+    }
+
+    /// The server removed `ws`: only its deletion marker is left.
+    pub fn workspace_removed(&mut self, ws: Uuid) {
+        let marker = workspace_info_id(WorkspaceId(ws));
+        self.items
+            .retain(|id, i| i.workspace != Some(ws) || *id == marker);
+        self.pending.retain(|_, i| i.workspace != Some(ws));
+        self.removing.remove(&ws);
     }
 
     /// The item as this page has it: the change made here, else the

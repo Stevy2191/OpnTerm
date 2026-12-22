@@ -16,6 +16,7 @@ use leptos::prelude::*;
 use opnterm_web_core::anim::{self, CHOICES};
 use opnterm_web_core::browser;
 use opnterm_web_core::proto::history::{DAYS_DEFAULT, DAYS_MAX, DAYS_MIN};
+use opnterm_web_core::proto::hub::NOT_MOVED;
 use opnterm_web_core::proto::level2::{Tunnel, TunnelList, TunnelState};
 use opnterm_web_core::proto::server_sessions::{Level, Limits, LogEntry, Policy};
 use opnterm_web_core::proto::{
@@ -173,13 +174,23 @@ pub(crate) fn provide(ctx: Ctx) {
         note: RwSignal::new(None),
     };
     provide_context(ad);
-    if ad.me().is_some_and(|u| u.is_admin) {
+    // A sync may hold the account right now (the first one after unlocking).
+    ad.working.set(true);
+    leptos::task::spawn_local(async move {
+        let admin = ad
+            .shared_when_free()
+            .await
+            .is_some_and(|s| s.user().is_admin);
+        if !admin {
+            ad.working.set(false);
+            return;
+        }
         let settings = ad.settings;
         ad.act(
             |sh| async move { sync::admin_settings(&client(), &sh).await },
             move |s| settings.set(Some(s)),
         );
-    }
+    });
 }
 
 /// One of the server's four Settings pages (admins only): the admin
@@ -621,7 +632,10 @@ fn Users() -> impl IntoView {
                         }}
                     </td>
                 </Show>
-                <td class="state">{if u.disabled { "Disabled" } else { "Active" }}</td>
+                <td class="state">
+                    {if u.disabled { "Disabled" } else { "Active" }}
+                    {(!u.moved).then(|| view! { <div class="muted small">{NOT_MOVED}</div> })}
+                </td>
                 <td class="actions-cell">
                     {(!mine).then(|| view! {
                         <button
