@@ -100,6 +100,7 @@ impl IntoResponse for AppError {
             code,
             message: message.into_owned(),
             retry_after,
+            key_fp: None,
         };
         let mut res = (status, Json(body)).into_response();
         if let Some(secs) = retry_after {

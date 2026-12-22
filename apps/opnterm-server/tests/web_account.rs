@@ -70,6 +70,8 @@ impl Desktop {
                     version,
                     deleted: false,
                     ciphertext: B64(ct),
+                    workspace: None,
+                    seal: opnterm_proto::Seal::Account,
                 }],
             },
         )

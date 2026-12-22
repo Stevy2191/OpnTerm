@@ -258,6 +258,10 @@ fn api_text(e: &ApiError) -> String {
         }
         ErrorCode::UsernameTaken => "Another account has this user name. Choose another.".into(),
         ErrorCode::ApprovalNeeded => "An approval rule holds this. Ask for approval first.".into(),
+        ErrorCode::WorkspaceMoved | ErrorCode::NotMoved => opnterm_proto::hub::NOT_MOVED.into(),
+        ErrorCode::WorkspaceTaken => "Another device already switched this workspace over. It \
+             goes on at the next sync."
+            .into(),
         ErrorCode::AccountDisabled => {
             "This account is disabled. Ask the server\u{2019}s admin.".into()
         }

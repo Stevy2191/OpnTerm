@@ -151,6 +151,7 @@ fn sign_in_form_checks() {
         code: ErrorCode::InvalidCredentials,
         message: String::new(),
         retry_after: None,
+        key_fp: None,
     })));
     assert_eq!(
         f.error.as_deref(),
@@ -360,6 +361,7 @@ fn totp_code_step_with_recovery_code_and_retry() {
         code: ErrorCode::TotpInvalid,
         message: String::new(),
         retry_after: None,
+        key_fp: None,
     });
     f.submit_code("111111").unwrap();
     f.code_result(Err(bad.clone()), false);

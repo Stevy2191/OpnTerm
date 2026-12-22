@@ -48,6 +48,7 @@ fn admin_user() -> AdminUser {
         server_sessions: true,
         discovery: false,
         passkeys: None,
+        moved: false,
     }
 }
 
@@ -97,6 +98,7 @@ fn error_code_json_and_status() {
         code: ErrorCode::RateLimited,
         message: "slow".into(),
         retry_after: Some(30),
+        key_fp: None,
     };
     assert_eq!(
         serde_json::to_value(&e).unwrap(),
@@ -334,6 +336,7 @@ fn roundtrip_every_type() {
         code: ErrorCode::Internal,
         message: "m".into(),
         retry_after: None,
+        key_fp: None,
     });
 }
 
@@ -513,4 +516,22 @@ fn user_names() {
     );
     assert_eq!(LoginName::parse("bad@"), None);
     assert_eq!(LoginName::parse("no spaces"), None);
+}
+
+#[test]
+fn workspace_taken_carries_the_kept_key() {
+    let e: ApiError = serde_json::from_value(
+        json!({"code": "workspace_taken", "message": "m", "key_fp": "wk:00"}),
+    )
+    .unwrap();
+    assert_eq!(
+        (e.code, e.key_fp.as_deref()),
+        (ErrorCode::WorkspaceTaken, Some("wk:00"))
+    );
+    assert_eq!(ErrorCode::WorkspaceTaken.http_status(), 409);
+    assert_eq!(ErrorCode::WorkspaceMoved.http_status(), 409);
+    assert_eq!(ErrorCode::NotMoved.http_status(), 403);
+    let old: ApiError =
+        serde_json::from_value(json!({"code": "forbidden", "message": "m"})).unwrap();
+    assert_eq!(old.key_fp, None);
 }

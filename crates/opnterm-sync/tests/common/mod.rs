@@ -72,6 +72,7 @@ fn err(code: ErrorCode, retry_after: Option<u64>) -> (u16, Value) {
             code,
             message: format!("{code:?}"),
             retry_after,
+            key_fp: None,
         })
         .unwrap(),
     )

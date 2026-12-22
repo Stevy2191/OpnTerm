@@ -71,6 +71,8 @@ pub async fn pull(
                     version: r.get::<_, i64>(1)? as u64,
                     revision: r.get::<_, i64>(2)? as u64,
                     ciphertext: B64(ciphertext),
+                    workspace: None,
+                    seal: opnterm_proto::Seal::Account,
                 });
             }
             Ok(PullResponse {
@@ -209,6 +211,8 @@ fn push_one(tx: &Transaction, acct: &mut Account, item: PushItem) -> Result<Push
                     version: s.version as u64,
                     revision: s.revision as u64,
                     ciphertext: B64(s.ciphertext.clone()),
+                    workspace: None,
+                    seal: opnterm_proto::Seal::Account,
                 },
             });
         }

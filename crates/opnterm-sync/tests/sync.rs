@@ -98,6 +98,8 @@ impl SyncServer {
                         version: *v,
                         revision: *r,
                         ciphertext: B64(ct.clone()),
+                        workspace: None,
+                        seal: opnterm_proto::Seal::Account,
                     })
                     .collect();
                 rows.sort_by_key(|i| i.revision);
@@ -131,6 +133,8 @@ impl SyncServer {
                                     version: *v,
                                     revision: *r,
                                     ciphertext: B64(ct.clone()),
+                                    workspace: None,
+                                    seal: opnterm_proto::Seal::Account,
                                 },
                             });
                             continue;
@@ -808,6 +812,8 @@ fn a_full_page_fits_the_response_cap() {
         version: 1,
         revision: 1,
         ciphertext: B64(vec![0xAB; MAX_ITEM_BYTES]),
+        workspace: None,
+        seal: opnterm_proto::Seal::Account,
     };
     let page = PullResponse {
         items: vec![item; opnterm_proto::sync_limits::PAGE_MAX_BYTES / MAX_ITEM_BYTES],
@@ -826,6 +832,8 @@ fn a_full_page_fits_the_response_cap() {
                 version: 1,
                 deleted: false,
                 ciphertext: i.ciphertext.clone(),
+                workspace: None,
+                seal: opnterm_proto::Seal::Account,
             })
             .collect(),
     };

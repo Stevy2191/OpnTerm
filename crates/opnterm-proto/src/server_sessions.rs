@@ -483,7 +483,7 @@ impl std::error::Error for SealError {}
 pub use seal::{fingerprint, generate_secret, open, public_key, seal};
 
 #[cfg(feature = "seal")]
-mod seal {
+pub(crate) mod seal {
     use super::*;
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD_NO_PAD;
@@ -527,10 +527,12 @@ mod seal {
         a
     }
 
-    fn key(
+    /// The key of one seal; `info` keeps the kinds of seal apart.
+    pub(crate) fn derive(
         shared: &MontgomeryPoint,
         ephemeral: &[u8; 32],
         server: &[u8; 32],
+        info: &[u8],
     ) -> Result<Zeroizing<[u8; 32]>, SealError> {
         let shared = Zeroizing::new(shared.to_bytes());
         // A low-order point gives an all-zero secret: refuse it.
@@ -542,9 +544,39 @@ mod seal {
         salt[32..].copy_from_slice(server);
         let mut out = Zeroizing::new([0u8; 32]);
         Hkdf::<Sha256>::new(Some(&salt), shared.as_ref())
-            .expand(INFO, out.as_mut())
+            .expand(info, out.as_mut())
             .expect("32 bytes is a valid HKDF-SHA256 output length");
         Ok(out)
+    }
+
+    /// `nonce (24) || ciphertext and tag`.
+    pub(crate) fn encrypt(key: &[u8; 32], aad: &[u8], msg: &[u8]) -> Vec<u8> {
+        let nonce = XNonce::generate();
+        let ct = XChaCha20Poly1305::new(key.into())
+            .encrypt(&nonce, Payload { msg, aad })
+            .expect("XChaCha20Poly1305 encryption cannot fail for in-memory input");
+        let mut out = Vec::with_capacity(NONCE_LEN + ct.len());
+        out.extend_from_slice(&nonce);
+        out.extend_from_slice(&ct);
+        out
+    }
+
+    pub(crate) fn decrypt(
+        key: &[u8; 32],
+        aad: &[u8],
+        sealed: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, SealError> {
+        if sealed.len() < NONCE_LEN + TAG_LEN {
+            return Err(SealError::Unreadable);
+        }
+        let (nonce, msg) = sealed.split_at(NONCE_LEN);
+        XChaCha20Poly1305::new(key.into())
+            .decrypt(
+                &XNonce::try_from(nonce).map_err(|_| SealError::Unreadable)?,
+                Payload { msg, aad },
+            )
+            .map(Zeroizing::new)
+            .map_err(|_| SealError::Unreadable)
     }
 
     /// Seals `target` to the server's public sessions key.
@@ -559,7 +591,7 @@ mod seal {
         let eph = generate_secret();
         let eph_public = public_key(&eph);
         let shared = MontgomeryPoint(*server).mul_clamped(*eph);
-        let k = key(&shared, &eph_public, server)?;
+        let k = derive(&shared, &eph_public, server, INFO)?;
         let mut bundle = SealedBundle {
             format: BUNDLE_FORMAT,
             key: fingerprint(server),
@@ -571,20 +603,7 @@ mod seal {
             sealed: B64(Vec::new()),
         };
         let plain = Zeroizing::new(serde_json::to_vec(target).expect("a target serializes"));
-        let nonce = XNonce::generate();
-        let ct = XChaCha20Poly1305::new((&*k).into())
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: &plain,
-                    aad: &aad(&bundle),
-                },
-            )
-            .expect("XChaCha20Poly1305 encryption cannot fail for in-memory input");
-        let mut out = Vec::with_capacity(NONCE_LEN + ct.len());
-        out.extend_from_slice(&nonce);
-        out.extend_from_slice(&ct);
-        bundle.sealed = B64(out);
+        bundle.sealed = B64(encrypt(&k, &aad(&bundle), &plain));
         Ok(bundle)
     }
 
@@ -605,23 +624,8 @@ mod seal {
             .try_into()
             .map_err(|_| SealError::Unreadable)?;
         let shared = MontgomeryPoint(eph).mul_clamped(*secret);
-        let k = key(&shared, &eph, &server).map_err(|_| SealError::Unreadable)?;
-        let sealed = bundle.sealed.as_bytes();
-        if sealed.len() < NONCE_LEN + TAG_LEN {
-            return Err(SealError::Unreadable);
-        }
-        let (nonce, ct) = sealed.split_at(NONCE_LEN);
-        let plain = Zeroizing::new(
-            XChaCha20Poly1305::new((&*k).into())
-                .decrypt(
-                    &XNonce::try_from(nonce).map_err(|_| SealError::Unreadable)?,
-                    Payload {
-                        msg: ct,
-                        aad: &aad(bundle),
-                    },
-                )
-                .map_err(|_| SealError::Unreadable)?,
-        );
+        let k = derive(&shared, &eph, &server, INFO).map_err(|_| SealError::Unreadable)?;
+        let plain = decrypt(&k, &aad(bundle), bundle.sealed.as_bytes())?;
         serde_json::from_slice(&plain).map_err(|_| SealError::Unreadable)
     }
 }

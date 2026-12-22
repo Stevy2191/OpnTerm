@@ -9,6 +9,8 @@ fn item() -> SyncItem {
         version: 3,
         revision: 42,
         ciphertext: B64::new(vec![1, 2, 3, 4]),
+        workspace: None,
+        seal: Seal::Account,
     }
 }
 
@@ -25,6 +27,7 @@ fn push_result_tagged_by_status() {
                 "version": 3,
                 "revision": 42,
                 "ciphertext": "AQIDBA",
+                "seal": "account",
             }
         })
     );
@@ -62,6 +65,8 @@ fn push_and_pull_bodies_round_trip() {
             version: 1,
             deleted: false,
             ciphertext: B64::new(vec![9; 3]),
+            workspace: None,
+            seal: Seal::Account,
         }],
     };
     let v = serde_json::to_value(&req).unwrap();
@@ -100,6 +105,8 @@ fn sync_item_debug_redacts_ciphertext() {
         version: 1,
         deleted: false,
         ciphertext: it.ciphertext.clone(),
+        workspace: None,
+        seal: Seal::Account,
     };
     assert!(!format!("{p:?}").contains("secret"));
 }
@@ -155,6 +162,8 @@ fn a_full_page_fits_the_body_and_response_caps() {
                 version: u64::MAX,
                 deleted: false,
                 ciphertext: B64::new(vec![0xab; MAX_ITEM_BYTES]),
+                workspace: None,
+                seal: Seal::Account,
             })
             .collect(),
     };
@@ -168,6 +177,8 @@ fn a_full_page_fits_the_body_and_response_caps() {
                 version: u64::MAX,
                 revision: u64::MAX,
                 ciphertext: B64::new(vec![0xab; MAX_ITEM_BYTES]),
+                workspace: None,
+                seal: Seal::Account,
             })
             .collect(),
         server_revision: u64::MAX,
@@ -175,4 +186,30 @@ fn a_full_page_fits_the_body_and_response_caps() {
     };
     let len = serde_json::to_vec(&res).unwrap().len();
     assert!(len < 8 * 1024 * 1024, "{len}");
+}
+
+#[test]
+fn older_sync_items_still_parse() {
+    let i: SyncItem = serde_json::from_value(json!({
+        "id": Uuid::from_u128(7), "version": 2, "revision": 5, "ciphertext": "AAAA",
+    }))
+    .unwrap();
+    assert_eq!((i.workspace, i.seal), (None, Seal::Account));
+}
+
+#[test]
+fn seal_round_trips() {
+    let p = PushItem {
+        id: Uuid::from_u128(7),
+        base_version: 0,
+        version: 1,
+        deleted: false,
+        ciphertext: B64::new(vec![1]),
+        workspace: Some(Uuid::from_u128(8)),
+        seal: Seal::Workspace,
+    };
+    let v = serde_json::to_value(&p).unwrap();
+    assert_eq!(v["seal"], "workspace");
+    assert_eq!(v["workspace"], json!(Uuid::from_u128(8)));
+    assert_eq!(serde_json::from_value::<PushItem>(v).unwrap(), p);
 }

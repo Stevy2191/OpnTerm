@@ -319,6 +319,7 @@ pub async fn list_users(
                         server_sessions: r.get(6)?,
                         discovery: r.get(7)?,
                         passkeys: Some(r.get(8)?),
+                        moved: false,
                     },
                 ))
             })?;

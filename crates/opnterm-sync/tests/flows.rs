@@ -398,6 +398,7 @@ fn api(code: ErrorCode, retry_after: Option<u64>) -> SyncError {
         code,
         message: "msg".into(),
         retry_after,
+        key_fp: None,
     })
 }
 

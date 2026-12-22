@@ -50,6 +50,8 @@ fn item<T: Serialize>(
         version: 1,
         deleted: false,
         ciphertext: B64(envelope::seal(v, id, 1, &env)),
+        workspace: None,
+        seal: opnterm_proto::Seal::Account,
     }
 }
 

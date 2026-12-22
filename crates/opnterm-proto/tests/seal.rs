@@ -2,6 +2,7 @@
 //! Server-session bundles: only the server's key opens them, and nothing in
 //! them or their header can be changed.
 use opnterm_proto::B64;
+use opnterm_proto::hub::{KEY_FORMAT, SealedWorkspaceKey, open_workspace_key, seal_workspace_key};
 use opnterm_proto::server_sessions::*;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -111,4 +112,56 @@ fn secrets_stay_out_of_debug_output() {
         passphrase: Some(Zeroizing::new("pp".into())),
     };
     assert_eq!(format!("{k:?}"), "Secret::Key(<redacted>)");
+}
+
+#[test]
+fn a_workspace_key_opens_only_for_its_account_and_workspace() {
+    let secret = generate_secret();
+    let public = public_key(&secret);
+    let (user, ws, key) = (Uuid::from_u128(1), Uuid::from_u128(2), [9u8; 32]);
+    let s = seal_workspace_key(&public, user, ws, &key).unwrap();
+    assert_eq!(s.key, fingerprint(&public));
+    assert_eq!(*open_workspace_key(&secret, &s).unwrap(), key);
+    let other = Uuid::from_u128(3);
+    for bad in [
+        SealedWorkspaceKey {
+            user: other,
+            ..s.clone()
+        },
+        SealedWorkspaceKey {
+            workspace: other,
+            ..s.clone()
+        },
+    ] {
+        assert_eq!(
+            open_workspace_key(&secret, &bad),
+            Err(SealError::Unreadable)
+        );
+    }
+    assert_eq!(
+        open_workspace_key(&generate_secret(), &s),
+        Err(SealError::Unreadable)
+    );
+    let newer = SealedWorkspaceKey {
+        format: KEY_FORMAT + 1,
+        ..s
+    };
+    assert_eq!(open_workspace_key(&secret, &newer), Err(SealError::Format));
+}
+
+#[test]
+fn a_bundle_is_not_a_workspace_key() {
+    let secret = generate_secret();
+    let public = public_key(&secret);
+    let (user, host) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    let b = seal(&public, user, host, Level::Stored, 1_700_000_000, &target()).unwrap();
+    let s = SealedWorkspaceKey {
+        format: KEY_FORMAT,
+        key: b.key,
+        user,
+        workspace: host,
+        ephemeral: b.ephemeral,
+        sealed: b.sealed,
+    };
+    assert_eq!(open_workspace_key(&secret, &s), Err(SealError::Unreadable));
 }

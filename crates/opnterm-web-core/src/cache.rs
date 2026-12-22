@@ -139,6 +139,8 @@ mod tests {
             version,
             revision,
             ciphertext: B64(vec![id as u8, version as u8]),
+            workspace: None,
+            seal: opnterm_proto::Seal::Account,
         }
     }
 

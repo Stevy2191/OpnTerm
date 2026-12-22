@@ -25,6 +25,7 @@ fn api(code: ErrorCode) -> SyncError {
         code,
         message: String::new(),
         retry_after: None,
+        key_fp: None,
     })
 }
 
@@ -323,6 +324,7 @@ fn admin_rows_hide_disabling_yourself() {
             server_sessions: false,
             discovery: false,
             passkeys: None,
+            moved: false,
         },
         AdminUser {
             id: them,
@@ -334,6 +336,7 @@ fn admin_rows_hide_disabling_yourself() {
             server_sessions: false,
             discovery: false,
             passkeys: None,
+            moved: false,
         },
     ];
     let rows = admin_rows(&users, me);

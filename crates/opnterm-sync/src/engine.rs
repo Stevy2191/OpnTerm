@@ -318,6 +318,8 @@ impl Round {
                                 version: p.record.version,
                                 deleted: p.record.deleted,
                                 ciphertext: B64(p.ciphertext.clone()),
+                                workspace: None,
+                                seal: opnterm_proto::Seal::Account,
                             })
                             .collect();
                         self.in_flight = batch

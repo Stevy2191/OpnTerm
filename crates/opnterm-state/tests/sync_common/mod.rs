@@ -53,6 +53,8 @@ impl Server {
                         version: *v,
                         revision: *r,
                         ciphertext: B64(c.clone()),
+                        workspace: None,
+                        seal: opnterm_proto::Seal::Account,
                     })
                     .collect();
                 items.sort_by_key(|i| i.revision);

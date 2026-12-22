@@ -13,11 +13,19 @@ pub const API_VERSION_HEADER: &str = "OpnTerm-Api";
 pub mod approvals;
 pub mod discovery;
 pub mod history;
+pub mod hub;
 pub mod level2;
 pub mod notify;
 pub mod server_sessions;
 
 pub mod paths {
+    /// `GET`, signed in: the account's server workspaces and whether they
+    /// moved to keys of their own ([`crate::hub::WorkspaceList`]).
+    /// `PUT /v1/workspaces/{id}` with a [`crate::hub::RegisterRequest`]
+    /// hands one's key over; `POST /v1/workspaces/{id}/done` ends its move
+    /// ([`crate::hub::DoneResponse`]); `DELETE /v1/workspaces/{id}` removes
+    /// it with its items.
+    pub const WORKSPACES: &str = "/v1/workspaces";
     pub const INFO: &str = "/v1/info";
     pub const PRELOGIN: &str = "/v1/prelogin";
     pub const REGISTER: &str = "/v1/register";
@@ -1157,6 +1165,10 @@ pub struct AdminUser {
     /// before 0.4.4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passkeys: Option<u32>,
+    /// Its server workspaces moved to keys the server holds too (`false`
+    /// also from an older server).
+    #[serde(default)]
+    pub moved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1398,6 +1410,15 @@ pub enum ErrorCode {
     /// An approval rule holds this action (#110): ask for approval and
     /// send the approved request's id.
     ApprovalNeeded,
+    /// The item's workspace moved to a key of its own: pull, then seal the
+    /// item with that key.
+    WorkspaceMoved,
+    /// Another device handed over another key for this workspace first
+    /// ([`ApiError::key_fp`] is the kept one).
+    WorkspaceTaken,
+    /// The server can't open this account's workspaces yet
+    /// ([`hub::NOT_MOVED`]).
+    NotMoved,
     /// Any code this version does not know (sent by a newer server).
     #[serde(other)]
     Unknown,
@@ -1430,6 +1451,9 @@ impl ErrorCode {
             Self::ServerSessionsBusy => 429,
             Self::UsernameTaken => 409,
             Self::ApprovalNeeded => 403,
+            Self::WorkspaceMoved => 409,
+            Self::WorkspaceTaken => 409,
+            Self::NotMoved => 403,
             Self::Unknown => 500,
         }
     }
@@ -1451,8 +1475,19 @@ pub mod sync_limits {
     pub const DEFAULT_PULL_LIMIT: u32 = 500;
 }
 
-/// One encrypted item as the server stores it. The server never sees what is
-/// inside: kind, names and payload are all in `ciphertext`.
+/// Which key sealed an item.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Seal {
+    /// The account key, which only the account's devices have.
+    #[default]
+    Account,
+    /// The key of its workspace, which the server holds too.
+    Workspace,
+}
+
+/// One encrypted item as the server stores it: kind, names and payload are
+/// all in `ciphertext`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SyncItem {
     pub id: Uuid,
@@ -1461,6 +1496,12 @@ pub struct SyncItem {
     /// version was stored.
     pub revision: u64,
     pub ciphertext: B64,
+    /// The workspace it was filed under; `None` for an item stored before
+    /// the account's move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<Uuid>,
+    #[serde(default)]
+    pub seal: Seal,
 }
 
 /// `GET /v1/sync/items?since=<revision>&limit=<n>`: items stored after
@@ -1525,6 +1566,11 @@ pub struct PushItem {
     /// inside the ciphertext.
     pub deleted: bool,
     pub ciphertext: B64,
+    /// The workspace the app says it belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<Uuid>,
+    #[serde(default)]
+    pub seal: Seal,
 }
 
 /// `POST /v1/sync/items`: at most `PAGE_MAX_ITEMS` items.
@@ -1567,6 +1613,10 @@ pub struct ApiError {
     pub message: String,
     #[serde(default)]
     pub retry_after: Option<u64>,
+    /// With [`ErrorCode::WorkspaceTaken`]: the fingerprint of the key the
+    /// server kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_fp: Option<String>,
 }
 
 /// The connection relay: lets a browser, which can't open TCP connections,
