@@ -80,6 +80,8 @@ pub enum SidebarEvent {
     /// Show the Discovery tab; Add as host puts new hosts in this
     /// workspace and folder first.
     OpenDiscovery(Option<(WorkspaceId, Option<FolderId>)>),
+    /// Show the Nmap page with this address as its target.
+    OpenNmap(String),
     /// Show the Credentials tab on this workspace.
     OpenCredentials(WorkspaceId),
     /// Quick connect: the search reads as an address (`user@host:port`);
@@ -1081,6 +1083,11 @@ impl SidebarView {
             (MenuItem::OpenFiles, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::OpenFiles(w, h))
             }
+            (MenuItem::Nmap, target) => {
+                if let Some(address) = self.menu_address(target, cx) {
+                    cx.emit(SidebarEvent::OpenNmap(address));
+                }
+            }
             (MenuItem::OpenServices, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::OpenServices(w, h))
             }
@@ -2052,12 +2059,28 @@ impl SidebarView {
         root.into_any_element()
     }
 
+    /// The address of the host a menu is on; `None` for a serial line.
+    fn menu_address(&self, target: MenuTarget, cx: &App) -> Option<String> {
+        let MenuTarget::Node(w, NodeRef::Host(id)) = target else {
+            return None;
+        };
+        let snap = self.data.read(cx).snapshot(w)?;
+        let h = snap.hosts.iter().find(|h| h.id == id)?;
+        let address = h.address.trim();
+        (h.protocol != Protocol::Serial && !address.is_empty()).then(|| address.to_string())
+    }
+
     fn render_menu(&self, menu: &ContextMenu, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let s = &theme.strings;
         let items: Vec<(MenuItem, String)> = match menu.target {
             MenuTarget::Node(_, NodeRef::Host(_)) if menu.more => {
-                let items = host_menu_rest(s);
+                let mut items = host_menu_rest(s);
                 debug_assert_eq!(items.len(), MORE_MENU.len());
+                // Only the desktop has the page, so it is not in the
+                // shared list.
+                if self.menu_address(menu.target, cx).is_some() {
+                    items.push((MenuItem::Nmap, "Scan with nmap".into()));
+                }
                 items
             }
             MenuTarget::Workspace(_) => vec![
@@ -2150,6 +2173,9 @@ impl SidebarView {
                 if ssh || telnet {
                     items.push((MenuItem::RunScript, "Run script\u{2026}".to_string()));
                 }
+                if self.menu_address(menu.target, cx).is_some() {
+                    items.push((MenuItem::Nmap, "Scan with nmap".to_string()));
+                }
                 items.extend(host_menu_rest(s));
                 items
             }
@@ -2216,6 +2242,8 @@ enum MenuItem {
     OpenMetrics,
     /// "Run script…" (#19) on a host or a folder's hosts.
     RunScript,
+    /// "Scan with nmap": the Nmap page on the host's address.
+    Nmap,
     StartTunnels,
     StopTunnels,
     Edit,

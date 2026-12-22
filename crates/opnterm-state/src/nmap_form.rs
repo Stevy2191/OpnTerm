@@ -82,6 +82,13 @@ impl NmapForm {
         self.typed = Some(text);
     }
 
+    /// Scans another device: a command typed by hand still names the old
+    /// one, so the options count again.
+    pub fn aim_at(&mut self, target: String) {
+        self.targets = target;
+        self.back_to_options();
+    }
+
     pub fn back_to_options(&mut self) {
         self.typed = None;
     }

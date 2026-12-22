@@ -114,3 +114,14 @@ fn ssh_hosts_use_posix_quoting_from_windows() {
     );
     assert!(!f.windows_admin_note());
 }
+
+#[test]
+fn a_new_device_replaces_a_command_typed_for_another() {
+    let mut f = NmapForm::new(ShellKind::Posix, "nmap".into(), true);
+    f.pick(&LIBRARY[2]);
+    f.targets = "192.0.2.5".into();
+    f.edit_command("nmap -F 192.0.2.5".into());
+    f.aim_at("192.0.2.9".into());
+    assert!(!f.is_typed());
+    assert_eq!(f.command().unwrap(), "nmap --top-ports 100 192.0.2.9");
+}

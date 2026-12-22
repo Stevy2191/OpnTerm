@@ -233,6 +233,29 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   patterns, colours, bold/italic/underline, whole-line rules, new profiles, import and
   export (see [Customizing](CUSTOMIZING.md#highlighting-profiles))
 
+**Nmap** (desktop)
+- The **Nmap** icon in the bar on the left, or **Scan with nmap** in the right-click menu
+  of a device in Discovery or in a host's menu, which fills in the target.
+- **You install nmap yourself.** OpnTerm does not include it. When it is missing where a
+  scan would run, nothing is run and the page shows the command that installs it there.
+- **Run from** this computer or any SSH host of the open workspace. **Run** opens a new
+  terminal and types the command, so you see nmap's own output. On a host that is a plain
+  login shell, never its tmux or a session already running.
+- **Library:** ten ready-made scans (one UDP or TCP port, the top 100 ports, all TCP
+  ports, common UDP services, which devices are up, what system it is, TLS certificate and
+  ciphers, SMBv1, the path). Picking one keeps the target.
+- **Options** in plain words with their flags; **More options...** has the rest, and
+  **Extra flags** takes any other. Choices that clash say so, and Run waits.
+- **The command** can be edited by hand. It is then used as it stands until **Back to
+  options**.
+- **Save to library** keeps a scan without its target, on this computer only (not synced).
+  Right-click it to rename or delete it.
+- Some scans, all UDP ones among them, need admin rights: OpnTerm writes `sudo` in front,
+  and sudo asks for your password in the terminal. On Windows they need Npcap, and OpnTerm
+  may have to be started as administrator.
+- **Reading the answer** explains open, closed, filtered and open|filtered.
+- Only scan networks and devices you look after, or are allowed to.
+
 **Host stats**
 - An SSH terminal shows its host's CPU, memory and root disk ("CPU 12%  MEM 41%  Disk / 62%"):
   in the status bar on the desktop and the web page, under the host's name on the phone.

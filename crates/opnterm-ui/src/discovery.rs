@@ -147,6 +147,8 @@ enum Action {
     CopyMac,
     Wake,
     Rescan,
+    /// Open the Nmap page on it.
+    Nmap,
     Ping,
     /// Give it a name of the user's own.
     Rename,
@@ -1726,6 +1728,7 @@ impl DiscoveryView {
             }
             Action::Wake => self.wake(&d, cx),
             Action::Rescan => self.rescan(addr, cx),
+            Action::Nmap => cx.emit(SidebarEvent::OpenNmap(addr.to_string())),
             Action::Ping => {
                 if self.ping.as_ref().is_some_and(|p| p.addr == addr) {
                     self.ping = None;
@@ -2849,6 +2852,7 @@ impl DiscoveryView {
             out.push((Action::Wake, "Wake-on-LAN".into()));
         }
         out.push((Action::Rescan, "Rescan this device".into()));
+        out.push((Action::Nmap, "Scan with nmap".into()));
         let pinging = self.ping.as_ref().is_some_and(|p| p.addr == d.ip());
         out.push((
             Action::Ping,

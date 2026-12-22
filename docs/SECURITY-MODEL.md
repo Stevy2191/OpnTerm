@@ -440,6 +440,29 @@ on, for admins and the members an admin allows.
   does not make a device safe: the question may have gone unanswered or been blocked.
   It is the only security check discovery makes.
 
+## The Nmap page
+
+On the desktop app only. OpnTerm does not include, download or install nmap: it runs the
+copy you installed, on this computer or on an SSH host.
+
+- **Nothing runs until you press Run.** Opening the page from a device or a host only
+  fills in the target.
+- **With whose rights.** The command is typed into a terminal and runs as you, or as the
+  user the host signs in. For scans that need admin rights it starts with `sudo`, which
+  asks in the terminal; the page never asks for or keeps that password. The terminal's own
+  "Fill sudo password" works there as in any SSH tab, when it is on.
+- **What you type stays an argument.** Targets may hold only the characters of addresses,
+  names and networks and cannot start with `-`; ports and script names are checked; every
+  other value and extra flag is quoted for the shell. A command you edit by hand is typed
+  as you wrote it, on one line without control characters.
+- **On a host** the command goes to a new login shell, never to its tmux, a running session
+  or after its startup snippet, and only once a look (`command -v nmap`) found nmap there.
+  An approval rule for opening terminals holds it too.
+- **Nothing is kept.** The page stores no targets, commands or results; saved scans leave
+  the target out, unless a command edited by hand has another address in it, which the
+  page says when saving. A session log or command history you turned on records the
+  terminal like any other.
+
 ## Updating the server
 
 - **The server can't act on its host.** "Update to X.Y.Z" on the web page only makes

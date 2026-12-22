@@ -80,6 +80,8 @@ host once you're in.
 - Network Discovery: scan a subnet and see each device's name, maker, system and open
   ports, then tick the ones to add as hosts. Across a router it can ask SNMP devices for
   their MAC addresses.
+- An Nmap page (desktop): pick a ready-made scan, such as one UDP port, or tick options,
+  see the command, and run it on this computer or an SSH host. You install nmap yourself.
 - Import and export as `.opnterm` files, encrypted when they include secrets.
 
 **Security**

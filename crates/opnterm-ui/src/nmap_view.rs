@@ -225,8 +225,8 @@ impl NmapView {
     /// Fills in what to scan (a device or host's "Scan with nmap").
     pub fn set_target(&mut self, target: String, cx: &mut Context<Self>) {
         self.targets.update(cx, |f, cx| f.set_text(&target, cx));
-        self.form.targets = target;
-        self.changed(cx);
+        self.form.aim_at(target);
+        self.fill_fields(cx);
     }
 
     /// Says that nmap could not run on `name`.
@@ -766,13 +766,6 @@ impl NmapView {
             Self::panel(theme)
                 .gap(px(8.0))
                 .child(field("Command", self.command.clone(), theme));
-        if let Err(why) = &ready {
-            panel = panel.child(if self.form.targets.trim().is_empty() {
-                caption(why.clone(), theme)
-            } else {
-                error_text(why.clone(), theme)
-            });
-        }
         let warn = |text: &'static str| {
             div()
                 .text_size(px(12.0))
@@ -822,6 +815,14 @@ impl NmapView {
                     ),
                 )
                 .child(caption("Edited by hand: the options are off.", theme));
+        }
+        // Beside the buttons, so they stay put when it goes.
+        if let Err(why) = ready {
+            row = row.child(if self.form.targets.trim().is_empty() {
+                caption(why, theme)
+            } else {
+                error_text(why, theme)
+            });
         }
         panel.child(row).into_any_element()
     }
