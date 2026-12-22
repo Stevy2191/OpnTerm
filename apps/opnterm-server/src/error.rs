@@ -12,6 +12,9 @@ pub enum AppError {
     Api(ErrorCode, &'static str),
     /// A message that names what the user asked for (a relay target).
     Told(ErrorCode, String),
+    /// Another device registered another key for the workspace first; the
+    /// kept key's fingerprint.
+    Taken(String),
     /// Too busy; retry after this many seconds.
     RateLimited(u64),
     /// Too many failed attempts (rate limit or lockout); retry after this many seconds.
@@ -61,6 +64,7 @@ impl std::fmt::Display for AppError {
         match self {
             Self::Api(code, msg) => write!(f, "{code:?}: {msg}"),
             Self::Told(code, msg) => write!(f, "{code:?}: {msg}"),
+            Self::Taken(fp) => write!(f, "workspace taken by key {fp}"),
             Self::RateLimited(s) => write!(f, "rate limited ({s} s)"),
             Self::TooManyAttempts(s) => write!(f, "too many attempts ({s} s)"),
             Self::Internal(e) => write!(f, "{e}"),
@@ -76,9 +80,18 @@ impl From<rusqlite::Error> for AppError {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        let key_fp = match &self {
+            Self::Taken(fp) => Some(fp.clone()),
+            _ => None,
+        };
         let (code, message, retry_after): (_, std::borrow::Cow<'static, str>, _) = match self {
             Self::Api(code, msg) => (code, msg.into(), None),
             Self::Told(code, msg) => (code, msg.into(), None),
+            Self::Taken(_) => (
+                ErrorCode::WorkspaceTaken,
+                "another device handed over this workspace's key first".into(),
+                None,
+            ),
             Self::RateLimited(secs) => (
                 ErrorCode::RateLimited,
                 "the server is busy; try again shortly".into(),
@@ -100,7 +113,7 @@ impl IntoResponse for AppError {
             code,
             message: message.into_owned(),
             retry_after,
-            key_fp: None,
+            key_fp,
         };
         let mut res = (status, Json(body)).into_response();
         if let Some(secs) = retry_after {

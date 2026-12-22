@@ -12,6 +12,7 @@ mod crypto;
 mod db;
 mod discovery;
 mod error;
+mod hub;
 mod limit;
 mod notify;
 mod pages;
@@ -45,6 +46,8 @@ pub(crate) struct AppState {
     pub relay: Arc<relay::Relay>,
     /// The sessions key pair (`OPNTERM_SESSIONS_KEY`).
     pub sessions_key: sessions::SessionsKey,
+    /// The workspace keys the server opened, in memory only (#131).
+    pub hub_keys: hub::keys::HubKeys,
     /// Server-session handoffs, in memory only.
     pub handoffs: sessions::Handoffs,
     /// Sessions running on the server.
@@ -122,6 +125,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         web_dir: web::bundle_dir(&config.web_dir),
         relay: Arc::new(relay::Relay::new(config.relay.clone(), stop_rx)),
         sessions_key: sessions::SessionsKey::new(config.sessions_key.clone()),
+        hub_keys: hub::keys::HubKeys::default(),
         handoffs: sessions::Handoffs::default(),
         live: sessions::live::Live::new(config.sessions.clone()),
         tickets: sessions::attach::Tickets::default(),
@@ -145,7 +149,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
     }
     backups.spawn_scheduler();
     sessions::spawn_sweeper(state.clone());
-    match sessions::stored::rotate(&state).await {
+    match hub::keys::rotate(&state).await {
         Ok(0) => {}
         Ok(n) => println!("sealed {n} kept item(s) again to the new sessions key"),
         Err(e) => {

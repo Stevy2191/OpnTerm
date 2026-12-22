@@ -11,9 +11,7 @@
 //! everything that uses it when the account loses the permission, the
 //! account is disabled, or an admin turns level 2 off.
 //!
-//! Changing the sessions key: with the old one in
-//! `OPNTERM_SESSIONS_KEY_PREVIOUS`, [`rotate`] seals everything kept again
-//! to the new key when the server starts.
+//! Changing the sessions key: see `crate::hub::keys`.
 
 use axum::Json;
 use axum::extract::{Path, State as S};
@@ -554,105 +552,33 @@ pub(crate) async fn forget_all(state: &State) -> Result<usize, AppError> {
     Ok(gone)
 }
 
-/// At start, with `OPNTERM_SESSIONS_KEY_PREVIOUS` set: seals what is kept
-/// for the previous key again to the current one (credentials, snippet
-/// bodies and run output). Returns how many rows changed.
-pub(crate) async fn rotate(state: &State) -> Result<usize, AppError> {
-    let key = &state.sessions_key;
-    let Some(prev) = state.sessions_key_previous.as_ref() else {
-        return Ok(0);
-    };
-    if key.fingerprint == prev.fingerprint {
-        return Ok(0);
-    }
-    let (old_fp, new_fp) = (prev.fingerprint.clone(), key.fingerprint.clone());
-    // Each step reads, re-seals in memory and writes in one transaction.
-    let st = state.clone();
-    state
-        .db
-        .call(move |c| {
-            let key = &st.sessions_key;
-            let prev = st.sessions_key_previous.as_ref().expect("checked above");
-            let tx = c.transaction()?;
-            let mut changed = 0;
-            {
-                let mut q = tx.prepare(
-                    "SELECT user_id, host, bundle FROM stored_credentials WHERE key_fp = ?1",
-                )?;
-                let rows: Vec<(String, String, String)> = q
-                    .query_map([&old_fp], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                    .collect::<Result<_, _>>()?;
-                for (u, h, json) in rows {
-                    let Ok(b) = serde_json::from_str::<SealedBundle>(&json) else {
-                        continue;
-                    };
-                    let Ok(target) = prev.open(&b) else { continue };
-                    let Ok(nb) = key.reseal(&b, &target) else {
-                        continue;
-                    };
-                    let nj = serde_json::to_string(&nb).map_err(AppError::internal)?;
-                    changed += tx.execute(
-                        "UPDATE stored_credentials SET bundle = ?3, key_fp = ?4
-                         WHERE user_id = ?1 AND host = ?2",
-                        params![u, h, nj, new_fp],
-                    )?;
-                }
-            }
-            changed += reseal_column(
-                &tx,
-                "scheduled_snippets",
-                "body",
-                "snippet",
-                (prev, key),
-                (&old_fp, &new_fp),
-            )?;
-            changed += reseal_column(
-                &tx,
-                "account_unlocks",
-                "part",
-                crate::api::passkey::ACCOUNT_UNLOCK_CONTEXT,
-                (prev, key),
-                (&old_fp, &new_fp),
-            )?;
-            changed += reseal_column(
-                &tx,
-                "snippet_runs",
-                "output",
-                "run",
-                (prev, key),
-                (&old_fp, &new_fp),
-            )?;
-            tx.commit()?;
-            Ok(changed)
-        })
-        .await
-}
-
-/// Re-encrypts one encrypted column for the new key.
-fn reseal_column(
+/// Seals the credentials kept for `prev` again to `key`; how many changed.
+pub(crate) fn reseal_bundles(
     tx: &rusqlite::Transaction<'_>,
-    table: &str,
-    column: &str,
-    context: &str,
-    (prev, key): (&SessionsKey, &SessionsKey),
-    (old_fp, new_fp): (&str, &str),
+    prev: &SessionsKey,
+    key: &SessionsKey,
 ) -> Result<usize, AppError> {
-    let mut q = tx.prepare(&format!(
-        "SELECT id, {column} FROM {table} WHERE key_fp = ?1"
-    ))?;
-    let rows: Vec<(String, Vec<u8>)> = q
-        .query_map([old_fp], |r| Ok((r.get(0)?, r.get(1)?)))?
+    let mut q =
+        tx.prepare("SELECT user_id, host, bundle FROM stored_credentials WHERE key_fp = ?1")?;
+    let rows: Vec<(String, String, String)> = q
+        .query_map([&prev.fingerprint], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
         .collect::<Result<_, _>>()?;
     let mut changed = 0;
-    for (id, sealed) in rows {
-        let ctx = format!("{context}:{id}");
-        let Some(plain) = prev.open_data(&ctx, &sealed) else {
+    for (u, h, json) in rows {
+        let Ok(b) = serde_json::from_str::<SealedBundle>(&json) else {
             continue;
         };
-        let new = key.seal_data(&ctx, &plain);
+        let Ok(target) = prev.open(&b) else { continue };
+        let Ok(nb) = key.reseal(&b, &target) else {
+            continue;
+        };
+        let nj = serde_json::to_string(&nb).map_err(AppError::internal)?;
         changed += tx.execute(
-            &format!("UPDATE {table} SET {column} = ?2, key_fp = ?3 WHERE id = ?1"),
-            params![id, new, new_fp],
+            "UPDATE stored_credentials SET bundle = ?3, key_fp = ?4
+             WHERE user_id = ?1 AND host = ?2",
+            params![u, h, nj, key.fingerprint],
         )?;
     }
     Ok(changed)

@@ -289,7 +289,8 @@ pub async fn list_users(
             let mut st = c.prepare(
                 "SELECT id, email, is_admin, totp_enabled, disabled, created, server_sessions,
                  discovery,
-                 (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = users.id)
+                 (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = users.id),
+                 hub_moved IS NOT NULL
                  FROM users ORDER BY created, rowid",
             )?;
             let rows = st.query_map([], |r| {
@@ -305,7 +306,7 @@ pub async fn list_users(
                         server_sessions: r.get(6)?,
                         discovery: r.get(7)?,
                         passkeys: Some(r.get(8)?),
-                        moved: false,
+                        moved: r.get(9)?,
                     },
                 ))
             })?;

@@ -14,7 +14,7 @@ mod sync;
 mod totp;
 pub(crate) mod update;
 
-use crate::{AppState, discovery, error::AppError, limit, pages, relay, sessions, web};
+use crate::{AppState, discovery, error::AppError, hub, limit, pages, relay, sessions, web};
 use axum::extract::{
     ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, MatchedPath, Request,
 };
@@ -136,6 +136,12 @@ pub fn router(state: State) -> Router {
         .route(paths::ADMIN_RELAY_LOG, get(admin::relay_log))
         .route(paths::RELAY_TICKET, post(relay::ticket))
         .route(paths::RELAY, get(relay::connect))
+        .route(paths::WORKSPACES, get(hub::api::list))
+        .route(
+            "/v1/workspaces/{id}",
+            put(hub::api::register).delete(hub::api::delete),
+        )
+        .route("/v1/workspaces/{id}/done", post(hub::api::done))
         .route(paths::SERVER_SESSIONS, get(sessions::status))
         .route(paths::SERVER_SESSIONS_HANDOFF, post(sessions::handoff))
         .route(

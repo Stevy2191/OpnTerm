@@ -30,11 +30,13 @@ use crate::error::AppError;
 use crate::{db, now};
 use axum::Json;
 use axum::extract::{Path, State as S};
+use opnterm_proto::hub::{self, SealedWorkspaceKey};
 use opnterm_proto::server_sessions::{
     self as ss, AllowRequest, HANDOFF_TTL_SECS, HandoffResponse, Level, LogEntry, LogResponse,
     Policy, SealedBundle, Status, Target,
 };
 use opnterm_proto::{B64, Empty, ErrorCode};
+use opnterm_vault::WorkspaceKey;
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -86,6 +88,23 @@ impl SessionsKey {
     /// `target` sealed again, to this key (rotating the sessions key).
     fn reseal(&self, b: &SealedBundle, target: &Target) -> Result<SealedBundle, ss::SealError> {
         ss::seal(&self.public, b.user, b.host, b.level, now(), target)
+    }
+
+    /// Opens a workspace's key an app handed over (`crate::hub`).
+    pub(crate) fn open_workspace_key(
+        &self,
+        s: &SealedWorkspaceKey,
+    ) -> Result<WorkspaceKey, ss::SealError> {
+        hub::open_workspace_key(&self.secret, s).map(|k| WorkspaceKey::from_bytes(*k))
+    }
+
+    pub(crate) fn seal_workspace_key(
+        &self,
+        user: Uuid,
+        ws: Uuid,
+        key: &WorkspaceKey,
+    ) -> Result<SealedWorkspaceKey, ss::SealError> {
+        hub::seal_workspace_key(&self.public, user, ws, key.as_bytes())
     }
 
     /// Encrypts `plain` at rest; `context` (the row's id and column) is
