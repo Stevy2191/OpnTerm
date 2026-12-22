@@ -124,7 +124,7 @@ fun ServersScreen(state: AppState) {
                         Text("Link an OpnTerm server", style = MaterialTheme.typography.titleLarge)
                         Text(
                             "Sign in to your OpnTerm server to get the hosts you keep there on this phone. " +
-                                "Changes sync both ways, end-to-end encrypted.",
+                                "Changes sync both ways, encrypted.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                         )
@@ -341,7 +341,7 @@ private fun LinkDialog(state: AppState, startUrl: String, startLogin: String, on
                         scanProblem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                     }
                     LinkStage.ConfirmHttp -> Text(
-                        "$address uses plain http://. Your data stays end-to-end encrypted, but the sign-in " +
+                        "$address uses plain http://. Your data stays encrypted, but the sign-in " +
                             "and its tokens cross the network readable. Only continue on a network you trust.",
                     )
                     LinkStage.SignIn -> {

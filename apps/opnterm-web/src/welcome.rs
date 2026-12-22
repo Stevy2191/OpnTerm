@@ -418,7 +418,8 @@ pub(crate) fn AccountSection() -> impl IntoView {
         )}
         <p class="caption settings-note">
             "Your vault is encrypted in this browser with keys from your master password. The \
-             server keeps only encrypted data: it cannot read your hosts, passwords or keys."
+             server never gets that password. It can read the workspaces you handed to it, to \
+             connect to your hosts for you."
         </p>
     }
 }

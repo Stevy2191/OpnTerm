@@ -181,7 +181,7 @@ fun CredentialsListContent(
             }
             item {
                 Text(
-                    "Synced to all your devices, end-to-end encrypted.",
+                    "Synced to all your devices, encrypted. Your server can read them to connect for you.",
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

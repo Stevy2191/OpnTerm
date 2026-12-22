@@ -15,8 +15,8 @@ open them in tabs and split panes next to a local shell.
 
 Free and open source, for Apple Silicon Macs, Windows 10 and 11 (x86-64) and x86-64
 Linux (Debian, Ubuntu, Fedora, Arch), with an Android app. Your
-hosts and secrets stay on your computer, or sync end-to-end encrypted through a server
-you host yourself.
+hosts and secrets stay on your computer, or sync encrypted through a server you host
+yourself, which can then also connect to them for you.
 
 ## Download
 
@@ -93,7 +93,9 @@ host once you're in.
 
 **Server (optional)**
 - Host your own server in Docker: accounts, invites and two-factor sign-in.
-- Sync hosts, folders and credentials between your computers, end-to-end encrypted.
+- Sync hosts, folders and credentials between your computers, encrypted. The server can
+  read the workspaces you hand to it, so it can run sessions, tunnels, checks and
+  scheduled snippets with your devices off. Local workspaces never leave your computer.
 - Use OpnTerm in a browser from the server's web page, and update the server from it
   (a backup is made first, and `opnterm-server rollback` goes back; it only installs an
   image signed with OpnTerm's release key). A team can run

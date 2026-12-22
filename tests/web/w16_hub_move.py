@@ -25,6 +25,8 @@ with Browser(1300, 900) as b:
     title = b.js(TITLE)
     assert re.fullmatch(re.escape(QUESTION) + r"SHA256:[A-Za-z0-9+/]{43}", title), title
     assert b.js("document.querySelector('.confirm-yes').innerText") == "Hand over"
+    assert "can then read the hosts and logins" in b.js("document.querySelector('.confirm-yes').closest('.modal').innerText"), \
+        "the question does not say what the server gets"
     b.shot("w16-question")
     print("1 asked with the server's key, over a vault that already shows")
 

@@ -40,6 +40,11 @@ and settings are kept. **View release** opens the release notes instead, and clo
 banner leaves the update in Settings for later. You can also update by hand: download
 the new dmg and drag OpnTerm to Applications, choosing **Replace**.
 
+**If you use an OpnTerm server, update it together with every app.** From 0.7.0 the
+server and the apps must both be new enough. An older app stops syncing and says to
+update the app or the server; a newer one says "Update OpnTerm to keep syncing." What is
+on the device still works meanwhile. See [Hosting a server](SERVER.md#server-sessions).
+
 With Settings > General > **Install updates automatically** on, a new release is
 downloaded and checked in the background as soon as a check finds it, and installed when
 you quit OpnTerm (or right away with **Restart now**).

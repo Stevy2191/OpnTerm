@@ -1453,6 +1453,11 @@ impl Render for HandOverDialog {
                         )
                         .child(
                             div()
+                                .text_size(px(13.0))
+                                .child(opnterm_proto::hub::HAND_OVER_MEANS),
+                        )
+                        .child(
+                            div()
                                 .text_size(px(12.0))
                                 .text_color(theme.text_muted)
                                 .child(self.place.clone()),

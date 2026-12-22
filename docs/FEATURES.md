@@ -20,18 +20,17 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   user filled in. **Save Tab as Host** (File menu; **Save as host...** in the tab's
   menu on the web page) keeps it.
 - The **Server** tab (View > Server; the **Server** button on the web page) shows
-  what runs and is kept on the OpnTerm server for you as three cards: **Running
+  what runs on the OpnTerm server for you as three cards: **Running
   sessions** ("4 of 20 allowed", with a bar that turns amber one below the limit
-  and red at it), **Kept hosts** and **Scheduled snippets**. Click a card for its
+  and red at it), **Tunnels** and **Scheduled snippets**. Click a card for its
   list under it (remembered): a table of running sessions (Host, Where, Started,
-  Status) with Attach, End and End all detached; a table of kept hosts (Host,
-  Address, Status, Tunnels) with a filter, Add tunnel and Forget, hosts no longer
-  in a workspace first; and the scheduled snippets. **End** removes the row at
+  Status) with Attach, End and End all detached; a table of the hosts with
+  tunnels (Host, Address, Status, Tunnels) with a filter and Add tunnel; and the scheduled snippets. **End** removes the row at
   once and offers **Undo** for 5 seconds; the lists also refresh by themselves.
 - **On Android**, the **Sessions** tab switches between **This phone** and **On the
   server** (the running sessions of one signed-in account, with the same bar, End,
-  Attach and End all detached). A kept host's page shows **Kept on the server**
-  with its tunnels and **Forget**, and **Snippets** has **Scheduled on the server**.
+  Attach and End all detached). A host's page shows its tunnels on the
+  server, and **Snippets** has **Scheduled on the server**.
 - **One workspace at a time** (#101, desktop): the sidebar shows only the open workspace,
   with a picker at the top (⇧⌘A) listing every workspace by account; the choice is
   remembered. New host and New folder go into it, search still finds hosts in every
@@ -189,7 +188,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   on that host, e.g. `/var/log` or `~/logs`. Empty: the home folder.
 - **Jump hosts:** after the first (Connect through), more can follow in order (up to
   three in all), each connecting through the one before.
-- **Connect from: Automatic** (hosts with server sessions on): the app checks for 1.5
+- **Connect from: Automatic** (hosts of a server workspace): the app checks for 1.5
   seconds whether it reaches the host (or its first jump host) itself and then
   connects directly; only otherwise does the server run the session. A browser can't
   check that, so on the web page such a host connects from the tab.
@@ -287,9 +286,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   and not checked, and how many need attention) and then a card per host (or a table
   that scrolls sideways, the host column pinned). A host that needs attention says why
   on its own card, and its dot in the sidebar turns orange. Hosts the server can't
-  check yet say why; when it is only because the server doesn't have their login,
-  **Let the server check them…** hands it over for all of them at once (as level 2,
-  "Credential kept on the server", would at the next session).
+  check yet say why.
 - Every host gets a quick up/down check (30 s by default). SSH hosts also run one
   read-only command every 60 s that reads CPU, memory, disks and Docker containers;
   it never uses sudo and changes nothing. Turn this off per host or folder (host
@@ -346,12 +343,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   needs a sign-in shows why instead, and is not signed in to again.
 - Metrics, history and logins stay on this computer: never synced, sent or logged.
   The server's samples are fetched for the page and kept in memory only.
-- A host that runs on the server (Server sessions on) and that this computer can't
+- A host of a server workspace that this computer can't
   reach, such as a private address while you're away from home: when the server
   checked it in the last 10 minutes and found it up, the Dashboard and Metrics show the
   server's status and figures instead of Down, the row's tooltip says they come from
   the server, and no Down is logged. This needs the server to monitor the host
-  (credential kept on the server, Collect metrics on).
+  (Collect metrics on, and monitoring on at the server).
 
 **Command history** (#105, desktop and web page)
 - Each saved host keeps a list of the commands typed in its terminals, newest first:
@@ -465,7 +462,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   live preview of the selected pane. Create, rename, split and kill sessions, windows
   and panes, and **Attach** opens a terminal tab in that session at the window and pane
   you picked.
-  For a host that runs on the server (Server sessions on), the list and its commands
+  For a host that runs on the server, the list and its commands
   run there too, so a host only the server can reach works; if the server can't run
   it, OpnTerm connects itself and says why (the server must be 0.4.10 or later).
 - On Android, a host's **Start in tmux** switch (host editor) and **tmux sessions** on
@@ -662,7 +659,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   stay on the device.
 
 **Notifications and push with ntfy** (#111)
-- The server tells you about: hosts it monitors itself (level 2) needing attention and
+- The server tells you about: hosts it monitors itself needing attention and
   getting back to normal, a scheduled snippet that failed, a new sign-in to your
   account (with the device's name), two-factor turned on or off (or reset by an
   admin), passkeys and vault unlocks added or removed, and a changed master password.
@@ -734,8 +731,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   them with their owners and mark them **Compared**. Each device keeps the first key it
   sees for each person, and if the server later shows another one, nothing is sent
   until you compare and **Trust the new key**.
-- **On the server:** scheduled snippets, server tunnels and server sessions on kept
-  hosts are held by the server itself. A scheduled run waits for approval each time;
+- **On the server:** scheduled snippets, server tunnels and server sessions
+  are held by the server itself. A scheduled run waits for approval each time;
   if the snippet or its host is changed after it was approved, it doesn't run.
 - Every request shows in **Run history**, with who approved or denied it and from
   which device.
@@ -750,8 +747,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   with **Import file** or **Paste** (OpenSSH, PEM or PKCS#8, with its passphrase). The
   key is kept in your vault with the host, and syncs like its password. Editing the host
   keeps its key (one made on the desktop or the web too) unless you choose Password.
-- **Run on the server** on Android, for a host in a server's workspace (the same setting
-  as the desktop's Server sessions): the session runs on the server, which keeps it
+- **Hosts of a server workspace** run on the server unless **Connect from** says
+  otherwise (desktop, web page and Android): the session runs on the server, which keeps it
   going while the phone sleeps or changes network, and connecting again (Reconnect)
   attaches to it. The terminal's title says **On the server**. When the server can't
   run it (sessions off there, a password asked every time), the phone connects itself
@@ -887,7 +884,7 @@ side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side
   folder's settings, and inherited like other settings. The workspace default is at
   the top of Settings > Networks. The editor says what the setting does for that host.
   With a jump host, the network carries the connection to the first jump host. A proxy
-  command makes the connection itself, and with server sessions on, the server
+  command makes the connection itself, and for a session on the server, the server
   connects by itself, so the network is not used then (the editor says so).
 - **Use this network: Only when away** (the default) tries the host directly first and
   goes through the network only when that fails, so at home nothing goes through
@@ -915,7 +912,7 @@ side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side
   another; this device's key is deleted, so remove its peer from your router too.
 - SSH, Telnet, files, tmux, port forwards, tunnels and the Dashboard's checks all go
   through the network. The OpnTerm server is never on the WireGuard path: it only
-  syncs the network's settings, end-to-end encrypted.
+  syncs the network's settings, never a key.
 
 ## Keyboard shortcuts
 

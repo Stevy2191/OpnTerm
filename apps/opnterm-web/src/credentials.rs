@@ -382,7 +382,7 @@ pub(crate) fn CredentialsPage() -> impl IntoView {
                 <Show when=move || empty() && !none_at_all()>
                     <p class="muted">"No credentials match."</p>
                 </Show>
-                <p class="caption cred-foot">"Synced to all your devices, end-to-end encrypted."</p>
+                <p class="caption cred-foot">"Synced to all your devices, encrypted. Your server can read them to connect for you."</p>
             </aside>
             <section class="cred-main">{detail}</section>
         </div>

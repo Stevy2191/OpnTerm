@@ -386,7 +386,7 @@ class EndToEndTest {
         // Credentials (Settings): the list, a new password credential, its
         // page, a copy of it, then a generated key and the install picker.
         rule.onNodeWithText("Credentials").performScrollTo().performClick()
-        waitForText("Synced to all your devices, end-to-end encrypted.")
+        waitForText("Synced to all your devices, encrypted. Your server can read them to connect for you.")
         shot("6a-credentials-empty")
         rule.onNodeWithContentDescription("New credential").performClick()
         enter("Name", "Deploy")
@@ -402,7 +402,7 @@ class EndToEndTest {
         rule.onNodeWithText("Duplicate").performClick()
         waitForText("Deploy copy")
         rule.onNodeWithContentDescription("Back").performClick()
-        waitForText("Synced to all your devices, end-to-end encrypted.")
+        waitForText("Synced to all your devices, encrypted. Your server can read them to connect for you.")
         // The filter chips narrow the list.
         rule.onNodeWithText("Keys").performClick()
         waitForText("No credentials here.")

@@ -16,6 +16,8 @@ pub const UPDATE_TO_SYNC: &str = "Update OpnTerm to keep syncing.";
 /// Asked once before the first hand-over, followed by the fingerprint of the
 /// server's sessions key.
 pub const HAND_OVER_QUESTION: &str = "Hand your server workspaces to this server? Its key: ";
+/// What saying yes means, under the question.
+pub const HAND_OVER_MEANS: &str = "The server can then read the hosts and logins in them, to connect for you, also with your devices off. Local workspaces are not included.";
 
 /// The format of [`SealedWorkspaceKey`]s this version writes and reads.
 pub const KEY_FORMAT: u32 = 1;

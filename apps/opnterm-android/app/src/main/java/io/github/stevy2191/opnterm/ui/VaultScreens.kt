@@ -68,6 +68,7 @@ import androidx.core.content.edit
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.stevy2191.opnterm.AppState
+import io.github.stevy2191.opnterm.HAND_OVER_MEANS
 import io.github.stevy2191.opnterm.Screen
 import io.github.stevy2191.opnterm.security.BiometricVault
 import uniffi.opnterm_mobile.WorkspaceInfo
@@ -367,7 +368,7 @@ fun HandOverDialog(state: AppState) {
     AlertDialog(
         // Only the buttons answer: a stray tap or Back must not.
         onDismissRequest = {},
-        text = { Text(text) },
+        text = { Text("$text\n\n$HAND_OVER_MEANS") },
         confirmButton = {
             TextButton(onClick = { state.answerHandOver(true) }, modifier = Modifier.testTag("hand-over-yes")) { Text("Hand over") }
         },

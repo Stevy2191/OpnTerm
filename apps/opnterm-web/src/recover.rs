@@ -234,8 +234,8 @@ pub(crate) fn ForgotPassword() -> impl IntoView {
                 <p class="caption">
                     "If the server's admins turned on admin account recovery (you were told \
                      when you signed in), ask them to restore your access. Otherwise the \
-                     password cannot be reset: the server cannot read your vault, so it \
-                     cannot give it back."
+                     password cannot be reset: the server has neither it nor your \
+                     vault's key, so it cannot give them back."
                 </p>
                 <div class="actions">
                     <button type="button" class="secondary" id="ask-admin" on:click=ask_admin>

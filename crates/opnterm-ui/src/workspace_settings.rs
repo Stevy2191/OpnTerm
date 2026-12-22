@@ -1930,8 +1930,7 @@ impl WorkspacesPane {
                     Some(format!(
                         "Lets people open sessions and files on this server's web page \
                          ({}/app/). Encryption still happens in their browser; the server \
-                         never sees passwords or keys, but it connects to their hosts for them \
-                         and logs which ones. On older servers this also turns the page off.",
+                         connects to their hosts for them and logs which ones. On older servers this also turns the page off.",
                         url.trim_end_matches('/')
                     )),
                     switch("adm-web", web, !loading, theme).when(!loading, |b| {

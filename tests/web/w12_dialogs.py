@@ -131,7 +131,7 @@ with Browser(1400, 900) as b:
     filters = b.js("[...document.querySelectorAll('.cred-page .seg')].map(x => x.innerText.trim())")
     assert filters == ["All", "Passwords", "Keys", "Agent"], filters
     assert b.js("document.querySelector('.cred-search').placeholder") == "Search credentials"
-    assert b.js("document.querySelector('.cred-foot').innerText") == "Synced to all your devices, end-to-end encrypted."
+    assert b.js("document.querySelector('.cred-foot').innerText") == "Synced to all your devices, encrypted. Your server can read them to connect for you."
     names = b.js("[...document.querySelectorAll('.cred-item .cred-name')].map(x => x.innerText)")
     assert "Fixture" in names, names
     b.js("[...document.querySelectorAll('.cred-item')].find(r => r.querySelector('.cred-name').innerText == 'Fixture').click()")

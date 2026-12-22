@@ -4,13 +4,16 @@ Back to the [README](../README.md).
 
 The OpnTerm server holds accounts for you and the people you invite. Each account is a
 server workspace in the sidebar, which unlocks with its own master password on any
-computer and syncs its hosts, folders and credentials between your devices, end-to-end
-encrypted. The server also serves a web page for using OpnTerm in a browser, and can
-run sessions, tunnels and monitoring for the hosts you choose. The server never sees
-your master password or anything in your vault (see
-[Security model](SECURITY-MODEL.md#server-workspaces)); with
-[admin account recovery](#good-to-know) on, its admins can read the vaults of the
-accounts that take part.
+computer and syncs its hosts, folders and credentials between your devices, encrypted.
+From 0.7.0 the server is the hub: it runs sessions, tunnels, checks and scheduled
+snippets for the hosts of those workspaces, also with your devices off. The server also
+serves a web page for using OpnTerm in a browser.
+
+The server never sees your master password, but **it can read the server workspaces you
+hand to it**, passwords and keys included. Local workspaces never reach it. Read
+[Security model](SECURITY-MODEL.md#the-server-and-its-workspaces) before you put hosts
+on a server. With [admin account recovery](#good-to-know) on, its admins can also read
+the vaults of the accounts that take part.
 
 It runs in Docker (Compose v2) on any Linux machine, amd64 or arm64, for example a
 home server or a Raspberry Pi. The image is
@@ -143,7 +146,7 @@ web page; the app keeps its own admin controls for it.
 | Registration open or by invite, invite links | Install directory, public URL, port |
 | Requiring two-factor | How the server is reached (your own proxy, Caddy, local network), Caddy's domain, trusted proxies |
 | The web client on or off | Secret key and sessions key (generated once; never shown in the app) |
-| Server sessions (level 1), kept credentials (level 2) and monitoring | Ports for published tunnels (`opnterm-server publish`, a Docker port mapping) |
+| Server sessions and monitoring, on or off | Ports for published tunnels (`opnterm-server publish`, a Docker port mapping) |
 | Which accounts may use server sessions | Backup folder on this machine (`--backup-dir`) |
 | Disabling and enabling accounts | Relay rules and limits, server sessions limits, tunnel port range (`.env` only, see below) |
 | Network discovery on or off, Shared inventory, Scheduled scans, who may scan | Host networking and passive capture for discovery (`install.sh`), discovery limits (`.env`) |
@@ -375,8 +378,7 @@ Account → User name**.
   **Backups do not hold the server sessions key** (`OPNTERM_SESSIONS_KEY` in
   `.env`). Keep a copy of that line apart from your backups, like the backup key: in
   a password manager, not next to the `.obak` files. Someone who gets a backup and
-  its backup key then still can't open what people handed to the server for server
-  sessions.
+  its backup key then still can't read anyone's workspaces.
 
   **Where backups go:**
   - **The server's backup folder**, `backups/` in the install directory by default.
@@ -412,10 +414,9 @@ Account → User name**.
   **On a new machine, put your saved `OPNTERM_SESSIONS_KEY` line back yourself.**
   The restore doesn't touch it (the backup doesn't have it), and the installer on a
   new machine generates a new one. Replace that line in `.env` with your saved one,
-  then `docker compose up -d`. With a new key instead, everyone's apps warn that the
-  server's sessions key changed and hand it nothing until they compare fingerprints
-  with you and trust the new key, and credentials kept on the server can't be opened
-  any more: people hand those hosts over again.
+  then `docker compose up -d`. With a new key instead, see
+  [If the sessions key is lost](#if-the-sessions-key-is-lost).
+
   To only check that a backup and key are good:
   `docker compose run --rm opnterm-server restore --check /backups/<file>`.
 
@@ -437,10 +438,10 @@ if you don't want to wait.
 - **What never leaves the computer:** the master password and the keys derived from
   it, the recovery key, the sign-in (refresh token), conflict notices, and anything in
   a Local workspace.
-- **End-to-end encrypted:** each item is encrypted on your computer with the account
-  key before it is sent. The server stores only an id, a version number and the
-  ciphertext; it can't see names, addresses, usernames or even what kind of item it
-  is.
+- **Encrypted:** each item is encrypted on your computer before it is sent, with its
+  workspace's own key. The database holds an id, the workspace's id, a version number
+  and the ciphertext. The server has the workspace's key too, sealed to its sessions
+  key, and opens items in memory to connect for you.
 - **Works offline:** every computer keeps a full encrypted copy. With the server down
   you can still unlock, browse, connect and edit; the dot next to the account turns
   grey and your changes sync when the server is back.
@@ -463,9 +464,9 @@ if you don't want to wait.
   stays on your computer, unsynced, and Settings says why.
 - **Status dot** next to each account in the sidebar: green synced, amber syncing,
   grey offline, red signed out or an error (hover it for details).
-- **Known limitation:** the server can't read or change your items, but a malicious
-  server could hold some back, or give a newly signed-in computer an older (genuine)
-  version of an item.
+- **Known limitation:** a server someone has taken over can read and change the items
+  of the workspaces it was handed, hold some back, or give a newly signed-in computer
+  an older version of an item.
 
 ## Run history
 
@@ -716,44 +717,48 @@ turned off.
 
 ### Server sessions
 
-On for servers set up with 0.3.5 or later, when the server has a sessions key (the
-installer adds one): both levels are on, and **New accounts may use server sessions**
-(the web page's Settings > Features) lets everyone who joins use them; an admin can
-still turn them off, for everyone or one account (Settings > Users and invites). A server set up before keeps what it had
-(off unless an admin turned them on). Nothing is handed to the server until an
-account's owner chooses it for a host. When an admin allows an account, its owner can
-choose, per host or per folder, to let the server run that host's SSH and Telnet
-sessions, so a session keeps running when the app or tab closes and can be picked up
-from another device. Hosts left off are not affected, and the apps never depend on
-the server to connect: when it can't be reached, they connect directly as always.
-Read [Server sessions](SECURITY-MODEL.md#server-sessions) first: for an opted-in
-host, the server gets its credential and sees everything its sessions show. This
-needs an outside security review before it is used on servers other than the
+One admin switch, **Server sessions** (the web page's Settings > Features), decides
+whether the server runs anything on hosts: sessions, tunnels, Dashboard checks and
+scheduled snippets. It is on for a new server. A server set up before keeps what it
+had. **New accounts may use server sessions** lets everyone who joins use them, and an
+admin can change it per account (Settings > Users: **Allow server sessions**). Turning
+it off, for the server or for an account, ends its sessions and tunnels at once and
+stops its checks and schedules. Nothing is deleted: turned on again, the tunnels and
+schedules go on.
+
+An account's hosts run on the server once its workspaces are handed over. The first app
+to unlock after the update asks: "Hand your server workspaces to this server?" with the
+server's key. Until then the apps, the web page and the admin's user list say "Unlock
+once in the app to switch over.", and sync works as before.
+
+From then on the hosts of a server workspace **connect from the server** unless their
+**Connect from** says otherwise, so a session keeps running when the app or tab closes
+and can be picked up from another device. The apps never depend on the server to
+connect: when it can't be reached, they connect directly.
+Read [The server and its workspaces](SECURITY-MODEL.md#the-server-and-its-workspaces)
+first. This needs an outside security review before it is used on servers other than the
 project's own.
 
-- **The key.** The installer adds `OPNTERM_SESSIONS_KEY` to `.env` (32 random
-  bytes). Apps seal a host's credential to the matching public key, which the server
-  publishes, so only this server can open it. Apps remember the key the first time
-  and refuse to hand anything over if it changes, like an SSH host key; the web
-  page remembers it when you sign in or unlock. Instead of
-  the line, `OPNTERM_SESSIONS_KEY_FILE` can name a file holding it (a Docker
+- **The key is required.** The server does not start without `OPNTERM_SESSIONS_KEY`
+  in `.env` (32 random bytes, base64). The installer adds one, also when it is run
+  again on an older install. To make one by hand:
+
+  ```sh
+  echo "OPNTERM_SESSIONS_KEY=$(openssl rand -base64 32)" | sudo tee -a /opt/opnterm/.env >/dev/null
+  ```
+
+  Instead of the line, `OPNTERM_SESSIONS_KEY_FILE` can name a file holding it (a Docker
   secret). It must differ from `OPNTERM_SECRET_KEY`, and it is never in the database
-  or in backups (see [Back up](#upgrade-back-up-and-restore)).
-  To change it, put the old key in `OPNTERM_SESSIONS_KEY_PREVIOUS` next to the new
-  `OPNTERM_SESSIONS_KEY` and restart: what the server keeps (level 2) is sealed again
-  to the new key at start ("sealed N kept item(s) again"). Then remove the line.
-  Devices see the new key and refuse it until each user confirms it (they pinned
-  the old one).
-- **Two levels**, under **Settings > Workspaces** as an admin:
-  - **Server sessions:** the credential is handed over when a session starts, kept
-    only in the server's memory (for at most 5 minutes until the session starts),
-    and forgotten on a restart.
-  - **Credentials kept on the server:** also lets people have the server keep a
-    host's credential, so sessions start and tunnels run without their device. It
-    needs the first level.
-- **Per account.** Turning a level on allows nobody yet: allow accounts one by one
-  in the user list (**Allow server sessions**). Taking that away, disabling the
-  account or turning a level off forgets what was handed over at once.
+  or in backups. **Keep a copy of `.env` apart from your backups** (see
+  [Back up](#upgrade-back-up-and-restore)). Apps remember the matching public key the
+  first time and hand nothing over if it changes, like an SSH host key.
+- **Changing it.** Put the old key in `OPNTERM_SESSIONS_KEY_PREVIOUS` next to the new
+  `OPNTERM_SESSIONS_KEY` and restart. At start the server seals everything it keeps
+  under the old key again to the new one: the workspaces' keys, scheduled snippets, their
+  run output and what **Unlock with the account** needs ("sealed N kept item(s)
+  again"). Then remove the line. Devices see the new key and hand it nothing until each
+  user confirms it (they pinned the old one).
+
 - **Running sessions.** The server connects to the host itself (SSH, also through
   jump hosts, or Telnet) and keeps each terminal's screen and scrollback in memory.
   Closing a tab or the app ends the session, keeps it running or asks, as set in
@@ -765,8 +770,8 @@ project's own.
   phone: **Sessions** > **On the server**), and a host with a
   session running shows a dot in the web page's sidebar and **Attach to the
   session on the server** in its menu. Several devices can be attached to one
-  session at once; the last one to resize sets its size. The Files tab of an
-  opted-in host runs SFTP through the server too. Sessions end with the program
+  session at once; the last one to resize sets its size. The Files tab of such
+  a host runs SFTP through the server too. Sessions end with the program
   in them, with **End**, when the server stops, and when the account loses the
   permission. Nothing of a session is written to disk.
 - **What the server checks.** The relay's rules apply to the first connection
@@ -794,22 +799,8 @@ project's own.
 - **Known gap.** Attaching to a terminal that shows a full-screen program (vim,
   top, less) draws that program's screen; when it exits, the shell's earlier
   output above it is not drawn again on that device.
-- **Kept credentials (level 2).** For a host set to **Kept**, the app sends the
-  sealed credential each time it connects through the server, and the server keeps
-  it, still sealed, in its database (it opens it in memory only when it connects).
-  If the server has level 2 off but level 1 on, such hosts fall back to level 1.
-  **Kept hosts** on the **Server** page lists them with their tunnels and
-  **Forget**, and **Scheduled snippets** has its own card; on the phone, a kept
-  host's page shows its tunnels and **Forget**, and **Snippets** has **Scheduled
-  on the server**.
-  Setting a host back from Kept does not delete what the server keeps (another
-  device may not have synced yet): its row says so, and **Forget** deletes it.
-  The server deletes everything kept for an account (credentials, tunnels,
-  scheduled snippets and their runs, metrics) when the account loses the
-  permission or is disabled, and everything for all accounts when an admin turns
-  level 2 off.
-- **Tunnels on the server.** A kept SSH host can have up to 16 tunnels (like
-  `ssh -L`: **Tunnels...** on the host's row), which the server runs on one
+- **Tunnels on the server.** An SSH host can have up to 16 tunnels (like
+  `ssh -L`: **Tunnels** on the **Server** page; on the phone, the host's page), which the server runs on one
   connection, with no device on and again after a restart; a failed one is tried
   again after 30 seconds, then less often (at most every 5 minutes). Each listens
   on a port the server picks from `OPNTERM_TUNNELS_PORTS`, on the container's
@@ -826,7 +817,7 @@ project's own.
   listens on those ports until an admin publishes a tunnel. A published tunnel is
   reachable by anyone who can reach that port, with no sign-in of its own: put it
   behind a firewall or VPN unless the service behind it has its own.
-- **Monitoring.** For kept hosts with **Collect metrics** on, the server runs the
+- **Monitoring.** For hosts with **Collect metrics** on, the server runs the
   Dashboard's check every minute (SSH: status and metrics; Telnet: up or down),
   keeps the samples 30 days (every one for a day, then one per 15 minutes) and
   serves them to the apps, which show the server's sample when they haven't
@@ -834,21 +825,20 @@ project's own.
   the holes in its own history (time the app was closed) with the server's
   samples, for CPU, memory and disk. What needs attention is
   shown in the apps as before. An admin can turn monitoring off on its own
-  (Settings, Features, **Monitoring**; on by default) and keep kept credentials
-  for tunnels and scheduled snippets. The web page's Dashboard lists the hosts the
-  server does not check, each with the reason: not set up (**Set up…**), the
-  server or the account not allowed to keep credentials (ask the admin), monitoring
-  turned off by the admin, refused by
-  the relay's rules, waiting for the first check, or waiting for the credential,
-  which is handed over the first time the host is opened through the server
-  (**Connect**). Alerts by webhook or email are planned for a later release.
-- **Scheduled snippets.** Up to 20 per account, each on a kept SSH host, every so
+  (Settings, Features, **Monitoring**; on by default) and keep sessions,
+  tunnels and scheduled snippets. The Dashboard says why for each host the server does
+  not check: the account did not switch over, server sessions or monitoring off,
+  refused by the relay's rules, a login the server can't use by itself (asked for when
+  connecting, an SSH agent, a proxy command), or waiting for the first check.
+- **Scheduled snippets.** Up to 20 per account, each on an SSH host, every so
   many minutes (at least 5, at most a week) or daily at a time. Each run is one
-  command without a terminal, stopped after 5 minutes. The commands and each
-  run's output (the last 64 KiB, the last 20 runs, 7 days) are encrypted in the
+  command without a terminal, stopped after 5 minutes. A schedule points at a snippet of
+  the workspace, so editing the snippet changes what runs. A deleted host or snippet
+  turns the schedule off and says so. Each
+  run's output (the last 64 KiB, the last 20 runs, 7 days) is encrypted in the
   database with a key derived from the sessions key. **Run now** and **Runs** are
   on each row.
-- **Level 2 settings**, in `.env`:
+- **More settings**, in `.env`:
 
   | Variable | Default | |
   |---|---|---|
@@ -856,12 +846,26 @@ project's own.
   | `OPNTERM_TUNNELS_PUBLISHED_PORTS` | none | ports for published tunnels (set it with `opnterm-server publish`, which maps them too). Must not overlap the above |
   | `OPNTERM_TUNNELS_LOOPBACK_ONLY` | `false` | listen on 127.0.0.1 only (a server not in Docker) |
   | `OPNTERM_SESSIONS_KEY_PREVIOUS` | none | the old sessions key, for one restart after changing it |
-- **The log.** Each handoff, refusal and expiry, each session started, failed
-  and ended, each credential kept or forgotten and each scheduled run, goes into a
-  log of metadata only (account, host id, level, address,
+- **The log.** Each session started, failed, refused and ended, and each scheduled
+  run, goes into a log of metadata only (account, host id, address,
   port, time; never a credential or what a session shows), kept for 90 days or
   10,000 entries and included in backups. An admin reads it through the API
   (`/v1/admin/server-sessions-log`).
+
+#### If the sessions key is lost
+
+Nothing is lost for good: your apps still have everything, and the items on the server
+are untouched. But the server can no longer open the workspaces, so sessions, tunnels,
+checks and schedules stop, and the apps say "Unlock once in the app to switch over."
+
+1. Put your saved `OPNTERM_SESSIONS_KEY` line back in `.env` and run
+   `docker compose up -d`. Everything goes on.
+2. Without a copy, make a new key (the command above) and start the server. Each
+   person's app then says the server's key changed, with both fingerprints. Once they
+   trust the new one, the next unlock hands the workspaces over again.
+
+What only the server had is gone with the old key: the output of past scheduled runs,
+and **Unlock with the account**, which each person turns on again.
 
 ## Network discovery
 

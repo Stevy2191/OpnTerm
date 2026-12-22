@@ -1881,7 +1881,7 @@ restore_backup() {
     echo "Restored. Sign in from OpnTerm as before; the previous database is kept in $dir/data."
     echo "Backups do not hold the server sessions key: if this is a new machine, put the old"
     echo "OPNTERM_SESSIONS_KEY line in $env (then docker compose up -d) to keep server sessions"
-    echo "working; with a new key, people trust it again and hand their hosts over again."
+    echo "working; with a new key, each person trusts it again at their next unlock."
 }
 
 # -------------------------------------------------------------- health, info

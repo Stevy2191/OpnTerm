@@ -49,10 +49,11 @@ How OpnTerm protects your secrets. To report a vulnerability, see
   key. A restored or second device makes its own key and is added to the router as its
   own peer; one key used on two devices at once would make the router switch between
   them.
-- **What the server sees: nothing.** In a server workspace a network's settings sync
-  end-to-end encrypted like every other record, so the server stores them but cannot
-  read them. WireGuard traffic goes straight from the app to your own router; the
-  server is not on that path and never gets a key.
+- **The server never gets a key.** In a server workspace a network's settings (the
+  endpoint, what it reaches, addresses, DNS) sync like every other record, so a server
+  that was handed the workspace can read those. It never gets a private or preshared
+  key. WireGuard traffic goes straight from the app to your own router; the server is
+  not on that path.
 - **Only OpnTerm's traffic uses the tunnel.** WireGuard runs inside the app with a UDP
   socket of its own: no system VPN, no network settings changed, no admin rights. The
   rest of the computer or phone, its browser and its DNS are not affected. Host names
@@ -79,10 +80,22 @@ How OpnTerm protects your secrets. To report a vulnerability, see
   vault, the other proves to the server that you know the password. Only the second
   one is sent, and the server stores only a slow hash of it. It cannot be turned back
   into the vault key or the password.
-- **The server can't read your vault** (with admin account recovery on, its admins
-  can: see below). It keeps your email, that hash and your
-  encrypted vault header (so another computer can sign in and unlock). The header is
-  useless without your master password or recovery key.
+- **The server can read its workspaces, and only those.** From 0.7.0 each server
+  workspace has a key of its own. Your devices keep it sealed with your account key,
+  and hand the server a copy sealed to the server's own key, so that it can run
+  sessions, tunnels, checks and scheduled snippets for you
+  (see [The server and its workspaces](#the-server-and-its-workspaces)).
+  - Someone who takes over the running server, or gets its database **and** its
+    sessions key together, can read every host and credential in those workspaces.
+  - The database or a backup alone holds them only encrypted.
+  - **Local workspaces never reach the server.**
+  - The server never gets your master password or your account key. Your preferences,
+    run history and approval details stay sealed with keys it does not have (with
+    admin account recovery or **Unlock with the account** on it can get at those too:
+    see below).
+- **What else it keeps for you:** your email, the hash above and your encrypted vault
+  header (so another computer can sign in and unlock). The header is useless without
+  your master password or recovery key.
 - **Run history (from 0.5.0).** What you ran (scripts, snippets, Docker and Services
   actions, tunnels), with its output, is sealed on your device with a key derived
   from the account key (HKDF-SHA256, its own key, so an entry can never pass for a
@@ -93,7 +106,7 @@ How OpnTerm protects your secrets. To report a vulnerability, see
 - **Notifications (from 0.5.0).** Unlike run history, the server writes these itself,
   so it can read them: a short title per event (a new sign-in and the device name it
   gave, two-factor, passkey, unlock and master password changes, a failed scheduled
-  snippet's name, a level 2 host needing attention), with the host's address where
+  snippet's name, a host it checks needing attention), with the host's address where
   there is one. Never output, commands or credentials. It keeps each user's last 200
   for 30 days. With **Push with ntfy** on (off by default), each one a user chose also
   goes to the admin's ntfy server, in plain text, to the user's topic: anyone who knows
@@ -210,8 +223,8 @@ apps, with the limits of a page served by the server:
   nothing in the vault: the browser ends signed in and locked, and the master
   password (or an unlock passkey) still opens the vault, so a stolen passkey without
   the password gets a session, its encrypted items and what the server would do for
-  the account (server sessions and kept credentials, if the admin allowed them), not
-  the vault. Adding one asks for the master password, so a browser left signed in
+  the account (server sessions, if the admin allowed them: a terminal on the hosts of
+  its server workspaces), not the vault. Adding one asks for the master password, so a browser left signed in
   can't add a lasting way in. They use their own WebAuthn user id, so a passkey
   manager doesn't replace the browser's unlock passkey with one. They need the
   server's address to be `https://` (or `localhost`); losing them all locks nobody
@@ -291,68 +304,64 @@ apps, with the limits of a page served by the server:
 - **Not yet reviewed by an outside party.** The web client is a preview until it has
   had an external security review.
 
-## Server sessions
+## The server and its workspaces
 
-Server sessions are optional, off unless the server's admin turns them on, allows
-your account, and you choose them for a host or a folder. Everything above still
-holds for every other host. The apps never need the server to connect: with the
-server unreachable they unlock, edit and connect directly from their own copy.
+From 0.7.0 the server is the hub: after you unlock once, it runs sessions, tunnels,
+Dashboard checks and scheduled snippets from a server workspace's own hosts and
+credentials, also with all your devices off. Before 0.7.0 you chose this per host.
 
-- **What the server gets.** For a host set to server sessions, the server gets what
-  it needs to connect: the address, the login (password or private key), the host
-  keys your workspace already trusts and any jump hosts. It opens the SSH connection
-  itself, so it sees everything the session shows and everything you type, as a
-  jump host would. Your master password and vault keys never leave your device, and
-  hosts left off are never sent.
-  - **Sessions on the server (level 1):** the credential is handed over each time a
-    session starts, kept only in the server's memory, and forgotten when the session
-    starts, after 5 minutes unused, on a restart, or when the admin takes the
-    permission away.
-  - **Credential kept on the server (level 2):** the server also keeps the
-    credential, sealed with its own key, so it can connect when none of your devices
-    is on: to run your tunnels, check the host for the Dashboard and run your
-    scheduled snippets. Someone who takes over the running server, or gets its
-    database and its sessions key together, can use those credentials. The
-    database alone (or a backup) holds them only sealed, and your scheduled
-    snippets and their output only encrypted, with keys derived from the sessions
-    key that is never in it. Forgetting a host, losing the permission, a disabled
-    account or the admin turning level 2 off deletes all of it.
+- **What the server gets.** Everything in your server workspaces: hosts, folders,
+  credentials (passwords and private keys), snippets, trusted host keys and settings.
+  Local workspaces never reach it. Keep hosts it must not have in a Local workspace.
+- **Asked once.** Before the first hand-over the app asks and shows the fingerprint of
+  the server's key. **Not now** keeps everything as it was, and what the server would
+  run stays off until you switch over in Settings.
+- **Sealed to the server's own key.** Each workspace key is sealed to the server's
+  sessions key (X25519, HKDF-SHA256 and XChaCha20-Poly1305, bound to your account and
+  the workspace), so a proxy or a copy of the traffic can't read it, and a key for one
+  account or workspace can't be passed off as another's. Each item is bound to its id,
+  version and workspace.
+- **Opened in memory only.** The server opens an item when it needs it. It never
+  writes one out readable and never logs one.
+- **The database and backups stay encrypted.** The sessions key lives in the server's
+  `.env` (or a key file), never in its database or its backups, and the admin keeps a
+  copy apart from them. A stolen backup, even with its backup key, can't open the
+  workspaces. Snippet output the server keeps is encrypted with a key derived from the
+  sessions key.
+- **The key is pinned.** Your device remembers the server's sessions key the first
+  time it sees it and shows its fingerprint in **Settings > Workspaces**. If the
+  server shows another key later, the app hands it nothing and says so, with both
+  fingerprints. Only trust a new key after the admin confirms they changed it.
+- **While a session runs.** The server opens the SSH connection itself, so it sees
+  everything the session shows and everything you type, as a jump host would. It keeps
+  the terminal's screen and scrollback in its memory (never on disk) so you can attach
+  again from any of your devices. Only your account can see, attach to or end your
+  sessions. They end when the program in them exits, when you end them, when nobody
+  attached for the time the admin set (8 hours by default, 24 with tmux), on a
+  restart, and at once when the admin takes the permission away or disables your
+  account.
 - **Tunnels the server runs** listen on the server's container network only,
   unless the admin publishes one on a port of the server's host. A published
   tunnel has no sign-in of its own: anyone who reaches that port reaches the
   service behind it, as with `ssh -L` on a shared machine. The server only makes
   local forwards to the address you give; no SOCKS proxy and no remote forwards.
-- **While a session runs.** The server holds the open connection and keeps the
-  terminal's screen and scrollback in its memory (never on disk) so you can attach
-  again from any of your devices. Only your account can see, attach to or end your
-  sessions. They end when the program in them exits, when you end them, after a
-  day nobody attaches, on a restart, and at once when the admin takes the
-  permission away or disables your account.
 - **Host keys stay your decision.** The server connects only to hosts whose key
-  your workspace already trusts. A key it hasn't seen trusted is checked by you on
-  your device first; a changed key is refused, as when you connect directly.
-- **Sealed to the server's own key.** The app seals each handoff to the server's
-  sessions key (X25519, HKDF-SHA256 and XChaCha20-Poly1305, bound to your account,
-  the host and the level), so a proxy or a copy of the traffic can't read it, and a
-  bundle for one account or host can't be replayed for another.
-- **Anything else connects directly.** A login asked for when connecting, an SSH
-  agent, a proxy command or port forwards stay on your device: such hosts connect
-  directly, and the tab says why. So does every host while the server can't be
-  reached.
-- **The key is pinned.** Your device remembers the server's sessions key the first
-  time it sees it and shows its fingerprint in **Settings > Workspaces**. If the
-  server shows another key later, the app hands it nothing and says so, with both
-  fingerprints. Only trust a new key after the admin confirms they changed it.
-- **Not in backups.** The sessions key lives in the server's `.env`, never in its
-  database or its backups, and the admin keeps a copy apart from them. A stolen
-  backup with its backup key still can't open kept credentials.
-- **Asked first, and marked.** Turning server sessions on for a host or a folder
-  asks first and says what the server gets. Opted-in hosts carry a **Server** badge.
-  Importing a file never turns them on.
+  your workspace already trusts. For a session you open, a new key is shown to you in
+  the app first. Tunnels, checks and scheduled snippets never trust a new key: they
+  stop and send you a notice. A changed key is refused.
+- **The admin's switch.** An admin turns **Server sessions** on or off for the whole
+  server and allows them per account. Off means the server connects to nothing for
+  those accounts. It does not take the workspace keys away: the server could still read
+  what it was handed.
+- **You can still connect from your device.** Set **Connect from** to **This
+  device** on a host or a folder. A login asked for when connecting,
+  an SSH agent, a proxy command and port forwards always run from your device, and so
+  does every host while the server can't be reached. With the server down the apps
+  unlock, edit and connect from their own copy.
 - **The web client.** The browser pins the key too, but a page sent by a hacked
   server could skip that check (see [The web client](#the-web-client)).
-- **Not yet reviewed by an outside party.** Server sessions need an external security
-  review before they are used on servers other than the project's own.
+- **Not yet reviewed by an outside party.** This needs an external security review
+  before it is used on servers other than the project's own.
 
 ## Approvals
 
@@ -362,7 +371,7 @@ Approvals (#110) are rules on the server that hold actions until people say yes.
   Service actions, tunnels, terminals and Files run from your device straight to the
   host, so only the OpnTerm apps hold them. Someone with the credentials and another
   SSH client, or a changed app, is not stopped. What the server runs itself (scheduled
-  snippets, server tunnels, server sessions on kept hosts) the server blocks until a
+  snippets, server tunnels, server sessions) the server blocks until a
   request under the holding rule is approved; each approval is used once, and only
   until the rule's wait runs out.
 - **The details are end to end.** What a request would run (the host's name, the
@@ -378,9 +387,8 @@ Approvals (#110) are rules on the server that hold actions until people say yes.
   of the sign-in, the rule, the kind of action, the host's id, the times, who voted,
   how, from which device and the reason (in plain text), and how it ended. Requests
   are kept 90 days.
-- **The rules are checked by the apps,** since tags, folders and workspaces live in
-  the encrypted vaults. For kept hosts, the apps tell the server which tag rules hold
-  each host so it can hold its own actions. A server rule the apps reported stays on
+- **The rules are checked by the apps.** For the hosts of server workspaces, the apps
+  tell the server which tag rules hold each host so it can hold its own actions. A server rule the apps reported stays on
   that host until an admin changes or deletes the rule, but until the first report a
   tag rule does not hold the server's own actions. A rule for all hosts needs no
   report. When a device can't read the rules, the last ones it read still hold.
@@ -489,12 +497,12 @@ above it.
 | | A copy of the database or a backup | The running server |
 |---|---|---|
 | **Every account** | Emails, the slow hash of each sign-in key, encrypted vault headers and items (sizes and times, not contents), the relay and server sessions logs (addresses, ports, times), each user's notifications (titles such as new sign-ins and their device names) and ntfy topic, the approval rules and, for each request, who asked and voted, from which device, the rule, the kind of action, the times and the reasons (not what would run). With a backup and its backup key, also the server's secret key and so the two-factor secrets and the ntfy token or password. A weak master password can be guessed offline from the hash or the header; a strong one can't. | The same, and it can refuse or delete what it stores, send any notification to your topic, mark approval requests approved or denied, and hand out its own key instead of an approver's to a device that never pinned the real one, to read the details of that device's requests. It never gets your master password or vault keys from the apps. **The web client** is the exception: a hacked server can send a page that reads the master password as it is typed, and with it the whole vault (see [The web client](#the-web-client)). |
-| **Hosts not set to server sessions** | Nothing about them beyond their encrypted items (and, for the web client, the relay log). | Nothing from the apps. Through the web client, the address, port, time and amount of traffic of each connection, and what a Telnet session carries. |
-| **Level 1 (server sessions)** | Nothing more: the credential, the session's screen and what is typed are never written (a test runs a session and checks every file). Only the log's metadata. | The credential of each host as a session starts, and everything those sessions show and everything typed in them. It can keep the credential and use it later, for as long as it stays valid on the host. |
-| **Level 2 (kept on the server)** | The kept hosts' address, port and protocol, their tunnels (where they go, which ports), their Dashboard samples (status, OS, uptime, load, memory, disks, containers) the names and timing of scheduled snippets, and when each run was, its exit status or why it failed. The credentials, the snippets' commands and their output only sealed: they open only with the sessions key, which is in `.env`, never in the database or backups. A copy of the whole disk with `.env` opens them all. | Every kept credential at any time, with none of your devices on: it can sign in to those hosts whenever it wants, run anything, and reach whatever their tunnels reach. |
+| **A moved account** (its server workspaces handed over, from 0.7.0) | Which items belong to which workspace, and each workspace's key only sealed. Its tunnels (which host's id, where they go, which ports), Dashboard samples (status, OS, uptime, load, memory, disks, containers), the names and timing of its scheduled snippets, and when each run was, its exit status or why it failed. The hosts, credentials, snippets and run output stay encrypted: they open only with the sessions key, which is in `.env`, never in the database or backups. A copy of the whole disk with `.env` opens them all. | Every host and credential in every server workspace, at any time, with none of your devices on. It can sign in to those hosts whenever it wants, run anything, reach whatever their tunnels reach, and see everything server sessions show and everything typed in them. |
+| **Local workspaces** | Nothing. | Nothing from the apps. |
+| **An account that did not switch over** | Nothing about its hosts beyond its encrypted items (and, for the web client, the relay log). | Nothing from the apps. Through the web client, the address, port, time and amount of traffic of each connection, and what a Telnet session carries. |
 
-So: keep `.env` (the sessions key) apart from the database and its backups, use
-level 2 only for hosts where a credential on the server is acceptable (a dedicated
-user with only the rights the tunnels, checks and snippets need), and change a kept
-host's password or key if the server may have been taken over. Turning level 2 off
-deletes everything kept at once.
+So: keep `.env` (the sessions key) apart from the database and its backups. Keep hosts
+the server must not have in a Local workspace. On hosts it runs tunnels, checks and
+snippets on, prefer a dedicated user with only the rights those need. If the server may
+have been taken over, change the passwords and keys of the hosts in your server
+workspaces.

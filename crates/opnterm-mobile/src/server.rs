@@ -1268,10 +1268,12 @@ mod tests {
         let kt = include_str!(
             "../../../apps/opnterm-android/app/src/main/java/io/github/stevy2191/opnterm/HandOverPrompt.kt"
         );
-        let want = format!(
-            "HAND_OVER_QUESTION = \"{}\"",
-            opnterm_proto::hub::HAND_OVER_QUESTION
-        );
-        assert!(kt.contains(&want), "{want}");
+        for (name, text) in [
+            ("HAND_OVER_QUESTION", opnterm_proto::hub::HAND_OVER_QUESTION),
+            ("HAND_OVER_MEANS", opnterm_proto::hub::HAND_OVER_MEANS),
+        ] {
+            let want = format!("{name} = \"{text}\"");
+            assert!(kt.contains(&want), "{want}");
+        }
     }
 }

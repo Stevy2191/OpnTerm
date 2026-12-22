@@ -532,7 +532,7 @@ impl Render for CredentialsView {
             )
             .child(chips)
             .child(list)
-            .child(help("Synced to all your devices, end-to-end encrypted.", &theme).px(px(4.0)));
+            .child(help("Synced to all your devices, encrypted. Your server can read them to connect for you.", &theme).px(px(4.0)));
 
         // The right pane.
         let right = div()

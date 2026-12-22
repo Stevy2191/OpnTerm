@@ -8,6 +8,9 @@ import kotlinx.coroutines.flow.asStateFlow
 /** `opnterm_proto::hub::HAND_OVER_QUESTION`; a test in opnterm-mobile keeps them the same. */
 internal const val HAND_OVER_QUESTION = "Hand your server workspaces to this server? Its key: "
 
+/** `opnterm_proto::hub::HAND_OVER_MEANS`, kept the same by that test too. */
+internal const val HAND_OVER_MEANS = "The server can then read the hosts and logins in them, to connect for you, also with your devices off. Local workspaces are not included."
+
 /**
  * The question before a server account's workspaces are handed to its
  * server (#131). `tell` takes the answer: the account and yes or no.

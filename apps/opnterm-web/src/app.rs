@@ -24,7 +24,7 @@ use opnterm_web_core::core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::lock::{AutoLock, CLIPBOARD_CLEAR_MS};
 use opnterm_web_core::passkey::PasskeyRecord;
-use opnterm_web_core::proto::hub::HAND_OVER_QUESTION;
+use opnterm_web_core::proto::hub::{HAND_OVER_MEANS, HAND_OVER_QUESTION};
 use opnterm_web_core::sync::{
     JoinToken, PendingAccountSetup, PendingSignIn, ServerClient, SyncError, check_server,
 };
@@ -568,7 +568,7 @@ impl Ctx {
             && crate::modal::ask(
                 crate::modal::Ask::new(
                     &format!("{HAND_OVER_QUESTION}{fingerprint}"),
-                    "",
+                    HAND_OVER_MEANS,
                     "Hand over",
                     false,
                 )
