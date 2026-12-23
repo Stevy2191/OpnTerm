@@ -27,6 +27,7 @@ use opnterm_web_core::session::{self, Net, SftpConn};
 use opnterm_web_core::sync::server_run::fallback_note;
 use opnterm_web_core::transfer::{self, Saver};
 use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::Closure;
 
 use crate::app::Ctx;
 use crate::terminal::{Place, Tab, TabState, Terms, page_ask};
@@ -66,9 +67,25 @@ const EDIT_MAX: u64 = 1_000_000;
 
 /// Opens the files of `host` in a new tab, where `place` says.
 pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, place: Place) {
+    leptos::task::spawn_local(async move {
+        open_files_now(ctx, terms, workspace, host, place).await;
+    });
+}
+
+/// A pane narrower than this (px) shows the server's list only.
+const NARROW: i32 = 820;
+
+/// [`open_files`]: the tab, unless it could not be opened.
+pub(crate) async fn open_files_now(
+    ctx: Ctx,
+    terms: Terms,
+    workspace: WorkspaceId,
+    host: HostId,
+    place: Place,
+) -> Option<u32> {
     if !ctx.server.get_untracked().is_ready() {
         ctx.error.set(Some(crate::text::NOT_READY.into()));
-        return;
+        return None;
     }
     let name = ctx
         .with_workspace(workspace, |w| w.host(host).map(|h| h.name.clone()))
@@ -76,7 +93,7 @@ pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, 
     let Some(name) = name else {
         ctx.error
             .set(Some("The vault is busy. Try again in a moment.".into()));
-        return;
+        return None;
     };
     ctx.error.set(None);
     // A rule may hold opening Files until someone approves (#110).
@@ -86,12 +103,13 @@ pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, 
         opnterm_web_core::proto::approvals::ActionKind::Files,
         "Open Files",
     );
-    leptos::task::spawn_local(async move {
-        match crate::approvals::gate(ctx, vec![item]).await {
-            Ok(ids) => add_files_tab(terms, workspace, host, name, place, ids),
-            Err(why) => ctx.error.set(Some(why)),
+    match crate::approvals::gate(ctx, vec![item]).await {
+        Ok(ids) => Some(add_files_tab(terms, workspace, host, name, place, ids)),
+        Err(why) => {
+            ctx.error.set(Some(why));
+            None
         }
-    });
+    }
 }
 
 fn add_files_tab(
@@ -101,7 +119,7 @@ fn add_files_tab(
     name: String,
     place: Place,
     approved: Vec<uuid::Uuid>,
-) {
+) -> u32 {
     terms.add_tab(
         Tab {
             id: 0,
@@ -124,7 +142,7 @@ fn add_files_tab(
                 APPROVED.with(|m| m.borrow_mut().insert(id, approved));
             }
         },
-    );
+    )
 }
 
 /// What the tab's connection is doing.
@@ -200,7 +218,8 @@ struct Fx {
     anchor: RwSignal<Option<String>>,
     /// The search field's text.
     query: RwSignal<String>,
-    show_tree: RwSignal<bool>,
+    /// The person's choice; else the tree shows where there is room.
+    show_tree: RwSignal<Option<bool>>,
     /// The path is being typed instead of shown as breadcrumbs.
     editing_path: RwSignal<bool>,
     /// The right-click menu: where, and for which entry.
@@ -217,6 +236,8 @@ struct Fx {
     /// Both sides (this computer's picked files and the server's) or the
     /// server only.
     side_by_side: RwSignal<bool>,
+    /// The pane is too narrow for more than the server's list (#148).
+    narrow: RwSignal<bool>,
     /// Files picked or dropped on this computer's side, not yet sent.
     local: RwSignal<Vec<web_sys::File>>,
 }
@@ -253,7 +274,8 @@ impl Fx {
             selected: RwSignal::new(Vec::new()),
             anchor: RwSignal::new(None),
             query: RwSignal::new(String::new()),
-            show_tree: RwSignal::new(true),
+            show_tree: RwSignal::new(None),
+            narrow: RwSignal::new(false),
             editing_path: RwSignal::new(false),
             menu: RwSignal::new(None),
             archive_format: RwSignal::new(archive::COMPRESS[0]),
@@ -604,6 +626,11 @@ impl Fx {
             self.tree.update(|t| t.listed(&path, &entries));
             self.entries.set(entries);
         }
+    }
+
+    /// Whether the folder tree shows: as chosen, else where there is room.
+    fn tree_open(self) -> bool {
+        self.show_tree.get().unwrap_or(!self.narrow.get())
     }
 
     /// The entries shown: without hidden ones (unless asked for) and those
@@ -1098,6 +1125,30 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
             fx.edit(path);
         }
     });
+    // By the pane's width, not the window's.
+    let wrap: NodeRef<leptos::html::Div> = NodeRef::new();
+    let watching = StoredValue::new_local(None::<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>);
+    Effect::new(move || {
+        let Some(el) = wrap.get() else { return };
+        let on_size = Closure::<dyn FnMut()>::new(move || {
+            // 0 while another tab is in front.
+            let width = wrap.get_untracked().map_or(0, |w| w.offset_width());
+            let narrow = width < NARROW;
+            if width > 0 && fx.narrow.get_untracked() != narrow {
+                fx.narrow.set(narrow);
+                fx.show_tree.set(None);
+            }
+        });
+        if let Ok(o) = web_sys::ResizeObserver::new(on_size.as_ref().unchecked_ref()) {
+            o.observe(&el);
+            watching.set_value(Some((o, on_size)));
+        }
+    });
+    on_cleanup(move || {
+        if let Some((o, _)) = watching.try_update_value(Option::take).flatten() {
+            o.disconnect();
+        }
+    });
     let host_name = ctx
         .with_workspace(workspace, |w| w.host(host).map(|h| h.name.clone()))
         .flatten()
@@ -1280,7 +1331,7 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
         })
     };
     view! {
-        <div class="files-wrap">
+        <div class="files-wrap" class:files-narrow=move || fx.narrow.get() node_ref=wrap>
             {editor}
             <Show when=move || closed().is_some()>
                 <div class="term-bar" role="status">
@@ -1361,7 +1412,12 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                         }
                     />
                     <span class="spacer"></span>
-                    <div class="segs files-layout" role="group" aria-label="Layout">
+                    <div
+                        class="segs files-layout"
+                        class:hidden=move || fx.narrow.get()
+                        role="group"
+                        aria-label="Layout"
+                    >
                         <button
                             type="button"
                             class="seg"
@@ -1402,10 +1458,10 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                     <button
                         type="button"
                         class="icon-btn tree-toggle"
-                        class:on=move || fx.show_tree.get()
+                        class:on=move || fx.tree_open()
                         title="Show or hide the folder tree"
-                        aria-pressed=move || fx.show_tree.get().to_string()
-                        on:click=move |_| fx.show_tree.update(|t| *t = !*t)
+                        aria-pressed=move || fx.tree_open().to_string()
+                        on:click=move |_| fx.show_tree.set(Some(!untrack(|| fx.tree_open())))
                     >
                         {crate::frame::sidebar_icon()}
                     </button>
@@ -1542,8 +1598,8 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                             .collect_view()}
                     </select>
                 </div>
-                <div class="files-main" class:no-tree=move || !fx.show_tree.get()>
-                    <Show when=move || fx.side_by_side.get() && !terms.phone.get()>
+                <div class="files-main" class:no-tree=move || !fx.tree_open()>
+                    <Show when=move || fx.side_by_side.get() && !fx.narrow.get() && !terms.phone.get()>
                         <section class="local-pane" aria-label="This computer">
                             <div class="local-head">
                                 <b>"This computer"</b>
@@ -1643,7 +1699,7 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                             </div>
                         </section>
                     </Show>
-                    <Show when=move || fx.show_tree.get()>
+                    <Show when=move || fx.tree_open()>
                         <nav class="tree" aria-label="Folders">
                             <span class="tree-head">"Folders"</span>
                             <For

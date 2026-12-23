@@ -321,7 +321,10 @@ pub enum Unchecked {
     Server(NotChecking),
     /// An admin turned monitoring off on this server (#83).
     MonitoringOff,
-    /// The server's network rules refuse the host's address.
+    /// No login is saved for it, so nothing can sign in with nobody there.
+    NoLogin,
+    /// The server can't connect to it by itself (its network rules, a
+    /// login it can't use): a sentence without its full stop.
     Refused(String),
     /// The first check is due.
     FirstCheck,
@@ -344,8 +347,13 @@ impl Unchecked {
             Unchecked::Server(NotChecking::NotMoved) => {
                 format!("The server does not check hosts yet. {NOT_MOVED}")
             }
+            Unchecked::NoLogin => "No login is saved for this host, so the server can't check it. \
+                Save one here, or open a terminal and save it when it asks."
+                .into(),
             Unchecked::Refused(why) => {
-                format!("The server's network rules do not allow this host: {why}")
+                let mut c = why.chars();
+                let first: String = c.next().into_iter().flat_map(char::to_uppercase).collect();
+                format!("The server can't check this host. {first}{}.", c.as_str())
             }
             Unchecked::FirstCheck => {
                 "Waiting for the server's first check (within a minute).".into()
@@ -367,6 +375,13 @@ pub fn why_unchecked(ws: &WorkspaceView, m: &ServerMetrics, host: &Host) -> Unch
     }
     if m.monitoring_off {
         return Unchecked::MonitoringOff;
+    }
+    // Known here already, without waiting for the server to try.
+    if crate::connect::no_login(ws, host) {
+        return Unchecked::NoLogin;
+    }
+    if let Some(why) = crate::connect::cannot_run(ws, host) {
+        return Unchecked::Refused(why);
     }
     // A host the server doesn't list yet was only just turned on.
     match m.waiting.iter().find(|w| w.host == host.id) {
@@ -1413,9 +1428,24 @@ mod tests {
     fn why_a_host_is_not_checked() {
         use opnterm_core::model::Inheritable;
         use opnterm_metrics::api::Waiting;
+        let mut nobody = host(6, "no login");
+        nobody.settings.metrics = Inheritable::Value(true);
         let watched = |n, name| {
             let mut h = host(n, name);
             h.settings.metrics = Inheritable::Value(true);
+            h.settings.credential = opnterm_core::model::CredentialChoice::Own(Box::new(
+                opnterm_core::model::Credential {
+                    id: opnterm_core::ids::CredentialId(Uuid::from_u128(90 + n)),
+                    workspace: h.workspace,
+                    name: String::new(),
+                    username: "root".into(),
+                    domain: None,
+                    kind: opnterm_core::model::CredentialKind::VaultPassword {
+                        password: "pw-made-up".into(),
+                    },
+                    notes: String::new(),
+                },
+            ));
             h
         };
         // On by default: off for this one.
@@ -1430,6 +1460,7 @@ mod tests {
                 protocol: Protocol::Rdp,
                 ..watched(5, "windows")
             },
+            nobody,
         ]);
         let mut m = ServerMetrics {
             waiting: vec![
@@ -1460,6 +1491,7 @@ mod tests {
                 ),
                 ("listed".into(), Unchecked::FirstCheck),
                 ("new".into(), Unchecked::FirstCheck),
+                ("no login".into(), Unchecked::NoLogin),
                 ("plain".into(), Unchecked::Settings),
                 ("windows".into(), Unchecked::Protocol),
             ]
@@ -1468,7 +1500,7 @@ mod tests {
         m.not_checking = Some(NotChecking::NotAllowed);
         let all = why(&m);
         assert_eq!(all[0].1, Unchecked::Server(NotChecking::NotAllowed));
-        assert_eq!(all[3].1, Unchecked::Settings);
+        assert_eq!(all[4].1, Unchecked::Settings);
         assert!(all[0].1.text().contains("Update it"));
         m.not_checking = Some(NotChecking::NotMoved);
         assert!(why(&m)[0].1.text().ends_with(NOT_MOVED));
@@ -1477,7 +1509,7 @@ mod tests {
         m.monitoring_off = true;
         let all = why(&m);
         assert_eq!(all[0].1, Unchecked::MonitoringOff);
-        assert_eq!(all[3].1, Unchecked::Settings);
+        assert_eq!(all[4].1, Unchecked::Settings);
         assert!(all[0].1.text().contains("Update it"));
     }
 

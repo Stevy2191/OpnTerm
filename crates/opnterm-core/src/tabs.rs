@@ -23,6 +23,8 @@ pub enum TabKind {
     Services(HostId),
     /// The Docker tool of an SSH host (#106).
     Docker(HostId),
+    /// A new pane's picker (#133): what is picked takes its place.
+    Choose,
     /// The Dashboard (one per window).
     Dashboard,
     /// The Metrics page of an SSH host (one per host per window).
@@ -137,6 +139,8 @@ impl Tab {
     }
 }
 
+/// Title of a new pane's picker.
+pub const CHOOSE_TAB_TITLE: &str = "New pane";
 /// Title of the Dashboard tab.
 pub const DASHBOARD_TAB_TITLE: &str = "Dashboard";
 /// Title of the Discovery tab.
@@ -163,7 +167,7 @@ pub const LOCAL_TAB_TITLE: &str = if cfg!(target_os = "macos") {
 
 /// Direction of a split: `Horizontal` lays panes side by side (a left, b
 /// right: "split right"); `Vertical` stacks them (a top, b bottom: "split down").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SplitDir {
     Horizontal,
     Vertical,
@@ -180,6 +184,25 @@ pub enum Layout {
         ratio: f32,
         a: Box<Layout>,
         b: Box<Layout>,
+    },
+}
+
+/// How the panes were arranged, to put back later ([`Workbench::save_layout`],
+/// [`Workbench::restore_layout`]). Tabs are named by their place in the list
+/// of saved tabs.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedLayout {
+    Pane {
+        tabs: Vec<usize>,
+        active: Option<usize>,
+        focused: bool,
+    },
+    Split {
+        dir: SplitDir,
+        ratio: f32,
+        a: Box<SavedLayout>,
+        b: Box<SavedLayout>,
     },
 }
 
@@ -263,6 +286,56 @@ fn count_leaves(l: &Layout) -> usize {
     match l {
         Layout::Pane { .. } => 1,
         Layout::Split { a, b, .. } => count_leaves(a) + count_leaves(b),
+    }
+}
+
+/// `saved` with the open tabs in place of their numbers, each at most once
+/// (`left`: those not placed yet).
+fn rebuilt(
+    saved: &SavedLayout,
+    tabs: &[Option<TabId>],
+    left: &mut Vec<TabId>,
+    next: &mut u64,
+    focused: &mut Option<PaneId>,
+) -> Option<Layout> {
+    match saved {
+        SavedLayout::Pane {
+            tabs: mine,
+            active,
+            focused: here,
+        } => {
+            let tab = |i: &usize| tabs.get(*i).copied().flatten();
+            let mut got = Vec::new();
+            for t in mine.iter().filter_map(tab) {
+                if let Some(at) = left.iter().position(|x| *x == t) {
+                    left.remove(at);
+                    got.push(t);
+                }
+            }
+            let last = *got.last()?;
+            let active = active
+                .as_ref()
+                .and_then(tab)
+                .filter(|t| got.contains(t))
+                .unwrap_or(last);
+            let id = PaneId(*next);
+            *next += 1;
+            if *here {
+                *focused = Some(id);
+            }
+            Some(leaf((id, got, Some(active))))
+        }
+        SavedLayout::Split { dir, ratio, a, b } => {
+            let a = rebuilt(a, tabs, left, next, focused);
+            let b = rebuilt(b, tabs, left, next, focused);
+            match (a, b) {
+                (Some(a), Some(b)) => {
+                    let ratio = if ratio.is_finite() { *ratio } else { 0.5 };
+                    Some(split_of(*dir, ratio.clamp(0.1, 0.9), a, b))
+                }
+                (a, b) => a.or(b),
+            }
+        }
     }
 }
 
@@ -770,6 +843,51 @@ impl Workbench {
         }
     }
 
+    /// Splits `pane` with a tab to choose in ([`TabKind::Choose`]) in the
+    /// new pane, which is focused; the new pane goes before `pane`
+    /// (left/top) when `before`. No room, or no such pane: `None`.
+    pub fn split_choose(&mut self, pane: PaneId, dir: SplitDir, before: bool) -> Option<TabId> {
+        if !self.can_split() || !find_pane(&self.layout, pane) {
+            return None;
+        }
+        let id = PaneId(self.next_pane);
+        self.next_pane += 1;
+        let tab = self.new_tab(TabKind::Choose, CHOOSE_TAB_TITLE.to_string());
+        let new = leaf((id, vec![tab], Some(tab)));
+        split_pane_at(&mut self.layout, pane, dir, new, before);
+        self.focused = id;
+        Some(tab)
+    }
+
+    /// Opens a tab in the place of the picker `choose` (in the focused pane
+    /// when that is gone).
+    pub fn open_in_place(&mut self, choose: TabId, kind: TabKind, title: String) -> TabId {
+        if let Some(pane) = self.pane_of(choose) {
+            self.focused = pane;
+        }
+        let tab = self.open(kind, title);
+        self.close(choose);
+        tab
+    }
+
+    /// Moves the open tab `tab` (with its host's tools) to the place of the
+    /// picker `choose`.
+    pub fn move_in_place(&mut self, choose: TabId, tab: TabId) {
+        if let Some(pane) = self.pane_of(choose) {
+            self.move_entry(tab, pane);
+        }
+        self.close(choose);
+        self.activate(tab);
+    }
+
+    /// Closes the picker `choose` and goes back to `back`.
+    pub fn close_choose(&mut self, choose: TabId, back: Option<TabId>) {
+        self.close(choose);
+        if let Some(t) = back {
+            self.activate(t);
+        }
+    }
+
     /// Splits `pane`; the new pane goes after it (right/below), holds a new
     /// Local tab, and is focused. Unknown pane: no-op, returns focused pane.
     /// At [`MAX_PANES`] it does nothing and returns the focused pane.
@@ -802,22 +920,6 @@ impl Workbench {
         split_pane(&mut self.layout, pane, dir, new);
         self.focused = new_id;
         Some((new_id, tab))
-    }
-
-    /// Split Right / Split Down on `pane`: when the pane holds more than
-    /// one entry, its active entry (a tab with its host's tool tabs) moves
-    /// into the new pane; otherwise the new pane gets a new Local tab, as
-    /// [`split`](Self::split). Returns the focused pane afterwards.
-    pub fn split_active(&mut self, pane: PaneId, dir: SplitDir) -> PaneId {
-        let active = self.pane(pane).and_then(|(_, a)| a);
-        if self.entries(pane).len() > 1
-            && let Some(tab) = active
-        {
-            return self
-                .split_moving(tab, pane, dir, false)
-                .unwrap_or(self.focused);
-        }
-        self.split(pane, dir)
     }
 
     /// Moves the entry holding `tab` (the tab and, if it leads, its host's
@@ -878,6 +980,66 @@ impl Workbench {
         }
         self.activate(tab);
         Some(new_id)
+    }
+
+    /// The arrangement of `tabs` (tabs not in it are left out).
+    pub fn save_layout(&self, tabs: &[TabId]) -> SavedLayout {
+        let at = |t: &TabId| tabs.iter().position(|x| x == t);
+        self.saved(&self.layout, &at)
+    }
+
+    fn saved(&self, l: &Layout, at: &dyn Fn(&TabId) -> Option<usize>) -> SavedLayout {
+        match l {
+            Layout::Pane { id, tabs, active } => SavedLayout::Pane {
+                tabs: tabs.iter().filter_map(at).collect(),
+                active: active.as_ref().and_then(at),
+                focused: *id == self.focused,
+            },
+            Layout::Split { dir, ratio, a, b } => SavedLayout::Split {
+                dir: *dir,
+                ratio: *ratio,
+                a: Box::new(self.saved(a, at)),
+                b: Box::new(self.saved(b, at)),
+            },
+        }
+    }
+
+    /// Arranges the open tabs as `saved` says. `tabs[i]` is the open tab
+    /// for its tab `i`, `None` when that one could not be opened. A pane
+    /// left without tabs is dropped; open tabs it does not name join the
+    /// first pane. One with nothing to put back, or more panes than a
+    /// window holds, changes nothing.
+    pub fn restore_layout(&mut self, saved: &SavedLayout, tabs: &[Option<TabId>]) {
+        let mut left: Vec<TabId> = tabs
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|t| self.tabs.contains_key(t))
+            .collect();
+        let mut next = self.next_pane;
+        let mut focused = None;
+        let Some(mut layout) = rebuilt(saved, tabs, &mut left, &mut next, &mut focused) else {
+            return;
+        };
+        if count_leaves(&layout) > MAX_PANES {
+            return;
+        }
+        let mut panes = Vec::new();
+        collect_panes(&self.layout, &mut panes);
+        let others: Vec<TabId> = panes
+            .into_iter()
+            .flat_map(|(_, tabs, _)| tabs)
+            .filter(|t| pane_with_tab(&layout, *t).is_none())
+            .collect();
+        let first = first_pane(&layout);
+        if let Some((tabs, _)) = pane_mut(&mut layout, first) {
+            tabs.splice(0..0, others);
+        }
+        self.next_pane = next;
+        self.focused = focused.unwrap_or(first);
+        self.layout = layout;
+        self.shared = false;
+        self.shared_group.clear();
     }
 
     /// How many panes are open.
@@ -1242,25 +1404,6 @@ mod tests {
 
     fn host(n: u128) -> HostId {
         HostId(uuid::Uuid::from_u128(n))
-    }
-
-    #[test]
-    fn split_active_moves_the_active_tab_when_the_pane_has_others() {
-        let mut wb = Workbench::new();
-        let a = wb.open(TabKind::Host(host(1)), "Prox A".into());
-        let b = wb.open(TabKind::Host(host(2)), "Prox B".into());
-        let pane = wb.focused();
-        let new = wb.split_active(pane, SplitDir::Horizontal);
-        assert_ne!(new, pane);
-        assert_eq!(wb.focused(), new);
-        assert_eq!(wb.pane_of(b), Some(new));
-        assert_eq!(wb.pane_of(a), Some(pane));
-        assert_eq!(wb.tabs().count(), 2, "no Local tab was opened");
-        // One entry left: a split opens a Local tab.
-        let again = wb.split_active(new, SplitDir::Vertical);
-        assert_eq!(wb.pane_count(), 3);
-        let (tabs, _) = wb.pane(again).unwrap();
-        assert_eq!(wb.tab(tabs[0]).unwrap().kind, TabKind::Local);
     }
 
     #[test]

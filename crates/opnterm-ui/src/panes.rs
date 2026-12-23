@@ -12,6 +12,7 @@ use gpui::{
     AnyElement, App, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
     ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::*, px, relative,
 };
+use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::main_layout::{PANE_GAP, PANE_HEADER, PANE_RADIUS};
 use opnterm_state::{Layout, PaneId, SplitDir, Tab, TabId, TabKind, Workbench};
 
@@ -24,6 +25,10 @@ use crate::theme::Theme;
 pub struct PaneContent {
     pub terminals: HashMap<TabId, Entity<TerminalView>>,
     pub files: HashMap<TabId, Entity<FilesView>>,
+    /// Pickers of new panes (#133).
+    pub choosers: HashMap<TabId, Entity<crate::palette::Palette>>,
+    /// A host dropped from the list on a pane: opens there.
+    pub on_host_drop: Option<OnHostDrop>,
     pub tmux: HashMap<TabId, Entity<crate::tmux_view::TmuxView>>,
     /// Services tabs (#107).
     pub services: HashMap<TabId, Entity<crate::services_view::ServicesView>>,
@@ -58,6 +63,17 @@ pub struct PaneContent {
     pub settings: HashMap<TabId, Entity<crate::settings::SettingsView>>,
 }
 
+/// Opens a host in a pane: as a tab of it, or in a new pane on the side
+/// given (`true`: before it).
+pub type OnHostDrop = Rc<dyn Fn(WorkspaceId, HostId, PaneId, Option<(SplitDir, bool)>, &mut App)>;
+
+/// What is dragged over the panes.
+#[derive(Clone, Copy)]
+enum Dragging {
+    Tab(TabId),
+    Host,
+}
+
 impl PaneContent {
     /// The focus handle of tab `t`'s own view, if its kind has one.
     pub fn view_focus(&self, t: TabId, wb: &Workbench, cx: &App) -> Option<FocusHandle> {
@@ -70,6 +86,7 @@ impl PaneContent {
         self.files
             .get(&t)
             .map(|v| v.focus_handle(cx))
+            .or_else(|| self.choosers.get(&t).map(|v| v.focus_handle(cx)))
             .or_else(|| self.metrics.get(&t).map(|v| v.focus_handle(cx)))
             .or_else(|| self.discovery.get(&t).map(|v| v.focus_handle(cx)))
             .or_else(|| self.nmap.get(&t).map(|v| v.focus_handle(cx)))
@@ -124,7 +141,7 @@ struct Ctx<'a> {
     badges: bool,
     /// The tab being dragged from the tab row, if any: panes show where
     /// it can be dropped.
-    drag: Option<TabId>,
+    drag: Option<Dragging>,
 }
 
 fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
@@ -166,7 +183,8 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                 body
             };
             match cx.drag {
-                Some(tab) => with_drop_zones(*id, tab, pane, cx),
+                Some(Dragging::Tab(tab)) => with_drop_zones(*id, tab, pane, cx),
+                Some(Dragging::Host) => with_host_zones(*id, pane, cx),
                 None => pane,
             }
         }
@@ -201,6 +219,59 @@ fn with_drop_zones(pane: PaneId, tab: TabId, body: AnyElement, cx: &Ctx) -> AnyE
     } else {
         empties_from || wb.can_split()
     };
+    let entity = cx.entity.clone();
+    drop_zones::<crate::tabs::DraggedTab>(
+        pane,
+        body,
+        can_move,
+        can_split,
+        cx,
+        Rc::new(move |item, at, cx| {
+            let tab = item.tab;
+            entity.update(cx, |w, cx| {
+                match at {
+                    None => w.move_entry(tab, pane),
+                    Some((dir, before)) => {
+                        w.split_moving(tab, pane, dir, before);
+                    }
+                }
+                cx.notify();
+            });
+        }),
+    )
+}
+
+/// `pane` with its drop zones for a host dragged from the list (#133): the
+/// middle opens it as a tab there, an edge in a new pane on that side.
+fn with_host_zones(pane: PaneId, body: AnyElement, cx: &Ctx) -> AnyElement {
+    let Some(open) = cx.content.on_host_drop.clone() else {
+        return body;
+    };
+    drop_zones::<crate::sidebar::DraggedRow>(
+        pane,
+        body,
+        true,
+        cx.wb.can_split(),
+        cx,
+        Rc::new(move |item, at, cx| {
+            if let Some((ws, host)) = item.host() {
+                open(ws, host, pane, at, cx);
+            }
+        }),
+    )
+}
+
+/// What a drop of a `D` does: `None` in the middle, else the side.
+type OnDrop<D> = Rc<dyn Fn(&D, Option<(SplitDir, bool)>, &mut App)>;
+
+fn drop_zones<D: 'static>(
+    pane: PaneId,
+    body: AnyElement,
+    can_move: bool,
+    can_split: bool,
+    cx: &Ctx,
+    act: OnDrop<D>,
+) -> AnyElement {
     let zones: &[Zone] = match (can_move, can_split) {
         (true, true) => &[
             Zone::Left,
@@ -238,32 +309,23 @@ fn with_drop_zones(pane: PaneId, tab: TabId, body: AnyElement, cx: &Ctx) -> AnyE
             }
             Zone::Middle => z.left(edge).right(edge).top(band).bottom(band),
         };
-        let entity = cx.entity.clone();
+        let act = act.clone();
         overlay = overlay.child(
             z.id(("drop-zone", pane.0 * 8 + zone as u64))
                 .rounded(px(PANE_RADIUS))
-                .drag_over::<crate::tabs::DraggedTab>(move |st, _, _, _| {
+                .drag_over::<D>(move |st, _, _, _| {
                     st.bg(accent.opacity(0.22)).border_2().border_color(accent)
                 })
-                .on_drop(move |item: &crate::tabs::DraggedTab, window, cx| {
-                    cx.set_global(crate::tabs::TabDrag(None));
-                    let tab = item.tab;
-                    entity.update(cx, |w, cx| {
-                        let split = |dir, before| (dir, before);
-                        let (dir, before) = match zone {
-                            Zone::Middle => {
-                                w.move_entry(tab, pane);
-                                cx.notify();
-                                return;
-                            }
-                            Zone::Left => split(SplitDir::Horizontal, true),
-                            Zone::Right => split(SplitDir::Horizontal, false),
-                            Zone::Top => split(SplitDir::Vertical, true),
-                            Zone::Bottom => split(SplitDir::Vertical, false),
-                        };
-                        w.split_moving(tab, pane, dir, before);
-                        cx.notify();
-                    });
+                .on_drop(move |item: &D, window, cx| {
+                    cx.set_global(crate::tabs::TabDrag::None);
+                    let at = match zone {
+                        Zone::Middle => None,
+                        Zone::Left => Some((SplitDir::Horizontal, true)),
+                        Zone::Right => Some((SplitDir::Horizontal, false)),
+                        Zone::Top => Some((SplitDir::Vertical, true)),
+                        Zone::Bottom => Some((SplitDir::Vertical, false)),
+                    };
+                    act(item, at, cx);
                     window.refresh();
                 }),
         );
@@ -534,6 +596,9 @@ fn pane_body(pane: PaneId, active: Option<TabId>, cx: &Ctx) -> AnyElement {
         .and_then(|t| cx.content.services.get(&t))
         .cloned()
         .map(|v| v.into_any_element());
+    if let Some(view) = active.and_then(|t| cx.content.choosers.get(&t)).cloned() {
+        return view.into_any_element();
+    }
     let docker = active
         .and_then(|t| cx.content.docker.get(&t))
         .cloned()
@@ -743,7 +808,11 @@ impl RenderOnce for PaneView {
         let live = live_terminal(wb);
         // A tab drag that ended anywhere but a drop zone leaves no mark.
         let drag = if cx.has_active_drag() {
-            cx.try_global::<crate::tabs::TabDrag>().and_then(|d| d.0)
+            match cx.try_global::<crate::tabs::TabDrag>() {
+                Some(crate::tabs::TabDrag::Tab(t)) => Some(Dragging::Tab(*t)),
+                Some(crate::tabs::TabDrag::Host) => Some(Dragging::Host),
+                _ => None,
+            }
         } else {
             None
         };

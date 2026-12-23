@@ -424,18 +424,22 @@ fn host_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
 /// network rules).
 fn unchecked_action(ctx: Ctx, id: HostId, why: &Unchecked) -> Option<AnyView> {
     match why {
-        Unchecked::Settings | Unchecked::Refused(_) => Some(
+        Unchecked::Settings | Unchecked::NoLogin | Unchecked::Refused(_) => Some(
             view! {
                 <button
                     type="button"
                     class="secondary small"
-                    title="Open the host editor at Collect metrics"
+                    title="Open the host's editor"
                     on:click=move |ev| {
                         ev.stop_propagation();
                         ctx.open(crate::modal::Dialog::Host { id: Some(id), folder: None })
                     }
                 >
-                    {if *why == Unchecked::Settings { "Set up\u{2026}" } else { "Edit\u{2026}" }}
+                    {match why {
+                        Unchecked::Settings => "Set up\u{2026}",
+                        Unchecked::NoLogin => "Save its login\u{2026}",
+                        _ => "Edit\u{2026}",
+                    }}
                 </button>
             }
             .into_any(),

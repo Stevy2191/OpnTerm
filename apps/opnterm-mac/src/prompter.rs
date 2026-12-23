@@ -12,6 +12,7 @@ use opnterm_core::forward::PortForward;
 use opnterm_core::ids::HostId;
 use opnterm_core::model::Host;
 use opnterm_core::repo::KnownHostEntry;
+use opnterm_core::save_login::{SaveFor, TypedLogin};
 use opnterm_core::secret::Secret;
 use opnterm_ssh::client::Prompter;
 use opnterm_ssh::known_hosts::HostKeyStatus;
@@ -64,6 +65,10 @@ pub struct GpuiPrompter {
     /// Asks nothing: every question is answered "no" at once (automatic
     /// reconnects).
     unattended: bool,
+    /// Whether the login question offers to save what is typed.
+    can_save: bool,
+    /// A login typed and to be saved, until it is known to work.
+    typed: Arc<Mutex<Option<TypedLogin>>>,
 }
 
 impl GpuiPrompter {
@@ -79,7 +84,16 @@ impl GpuiPrompter {
             trusted: Arc::default(),
             approvals: approvals(),
             unattended: false,
+            can_save: true,
+            typed: Arc::default(),
         }
+    }
+
+    /// The login question does not offer to save (a test in the host's
+    /// editor, which saves the host itself).
+    pub fn without_saving(mut self) -> GpuiPrompter {
+        self.can_save = false;
+        self
     }
 
     /// The same prompter, asking nothing: a password, a host key or any
@@ -93,6 +107,8 @@ impl GpuiPrompter {
             trusted: self.trusted.clone(),
             approvals: self.approvals.clone(),
             unattended: true,
+            can_save: false,
+            typed: Arc::default(),
         }
     }
 
@@ -176,17 +192,39 @@ impl Prompter for GpuiPrompter {
 impl CredentialPrompter for GpuiPrompter {
     fn ask_credentials(
         &self,
-        _host: &Host,
+        host: &Host,
         username_hint: Option<String>,
     ) -> BoxFuture<'static, Option<(String, Secret)>> {
+        let id = host.id;
         let host = self.host_label.clone();
         let username = username_hint.or_else(|| self.username_hint.clone());
         let fut = self.ask(|reply| PromptRequest::Credentials {
             host,
+            save_on: self.can_save.then_some(id),
             username,
             reply,
         });
-        Box::pin(async move { fut.await.flatten() })
+        let typed = self.typed.clone();
+        Box::pin(async move {
+            let (username, password, save) = fut.await.flatten()?;
+            if let Ok(mut t) = typed.lock() {
+                *t = (save != SaveFor::Nothing).then(|| TypedLogin {
+                    host: id,
+                    save,
+                    username: username.clone(),
+                    password: password.clone(),
+                });
+            }
+            Some((username, password))
+        })
+    }
+
+    fn login_worked(&self, host: HostId) {
+        let typed = self.typed.lock().ok().and_then(|mut t| t.take());
+        if let Some(t) = typed.filter(|t| t.host == host) {
+            // Unbounded: full never happens, and a closed window saves nothing.
+            let _ = self.requests.try_send(PromptRequest::SaveLogin(t));
+        }
     }
 
     /// A jump host's questions are titled with its name; host keys it
@@ -199,6 +237,8 @@ impl CredentialPrompter for GpuiPrompter {
             trusted: self.trusted.clone(),
             approvals: self.approvals.clone(),
             unattended: self.unattended,
+            can_save: self.can_save,
+            typed: Arc::default(),
         }))
     }
 
@@ -298,17 +338,21 @@ mod tests {
             settings: Default::default(),
         };
         let fut = p.ask_credentials(&host_dummy, None);
-        let answer = block(async move {
+        let answer = block(async {
             let ui = async {
                 match rx.recv().await.unwrap() {
                     PromptRequest::Credentials {
                         host,
+                        save_on,
                         username,
                         reply,
                     } => {
+                        assert_eq!(save_on, Some(host_dummy.id));
                         assert_eq!(host, "sw1");
                         assert_eq!(username.as_deref(), Some("admin"));
-                        reply.send(Some(("bob".into(), Secret::from("pw")))).ok();
+                        reply
+                            .send(Some(("bob".into(), Secret::from("pw"), SaveFor::Folder)))
+                            .ok();
                     }
                     _ => panic!("wrong request"),
                 }
@@ -319,6 +363,54 @@ mod tests {
         let (user, pw) = answer.unwrap();
         assert_eq!(user, "bob");
         assert_eq!(pw.expose(), "pw");
+        // Saved once it worked, and only then.
+        assert!(rx.is_empty());
+        p.login_worked(HostId::new());
+        assert!(rx.is_empty(), "another host's login");
+    }
+
+    #[test]
+    fn a_login_is_saved_only_once_it_worked() {
+        let (p, rx) = prompter();
+        let host = Host {
+            id: HostId::new(),
+            workspace: Default::default(),
+            folder: None,
+            name: "sw1".into(),
+            protocol: opnterm_core::model::Protocol::Ssh,
+            address: "10.0.0.1".into(),
+            port: None,
+            order_key: opnterm_core::order::OrderKey::first(),
+            settings: Default::default(),
+        };
+        let ask = |save: SaveFor| {
+            let fut = p.ask_credentials(&host, None);
+            block(async {
+                let ui = async {
+                    if let PromptRequest::Credentials { reply, .. } = rx.recv().await.unwrap() {
+                        reply
+                            .send(Some(("bob".into(), Secret::from("pw"), save)))
+                            .ok();
+                    }
+                };
+                futures::join!(fut, ui).0
+            })
+        };
+        ask(SaveFor::Host).unwrap();
+        assert!(rx.is_empty(), "saved before it worked");
+        p.login_worked(host.id);
+        match rx.try_recv().unwrap() {
+            PromptRequest::SaveLogin(t) => {
+                assert_eq!((t.host, t.save), (host.id, SaveFor::Host));
+                assert_eq!((t.username.as_str(), t.password.expose()), ("bob", "pw"));
+            }
+            _ => panic!("wrong request"),
+        }
+        // Once, and never when the answer was not to save.
+        p.login_worked(host.id);
+        ask(SaveFor::Nothing).unwrap();
+        p.login_worked(host.id);
+        assert!(rx.is_empty());
     }
 
     #[test]

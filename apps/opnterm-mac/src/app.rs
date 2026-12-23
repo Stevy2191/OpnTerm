@@ -20,6 +20,7 @@ use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::main_layout::{CardHas, DRAWER, Drawer, RailItem, ToolKind, tools_for};
 use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
+use opnterm_core::save_login::TypedLogin;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_core::settings_nav::SettingsPage;
 use opnterm_state::before_update::{self, Kept, undo_confirm_text};
@@ -389,6 +390,9 @@ fn save_trusted_key(
     }
 }
 
+/// What the app says when a login typed by hand could not be saved.
+const LOGIN_NOT_SAVED: &str = "Signed in, but the login was not saved";
+
 /// Runs connection tests for the host editor on the tokio runtime.
 struct AppConnector {
     prompts: async_channel::Sender<PromptRequest>,
@@ -401,11 +405,14 @@ impl Connector for AppConnector {
     }
 
     fn test(&self, plan: ConnectPlan, cx: &mut App, done: TestDone) {
-        let prompter = Arc::new(GpuiPrompter::new(
-            self.prompts.clone(),
-            plan.host.name.clone(),
-            plan.username_hint.clone(),
-        ));
+        let prompter = Arc::new(
+            GpuiPrompter::new(
+                self.prompts.clone(),
+                plan.host.name.clone(),
+                plan.username_hint.clone(),
+            )
+            .without_saving(),
+        );
         let target = target(
             &plan,
             None,
@@ -434,11 +441,14 @@ impl Connector for AppConnector {
 
 impl AppConnector {
     fn run(&self, plan: ConnectPlan, command: String, cx: &mut App, done: opnterm_ui::ExecDone) {
-        let prompter = Arc::new(GpuiPrompter::new(
-            self.prompts.clone(),
-            plan.host.name.clone(),
-            plan.username_hint.clone(),
-        ));
+        let prompter = Arc::new(
+            GpuiPrompter::new(
+                self.prompts.clone(),
+                plan.host.name.clone(),
+                plan.username_hint.clone(),
+            )
+            .without_saving(),
+        );
         let target = target(
             &plan,
             None,
@@ -671,6 +681,8 @@ struct Opening {
     run: Option<(String, String)>,
     plain: bool,
     approval: Vec<uuid::Uuid>,
+    /// The picker of a new pane it takes the place of (#133).
+    into: Option<TabId>,
 }
 
 /// The port forwards running on a terminal tab's connection.
@@ -862,7 +874,20 @@ impl Shell {
         let prompt_loop = cx.spawn(async move |this, cx| {
             while let Ok(req) = prompt_rx.recv().await {
                 let shown = this.update(cx, |shell: &mut Shell, cx| {
-                    let view = cx.new(|cx| PromptDialog::new(req, cx));
+                    let req = match req {
+                        PromptRequest::SaveLogin(login) => {
+                            shell.save_typed_login(&login, cx);
+                            return;
+                        }
+                        r => r,
+                    };
+                    let offer = match &req {
+                        PromptRequest::Credentials { save_on, .. } => {
+                            save_on.and_then(|h| shell.data.read(cx).offer_to_save_login(h))
+                        }
+                        _ => None,
+                    };
+                    let view = cx.new(|cx| PromptDialog::new(req, offer, cx));
                     shell.modals.update(cx, |m, cx| m.show(view, cx));
                 });
                 if shown.is_err() {
@@ -1079,6 +1104,14 @@ impl Shell {
                     let this = cx.weak_entity();
                     Rc::new(move |tab, tool, cx: &mut App| {
                         let _ = this.update(cx, |shell, cx| shell.pick_tool(tab, tool, cx));
+                    })
+                }),
+                on_host_drop: Some({
+                    let this = cx.weak_entity();
+                    Rc::new(move |ws, host, pane, at, cx: &mut App| {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.host_dropped(ws, host, pane, at, cx);
+                        });
                     })
                 }),
                 ..PaneContent::default()
@@ -1504,6 +1537,281 @@ impl Shell {
         });
     }
 
+    /// The open tabs, for the pickers.
+    fn tab_entries(
+        &self,
+        cx: &gpui::App,
+    ) -> Vec<opnterm_core::palette::Entry<opnterm_ui::PaletteTarget>> {
+        use opnterm_core::palette::{Entry, Kind};
+        let mut v = Vec::new();
+        for t in self.workbench.read(cx).tabs() {
+            // A host's tools are tabs of its host tab: picking one shows
+            // that tool there.
+            if t.kind == TabKind::Choose {
+                continue;
+            }
+            let title = match t.kind.tool() {
+                Some(tool) if tool != ToolKind::Terminal => {
+                    format!("{} \u{b7} {}", t.title, tool.label())
+                }
+                _ => t.title.clone(),
+            };
+            v.push(Entry {
+                kind: Kind::Tab,
+                title,
+                detail: String::new(),
+                target: opnterm_ui::PaletteTarget::Tab(t.id),
+            });
+        }
+        v
+    }
+
+    /// Split right or down (#133): a new pane with a picker for what goes
+    /// in it.
+    fn split_choosing(&mut self, dir: SplitDir, cx: &mut Context<Self>) {
+        let (pane, from) = {
+            let w = self.workbench.read(cx);
+            (w.focused(), w.active_tab())
+        };
+        // Not of a pane that is still being chosen for.
+        if from.is_some_and(|t| self.content.choosers.contains_key(&t)) {
+            return;
+        }
+        self.choose_in_split(pane, dir, false, cx);
+    }
+
+    /// Splits `pane` and shows the picker in the new one: its tab.
+    fn choose_in_split(
+        &mut self,
+        pane: opnterm_state::PaneId,
+        dir: SplitDir,
+        before: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<TabId> {
+        let from = self.workbench.read(cx).active_tab();
+        let mut choose = None;
+        self.update(cx, |w| choose = w.split_choose(pane, dir, before));
+        let choose = choose?;
+        let entries = self.pane_entries(from, cx);
+        let view = cx.new(|cx| opnterm_ui::Palette::in_pane(entries, cx));
+        cx.subscribe(&view, move |this, _, pick: &opnterm_ui::PalettePick, cx| {
+            this.pane_pick(choose, pick.target.clone(), cx);
+        })
+        .detach();
+        cx.subscribe(&view, move |this, _, _: &opnterm_ui::Dismissed, cx| {
+            this.update(cx, |w| w.close_choose(choose, from));
+        })
+        .detach();
+        Rc::make_mut(&mut self.content)
+            .choosers
+            .insert(choose, view);
+        cx.notify();
+        Some(choose)
+    }
+
+    /// What a new pane offers: the host of the tab it was split from
+    /// again, a shell here, the open tabs, recent addresses, every host.
+    fn pane_entries(
+        &self,
+        from: Option<TabId>,
+        cx: &gpui::App,
+    ) -> Vec<opnterm_core::palette::Entry<opnterm_ui::PaletteTarget>> {
+        use opnterm_core::palette::{Entry, Kind};
+        use opnterm_ui::PaletteTarget as T;
+        let mut v = Vec::new();
+        let again = from
+            .and_then(|t| self.workbench.read(cx).tab(t))
+            .and_then(|t| t.kind.host())
+            .and_then(|h| Some((self.workspace_of_host(h, cx)?, h)));
+        if let Some((ws, h)) = again {
+            let name = self
+                .data
+                .read(cx)
+                .snapshot(ws)
+                .and_then(|s| s.hosts.iter().find(|x| x.id == h))
+                .or_else(|| self.quick_hosts.get(&h))
+                .map(|x| x.name.clone())
+                .unwrap_or_default();
+            v.push(Entry {
+                kind: Kind::Host,
+                title: "Same host again".into(),
+                detail: name,
+                target: T::Host(ws, h),
+            });
+        }
+        v.push(Entry {
+            kind: Kind::Local,
+            title: if cfg!(target_os = "macos") {
+                "This Mac".into()
+            } else {
+                "This computer".into()
+            },
+            detail: "A shell here".into(),
+            target: T::Local,
+        });
+        v.extend(self.tab_entries(cx));
+        for text in &self.recents.0 {
+            if let Some(t) = opnterm_core::quick::parse_loose(text) {
+                v.push(Entry {
+                    kind: Kind::Recent,
+                    title: text.clone(),
+                    detail: "Recent connection".into(),
+                    target: T::Quick(t),
+                });
+            }
+        }
+        v.extend(self.host_entries(cx));
+        v
+    }
+
+    /// `target` in the place of the picker `choose`.
+    fn pane_pick(
+        &mut self,
+        choose: TabId,
+        target: opnterm_ui::PaletteTarget,
+        cx: &mut Context<Self>,
+    ) {
+        use opnterm_ui::PaletteTarget as T;
+        match target {
+            T::Tab(id) => self.update(cx, |w| w.move_in_place(choose, id)),
+            T::Local => self.update(cx, |w| {
+                w.open_in_place(choose, TabKind::Local, LOCAL_TAB_TITLE.to_string());
+            }),
+            T::Host(ws, h) => self.open_host_at(ws, h, choose, cx),
+            T::Quick(t) => {
+                if let Some(ws) = self.sidebar.read(cx).current_workspace(cx) {
+                    let h = self.quick_host(ws, &t);
+                    self.open_host_at(ws, h, choose, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Opens the host's terminal in the place of the picker `choose`.
+    fn open_host_at(
+        &mut self,
+        ws: WorkspaceId,
+        host: HostId,
+        choose: TabId,
+        cx: &mut Context<Self>,
+    ) {
+        let how = Opening {
+            into: Some(choose),
+            ..Opening::default()
+        };
+        self.open_host_how(ws, host, how, cx);
+    }
+
+    /// Opens the host in a new pane beside `pane` (in that pane when there
+    /// is no room for one more).
+    fn open_host_in_split(
+        &mut self,
+        ws: WorkspaceId,
+        host: HostId,
+        pane: opnterm_state::PaneId,
+        (dir, before): (SplitDir, bool),
+        cx: &mut Context<Self>,
+    ) {
+        match self.choose_in_split(pane, dir, before, cx) {
+            Some(choose) => self.open_host_at(ws, host, choose, cx),
+            None => self.open_host(ws, host, cx),
+        }
+    }
+
+    /// A host dragged from the list onto `pane` (#133).
+    fn host_dropped(
+        &mut self,
+        ws: WorkspaceId,
+        host: HostId,
+        pane: opnterm_state::PaneId,
+        at: Option<(SplitDir, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(side) = at {
+            return self.open_host_in_split(ws, host, pane, side, cx);
+        }
+        self.update(cx, |w| w.focus(pane));
+        // On a picker: that is what goes there.
+        let choose = self
+            .workbench
+            .read(cx)
+            .active_tab()
+            .filter(|t| self.content.choosers.contains_key(t));
+        match choose {
+            Some(c) => self.open_host_at(ws, host, c, cx),
+            None => self.open_host(ws, host, cx),
+        }
+    }
+
+    /// Cmd/Ctrl+Enter in the palette: what was picked, in a split. `false`:
+    /// it is nothing that goes in one, or there is no room.
+    fn pick_in_split(
+        &mut self,
+        target: &opnterm_ui::PaletteTarget,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use opnterm_ui::PaletteTarget as T;
+        let (pane, room) = {
+            let w = self.workbench.read(cx);
+            (w.focused(), w.can_split())
+        };
+        let right = (SplitDir::Horizontal, false);
+        match target {
+            T::Tab(id) => {
+                let mut moved = None;
+                self.update(cx, |w| moved = w.split_moving(*id, pane, right.0, right.1));
+                moved.is_some()
+            }
+            T::Host(ws, h) if room => {
+                self.open_host_in_split(*ws, *h, pane, right, cx);
+                true
+            }
+            T::Quick(t) if room => match self.sidebar.read(cx).current_workspace(cx) {
+                Some(ws) => {
+                    let h = self.quick_host(ws, t);
+                    self.open_host_in_split(ws, h, pane, right, cx);
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The saved hosts of every workspace, for the pickers.
+    fn host_entries(
+        &self,
+        cx: &gpui::App,
+    ) -> Vec<opnterm_core::palette::Entry<opnterm_ui::PaletteTarget>> {
+        let data = self.data.read(cx);
+        let mut v = Vec::new();
+        for w in data.workspaces() {
+            let Some(snap) = data.snapshot(w.id) else {
+                continue;
+            };
+            let space = opnterm_core::same_machine::Space {
+                workspace: w,
+                folders: &snap.folders,
+                hosts: &snap.hosts,
+                credentials: &snap.credentials,
+            };
+            // By name, so equal matches come in a steady order.
+            let mut hosts: Vec<_> = snap.hosts.iter().collect();
+            hosts.sort_by_key(|h| h.name.to_lowercase());
+            for h in hosts {
+                v.push(opnterm_core::palette::Entry {
+                    kind: opnterm_core::palette::Kind::Host,
+                    title: h.name.clone(),
+                    detail: opnterm_core::same_machine::host_detail(&space, h),
+                    target: opnterm_ui::PaletteTarget::Host(w.id, h.id),
+                });
+            }
+        }
+        v
+    }
+
     /// The command palette, over tabs, hosts, snippets, pages and actions.
     fn show_palette(&mut self, cx: &mut Context<Self>) {
         use opnterm_core::palette::{Entry, Kind};
@@ -1514,37 +1822,14 @@ impl Shell {
             detail,
             target,
         };
-        let mut v = Vec::new();
-        for t in self.workbench.read(cx).tabs() {
-            // A host's tools are tabs of its host tab: picking one shows
-            // that tool there.
-            let title = match t.kind.tool() {
-                Some(tool) if tool != ToolKind::Terminal => {
-                    format!("{} \u{b7} {}", t.title, tool.label())
-                }
-                _ => t.title.clone(),
-            };
-            v.push(entry(Kind::Tab, &title, String::new(), T::Tab(t.id)));
-        }
+        let mut v = self.tab_entries(cx);
+        v.extend(self.host_entries(cx));
         {
             let data = self.data.read(cx);
             for w in data.workspaces() {
                 let Some(snap) = data.snapshot(w.id) else {
                     continue;
                 };
-                let space = opnterm_core::same_machine::Space {
-                    workspace: w,
-                    folders: &snap.folders,
-                    hosts: &snap.hosts,
-                    credentials: &snap.credentials,
-                };
-                // By name, so equal matches come in a steady order.
-                let mut hosts: Vec<_> = snap.hosts.iter().collect();
-                hosts.sort_by_key(|h| h.name.to_lowercase());
-                for h in hosts {
-                    let detail = opnterm_core::same_machine::host_detail(&space, h);
-                    v.push(entry(Kind::Host, &h.name, detail, T::Host(w.id, h.id)));
-                }
                 for sn in &snap.snippets {
                     let first = sn.body.lines().next().unwrap_or_default();
                     let detail = format!("{} \u{b7} {first}", w.name);
@@ -1617,7 +1902,10 @@ impl Shell {
         }
         let view = cx.new(|cx| opnterm_ui::Palette::new(v, cx));
         cx.subscribe(&view, |this, _, pick: &opnterm_ui::PalettePick, cx| {
-            this.palette_pick(pick.0.clone(), cx);
+            if pick.split && this.pick_in_split(&pick.target, cx) {
+                return;
+            }
+            this.palette_pick(pick.target.clone(), cx);
         })
         .detach();
         self.modals.update(cx, |m, cx| m.show(view, cx));
@@ -1627,6 +1915,9 @@ impl Shell {
         use opnterm_ui::PaletteTarget as T;
         match t {
             T::Tab(id) => self.update(cx, |w| w.activate(id)),
+            T::Local => self.update(cx, |w| {
+                w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
+            }),
             T::Host(ws, h) => self.open_host(ws, h, cx),
             T::Snippet(sn) => {
                 // No questions: sent to this tab; else the snippets panel,
@@ -2566,6 +2857,21 @@ impl Shell {
     }
 
     /// The status bar line for the active tab.
+    /// Saves a login typed at the sign-in question, now that it worked.
+    fn save_typed_login(&mut self, login: &TypedLogin, cx: &mut Context<Self>) {
+        let saved = self.data.update(cx, |d, cx| {
+            let r = d.save_typed_login(login);
+            cx.notify();
+            r
+        });
+        let why = match saved {
+            Ok(true) => return,
+            Ok(false) => "the workspace was locked or the host is gone".to_string(),
+            Err(e) => e.to_string(),
+        };
+        opnterm_ui::server_close::toast(format!("{LOGIN_NOT_SAVED}: {why}."), None, cx);
+    }
+
     fn status(&self, cx: &App) -> Option<StatusLine> {
         // With no tab open, the bar still shows running tunnels.
         let Some(tab) = self.workbench.read(cx).active_tab() else {
@@ -2615,6 +2921,11 @@ impl Shell {
             Some(t) if matches!(t.kind, TabKind::Metrics(_)) => Some(t.title.clone()),
             _ => None,
         };
+        if self.content.choosers.contains_key(&tab) {
+            line.connection = "New pane".into();
+            line.size = String::new();
+            line.encoding = "";
+        }
         if let Some(name) = metrics {
             line.connection = format!("Metrics \u{b7} {name}");
             line.size = String::new();
@@ -2932,6 +3243,7 @@ impl Shell {
             || !closed_tmux.is_empty()
             || !closed_services.is_empty()
             || !closed_docker.is_empty()
+            || self.content.choosers.keys().any(|t| !open.contains(t))
             || self.content.metrics.keys().any(|t| !open.contains(t))
             || self.content.discovery.keys().any(|t| !open.contains(t))
             || self.content.nmap.keys().any(|t| !open.contains(t))
@@ -2945,6 +3257,7 @@ impl Shell {
             content.terminals.retain(|t, _| open.contains(t));
             content.messages.retain(|t, _| open.contains(t));
             content.files.retain(|t, _| open.contains(t));
+            content.choosers.retain(|t, _| open.contains(t));
             content.tmux.retain(|t, _| open.contains(t));
             content.services.retain(|t, _| open.contains(t));
             content.docker.retain(|t, _| open.contains(t));
@@ -3259,6 +3572,7 @@ impl Shell {
         if matches!(
             ev,
             SidebarEvent::OpenHost(..)
+                | SidebarEvent::OpenInSplit(..)
                 | SidebarEvent::RunQuick(..)
                 | SidebarEvent::OpenLocal
                 | SidebarEvent::QuickConnect(..)
@@ -3277,6 +3591,10 @@ impl Shell {
             SidebarEvent::OpenHost(workspace, host) => self.open_host(*workspace, *host, cx),
             SidebarEvent::RunQuick(workspace, host, command) => {
                 self.run_quick(*workspace, *host, command, cx)
+            }
+            SidebarEvent::OpenInSplit(workspace, host, dir) => {
+                let pane = self.workbench.read(cx).focused();
+                self.open_host_in_split(*workspace, *host, pane, (*dir, false), cx)
             }
             // A host's tools open on its tab: the pane that holds it.
             SidebarEvent::OpenFiles(workspace, host) => {
@@ -3355,6 +3673,16 @@ impl Shell {
         t: &opnterm_core::quick::QuickTarget,
         cx: &mut Context<Self>,
     ) {
+        let id = self.quick_host(workspace, t);
+        self.open_host(workspace, id, cx);
+    }
+
+    /// A host for the typed address `t`, not saved.
+    fn quick_host(
+        &mut self,
+        workspace: WorkspaceId,
+        t: &opnterm_core::quick::QuickTarget,
+    ) -> HostId {
         // Remembered on this computer, newest first.
         self.recents.add(&t.text());
         if let Some(p) = recents_path() {
@@ -3363,7 +3691,7 @@ impl Shell {
         let h = opnterm_core::quick::quick_host(t, workspace);
         let id = h.id;
         self.quick_hosts.insert(id, h);
-        self.open_host(workspace, id, cx);
+        id
     }
 
     /// File › Save Tab as Host: the host editor with the active
@@ -4027,17 +4355,28 @@ impl Shell {
         run: Option<(String, String)>,
         cx: &mut Context<Self>,
     ) {
-        if server.is_some() || self.quick_hosts.contains_key(&host) {
-            let how = Opening {
-                tmux,
-                server,
-                run,
-                ..Opening::default()
-            };
+        let how = Opening {
+            tmux,
+            server,
+            run,
+            ..Opening::default()
+        };
+        self.open_host_how(workspace, host, how, cx);
+    }
+
+    /// Opens the host's tab as `how` says, once no approval rule holds it.
+    fn open_host_how(
+        &mut self,
+        workspace: WorkspaceId,
+        host: HostId,
+        how: Opening,
+        cx: &mut Context<Self>,
+    ) {
+        if how.server.is_some() || self.quick_hosts.contains_key(&host) {
             self.open_host_now(workspace, host, how, cx);
             return;
         }
-        let title = match &run {
+        let title = match &how.run {
             Some((command, _)) => format!("Run {command}"),
             None => "Open a terminal".to_string(),
         };
@@ -4047,7 +4386,7 @@ impl Shell {
             opnterm_proto::approvals::ActionKind::Terminal,
             &title,
         );
-        if let Some((command, _)) = &run {
+        if let Some((command, _)) = &how.run {
             item = item.text(command);
         }
         let this = cx.weak_entity();
@@ -4056,11 +4395,8 @@ impl Shell {
             let ids = ids.to_vec();
             let _ = this.update(cx, |shell, cx| {
                 let how = Opening {
-                    tmux,
-                    server,
-                    run,
                     approval: ids,
-                    ..Opening::default()
+                    ..how
                 };
                 shell.open_host_now(workspace, host, how, cx);
             });
@@ -4083,6 +4419,7 @@ impl Shell {
             run,
             plain,
             approval,
+            into,
         } = how;
         let name = self
             .data
@@ -4097,7 +4434,10 @@ impl Shell {
         };
         let mut tab = None;
         self.update(cx, |w| {
-            tab = Some(w.open(TabKind::Host(host), name.clone()))
+            tab = Some(match into {
+                Some(choose) => w.open_in_place(choose, TabKind::Host(host), name.clone()),
+                None => w.open(TabKind::Host(host), name.clone()),
+            })
         });
         let tab = tab?;
         // A plain tab is never offered a session that runs already.
@@ -5075,6 +5415,7 @@ impl Shell {
                 | TabKind::Docker(h)
                 | TabKind::Metrics(h) => hosts.contains(&h),
                 TabKind::Local
+                | TabKind::Choose
                 | TabKind::Dashboard
                 | TabKind::Discovery
                 | TabKind::Nmap
@@ -5315,14 +5656,10 @@ impl Render for Shell {
             // menu items grey out and the shortcuts do nothing.
             .when(can_split, |d| {
                 d.on_action(cx.listener(|this, _: &SplitRight, _, cx| {
-                    this.update(cx, |w| {
-                        w.split_active(w.focused(), SplitDir::Horizontal);
-                    });
+                    this.split_choosing(SplitDir::Horizontal, cx);
                 }))
                 .on_action(cx.listener(|this, _: &SplitDown, _, cx| {
-                    this.update(cx, |w| {
-                        w.split_active(w.focused(), SplitDir::Vertical);
-                    });
+                    this.split_choosing(SplitDir::Vertical, cx);
                 }))
             })
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| {

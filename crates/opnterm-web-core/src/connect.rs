@@ -47,6 +47,7 @@ impl std::fmt::Debug for Login {
 /// One host on the way.
 #[derive(Clone, Debug)]
 pub struct Hop {
+    pub host: HostId,
     pub name: String,
     pub address: String,
     pub port: u16,
@@ -270,6 +271,7 @@ fn hop(ws: &WorkspaceView, host: &Host, ssh: bool, direct: bool) -> Result<Hop, 
         return Err(PlanError::ProxyCommand(host.id, host.name.clone()));
     }
     Ok(Hop {
+        host: host.id,
         name: host.name.clone(),
         address: host.address.trim().to_string(),
         port: host.effective_port().ok_or(PlanError::NoPort)?,
@@ -407,6 +409,17 @@ pub fn sudo_password_of(ws: &WorkspaceView, host: &Host) -> Option<opnterm_core:
 /// inherited.
 pub fn wants_monitoring(ws: &WorkspaceView, host: &Host) -> bool {
     settings(ws, host).metrics.value
+}
+
+/// Whether signing in to `host` asks for its login: none is saved for it,
+/// its folders or the workspace, or the saved one lacks its password.
+pub fn no_login(ws: &WorkspaceView, host: &Host) -> bool {
+    host.protocol == Protocol::Ssh
+        && match &settings(ws, host).credential.value {
+            ResolvedCredential::AskEveryTime => true,
+            ResolvedCredential::Saved(c) | ResolvedCredential::Own(c) => c.kind.secret_missing(),
+            ResolvedCredential::MissingSaved(_) => false,
+        }
 }
 
 /// Why the server can't sign in to `host` with nobody there, if it can't.

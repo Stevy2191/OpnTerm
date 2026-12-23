@@ -174,6 +174,8 @@ pub(crate) struct Ctx {
     /// Why the workspaces are not handed to the server (#131), and whether
     /// the person said "Not now".
     pub(crate) hand_over: RwSignal<Option<(String, bool)>>,
+    /// The tabs open before the page was refreshed, offered again (#150).
+    pub(crate) reopen: RwSignal<Option<opnterm_web_core::open_tabs::SavedTabs>>,
     /// The question is open (or waits for another one to close).
     asking_hand_over: StoredValue<bool>,
     /// A short note in the status bar ("Address copied").
@@ -308,6 +310,7 @@ impl Ctx {
             error: RwSignal::new(None),
             error_fix: RwSignal::new(None),
             hand_over: RwSignal::new(None),
+            reopen: RwSignal::new(None),
             asking_hand_over: StoredValue::new(false),
             note: RwSignal::new(None),
             signin_note: RwSignal::new(None),
@@ -787,6 +790,7 @@ impl Ctx {
         crate::notices::forget();
         crate::approvals::forget(a.user().id).await;
         crate::history::forget(a.user().id).await;
+        crate::reopen::forget(self);
         drop(a);
         self.clear_clipboard_now();
         self.reset_view();
@@ -906,6 +910,7 @@ fn watch_activity(ctx: Ctx) {
     // Approvals (#110): read every minute while unlocked.
     crate::approvals::start(ctx);
     crate::history::start(ctx);
+    crate::reopen::start(ctx);
     // Changes from other devices, as the apps pick them up (every minute
     // while unlocked).
     set_interval(
@@ -1027,6 +1032,9 @@ pub fn App() -> impl IntoView {
                             })}
                         </p>
                     })}
+                    <Show when=in_vault>
+                        <crate::reopen::Reopen />
+                    </Show>
                     <div class="work">
                         <Show when=page_shown>
                             <crate::frame::Page />

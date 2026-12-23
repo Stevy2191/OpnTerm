@@ -16,6 +16,8 @@ pub enum Kind {
     Page,
     /// New host, Lock, Import SSH config...
     Action,
+    /// A shell on this computer (a new pane's picker).
+    Local,
     /// A recent quick-connect target: connects.
     Recent,
     /// The typed address: quick-connects.
@@ -31,6 +33,7 @@ impl Kind {
             Kind::Snippet => "Snippet",
             Kind::Page => "Go to",
             Kind::Action => "Action",
+            Kind::Local => "Local",
             Kind::Recent => "Recent",
             Kind::Connect => "Connect",
         }

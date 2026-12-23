@@ -101,6 +101,9 @@ button:disabled { opacity: 0.6; cursor: default; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .content > .banner { margin: 12px 16px 0; display: flex; align-items: center; gap: 8px; }
+.content > .banner.reopen { border: 1px solid var(--border); background: var(--card); }
+.content > .banner.reopen span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.content > .banner button.small { flex: none; }
 .content > .banner button.link { margin-left: auto; color: inherit; font-size: calc(16px * var(--z)); }
 .icon-btn {
   background: transparent; border: 0; color: var(--muted); padding: 4px 6px;
@@ -864,6 +867,15 @@ label.file input { padding: 4px; }
 .crumb-sep { color: var(--muted); padding: 0 2px; }
 .crumb-edit { flex: 1; align-self: stretch; background: transparent; border: 0; cursor: text; min-width: 20px; }
 .files-nav .path input { height: 30px; padding: 0 10px; font-size: calc(12.5px * var(--z)); }
+/* Where a login typed at the sign-in question is saved. */
+.save-login { display: flex; flex-direction: column; gap: 6px; }
+.save-login .seg { flex: 1; background: none; border: 0; color: var(--muted); padding: 6px 10px; border-radius: 6px; }
+.save-login .seg.on { background: var(--selected); color: var(--text); font-weight: 600; }
+
+/* In a narrow pane the search and the sort go under the path. */
+.files-wrap.files-narrow .files-nav { flex-wrap: wrap; }
+.files-wrap.files-narrow .files-nav .crumbs, .files-wrap.files-narrow .files-nav .path { min-width: 240px; }
+.files-wrap.files-narrow .files-search { flex: 1; }
 .files-search { width: 180px; flex: none; height: 30px; padding: 0 10px; }
 .files-sort { width: 140px; flex: none; height: 30px; padding: 0 8px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -898,7 +910,7 @@ button.link:hover { text-decoration: underline; }
 .chev-btn.d3 { margin-left: 42px; } .chev-btn.d4 { margin-left: 56px; }
 .chev-btn.d5 { margin-left: 70px; } .chev-btn.d6 { margin-left: 84px; }
 .chev-btn.d7 { margin-left: 98px; } .chev-btn.d8 { margin-left: 112px; }
-.listing { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; border: 2px solid transparent; }
+.listing { container: files-list / inline-size; flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; border: 2px solid transparent; }
 .listing.dropping { border-color: var(--accent); border-style: dashed; background: var(--selected); }
 .listing > .err, .listing > .muted { margin: 8px 12px 0; }
 .naming { gap: 8px; margin: 10px 12px 0; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
@@ -908,6 +920,16 @@ button.link:hover { text-decoration: underline; }
   font-size: calc(11.5px * var(--z)); background: var(--bg); border-bottom: 1px solid var(--border);
 }
 .ftable th:nth-child(3) { width: 72px; } .ftable th:nth-child(4) { width: 150px; } .ftable th:nth-child(5) { width: 100px; }
+/* The name stays; the rest goes as the list gets narrower (#148). */
+@container files-list (max-width: 520px) {
+  .ftable th:nth-child(5), .ftable td:nth-child(5) { display: none; }
+}
+@container files-list (max-width: 430px) {
+  .ftable th:nth-child(4), .ftable td:nth-child(4) { display: none; }
+}
+@container files-list (max-width: 260px) {
+  .ftable th:nth-child(3), .ftable td:nth-child(3) { display: none; }
+}
 .ftable .ftick { width: 34px; padding: 0 0 0 12px; }
 .ftable .ftick input { display: block; width: 14px; height: 14px; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
 .ftable td { height: 28px; padding: 0 12px; vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

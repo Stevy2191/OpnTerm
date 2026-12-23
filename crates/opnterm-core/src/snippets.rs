@@ -163,6 +163,7 @@ pub fn plan_send(
                     | TabKind::Tmux(_)
                     | TabKind::Services(_)
                     | TabKind::Docker(_)
+                    | TabKind::Choose
                     | TabKind::Dashboard
                     | TabKind::Metrics(_)
                     | TabKind::Discovery

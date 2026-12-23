@@ -29,6 +29,7 @@ struct FakePrompter {
     confirm_delay: Duration,
     confirmed: AtomicUsize,
     asked: AtomicUsize,
+    worked: AtomicUsize,
 }
 
 impl FakePrompter {
@@ -38,6 +39,7 @@ impl FakePrompter {
             confirm_delay: Duration::ZERO,
             confirmed: AtomicUsize::new(0),
             asked: AtomicUsize::new(0),
+            worked: AtomicUsize::new(0),
         })
     }
 
@@ -47,6 +49,7 @@ impl FakePrompter {
             confirm_delay: delay,
             confirmed: AtomicUsize::new(0),
             asked: AtomicUsize::new(0),
+            worked: AtomicUsize::new(0),
         })
     }
 }
@@ -79,6 +82,10 @@ impl CredentialPrompter for FakePrompter {
         self.asked.fetch_add(1, Ordering::SeqCst);
         let c = self.creds.clone();
         Box::pin(async move { c })
+    }
+
+    fn login_worked(&self, _: HostId) {
+        self.worked.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -290,9 +297,15 @@ async fn ask_every_time_ssh_opens_and_test_connection() {
     let p = FakePrompter::new(Some(("opnterm", "opnterm")));
     test_connection(&t, p.clone()).await.unwrap();
     assert_eq!(p.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(p.worked.load(Ordering::SeqCst), 1);
 
     let bad = FakePrompter::new(Some(("opnterm", "nope")));
-    let e = test_connection(&t, bad).await.err().unwrap();
+    let e = test_connection(&t, bad.clone()).await.err().unwrap();
+    assert_eq!(
+        bad.worked.load(Ordering::SeqCst),
+        0,
+        "a refused login is never saved"
+    );
     assert_eq!(
         e,
         ConnectError::Ssh(opnterm_ssh::client::SshError::AuthFailed)

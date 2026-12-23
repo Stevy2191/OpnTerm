@@ -589,3 +589,33 @@ fn deleted_and_synced_away_hosts_leave_no_metrics() {
     assert_eq!(rows(&data, b.id), (1, true));
     assert_eq!(data.store().samples::<String>(w.id).unwrap(), ["sample"]);
 }
+
+#[test]
+fn a_typed_login_is_saved_where_the_user_chose() {
+    use opnterm_core::save_login::{SaveFor, TypedLogin};
+    let (_dir, mut data) = temp_data();
+    let w = data.workspaces()[0].clone();
+    let rack = folder(&w, None, "Rack", 1);
+    data.save_folder(&rack).unwrap();
+    let h = host(&w, Some(rack.id), "web1", 1);
+    data.save_host(&h).unwrap();
+    let offer = data.offer_to_save_login(h.id).unwrap();
+    assert_eq!(
+        (offer.start, offer.folder.as_deref()),
+        (SaveFor::Host, Some("Rack"))
+    );
+    let mut login = TypedLogin {
+        host: h.id,
+        save: SaveFor::Folder,
+        username: "root".into(),
+        password: Secret::from("pw-made-up"),
+    };
+    assert!(data.save_typed_login(&login).unwrap());
+    let snap = data.snapshot(w.id).unwrap();
+    assert!(matches!(&snap.folders[0].defaults.credential,
+        CredentialChoice::Own(c) if c.username == "root"));
+    assert_eq!(snap.hosts[0], h, "the host keeps following its folder");
+    // Locked, or gone: said, not lost in silence.
+    login.host = opnterm_core::ids::HostId::new();
+    assert!(!data.save_typed_login(&login).unwrap());
+}

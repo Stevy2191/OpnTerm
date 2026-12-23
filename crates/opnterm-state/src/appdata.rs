@@ -21,6 +21,7 @@ use opnterm_core::model::{
 use opnterm_core::repo::{
     KnownHostEntry, WorkspaceInfo, WorkspaceRepo, WorkspaceSnapshot, workspace_info_id,
 };
+use opnterm_core::save_login::{self, Changed, SaveOffer, TypedLogin};
 use opnterm_core::server_session::ServerSessionRecord;
 use opnterm_core::store::{RecordKind, Store, StoreError};
 use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord};
@@ -1592,6 +1593,29 @@ impl AppData {
 
     pub fn save_folder(&mut self, f: &Folder) -> Result<(), DataError> {
         self.write(f.workspace, |r| r.save_folder(f))
+    }
+
+    /// Where the login of `host`, asked for when connecting, can be saved
+    /// (`None`: nowhere, or its workspace is locked).
+    pub fn offer_to_save_login(&self, host: HostId) -> Option<SaveOffer> {
+        self.workspaces().iter().find_map(|w| {
+            let s = self.snapshot(w.id)?;
+            save_login::offer(host, &s.hosts, &s.folders, w)
+        })
+    }
+
+    /// Saves a login that worked where the user chose. False: the host or
+    /// its folder is gone, or its workspace was locked meanwhile.
+    pub fn save_typed_login(&mut self, login: &TypedLogin) -> Result<bool, DataError> {
+        let changed = self.workspaces().iter().find_map(|w| {
+            let s = self.snapshot(w.id)?;
+            save_login::with_login(login, &s.hosts, &s.folders)
+        });
+        match changed {
+            Some(Changed::Host(h)) => self.save_host(&h).map(|()| true),
+            Some(Changed::Folder(f)) => self.save_folder(&f).map(|()| true),
+            None => Ok(false),
+        }
     }
 
     pub fn save_credential(&mut self, c: &Credential) -> Result<(), DataError> {

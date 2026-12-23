@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use bytes::Bytes;
 use futures::future::BoxFuture;
 use opnterm_connect::{CredentialPrompter, Target};
-use opnterm_core::ids::WorkspaceId;
+use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::Host;
 use opnterm_core::repo::KnownHostEntry;
+use opnterm_core::save_login::{SaveFor, TypedLogin};
 use opnterm_core::secret::Secret;
 use opnterm_core::session::{SessionEvent, SessionInput, TermSize};
 use opnterm_ssh::client::Prompter;
@@ -64,6 +65,24 @@ pub struct PromptField {
     pub echo: bool,
 }
 
+/// One answer to "Save this login for".
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SaveChoice {
+    /// For [`Session::answer_credentials`]: "host", "folder" or "nothing".
+    pub key: String,
+    pub label: String,
+    /// The one to start from.
+    pub start: bool,
+}
+
+fn save_key(to: SaveFor) -> &'static str {
+    match to {
+        SaveFor::Host => "host",
+        SaveFor::Folder => "folder",
+        SaveFor::Nothing => "nothing",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum Prompt {
     /// First connection to this host (or a new key type): trust the key?
@@ -78,7 +97,12 @@ pub enum Prompt {
         other_key_types: Vec<String>,
     },
     /// Username and password for a host that asks every time.
-    Credentials { id: u64, username: Option<String> },
+    Credentials {
+        id: u64,
+        username: Option<String>,
+        /// Where the login can be saved, in order (empty: nowhere).
+        save: Vec<SaveChoice>,
+    },
     /// Questions from the server (one-time codes and the like).
     KeyboardInteractive {
         id: u64,
@@ -147,7 +171,7 @@ impl KeyCode {
 
 enum Pending {
     HostKey(oneshot::Sender<bool>),
-    Credentials(oneshot::Sender<Option<(String, Secret)>>),
+    Credentials(oneshot::Sender<Option<(String, Secret, SaveFor)>>),
     Keyboard(oneshot::Sender<Option<Vec<Secret>>>),
 }
 
@@ -467,6 +491,7 @@ impl Session {
             core: Arc::downgrade(&core),
             workspace,
             username_hint,
+            typed: Arc::default(),
         });
         let task = session.clone();
         let weak = Arc::downgrade(&core);
@@ -495,6 +520,7 @@ impl Session {
             core: Arc::downgrade(&core),
             workspace,
             username_hint,
+            typed: Arc::default(),
         });
         let task = session.clone();
         let handle = core.runtime.handle().clone();
@@ -993,6 +1019,7 @@ impl Session {
             core: origin.core.clone(),
             workspace: origin.workspace,
             username_hint,
+            typed: Arc::default(),
         });
         let weak = origin.core.clone();
         self.run(target, size, prompter, (host_id, route), weak)
@@ -1268,9 +1295,19 @@ impl Session {
         }
     }
 
-    pub fn answer_credentials(&self, id: u64, username: String, password: String) {
+    /// `save`: the key of a [`SaveChoice`]; the login is saved once it has
+    /// signed in.
+    pub fn answer_credentials(&self, id: u64, username: String, password: String, save: String) {
         if let Some(Pending::Credentials(tx)) = self.take_pending(id) {
-            let _ = tx.send(Some((username.trim().to_string(), Secret::from(password))));
+            let save = [SaveFor::Host, SaveFor::Folder]
+                .into_iter()
+                .find(|s| save_key(*s) == save)
+                .unwrap_or_default();
+            let _ = tx.send(Some((
+                username.trim().to_string(),
+                Secret::from(password),
+                save,
+            )));
         }
     }
 
@@ -1533,6 +1570,8 @@ pub(crate) struct MobilePrompter {
     /// Where the host is: its known host keys are saved there.
     workspace: WorkspaceId,
     username_hint: Option<String>,
+    /// A login typed and to be saved, until it is known to work.
+    typed: Arc<Mutex<Option<TypedLogin>>>,
 }
 
 impl Prompter for MobilePrompter {
@@ -1594,9 +1633,24 @@ impl Prompter for MobilePrompter {
 impl CredentialPrompter for MobilePrompter {
     fn ask_credentials(
         &self,
-        _host: &Host,
+        host: &Host,
         username_hint: Option<String>,
     ) -> BoxFuture<'static, Option<(String, Secret)>> {
+        let id = host.id;
+        let offer = self
+            .core
+            .upgrade()
+            .and_then(|c| c.data().offer_to_save_login(id));
+        let save = offer.map_or_else(Vec::new, |o| {
+            o.choices()
+                .into_iter()
+                .map(|(to, label)| SaveChoice {
+                    key: save_key(to).into(),
+                    label,
+                    start: to == o.start,
+                })
+                .collect()
+        });
         let Some(session) = self.session.upgrade() else {
             return Box::pin(async { None });
         };
@@ -1604,8 +1658,30 @@ impl CredentialPrompter for MobilePrompter {
         let rx = session.ask(Pending::Credentials, |id| Prompt::Credentials {
             id,
             username,
+            save,
         });
-        Box::pin(async move { rx.await.ok().flatten() })
+        let typed = self.typed.clone();
+        Box::pin(async move {
+            let (username, password, save) = rx.await.ok().flatten()?;
+            if let Ok(mut t) = typed.lock() {
+                *t = (save != SaveFor::Nothing).then(|| TypedLogin {
+                    host: id,
+                    save,
+                    username: username.clone(),
+                    password: password.clone(),
+                });
+            }
+            Some((username, password))
+        })
+    }
+
+    fn login_worked(&self, host: HostId) {
+        let typed = self.typed.lock().ok().and_then(|mut t| t.take());
+        if let (Some(t), Some(core)) = (typed.filter(|t| t.host == host), self.core.upgrade())
+            && !matches!(core.data().save_typed_login(&t), Ok(true))
+        {
+            eprintln!("OpnTerm: a login that worked was not saved");
+        }
     }
 }
 
@@ -1643,6 +1719,7 @@ impl Session {
             core: origin.core.clone(),
             workspace: origin.workspace,
             username_hint: origin.username_hint.clone(),
+            typed: Arc::default(),
         });
         Ok((origin, prompter))
     }

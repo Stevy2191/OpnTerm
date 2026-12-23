@@ -40,7 +40,13 @@ pub struct DraggedTab {
 /// The tab being dragged, set when a tab drag starts: the panes show their
 /// drop zones only for a tab drag, not for other drags.
 #[derive(Default)]
-pub(crate) struct TabDrag(pub(crate) Option<opnterm_state::TabId>);
+pub(crate) enum TabDrag {
+    #[default]
+    None,
+    Tab(opnterm_state::TabId),
+    /// A host of the list.
+    Host,
+}
 
 impl Global for TabDrag {}
 
@@ -264,6 +270,11 @@ fn tab_element(
                 .text_color(ink(theme.text_muted))
                 .child(">_"),
         ),
+        TabKind::Choose => el.child(crate::icons::icon(
+            crate::icons::layout_preset(LayoutPreset::SideBySide),
+            12.0,
+            ink(theme.text_muted),
+        )),
         TabKind::Dashboard => el.child(
             div()
                 .flex_shrink_0()
@@ -478,7 +489,7 @@ impl RenderOnce for TabStrip {
                         title: tab.title.clone().into(),
                     },
                     |item, _, _, cx| {
-                        cx.set_global(TabDrag(Some(item.tab)));
+                        cx.set_global(TabDrag::Tab(item.tab));
                         let title = item.title.clone();
                         cx.new(|_| TabDragPreview(title))
                     },
@@ -639,13 +650,7 @@ fn split_buttons(wb: &Workbench, theme: &Theme) -> Option<Div> {
     if !wb.can_split() {
         return None;
     }
-    let pane = wb.focused();
-    let moves = wb.entries(pane).len() > 1;
-    let what = if moves {
-        "move this tab into a new pane"
-    } else {
-        "open a new shell in a new pane"
-    };
+    let what = "choose what goes in the new pane";
     let (right_key, down_key) = if cfg!(target_os = "macos") {
         ("\u{2318}D", "\u{21e7}\u{2318}D")
     } else {

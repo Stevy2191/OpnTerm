@@ -21,6 +21,7 @@ use opnterm_web_core::connect::{ConnectPlan, PlanError, TerminalPlan, plan, plan
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::core::main_layout::ToolKind;
 use opnterm_web_core::core::repo::KnownHostEntry;
+use opnterm_web_core::core::save_login::{Changed, SaveFor, SaveOffer, TypedLogin};
 use opnterm_web_core::core::secret::Secret;
 use opnterm_web_core::core::session::CloseReason;
 use opnterm_web_core::core::session::TermSize;
@@ -31,6 +32,7 @@ use opnterm_web_core::core::terminal_behaviour::{
     AutoReconnect, ExitOutcome, KeepTab, SESSION_ENDED_KEEP, StartupOnce, connection_lost,
     history_gate, quick_action_bytes,
 };
+use opnterm_web_core::edit::Change;
 use opnterm_web_core::keys::{self, Button, Mods};
 use opnterm_web_core::look::Lines;
 use opnterm_web_core::panes::{self, Rect};
@@ -246,6 +248,8 @@ pub enum Question {
     Login {
         hop: String,
         username: Option<String>,
+        /// Where the login can be saved, if anywhere.
+        offer: Option<SaveOffer>,
     },
     Keyboard {
         hop: String,
@@ -265,7 +269,7 @@ pub enum Question {
 
 enum Reply {
     Yes(oneshot::Sender<bool>),
-    Login(oneshot::Sender<Option<(String, Secret)>>),
+    Login(oneshot::Sender<Option<(String, Secret, SaveFor)>>),
     Answers(oneshot::Sender<Option<Vec<Secret>>>),
 }
 
@@ -941,6 +945,20 @@ impl Terms {
         })
     }
 
+    /// Whether closing the page loses a terminal: one is connected that
+    /// neither the server nor tmux keeps running (#150).
+    pub fn losing_with_page(&self) -> bool {
+        let setting = crate::look::close_server_tab();
+        self.tabs.with_untracked(|ts| {
+            ts.iter().any(|t| {
+                t.is_terminal()
+                    && t.state == TabState::Open
+                    && t.tmux.is_none()
+                    && (t.server.is_none() || on_close(setting, false) == OnClose::End)
+            })
+        })
+    }
+
     fn remove(&self, id: u32) {
         self.stop_retry(id);
         self.behaviour.update_value(|b| {
@@ -1235,6 +1253,7 @@ pub(crate) fn page_ask(ctx: Ctx, terms: Terms, workspace: WorkspaceId, tab: u32)
         terms,
         workspace,
         tab,
+        typed: Rc::default(),
     })
 }
 
@@ -1244,6 +1263,8 @@ struct PageAsk {
     terms: Terms,
     workspace: WorkspaceId,
     tab: u32,
+    /// A login typed and to be saved, until it is known to work.
+    typed: Rc<RefCell<Option<TypedLogin>>>,
 }
 
 impl Ask for PageAsk {
@@ -1279,18 +1300,59 @@ impl Ask for PageAsk {
 
     fn login(
         &self,
+        host: HostId,
         hop: &str,
         username: Option<String>,
     ) -> LocalBoxFuture<'static, Option<(String, Secret)>> {
+        let offer = self.ctx.with_workspace(self.workspace, |w| {
+            opnterm_web_core::core::save_login::offer(host, &w.hosts, &w.folders, w.workspace_ref())
+        });
         let (tx, rx) = oneshot::channel();
         self.terms.ask(
             Question::Login {
                 hop: hop.to_string(),
                 username,
+                offer: offer.flatten(),
             },
             Reply::Login(tx),
         );
-        Box::pin(async move { rx.await.ok().flatten() })
+        let typed = self.typed.clone();
+        Box::pin(async move {
+            let (username, password, save) = rx.await.ok().flatten()?;
+            *typed.borrow_mut() = (save != SaveFor::Nothing).then(|| TypedLogin {
+                host,
+                save,
+                username: username.clone(),
+                password: password.clone(),
+            });
+            Some((username, password))
+        })
+    }
+
+    fn login_worked(&self, host: HostId) {
+        let typed = self.typed.borrow_mut().take();
+        let Some(login) = typed.filter(|t| t.host == host) else {
+            return;
+        };
+        let changed = self.ctx.with_workspace(self.workspace, |w| {
+            opnterm_web_core::core::save_login::with_login(&login, &w.hosts, &w.folders)
+        });
+        let ctx = self.ctx;
+        let failed = move |why: String| {
+            ctx.error.set(Some(format!(
+                "Signed in, but the login was not saved: {why}"
+            )));
+        };
+        let change = match changed.flatten() {
+            Some(Changed::Host(h)) => Change::Host(h),
+            Some(Changed::Folder(f)) => Change::Folder(f),
+            None => return failed("the host is gone.".into()),
+        };
+        ctx.change(change, move |r| {
+            if let Err(e) = r {
+                failed(e.to_string());
+            }
+        });
     }
 
     fn keyboard_interactive(
@@ -1556,58 +1618,116 @@ fn open_host_as(
     };
     ctx.error.set(None);
     leptos::task::spawn_local(async move {
-        if p.unencrypted() {
-            let ok = terms
-                .yes_no(Question::Telnet {
-                    host: p.target.name.clone(),
-                })
-                .await
-                .unwrap_or(false);
-            if !ok {
-                return;
-            }
-        }
-        // A rule may hold opening a terminal until someone approves (#110).
-        let item = crate::approvals::Item::new(
-            workspace,
-            host,
-            opnterm_web_core::proto::approvals::ActionKind::Terminal,
-            "Open a terminal",
+        open_planned(
+            ctx,
+            terms,
+            (workspace, host),
+            place,
+            p,
+            title,
+            quick_first,
+            None,
         )
-        .detail(p.run.as_deref().unwrap_or_default());
-        let approved = match crate::approvals::gate(ctx, vec![item]).await {
-            Ok(ids) => ids,
-            Err(why) => {
-                ctx.error.set(Some(why));
-                return;
-            }
-        };
-        let tab = Tab {
-            id: 0,
-            title: title.unwrap_or_else(|| p.target.name.clone()),
-            workspace,
-            host,
-            state: TabState::Connecting,
-            tmux: p.tmux_session.clone(),
-            files: false,
-            tmux_list: None,
-            services: false,
-            docker: false,
-            run: p.run.clone(),
-            server: None,
-            parent: None,
-        };
-        // The terminal view starts the connection once it is on the page.
-        terms.add_tab(tab, place, |id| {
-            if let Some(bytes) = quick_first {
-                QUICK_FIRST.with(|m| m.borrow_mut().insert(id, bytes));
-            }
-            PENDING.with(|m| m.borrow_mut().insert(id, p));
-            if !approved.is_empty() {
-                APPROVED.with(|m| m.borrow_mut().insert(id, approved));
-            }
-        });
+        .await;
     });
+}
+
+/// Opens a tab connecting as `p` says (attached to `server`'s session while
+/// that runs), once its questions are answered. The tab, unless one was a no.
+#[allow(clippy::too_many_arguments)]
+async fn open_planned(
+    ctx: Ctx,
+    terms: Terms,
+    (workspace, host): (WorkspaceId, HostId),
+    place: Place,
+    p: ConnectPlan,
+    title: Option<String>,
+    quick_first: Option<Vec<u8>>,
+    server: Option<uuid::Uuid>,
+) -> Option<u32> {
+    if p.unencrypted() {
+        let ok = terms
+            .yes_no(Question::Telnet {
+                host: p.target.name.clone(),
+            })
+            .await
+            .unwrap_or(false);
+        if !ok {
+            return None;
+        }
+    }
+    // A rule may hold opening a terminal until someone approves (#110).
+    let item = crate::approvals::Item::new(
+        workspace,
+        host,
+        opnterm_web_core::proto::approvals::ActionKind::Terminal,
+        "Open a terminal",
+    )
+    .detail(p.run.as_deref().unwrap_or_default());
+    let approved = match crate::approvals::gate(ctx, vec![item]).await {
+        Ok(ids) => ids,
+        Err(why) => {
+            ctx.error.set(Some(why));
+            return None;
+        }
+    };
+    let tab = Tab {
+        id: 0,
+        title: title.unwrap_or_else(|| p.target.name.clone()),
+        workspace,
+        host,
+        state: TabState::Connecting,
+        tmux: p.tmux_session.clone(),
+        files: false,
+        tmux_list: None,
+        services: false,
+        docker: false,
+        run: p.run.clone(),
+        server,
+        parent: None,
+    };
+    // The terminal view starts the connection once it is on the page.
+    let id = terms.add_tab(tab, place, |id| {
+        if let Some(bytes) = quick_first {
+            QUICK_FIRST.with(|m| m.borrow_mut().insert(id, bytes));
+        }
+        PENDING.with(|m| m.borrow_mut().insert(id, p));
+        if !approved.is_empty() {
+            APPROVED.with(|m| m.borrow_mut().insert(id, approved));
+        }
+    });
+    Some(id)
+}
+
+/// Opens again a terminal that was open before the page was refreshed
+/// (#150): in its tmux session, with its command, or attached to its
+/// session on the server.
+pub(crate) async fn open_again(
+    ctx: Ctx,
+    terms: Terms,
+    t: &opnterm_web_core::open_tabs::SavedTab,
+) -> Option<u32> {
+    let mut p = match ctx.with_workspace(t.workspace, |w| plan_for(ctx, w, t.host, &[])) {
+        Some(Ok(p)) => p,
+        Some(Err(e)) => {
+            ctx.plan_error(t.workspace, &e);
+            return None;
+        }
+        None => return None,
+    };
+    p.tmux_session = t.tmux.clone();
+    p.run = t.run.clone();
+    open_planned(
+        ctx,
+        terms,
+        (t.workspace, t.host),
+        Place::Here,
+        p,
+        Some(t.title.clone()),
+        None,
+        t.server,
+    )
+    .await
 }
 
 /// `[{ type, name, bytes }]` from term.js as (extension, bytes); others
@@ -2998,7 +3118,40 @@ fn Dialog(id: u32, q: Question) -> impl IntoView {
             }
             .into_any()
         }
-        Question::Login { hop, username } => {
+        Question::Login {
+            hop,
+            username,
+            offer,
+        } => {
+            let save = RwSignal::new(offer.as_ref().map_or(SaveFor::Nothing, |o| o.start));
+            let choices = offer.map(|o| {
+                let segs = o
+                    .choices()
+                    .into_iter()
+                    .map(|(to, label)| {
+                        view! {
+                            <button
+                                type="button"
+                                class="seg"
+                                class:on=move || save.get() == to
+                                aria-pressed=move || (save.get() == to).to_string()
+                                on:click=move |_| save.set(to)
+                            >
+                                {label}
+                            </button>
+                        }
+                    })
+                    .collect_view();
+                view! {
+                    <div class="save-login">
+                        <span class="muted small">"Save this login for"</span>
+                        <div class="segs" role="group" aria-label="Save this login for">{segs}</div>
+                    </div>
+                }
+            });
+            let note = choices
+                .is_none()
+                .then(|| view! { <p class="muted small">"Used for this connection only; nothing is saved."</p> });
             let user: NodeRef<leptos::html::Input> = NodeRef::new();
             let pw: NodeRef<leptos::html::Input> = NodeRef::new();
             let has_user = username.is_some();
@@ -3007,7 +3160,7 @@ fn Dialog(id: u32, q: Question) -> impl IntoView {
                 let (Some(u), Some(p)) = (user.get(), pw.get()) else {
                     return;
                 };
-                let answer = (u.value(), Secret::from(p.value()));
+                let answer = (u.value(), Secret::from(p.value()), save.get_untracked());
                 p.set_value("");
                 terms.answer(id, |r| {
                     if let Reply::Login(tx) = r {
@@ -3017,7 +3170,7 @@ fn Dialog(id: u32, q: Question) -> impl IntoView {
             };
             view! {
                 <h2>{format!("Sign in to {hop}")}</h2>
-                <p class="muted small">"Used for this connection only; nothing is saved."</p>
+                {note}
                 <form on:submit=submit>
                     <label>
                         "Username"
@@ -3039,6 +3192,7 @@ fn Dialog(id: u32, q: Question) -> impl IntoView {
                             autofocus=has_user
                         />
                     </label>
+                    {choices}
                     <div class="actions">
                         <button type="submit">"Sign in"</button>
                         <button type="button" class="secondary" on:click=move |_| cancel()>

@@ -53,6 +53,7 @@ pub mod repo;
 pub mod run_book;
 pub mod run_history;
 pub mod same_machine;
+pub mod save_login;
 pub mod scheduled_jobs;
 pub mod scripts;
 pub mod secret;

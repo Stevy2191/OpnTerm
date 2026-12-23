@@ -529,6 +529,23 @@ function contextMenu(term, el, clip) {
   return close;
 }
 
+// A line's height in font sizes, as in the apps (TERMINAL_LINE_HEIGHT).
+const LINE_HEIGHT = 1.65;
+
+// xterm.js multiplies `lineHeight` with the font's own height, which is
+// more than its size: the factor that makes lines as high as the apps'.
+function evenLines(term) {
+  const own = term._core?._charSizeService?.height;
+  if (!own) { return; }
+  const dpr = window.devicePixelRatio || 1;
+  const want = Math.round(term.options.fontSize * LINE_HEIGHT);
+  // Its rounding: the character's height up, the line's down.
+  const factor = Math.max(1, (Math.round(want * dpr) + 0.01) / Math.ceil(own * dpr));
+  if (Math.abs(factor - term.options.lineHeight) > 0.0001) {
+    term.options.lineHeight = factor;
+  }
+}
+
 const FALLBACK_FONTS = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace';
 
 globalThis.opntermTerm = {
@@ -540,7 +557,7 @@ globalThis.opntermTerm = {
       cursorStyle: (theme && theme.cursorStyle) || 'block',
       fontFamily: FALLBACK_FONTS,
       fontSize: (theme && theme.fontSize) || 13,
-      lineHeight: 1.65,
+      lineHeight: 1.25,
       scrollback: (theme && theme.scrollback) || 5000,
       theme: xtermTheme(theme),
       // Decorations (highlighting) are proposed API.
@@ -551,6 +568,9 @@ globalThis.opntermTerm = {
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
+    // Measured again for another font, size or zoom.
+    term._core?._charSizeService?.onCharSizeChange?.(() => evenLines(term));
+    evenLines(term);
     const clip = clipboard(term, el);
     osc52(term, el);
     images(el, clip);

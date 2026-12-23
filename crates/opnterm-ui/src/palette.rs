@@ -4,11 +4,14 @@
 //! Up and Down move, Enter opens, Esc closes. The search is the web
 //! page's (`opnterm_core::palette`); the window makes the entries and acts
 //! on the one picked ([`PalettePick`]).
+//!
+//! A split's new pane shows the same list to choose what goes in it
+//! ([`Palette::in_pane`], #133).
 
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::Snippet;
@@ -28,6 +31,8 @@ const MAX: usize = 50;
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaletteTarget {
     Tab(TabId),
+    /// A shell on this computer.
+    Local,
     Host(WorkspaceId, HostId),
     Snippet(Snippet),
     Dashboard,
@@ -46,13 +51,21 @@ pub enum PaletteTarget {
     ClearRecents,
 }
 
-/// The entry picked; the palette closes itself.
-pub struct PalettePick(pub PaletteTarget);
+/// The entry picked; the palette closes itself, a pane's picker stays
+/// until what was picked takes its place.
+pub struct PalettePick {
+    pub target: PaletteTarget,
+    /// Picked with Cmd/Ctrl+Enter: in a split.
+    pub split: bool,
+}
 
 pub struct Palette {
     entries: Vec<Entry<PaletteTarget>>,
     field: Entity<TextField>,
     at: usize,
+    scroll: ScrollHandle,
+    /// In a split's new pane, not a dialog.
+    in_pane: bool,
     _sub: Subscription,
 }
 
@@ -70,19 +83,41 @@ impl Palette {
         let field = cx.new(|cx| {
             TextField::new("", cx).placeholder("Hosts, tabs, snippets, or user@host\u{2026}")
         });
-        let sub = cx.subscribe(&field, |this: &mut Self, _, ev, cx| match ev {
-            TextFieldEvent::Submit => this.pick(this.at, cx),
-            TextFieldEvent::Cancel => cx.emit(Dismissed),
-            TextFieldEvent::Changed => {
-                this.at = 0;
-                cx.notify();
-            }
-        });
+        let sub = cx.subscribe(&field, Self::field_event);
         Palette {
             entries,
             field,
             at: 0,
+            scroll: ScrollHandle::new(),
+            in_pane: false,
             _sub: sub,
+        }
+    }
+
+    /// The picker of a split's new pane: `entries` stay in their order
+    /// until something is typed.
+    pub fn in_pane(entries: Vec<Entry<PaletteTarget>>, cx: &mut Context<Self>) -> Self {
+        let mut me = Self::new(entries, cx);
+        me.in_pane = true;
+        me.field = {
+            let field = cx.new(|cx| {
+                TextField::new("", cx)
+                    .placeholder("What goes here: a host, an open tab, or user@host\u{2026}")
+            });
+            me._sub = cx.subscribe(&field, Self::field_event);
+            field
+        };
+        me
+    }
+
+    fn field_event(&mut self, _: Entity<TextField>, ev: &TextFieldEvent, cx: &mut Context<Self>) {
+        match ev {
+            TextFieldEvent::Submit => self.pick(self.at, false, cx),
+            TextFieldEvent::Cancel => cx.emit(Dismissed),
+            TextFieldEvent::Changed => {
+                self.at = 0;
+                cx.notify();
+            }
         }
     }
 
@@ -95,6 +130,9 @@ impl Palette {
             .into_iter()
             .cloned()
             .collect();
+        if text.is_empty() && self.in_pane {
+            return v;
+        }
         if text.is_empty() {
             // Recents, then "Clear", then the rest, each in its order.
             let rank = |e: &Entry<PaletteTarget>| match (e.kind, &e.target) {
@@ -120,21 +158,24 @@ impl Palette {
         v
     }
 
-    fn pick(&mut self, i: usize, cx: &mut Context<Self>) {
-        let Some(t) = self.found(cx).get(i).map(|e| e.target.clone()) else {
+    fn pick(&mut self, i: usize, split: bool, cx: &mut Context<Self>) {
+        let Some(target) = self.found(cx).get(i).map(|e| e.target.clone()) else {
             return;
         };
         // The pick goes first: Dismissed closes the modal, which drops the
         // palette, and GPUI drops a dropped entity's listeners before it
         // delivers events still queued, so a pick sent after it was lost.
-        cx.emit(PalettePick(t));
-        cx.emit(Dismissed);
+        cx.emit(PalettePick { target, split });
+        if !self.in_pane {
+            cx.emit(Dismissed);
+        }
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let n = self.found(cx).len();
         if n > 0 {
             self.at = (self.at as isize + by).rem_euclid(n as isize) as usize;
+            self.scroll.scroll_to_item(self.at);
             cx.notify();
         }
     }
@@ -157,8 +198,10 @@ impl Render for Palette {
             .flex_col()
             // A steady height: the dialog is centred, so a list that
             // shrank as you typed made it jump.
-            .h(px(420.0))
+            .when(!self.in_pane, |d| d.h(px(420.0)))
+            .when(self.in_pane, |d| d.flex_1().min_h_0())
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .p(px(4.0));
         for (i, kind, title, detail) in found {
             list = list.child(
@@ -179,7 +222,9 @@ impl Render for Palette {
                             cx.notify();
                         }
                     }))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx)))
+                    .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                        this.pick(i, e.modifiers().secondary(cx), cx)
+                    }))
                     .child(
                         div()
                             .w(px(64.0))
@@ -201,27 +246,74 @@ impl Render for Palette {
                     ),
             );
         }
-        backdrop().child(
-            modal_panel(620.0, &theme)
-                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
-                    match e.keystroke.key.as_str() {
-                        "down" => this.step(1, cx),
-                        "up" => this.step(-1, cx),
-                        _ => return,
-                    }
-                    cx.stop_propagation();
-                }))
-                .child(div().p(px(12.0)).child(self.field.clone()))
-                .child(list)
-                .when(empty, |d| {
-                    d.child(
-                        div()
-                            .px(px(16.0))
-                            .pb(px(12.0))
-                            .text_color(theme.text_muted)
-                            .child("Nothing matches."),
-                    )
-                }),
-        )
+        let keys = cx.listener(|this, e: &KeyDownEvent, _, cx| {
+            match e.keystroke.key.as_str() {
+                "down" => this.step(1, cx),
+                "up" => this.step(-1, cx),
+                "enter" if e.keystroke.modifiers.secondary(cx) && !this.in_pane => {
+                    this.pick(this.at, true, cx)
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+        });
+        let nothing = empty.then(|| {
+            div()
+                .px(px(16.0))
+                .pb(px(12.0))
+                .text_color(theme.text_muted)
+                .child("Nothing matches.")
+        });
+        let hint = |text: &'static str| {
+            div()
+                .flex_shrink_0()
+                .px(px(16.0))
+                .py(px(8.0))
+                .text_size(px(11.0))
+                .text_color(theme.text_muted)
+                .child(text)
+        };
+        if self.in_pane {
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .items_center()
+                .bg(theme.bg)
+                .font_family(theme.ui_font.clone())
+                .text_size(theme.ui_size)
+                .text_color(theme.text)
+                .capture_key_down(keys)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .max_w(px(620.0))
+                        .child(div().p(px(12.0)).child(self.field.clone()))
+                        .child(list)
+                        .children(nothing)
+                        .child(hint("Enter opens it here \u{b7} Esc closes this pane")),
+                )
+                .into_any_element();
+        }
+        backdrop()
+            .child(
+                modal_panel(620.0, &theme)
+                    .capture_key_down(keys)
+                    .child(div().p(px(12.0)).child(self.field.clone()))
+                    .child(list)
+                    .children(nothing)
+                    .child(hint(if cfg!(target_os = "macos") {
+                        "Enter opens it \u{b7} \u{2318}Enter opens it in a split"
+                    } else {
+                        "Enter opens it \u{b7} Ctrl+Enter opens it in a split"
+                    })),
+            )
+            .into_any_element()
     }
 }

@@ -46,6 +46,8 @@ use crate::widgets::{ButtonKind, button, checkbox, tooltip};
 pub enum SidebarEvent {
     /// Open a tab connected to the host.
     OpenHost(WorkspaceId, HostId),
+    /// Open the host in a new pane, right of or below the focused one.
+    OpenInSplit(WorkspaceId, HostId, opnterm_state::SplitDir),
     /// Open the host's Files tab (SFTP).
     OpenFiles(WorkspaceId, HostId),
     /// Open the host's tmux session browser.
@@ -111,6 +113,16 @@ const CARD_BUTTON: f32 = 24.0;
 const CARD_BUTTON_GAP: f32 = 4.0;
 /// The host list's side padding inside the drawer.
 const LIST_PAD_X: f32 = 8.0;
+
+impl DraggedRow {
+    /// The host dragged, if it is one.
+    pub(crate) fn host(&self) -> Option<(WorkspaceId, HostId)> {
+        match self.node {
+            NodeRef::Host(h) => Some((self.workspace, h)),
+            NodeRef::Folder(_) => None,
+        }
+    }
+}
 
 struct DragPreview(SharedString);
 
@@ -1140,6 +1152,12 @@ impl SidebarView {
                 self.edit_host(w, None, folder, cx)
             }
             (MenuItem::Connect, MenuTarget::Node(w, NodeRef::Host(h))) => self.open_host(w, h, cx),
+            (MenuItem::SplitRight, MenuTarget::Node(w, NodeRef::Host(h))) => cx.emit(
+                SidebarEvent::OpenInSplit(w, h, opnterm_state::SplitDir::Horizontal),
+            ),
+            (MenuItem::SplitDown, MenuTarget::Node(w, NodeRef::Host(h))) => cx.emit(
+                SidebarEvent::OpenInSplit(w, h, opnterm_state::SplitDir::Vertical),
+            ),
             (MenuItem::OpenFiles, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::OpenFiles(w, h))
             }
@@ -1822,6 +1840,10 @@ impl SidebarView {
             label: name.to_string().into(),
         };
         row.on_drag(item, |item, _, _, cx| {
+            cx.set_global(match item.node {
+                NodeRef::Host(_) => crate::tabs::TabDrag::Host,
+                NodeRef::Folder(_) => crate::tabs::TabDrag::None,
+            });
             let label = item.label.clone();
             cx.new(|_| DragPreview(label))
         })
@@ -2220,6 +2242,10 @@ impl SidebarView {
                         )
                     });
                 let mut items = vec![(MenuItem::Connect, "Open terminal".to_string())];
+                if self.workbench.read(cx).can_split() {
+                    items.push((MenuItem::SplitRight, "Open in split: right".to_string()));
+                    items.push((MenuItem::SplitDown, "Open in split: below".to_string()));
+                }
                 if ssh {
                     items.push((MenuItem::OpenFiles, "Open files".to_string()));
                     items.push((MenuItem::OpenTmux, "tmux sessions".to_string()));
@@ -2322,6 +2348,8 @@ enum MenuItem {
     NewFolder,
     NewHost,
     Connect,
+    SplitRight,
+    SplitDown,
     OpenFiles,
     OpenTmux,
     OpenServices,

@@ -158,7 +158,7 @@ fn sealed_hop(
             ResolvedCredential::Saved(c) | ResolvedCredential::Own(c) => c,
             ResolvedCredential::AskEveryTime => {
                 return Err(format!(
-                    "{name} asks for its login when connecting, which the server can\u{2019}t do"
+                    "{name} has no saved login, so the server can\u{2019}t sign in to it"
                 ));
             }
             ResolvedCredential::MissingSaved(_) => {
@@ -191,7 +191,7 @@ fn sealed_hop(
             }
             CredentialKind::AskEveryTime => {
                 return Err(format!(
-                    "{name} asks for its login when connecting, which the server can\u{2019}t do"
+                    "{name} has no saved login, so the server can\u{2019}t sign in to it"
                 ));
             }
         };

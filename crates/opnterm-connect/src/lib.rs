@@ -90,6 +90,10 @@ pub trait CredentialPrompter: Prompter {
         username_hint: Option<String>,
     ) -> BoxFuture<'static, Option<(String, Secret)>>;
 
+    /// `host` was signed in to with the login just asked for: save it now
+    /// if the user chose to. Never called for one that was refused.
+    fn login_worked(&self, _host: HostId) {}
+
     /// The same prompter, its questions titled for the jump host `name`
     /// ("bastion: password"). `None` keeps this one's titles.
     fn for_hop(&self, _name: &str) -> Option<Arc<dyn CredentialPrompter>> {
@@ -710,6 +714,7 @@ async fn sign_in(
         approve(host, c, &*prompter).await?;
     }
     let (username, auth) = resolve_auth(host, &settings.credential.value, &*prompter).await?;
+    let asking = prompter.clone();
     let (stream, proxy_errors) = match command {
         Some(c) => {
             let (s, errors) = start_proxy(&c, host, port, Some(&username))?;
@@ -756,6 +761,7 @@ async fn sign_in(
     };
     let error = match with_deadline(connecting, &in_prompt).await {
         Ok(Ok((client, known, network))) => {
+            asking.login_worked(host.id);
             return Ok(SignedIn {
                 client,
                 known,

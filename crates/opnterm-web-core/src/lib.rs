@@ -66,6 +66,7 @@ pub mod lock;
 pub mod look;
 pub mod metrics;
 pub mod on_server;
+pub mod open_tabs;
 pub mod panes;
 pub mod passkey;
 #[cfg(target_arch = "wasm32")]

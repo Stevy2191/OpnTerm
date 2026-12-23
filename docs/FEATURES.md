@@ -4,6 +4,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 
 **Terminal**
 - Local shell tab (your login shell), tabs and split panes
+- **Splitting asks what goes in the new pane** (desktop): the same host again (press
+  Enter), a shell on this computer, an open tab, or any host or `user@host` you type. Esc
+  closes the pane. Skip the question with **Open in split: right / below** in a host's
+  menu, by dragging a host from the list onto the edge of a pane, or with ⌘Enter
+  (Ctrl+Enter on Linux and Windows) in **Go to**.
 - Scrollback (10,000 lines by default), search, selection, copy and paste with a
   confirmation for multi-line pastes, zoom, clickable URLs
 - Optional copy on select and right-click paste (Settings > Terminal); otherwise a
@@ -19,6 +24,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   open a terminal without saving a host first. The password is asked for, with the
   user filled in. **Save Tab as Host** (File menu; **Save as host...** in the tab's
   menu on the web page) keeps it.
+- **Save a login where you type it.** When a host has no saved login, the sign-in
+  question asks what to do with the one you type: **This host**, **All of** its folder
+  (every host in the folder then uses it) or **Don't save**. It is saved only once it
+  has signed in, so a mistyped password never is. In a server workspace that is all the
+  server needs to check the host and run its scripts, whichever app you added it from.
 - The **Server** tab (View > Server; the **Server** button on the web page) shows
   what runs on the OpnTerm server for you as three cards: **Running
   sessions** ("4 of 20 allowed", with a bar that turns amber one below the limit
@@ -83,6 +93,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   you pinned (long-press a host, **Pin to top**; pins stay on the phone) and what
   needs a look: an update, the networks that are up, servers that are locked or
   offline.
+- With the phone on its side and the keyboard up, the session bar and the status line
+  make way, so the terminal keeps its room above the keys. They come back when the
+  keyboard goes.
 - The phone's **Tools** has two sections. **On a host**: Files, Docker, Services,
   **Host Metrics** and **Tunnels**,
   each opening on a host picked from a **Pick a host** sheet (search by name or
@@ -246,6 +259,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   The apps ask before they follow a server that was put back, and keep a copy first.
 - **Android** has no way back: the system refuses an older version over a newer one.
 
+**Network discovery**
+- Each device gets a type and, when the scan can tell, the system it runs. A **Virtual
+  machine** runs on another machine, whatever its system (Linux, Windows); a
+  **Hypervisor** (Proxmox, VMware ESXi) is what runs them. Change a type that is wrong in
+  the device's details.
+
 **Nmap** (desktop)
 - The **Nmap** icon in the bar on the left, or **Scan with nmap** in the right-click menu
   of a device in Discovery or in a host's menu, which fills in the target.
@@ -300,7 +319,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   and not checked, and how many need attention) and then a card per host (or a table
   that scrolls sideways, the host column pinned). A host that needs attention says why
   on its own card, and its dot in the sidebar turns orange. Hosts the server can't
-  check yet say why.
+  check yet say why; one with no saved login has a button to save it.
 - Every host gets a quick up/down check (30 s by default). SSH hosts also run one
   read-only command every 60 s that reads CPU, memory, disks and Docker containers;
   it never uses sudo and changes nothing. Turn this off per host or folder (host

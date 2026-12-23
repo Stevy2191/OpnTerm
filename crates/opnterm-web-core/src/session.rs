@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use futures::channel::{mpsc, oneshot};
 use futures::future::{BoxFuture, Either, LocalBoxFuture, select};
 use futures::{FutureExt, StreamExt};
+use opnterm_core::ids::HostId;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
 use opnterm_core::session::{CloseReason, TermSize};
@@ -51,12 +52,17 @@ pub trait Ask {
     /// The host shows another key than the one trusted for it: replace the
     /// saved key with `changed.got` and connect?
     fn host_key_changed(&self, hop: &str, changed: ChangedKey) -> LocalBoxFuture<'static, bool>;
-    /// A username and password for `hop` (`None`: cancelled).
+    /// A username and password for `hop`, the host `host` (`None`:
+    /// cancelled).
     fn login(
         &self,
+        host: HostId,
         hop: &str,
         username: Option<String>,
     ) -> LocalBoxFuture<'static, Option<(String, Secret)>>;
+    /// The login just asked for signed in to `host`: save it now if the
+    /// user chose to.
+    fn login_worked(&self, host: HostId);
     /// Answers to the server's questions (`None`: cancelled).
     fn keyboard_interactive(
         &self,
@@ -497,7 +503,7 @@ async fn credentials(hop: &Hop, ask: &Rc<dyn Ask>) -> Result<(String, SshAuth), 
         ),
         Login::Ask { username } => {
             let (u, p) = ask
-                .login(&hop.name, username.clone())
+                .login(hop.host, &hop.name, username.clone())
                 .await
                 .ok_or("Cancelled.")?;
             (u, SshAuth::Password(p))
@@ -567,6 +573,7 @@ async fn sign_in(
         .await
         .ok_or_else(|| format!("{} did not answer in time.", hop.name))?
         .map_err(|e| ssh_error(&hop.name, e))?;
+    ask.login_worked(hop.host);
     Ok(Conn {
         handle,
         shared,

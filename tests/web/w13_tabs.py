@@ -89,10 +89,10 @@ with Browser(1500, 900) as b:
                 raise
     print("3 Ctrl+Shift+D and E split, and the shells did not get Ctrl+D")
 
-    # The app's line height and padding.
+    # The app's line height (whole pixels) and padding.
     row = b.js("(() => { const r = document.querySelector('.tabview:not(.hidden) .xterm-rows > div');"
                " return r.getBoundingClientRect().height; })()")
-    assert row >= 13 * 1.65, row
+    assert row == round(13 * 1.65), row
     pad = b.js("getComputedStyle(document.querySelector('.tabview:not(.hidden) .term')).padding")
     assert pad == "14px 18px", pad
     # xterm.js fits the rows inside the padding, not over it.

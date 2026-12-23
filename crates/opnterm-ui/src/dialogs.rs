@@ -10,6 +10,8 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
     Styled, Subscription, Task, Window, div, prelude::*, px,
 };
+use opnterm_core::ids::HostId;
+use opnterm_core::save_login::{SaveFor, SaveOffer, TypedLogin};
 use opnterm_core::secret::Secret;
 use opnterm_state::{
     HostKeyAnswer, TRUST_DELAY, host_key_keypress, host_key_prompt_text, trust_allowed,
@@ -20,6 +22,7 @@ use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::widgets::{
     ButtonKind, backdrop, button, caption, disabled, error_text, field, modal_footer, modal_panel,
+    segment, segments,
 };
 
 /// Emitted by a modal when it should be closed.
@@ -253,9 +256,13 @@ impl Render for ConfirmDialog {
 pub enum PromptRequest {
     Credentials {
         host: String,
+        /// The host the login could be saved on, if any.
+        save_on: Option<HostId>,
         username: Option<String>,
-        reply: oneshot::Sender<Option<(String, Secret)>>,
+        reply: oneshot::Sender<Option<(String, Secret, SaveFor)>>,
     },
+    /// No question: a login typed above worked, and is to be saved.
+    SaveLogin(TypedLogin),
     KeyboardInteractive {
         host: String,
         name: String,
@@ -291,8 +298,11 @@ pub enum PromptRequest {
 enum PromptKind {
     Credentials {
         host: String,
-        reply: Option<oneshot::Sender<Option<(String, Secret)>>>,
+        offer: Option<SaveOffer>,
+        save: SaveFor,
+        reply: Option<oneshot::Sender<Option<(String, Secret, SaveFor)>>>,
     },
+    Nothing,
     Keyboard {
         host: String,
         name: String,
@@ -342,11 +352,14 @@ impl Focusable for PromptDialog {
 }
 
 impl PromptDialog {
-    pub fn new(req: PromptRequest, cx: &mut Context<Self>) -> Self {
+    /// `offer`: where the login asked for can be saved.
+    pub fn new(req: PromptRequest, offer: Option<SaveOffer>, cx: &mut Context<Self>) -> Self {
         let mut fields = Vec::new();
         let kind = match req {
+            PromptRequest::SaveLogin(_) => PromptKind::Nothing,
             PromptRequest::Credentials {
                 host,
+                save_on: _,
                 username,
                 reply,
             } => {
@@ -355,6 +368,8 @@ impl PromptDialog {
                 fields.push(cx.new(|cx| TextField::new("", cx).masked().placeholder("Password")));
                 PromptKind::Credentials {
                     host,
+                    save: offer.as_ref().map_or(SaveFor::Nothing, |o| o.start),
+                    offer,
                     reply: Some(reply),
                 }
             }
@@ -466,7 +481,8 @@ impl PromptDialog {
         }
         let answers: Vec<String> = (0..self.fields.len()).map(|i| self.text(i, cx)).collect();
         match &mut self.kind {
-            PromptKind::Credentials { reply, .. } => {
+            PromptKind::Nothing => {}
+            PromptKind::Credentials { reply, save, .. } => {
                 if answers[0].trim().is_empty() {
                     return;
                 }
@@ -474,6 +490,7 @@ impl PromptDialog {
                     let _ = r.send(Some((
                         answers[0].trim().to_string(),
                         Secret::from(answers[1].clone()),
+                        *save,
                     )));
                 }
             }
@@ -495,6 +512,7 @@ impl PromptDialog {
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
         match &mut self.kind {
+            PromptKind::Nothing => {}
             PromptKind::Credentials { reply, .. } => {
                 if let Some(r) = reply.take() {
                     let _ = r.send(None);
@@ -551,11 +569,30 @@ impl Render for PromptDialog {
         let mut body = div().flex().flex_col().gap(px(12.0)).p(px(20.0));
         let accept_label: String;
         match &self.kind {
-            PromptKind::Credentials { host, .. } => {
+            PromptKind::Nothing => accept_label = String::new(),
+            PromptKind::Credentials {
+                host, offer, save, ..
+            } => {
                 body = body
                     .child(title_el(format!("Sign in to {host}")))
                     .child(field("Username", self.fields[0].clone(), &theme))
                     .child(field("Password", self.fields[1].clone(), &theme));
+                if let Some(o) = offer {
+                    let mut row = segments(&theme);
+                    for (i, (to, label)) in o.choices().into_iter().enumerate() {
+                        row = row.child(
+                            segment(("save-login", i), label, *save == to, true, &theme).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if let PromptKind::Credentials { save, .. } = &mut this.kind {
+                                        *save = to;
+                                        cx.notify();
+                                    }
+                                }),
+                            ),
+                        );
+                    }
+                    body = body.child(field("Save this login for", row, &theme));
+                }
                 accept_label = s.get("connect", false).to_string();
             }
             PromptKind::Keyboard {

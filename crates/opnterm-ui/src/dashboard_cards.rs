@@ -1247,7 +1247,11 @@ impl DashboardView {
 }
 
 /// The locked panel's text.
-const LOCKED_BODY: &str = "Unlock it to see its hosts, metrics and alerts. This Mac's local shell works without unlocking.";
+const LOCKED_BODY: &str = if cfg!(target_os = "macos") {
+    "Unlock it to see its hosts, metrics and alerts. This Mac's local shell works without unlocking."
+} else {
+    "Unlock it to see its hosts, metrics and alerts. This computer's local shell works without unlocking."
+};
 
 #[cfg(test)]
 mod tests {
