@@ -176,7 +176,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   terminal offers the host's **Sudo password** if it has one (set in the host editor,
   for hosts that sign in with a key), else the password it signs in with. Press Enter
   to fill it, or Esc (or just start typing) to enter it yourself. Off by default; works
-  inside tmux too. On the phone it shows as **Fill the sudo password** over the
+  inside tmux too. With the shared keyboard on, Enter fills every pane that asks, each
+  with its own host's password. On the phone it shows as **Fill the sudo password** over the
   terminal. A session the server runs offers only the host's own sudo password.
 - **A host's About** (desktop, web page and phone, synced): **tags** (type one and
   press Enter), a **colour** and an **icon** from a fixed set, **notes**, and **Listed
@@ -400,7 +401,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 **Snippets**
 - A Snippets panel on the right (⌥⌘S, or View > Snippets) with the commands you send
   often. Send to this pane, to the panes the **Shared keyboard** button in the tab row is sharing
-  with (**Shared (n)**), or to all tabs; sending to
+  with (**Shared (n)**, picked for you while the shared keyboard is on), or to all tabs; sending to
   several tabs asks first, and disconnected tabs are skipped and reported
   ("Sent to 2 of 3 tabs (1 disconnected)")
 - `{name}` in a snippet asks for a value before sending (`int {port}`). Other braces,

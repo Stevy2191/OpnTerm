@@ -135,6 +135,10 @@ pub enum TerminalEvent {
     /// host types it into the other panes of the group too
     /// ([`TerminalView::type_shared_key`]).
     Typed(gpui::Keystroke),
+    /// The offer to fill the sudo password was answered with a key: filled
+    /// with Enter, or put away. For the shared keyboard: the other panes
+    /// that offer theirs do the same ([`TerminalView::answer_shared_sudo`]).
+    AnsweredSudo { fill: bool },
     /// Text was pasted into the session, for the shared keyboard
     /// ([`TerminalView::paste_shared`]).
     Pasted(String),
@@ -2011,20 +2015,20 @@ impl TerminalView {
             match k.key.as_str() {
                 "enter" if !m.modified() => {
                     self.fill_sudo(cx);
+                    cx.emit(TerminalEvent::AnsweredSudo { fill: true });
                     cx.stop_propagation();
                     return;
                 }
                 "escape" => {
-                    self.sudo_offer = false;
-                    self.sudo_quiet = true;
-                    cx.notify();
+                    self.put_offer_away(cx);
+                    cx.emit(TerminalEvent::AnsweredSudo { fill: false });
                     cx.stop_propagation();
                     return;
                 }
                 // Typing the password by hand: step aside.
                 _ => {
-                    self.sudo_offer = false;
-                    self.sudo_quiet = true;
+                    self.put_offer_away(cx);
+                    cx.emit(TerminalEvent::AnsweredSudo { fill: false });
                 }
             }
         }
@@ -2068,9 +2072,45 @@ impl TerminalView {
             && !self.sudo_offer
     }
 
+    /// Takes the offer down until the prompt is gone.
+    fn put_offer_away(&mut self, cx: &mut Context<Self>) {
+        self.sudo_offer = false;
+        self.sudo_quiet = true;
+        cx.notify();
+    }
+
+    /// Another pane of the shared keyboard group answered its offer to fill
+    /// the sudo password: if this one offers its own too, it is filled (or
+    /// put away) here as well. No password goes from one pane to another.
+    pub fn answer_shared_sudo(&mut self, fill: bool, cx: &mut Context<Self>) {
+        if !self.sudo_offer
+            || self.closed.is_some()
+            || self.search.is_some()
+            || self.pending_paste.is_some()
+        {
+            return;
+        }
+        if fill {
+            self.user_active();
+            self.fill_sudo(cx);
+        } else {
+            self.put_offer_away(cx);
+        }
+    }
+
     /// Types a key from another pane of the shared keyboard group, encoded
-    /// for this terminal's own mode (see [`Self::takes_shared_input`]).
+    /// for this terminal's own mode (see [`Self::takes_shared_input`]). At a
+    /// sudo prompt with the offer showing, only Enter and Esc count: they
+    /// answer it, as they would in this pane.
     pub fn type_shared_key(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) {
+        if self.sudo_offer {
+            match k.key.as_str() {
+                "enter" if !k.modifiers.modified() => self.answer_shared_sudo(true, cx),
+                "escape" => self.answer_shared_sudo(false, cx),
+                _ => {}
+            }
+            return;
+        }
         if !self.takes_shared_input() {
             return;
         }

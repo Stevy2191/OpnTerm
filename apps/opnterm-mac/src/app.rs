@@ -1925,8 +1925,9 @@ impl Shell {
             }),
             T::Host(ws, h) => self.open_host(ws, h, cx),
             T::Snippet(sn) => {
-                // No questions: sent to this tab; else the snippets panel,
-                // which asks for the values.
+                // No questions: sent where typing goes (this tab, or the
+                // panes sharing the keyboard); else the snippets panel, which
+                // asks for the values.
                 let text = opnterm_core::snippets::placeholders(&sn.body)
                     .is_empty()
                     .then(|| {
@@ -1934,12 +1935,13 @@ impl Shell {
                             .ok()
                     })
                     .flatten();
+                let target = SendTarget::like_typing(self.workbench.read(cx));
                 match text {
                     Some(text) => self.snippets_event(
                         &SnippetsEvent::Send {
                             name: sn.name,
                             text,
-                            target: SendTarget::ThisTab,
+                            target,
                             save: None,
                             snippet: Some(sn.id),
                         },
@@ -3514,6 +3516,11 @@ impl Shell {
             TerminalEvent::Typed(key) => {
                 for v in self.shared_targets(tab, cx) {
                     v.update(cx, |v, cx| v.type_shared_key(key, cx));
+                }
+            }
+            TerminalEvent::AnsweredSudo { fill } => {
+                for v in self.shared_targets(tab, cx) {
+                    v.update(cx, |v, cx| v.answer_shared_sudo(*fill, cx));
                 }
             }
             TerminalEvent::Pasted(text) => {

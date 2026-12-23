@@ -627,9 +627,39 @@ impl Terms {
         }
     }
 
+    /// Fills tab `id`'s sudo prompt and gives its terminal the keyboard.
+    fn fill_sudo(&self, id: u32) {
+        self.type_sudo_password(id);
+        self.with_term(id, |t| t.focus());
+    }
+
+    /// The offer in tab `from` was answered with a key: filled with Enter,
+    /// or put away. The other panes of the shared keyboard group that offer
+    /// to fill their sudo password do the same, each with its own.
+    fn answer_shared_sudo(&self, from: u32, fill: bool) {
+        let targets = self.bench.with_untracked(|b| b.input_targets(tab_id(from)));
+        for t in targets.into_iter().map(|t| t.0 as u32) {
+            if t != from && self.offers_sudo(t) && self.takes_shared_input(t) {
+                self.answer_sudo(t, fill);
+            }
+        }
+    }
+
+    fn answer_sudo(&self, id: u32, fill: bool) {
+        if fill {
+            self.type_sudo_password(id);
+        } else {
+            self.drop_sudo_offer(id, true);
+        }
+    }
+
+    fn offers_sudo(&self, id: u32) -> bool {
+        self.sudo_offer.with_untracked(|o| o.contains(&id))
+    }
+
     /// Types the saved password and Enter into tab `id`'s sudo prompt. It is
     /// not kept in the command history or typed into shared panes.
-    fn fill_sudo(&self, id: u32) {
+    fn type_sudo_password(&self, id: u32) {
         let pw = self
             .behaviour
             .with_value(|b| b.get(&id).and_then(|t| t.plan.sudo_password.clone()));
@@ -642,7 +672,6 @@ impl Terms {
             bytes.push(b'\r');
             s.send(bytes);
         }
-        self.with_term(id, |t| t.focus());
     }
 
     /// Types the startup snippet once a prompt shows (looked for a moment
@@ -1103,12 +1132,21 @@ impl Terms {
 
     /// Keys typed (or pasted) in tab `from`, already sent there: the
     /// other panes of the shared keyboard group get them too, when `from`
-    /// is in it. Each gets the same bytes.
+    /// is in it. Each gets the same bytes, but one offering to fill its
+    /// sudo password only takes Enter and Esc, which answer that offer.
     fn type_shared(&self, from: u32, bytes: &[u8]) {
         let targets = self.bench.with_untracked(|b| b.input_targets(tab_id(from)));
         for t in targets.into_iter().map(|t| t.0 as u32) {
-            if t != from && self.takes_shared_input(t) {
-                self.send_to(t, bytes);
+            if t == from || !self.takes_shared_input(t) {
+                continue;
+            }
+            match bytes {
+                b"\r" if self.offers_sudo(t) => self.answer_sudo(t, true),
+                b"\x1b" if self.offers_sudo(t) => self.answer_sudo(t, false),
+                _ if self.offers_sudo(t) => {}
+                _ => {
+                    self.send_to(t, bytes);
+                }
             }
         }
     }
@@ -2674,13 +2712,22 @@ fn TerminalView(id: u32) -> impl IntoView {
             let s = terms
                 .live
                 .with_value(|l| l.get(&id).and_then(|l| l.session.clone()));
-            if terms.sudo_offer.with_untracked(|o| o.contains(&id)) {
+            if terms.offers_sudo(id) {
                 // The offer: Enter fills, Esc lets you type, any other key is
                 // typing the password by hand.
                 match d.to_vec().as_slice() {
-                    b"\r" => return terms.fill_sudo(id),
-                    b"\x1b" => return terms.drop_sudo_offer(id, true),
-                    _ => terms.drop_sudo_offer(id, true),
+                    b"\r" => {
+                        terms.fill_sudo(id);
+                        return terms.answer_shared_sudo(id, true);
+                    }
+                    b"\x1b" => {
+                        terms.drop_sudo_offer(id, true);
+                        return terms.answer_shared_sudo(id, false);
+                    }
+                    _ => {
+                        terms.drop_sudo_offer(id, true);
+                        terms.answer_shared_sudo(id, false);
+                    }
                 }
             }
             if let Some(s) = s {
