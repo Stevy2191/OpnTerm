@@ -111,10 +111,6 @@ impl Monitor {
         lock(&self.hosts).retain(|(u, _), _| u != uid);
     }
 
-    pub fn forget_all(&self) {
-        lock(&self.hosts).clear();
-    }
-
     fn refused(&self, uid: &str, host: Uuid) -> Option<String> {
         lock(&self.hosts)
             .get(&(uid.to_string(), host))
@@ -252,16 +248,6 @@ pub fn spawn(state: State) {
 /// One round: starts a check of each monitored host that is due and not
 /// still busy.
 pub async fn round(state: &State) {
-    // Monitoring off (#83): no checks, and no connections kept open.
-    if !state
-        .db
-        .call(|c| super::monitoring_on(c))
-        .await
-        .unwrap_or(true)
-    {
-        lock(&state.monitor.hosts).clear();
-        return;
-    }
     let Ok(accounts) = open::moved_accounts(state).await else {
         return;
     };
@@ -507,33 +493,6 @@ pub async fn prune(state: &State) -> Result<usize, AppError> {
         .await
 }
 
-/// Why the server checks none of `uid`'s hosts, if it doesn't: the same
-/// conditions as [`super::permitted`], said apart.
-async fn not_checking(state: &State, uid: &str) -> Result<Option<NotChecking>, AppError> {
-    let uid = uid.to_string();
-    let (on, allowed) = state
-        .db
-        .call(move |c| {
-            let allowed: bool = c
-                .query_row(
-                    "SELECT server_sessions FROM users WHERE id = ?1 AND disabled = 0",
-                    [&uid],
-                    |r| r.get(0),
-                )
-                .unwrap_or(false);
-            let policy = super::read_policy(c)?;
-            Ok((policy.on, allowed))
-        })
-        .await?;
-    Ok(if !on {
-        Some(NotChecking::SessionsOff)
-    } else if !allowed {
-        Some(NotChecking::NotAllowed)
-    } else {
-        None
-    })
-}
-
 /// A host's latest sample and the ones before it within the attention
 /// window.
 type Found = (HostSample, Vec<HostSample>);
@@ -544,14 +503,13 @@ type Found = (HostSample, Vec<HostSample>);
 pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMetrics>, AppError> {
     let uid = user.uid.clone();
     let now = now_ms();
-    let mut not_checking = not_checking(&state, &user.uid).await?;
-    let monitoring_off = !state.db.call(|c| super::monitoring_on(c)).await?;
+    let mut not_checking = None;
     let watched = match watched_of(&state, &user.uid).await {
         Ok(w) => w,
         // Said with the reasons, not as an error: the apps ask this every
         // minute.
         Err(AppError::Api(ErrorCode::NotMoved, _)) => {
-            not_checking.get_or_insert(NotChecking::NotMoved);
+            not_checking = Some(NotChecking::NotMoved);
             Vec::new()
         }
         Err(e) => return Err(e),
@@ -611,7 +569,7 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
         hosts,
         not_checking,
         waiting,
-        monitoring_off,
+        monitoring_off: false,
     }))
 }
 

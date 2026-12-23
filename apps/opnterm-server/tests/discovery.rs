@@ -64,30 +64,6 @@ fn member(s: &Server, dir: &std::path::Path, email: &str) -> (String, String) {
     (access(&v), user_id(&v))
 }
 
-fn allow(s: &Server, admin: &str, user: &str, allowed: bool) {
-    let (st, v) = s.put_auth(
-        &format!("/v1/admin/users/{user}/discovery"),
-        admin,
-        &json!({"allowed": allowed}),
-    );
-    assert_eq!(st, 200, "{v}");
-}
-
-fn settings(s: &Server, admin: &str, enabled: bool, shared: bool, scheduled: bool) {
-    let (st, v) = s.put_auth(
-        "/v1/admin/settings",
-        admin,
-        &json!({"registration_open": false, "require_2fa": false,
-                "discovery": {"enabled": enabled, "shared_inventory": shared,
-                              "scheduled_scans": scheduled}}),
-    );
-    assert_eq!(st, 200, "{v}");
-    assert_eq!(
-        v["discovery"],
-        json!({"enabled": enabled, "shared_inventory": shared, "scheduled_scans": scheduled})
-    );
-}
-
 fn start(s: &Server, token: &str, targets: &str, ports: &str) -> (u16, Value) {
     s.post_auth(
         "/v1/discovery/scans",
@@ -138,99 +114,6 @@ fn networks(s: &Server, token: &str) -> Vec<Value> {
     let (st, v) = s.get_auth("/v1/discovery/networks", token);
     assert_eq!(st, 200, "{v}");
     v["networks"].as_array().unwrap().clone()
-}
-
-#[test]
-fn who_may_use_discovery() {
-    let dir = tempfile::tempdir().unwrap();
-    let (s, _admin, reg) = with_admin(dir.path());
-    let a = access(&reg);
-    let (m, mid) = member(&s, dir.path(), "member@example.com");
-
-    let (st, v) = s.get_auth("/v1/discovery", &a);
-    assert_eq!(st, 200, "{v}");
-    assert_eq!(v["allowed"], true, "{v}");
-    assert_eq!(v["network"], "bridge");
-    assert_eq!(v["max_addresses"], 1024);
-    assert!(v["interfaces"].is_array());
-
-    // A member needs Allow discovery.
-    let (_, v) = s.get_auth("/v1/discovery", &m);
-    assert_eq!(v["allowed"], false, "{v}");
-    assert!(
-        v["why_not"].as_str().unwrap().contains("not allowed"),
-        "{v}"
-    );
-    let (st, v) = start(&s, &m, "10.0.0.1", "22");
-    assert_eq!((st, v["code"].as_str()), (403, Some("forbidden")), "{v}");
-    let (st, _) = s.get_auth("/v1/discovery/networks", &m);
-    assert_eq!(st, 403);
-    let (_, users) = s.get_auth("/v1/admin/users", &a);
-    let row = |id: &str| {
-        users["users"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|u| u["id"] == id)
-            .cloned()
-            .unwrap()
-    };
-    assert_eq!(row(&mid)["discovery"], false);
-    allow(&s, &a, &mid, true);
-    let (_, users) = s.get_auth("/v1/admin/users", &a);
-    assert_eq!(
-        users["users"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|u| u["id"] == mid)
-            .unwrap()["discovery"],
-        true
-    );
-    let (_, v) = s.get_auth("/v1/discovery", &m);
-    assert_eq!(v["allowed"], true, "{v}");
-    // Only admins allow it.
-    let (st, _) = s.put_auth(
-        &format!("/v1/admin/users/{mid}/discovery"),
-        &m,
-        &json!({"allowed": true}),
-    );
-    assert_eq!(st, 403);
-
-    // An admin turns discovery off: nobody may scan, admins included.
-    let (_, v) = s.get_auth("/v1/admin/settings", &a);
-    assert_eq!(
-        v["discovery"],
-        json!({"enabled": true, "shared_inventory": false, "scheduled_scans": false})
-    );
-    settings(&s, &a, false, false, false);
-    for t in [&a, &m] {
-        let (_, v) = s.get_auth("/v1/discovery", t);
-        assert_eq!(v["allowed"], false, "{v}");
-        assert!(
-            v["why_not"]
-                .as_str()
-                .unwrap()
-                .contains("turned network discovery off")
-        );
-        let (st, _) = start(&s, t, "10.0.0.1", "22");
-        assert_eq!(st, 403);
-    }
-    settings(&s, &a, true, false, false);
-
-    // A disabled account is refused before anything else.
-    let (st, v) = s.post_auth(
-        &format!("/v1/admin/users/{mid}/disable"),
-        &a,
-        &json!({"disabled": true}),
-    );
-    assert_eq!(st, 200, "{v}");
-    let (st, v) = s.get_auth("/v1/discovery", &m);
-    assert_eq!(
-        (st, v["code"].as_str()),
-        (403, Some("account_disabled")),
-        "{v}"
-    );
 }
 
 #[test]
@@ -538,10 +421,8 @@ fn asking_the_router_is_for_the_scans_owner() {
     let dir = tempfile::tempdir().unwrap();
     let (s, _admin, reg) = with_admin_env(dir.path(), &[ALLOW_HERE, NO_ROUTERS]);
     let a = access(&reg);
-    let (m1, id1) = member(&s, dir.path(), "one@example.com");
-    let (m2, id2) = member(&s, dir.path(), "two@example.com");
-    allow(&s, &a, &id1, true);
-    allow(&s, &a, &id2, true);
+    let (m1, _id1) = member(&s, dir.path(), "one@example.com");
+    let (m2, _id2) = member(&s, dir.path(), "two@example.com");
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port().to_string();
     // A port that accepts and says nothing keeps the scan running a while.
@@ -556,10 +437,7 @@ fn asking_the_router_is_for_the_scans_owner() {
     assert_eq!(end["info"]["state"], "finished", "{end}");
     assert!(end["result"]["router_answered"].is_null(), "{end}");
 
-    // Another account: not found, also with Shared inventory and an admin.
-    let (st, _) = s.post_auth(&path, &m2, &body);
-    assert_eq!(st, 404);
-    settings(&s, &a, true, true, false);
+    // Another account: not found, an admin's too.
     let (st, _) = s.post_auth(&path, &m2, &body);
     assert_eq!(st, 404);
     let (st, _) = s.post_auth(&path, &a, &body);
@@ -751,76 +629,11 @@ fn the_community_is_not_in_the_answer_or_the_log() {
 }
 
 #[test]
-fn shared_inventory() {
-    let dir = tempfile::tempdir().unwrap();
-    let (s, _admin, reg) = with_admin_env(dir.path(), &[ALLOW_HERE]);
-    let a = access(&reg);
-    let (m1, id1) = member(&s, dir.path(), "one@example.com");
-    let (m2, id2) = member(&s, dir.path(), "two@example.com");
-    allow(&s, &a, &id1, true);
-    allow(&s, &a, &id2, true);
-    let l = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = l.local_addr().unwrap().port().to_string();
-
-    let end = scan(&s, &m1, &port);
-    let net = here(&end)["network"].as_i64().unwrap();
-    assert_eq!(networks(&s, &m1).len(), 1);
-    assert!(networks(&s, &m2).is_empty());
-    let seen_by_admin = networks(&s, &a);
-    assert_eq!(seen_by_admin.len(), 1);
-    assert_eq!(
-        (
-            seen_by_admin[0]["email"].as_str(),
-            seen_by_admin[0]["mine"].as_bool()
-        ),
-        (Some("one@example.com"), Some(false))
-    );
-    let (st, _) = s.get_auth(&format!("/v1/discovery/networks/{net}"), &m2);
-    assert_eq!(st, 404);
-    let (st, _) = s.delete_auth(&format!("/v1/discovery/networks/{net}"), &m2);
-    assert_eq!(st, 404);
-    // Without Shared inventory, the second member's scan is their own.
-    let end = scan(&s, &m2, &port);
-    let own = here(&end)["network"].as_i64().unwrap();
-    assert_ne!(own, net);
-    let (st, _) = s.delete_auth(&format!("/v1/discovery/networks/{own}"), &m2);
-    assert_eq!(st, 200);
-
-    settings(&s, &a, true, true, false);
-    let seen = networks(&s, &m2);
-    assert_eq!(seen.len(), 1, "{seen:?}");
-    assert_eq!(seen[0]["email"], "one@example.com");
-    // Their scan adds to the one inventory.
-    let end = scan(&s, &m2, &port);
-    assert_eq!(here(&end)["network"].as_i64(), Some(net));
-    assert_eq!(here(&end)["status"], "known");
-    assert_eq!(networks(&s, &a).len(), 1);
-    // And the scans are seen by everyone allowed.
-    let (_, list) = s.get_auth("/v1/discovery/scans", &m1);
-    assert!(
-        list["scans"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|x| x["email"] == "two@example.com"),
-        "{list}"
-    );
-    // Taking discovery away: the member sees nothing more.
-    allow(&s, &a, &id2, false);
-    let (st, _) = s.get_auth("/v1/discovery/networks", &m2);
-    assert_eq!(st, 403);
-}
-
-#[test]
 fn scheduled_scans() {
     let dir = tempfile::tempdir().unwrap();
     let (s, _admin, reg) = with_admin_env(dir.path(), &[ALLOW_HERE]);
     let a = access(&reg);
     let body = json!({"targets": "127.0.0.1", "ports": "22", "every_minutes": 60, "enabled": true});
-    // Off until an admin turns them on.
-    let (st, v) = s.post_auth("/v1/discovery/schedules", &a, &body);
-    assert_eq!(st, 403, "{v}");
-    settings(&s, &a, true, false, true);
     let (st, v) = s.post_auth(
         "/v1/discovery/schedules",
         &a,
@@ -936,7 +749,7 @@ fn history_and_wake() {
     let dir = tempfile::tempdir().unwrap();
     let (s, _admin, reg) = with_admin_env(dir.path(), &[ALLOW_HERE]);
     let a = access(&reg);
-    let (m, mid) = member(&s, dir.path(), "member@example.com");
+    let (m, _mid) = member(&s, dir.path(), "member@example.com");
     let admin_id = user_id(&reg);
     let net: i64 = {
         let c = rusqlite::Connection::open(db_path(dir.path())).unwrap();
@@ -1023,10 +836,7 @@ fn history_and_wake() {
     assert_eq!((st, v["code"].as_str()), (403, Some("forbidden")), "{v}");
     let (st, _) = wake(&a, "mac/ff:ff:ff:ff:ff:ff");
     assert_eq!(st, 404);
-    // A member: not allowed, then allowed but not their network.
-    let (st, _) = wake(&m, "mac/a4:83:e7:01:02:03");
-    assert_eq!(st, 403);
-    allow(&s, &a, &mid, true);
+    // Another account: not their network.
     let (st, _) = wake(&m, "mac/a4:83:e7:01:02:03");
     assert_eq!(st, 404);
 }
@@ -1074,8 +884,7 @@ fn switches_and_the_topology() {
     let dir = tempfile::tempdir().unwrap();
     let (s, _admin, reg) = with_admin_env(dir.path(), &[ALLOW_HERE]);
     let a = access(&reg);
-    let (m, mid) = member(&s, dir.path(), "member@example.com");
-    allow(&s, &a, &mid, true);
+    let (m, _mid) = member(&s, dir.path(), "member@example.com");
     let (_core_rt, core_port) = fake_switch("sw-core", "lab-ro");
     let (_access_rt, access_port) = fake_switch("sw-access", "lab-ro");
     let sw = |name: &str, port: u16, community: &str| {
@@ -1083,13 +892,7 @@ fn switches_and_the_topology() {
                "community": community})
     };
 
-    // Only admins add switches; what they type is checked.
-    let (st, _) = s.post_auth(
-        "/v1/discovery/switches",
-        &m,
-        &sw("core", core_port, "lab-ro"),
-    );
-    assert_eq!(st, 403);
+    // What is typed is checked.
     let (st, v) = s.post_auth(
         "/v1/discovery/switches",
         &a,
@@ -1152,14 +955,17 @@ fn switches_and_the_topology() {
             );
         }
     }
-    // Members see the switches, without secrets.
-    let (st, v) = s.get_auth("/v1/discovery/switches", &m);
+    // The list has no secrets, and another account's is its own.
+    let (st, v) = s.get_auth("/v1/discovery/switches", &a);
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["switches"].as_array().unwrap().len(), 2, "{v}");
     assert!(!v.to_string().contains("lab-ro"), "{v}");
+    let (_, v) = s.get_auth("/v1/discovery/switches", &m);
+    assert_eq!(v["switches"], json!([]));
+    let (_, v) = s.get_auth("/v1/discovery/topology", &m);
+    assert_eq!(v["switches"], json!([]));
 
-    // The map: one link, each address on its port; an admin sees every
-    // address.
+    // The map: one link, each address on its port.
     let (st, t) = s.get_auth("/v1/discovery/topology", &a);
     assert_eq!(st, 200, "{t}");
     let links = t["links"].as_array().unwrap();
@@ -1189,15 +995,14 @@ fn switches_and_the_topology() {
         "access_point"
     );
 
-    // A member sees the devices of their own inventory, and how many
-    // others there are.
+    // Devices of the inventory have their names there.
     {
         let c = rusqlite::Connection::open(db_path(dir.path())).unwrap();
         c.busy_timeout(Duration::from_secs(5)).unwrap();
         c.execute(
             "INSERT INTO discovery_networks (owner, subnet, first_seen, last_seen)
              VALUES (?1, '10.0.0.0/24', 1, 2)",
-            [&mid],
+            [&user_id(&reg)],
         )
         .unwrap();
         let net = c.last_insert_rowid();
@@ -1217,7 +1022,7 @@ fn switches_and_the_topology() {
         )
         .unwrap();
     }
-    let (st, t) = s.get_auth("/v1/discovery/topology", &m);
+    let (st, t) = s.get_auth("/v1/discovery/topology", &a);
     assert_eq!(st, 200, "{t}");
     let desk = port_of(&t, "sw-core", "ge-0/0/1");
     assert_eq!(
@@ -1226,13 +1031,6 @@ fn switches_and_the_topology() {
                 "kind": "windows_pc"}]),
         "{desk}"
     );
-    let ap = port_of(&t, "sw-core", "ge-0/0/2");
-    assert!(ap["devices"].as_array().unwrap().is_empty(), "{ap}");
-    assert_eq!(ap["hidden"], 2, "{ap}");
-    // A member without discovery sees nothing.
-    allow(&s, &a, &mid, false);
-    let (st, _) = s.get_auth("/v1/discovery/topology", &m);
-    assert_eq!(st, 403);
 
     // A change without a community keeps the saved one; a wrong one says
     // so on the switch.
@@ -1267,9 +1065,9 @@ fn switches_and_the_topology() {
     );
     assert!(!v.to_string().contains("not-it"), "{v}");
 
-    // Removed by an admin only.
+    // Removed by its owner only.
     let (st, _) = s.delete_auth(&format!("/v1/discovery/switches/{acc}"), &m);
-    assert_eq!(st, 403);
+    assert_eq!(st, 404);
     let (st, _) = s.delete_auth(&format!("/v1/discovery/switches/{acc}"), &a);
     assert_eq!(st, 200);
     let (st, v) = s.get_auth("/v1/discovery/switches", &a);

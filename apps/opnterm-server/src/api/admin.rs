@@ -47,27 +47,24 @@ pub(crate) fn saved_limits(
         .filter(|l| l.check().is_ok()))
 }
 
-/// `web_client` is `None` when this server has no web client files, so the
-/// app shows no switch for it.
+/// The switches an older version had (`web_client`, server sessions,
+/// monitoring, discovery) read as on, for apps that still show them.
 fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, AppError> {
     Ok(AdminSettings {
         registration_open: db::get_setting(c, "registration_open")?,
         require_2fa: db::get_setting(c, "require_2fa")?,
-        web_client: if web {
-            Some(db::get_setting(c, "web_client")?)
-        } else {
-            None
-        },
-        server_sessions: Some(crate::sessions::read_policy(c)?),
+        web_client: web.then_some(true),
+        server_sessions: Some(opnterm_proto::server_sessions::Policy { on: true }),
         signin_animation: Some(super::account::default_animation(c)?),
         update_check: Some(db::get_setting(c, UPDATE_CHECK_SETTING)?),
-        server_sessions_new_accounts: Some(db::get_setting(
-            c,
-            crate::sessions::NEW_ACCOUNTS_SETTING,
-        )?),
-        discovery: Some(crate::discovery::read_settings(c)?),
+        server_sessions_new_accounts: Some(true),
+        discovery: Some(opnterm_proto::discovery::Settings {
+            enabled: true,
+            shared_inventory: false,
+            scheduled_scans: true,
+        }),
         remember_days: Some(super::auth::remember_days(c)?),
-        monitoring: Some(crate::sessions::monitoring_on(c)?),
+        monitoring: Some(true),
         device_unlock: Some(super::passkey::device_unlock_on(c)?),
         account_unlock: Some(super::passkey::account_unlock_on(c)?),
         // Filled in from the limits in force.
@@ -76,8 +73,8 @@ fn read_settings(c: &rusqlite::Connection, web: bool) -> Result<AdminSettings, A
     })
 }
 
-/// Saves the settings and returns them as stored. `web_client: None` (an app
-/// that predates the web client) leaves that setting as it is.
+/// Saves the settings and returns them as stored. The switches an older
+/// version had are ignored.
 pub async fn put_settings(
     S(state): S<State>,
     _admin: AdminUser,
@@ -119,20 +116,8 @@ pub async fn put_settings(
                 ("registration_open", req.registration_open),
                 ("require_2fa", req.require_2fa),
             ];
-            if let Some(w) = req.web_client {
-                changes.push(("web_client", w));
-            }
-            if let Some(p) = req.server_sessions {
-                changes.push((crate::sessions::ON_SETTING, p.on));
-            }
             if let Some(u) = req.update_check {
                 changes.push((UPDATE_CHECK_SETTING, u));
-            }
-            if let Some(n) = req.server_sessions_new_accounts {
-                changes.push((crate::sessions::NEW_ACCOUNTS_SETTING, n));
-            }
-            if let Some(m) = req.monitoring {
-                changes.push((crate::sessions::MONITORING_SETTING, m));
             }
             if let Some(d) = req.device_unlock {
                 changes.push((super::passkey::DEVICE_UNLOCK_SETTING, d));
@@ -168,9 +153,6 @@ pub async fn put_settings(
                 let json = serde_json::to_string(l).unwrap_or_default();
                 put(SESSION_LIMITS_SETTING, &json)?;
             }
-            if let Some(d) = &req.discovery {
-                crate::discovery::save_settings(&tx, d)?;
-            }
             if let Some(d) = req.history_days {
                 put(super::history::DAYS_SETTING, &d.to_string())?;
                 // A shorter time drops what is now past it at once.
@@ -186,32 +168,15 @@ pub async fn put_settings(
         state.live.set_limits(l);
     }
     s.session_limits = Some(state.live.limits());
-    let policy = s.server_sessions.unwrap_or_default();
-    // Turned off, everything the server runs ends at once.
-    if !policy.on {
-        state.live.end_every("an admin turned server sessions off");
-        state.tunnels.stop_all();
-        state.monitor.forget_all();
-    } else {
-        crate::sessions::tunnels::start_all(&state).await;
-    }
-    if let Some(d) = &s.discovery {
-        crate::discovery::settings_changed(&state, d);
-    }
     tracing::info!(
-        "settings changed: registration_open={} require_2fa={} web_client={} \
-         server_sessions={} new_accounts={} signin_animation={} update_check={} \
-         remember_days={} monitoring={} device_unlock={} account_unlock={} \
+        "settings changed: registration_open={} require_2fa={} signin_animation={} \
+         update_check={} remember_days={} device_unlock={} account_unlock={} \
          history_days={}",
         s.registration_open,
         s.require_2fa,
-        s.web_client.unwrap_or(false),
-        policy.on,
-        s.server_sessions_new_accounts.unwrap_or(false),
         s.signin_animation.as_deref().unwrap_or(""),
         s.update_check.unwrap_or(false),
         s.remember_days.unwrap_or(0),
-        s.monitoring.unwrap_or(true),
         s.device_unlock.unwrap_or(true),
         s.account_unlock.unwrap_or(false),
         s.history_days.unwrap_or(0)
@@ -265,8 +230,7 @@ pub async fn list_users(
         .db
         .call(|c| {
             let mut st = c.prepare(
-                "SELECT id, email, is_admin, totp_enabled, disabled, created, server_sessions,
-                 discovery,
+                "SELECT id, email, is_admin, totp_enabled, disabled, created,
                  (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = users.id),
                  hub_moved IS NOT NULL
                  FROM users ORDER BY created, rowid",
@@ -281,10 +245,10 @@ pub async fn list_users(
                         totp_enabled: r.get(3)?,
                         disabled: r.get(4)?,
                         created_at: r.get(5)?,
-                        server_sessions: r.get(6)?,
-                        discovery: r.get(7)?,
-                        passkeys: Some(r.get(8)?),
-                        moved: r.get(9)?,
+                        server_sessions: true,
+                        discovery: true,
+                        passkeys: Some(r.get(6)?),
+                        moved: r.get(7)?,
                     },
                 ))
             })?;
@@ -408,11 +372,15 @@ pub async fn reset_two_factor(
     Ok(Json(Empty {}))
 }
 
-/// The newest relayed connections (web client), newest first: metadata only.
+/// The asker's own newest connections from the web page, newest first:
+/// metadata only.
 pub async fn relay_log(
     S(state): S<State>,
-    _admin: AdminUser,
+    admin: AdminUser,
 ) -> Result<Json<RelayLogResponse>, AppError> {
-    let entries = state.db.call(|c| crate::relay::read_log(c)).await?;
+    let entries = state
+        .db
+        .call(move |c| crate::relay::read_log(c, &admin.0.uid))
+        .await?;
     Ok(Json(RelayLogResponse { entries }))
 }

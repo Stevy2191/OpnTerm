@@ -4,18 +4,15 @@
 //! (`opnterm_scan::topology`), and what that says about where each
 //! inventory device is plugged in.
 //!
-//! - Only admins add, change, poll and remove switches; everyone who may
-//!   use discovery sees the map, with the devices of the inventory they
-//!   see (admins: every address).
+//! - Every account adds its own switches, and sees only the map of those.
 //! - The community or the SNMPv3 passwords are sealed with the server's
 //!   switch key (from `OPNTERM_SECRET_KEY`), opened only in memory to
 //!   poll, never sent back, never logged; a backup holds them sealed.
-//! - A switch is polled when it is saved, when an admin asks, and every
-//!   [`POLL_EVERY_MINUTES`] while Network discovery is on; only where the
-//!   relay's rules allow.
+//! - A switch is polled when it is saved, when its owner asks, and every
+//!   [`POLL_EVERY_MINUTES`]; only where the relay's rules allow.
 
 use super::access;
-use crate::api::{AdminUser, ApiJson, AuthUser, State};
+use crate::api::{ApiJson, AuthUser, State};
 use crate::error::AppError;
 use axum::Json;
 use axum::extract::{Path, State as S};
@@ -229,9 +226,12 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     })
 }
 
-fn all(c: &Connection) -> Result<Vec<Row>, AppError> {
-    let mut st = c.prepare(&format!("{SELECT} ORDER BY lower(name), id"))?;
-    let rows = st.query_map([], row)?;
+/// The switches `uid` added.
+fn all(c: &Connection, uid: &str) -> Result<Vec<Row>, AppError> {
+    let mut st = c.prepare(&format!(
+        "{SELECT} WHERE created_by = ?1 ORDER BY lower(name), id"
+    ))?;
+    let rows = st.query_map([uid], row)?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
@@ -239,6 +239,17 @@ fn one(c: &Connection, id: &str) -> Result<Row, AppError> {
     c.query_row(&format!("{SELECT} WHERE id = ?1"), [id], row)
         .optional()?
         .ok_or(AppError::code(ErrorCode::NotFound))
+}
+
+/// [`one`], if `uid` added it.
+fn own(c: &Connection, id: &str, uid: &str) -> Result<Row, AppError> {
+    c.query_row(
+        &format!("{SELECT} WHERE id = ?1 AND created_by = ?2"),
+        [id, uid],
+        row,
+    )
+    .optional()?
+    .ok_or(AppError::code(ErrorCode::NotFound))
 }
 
 fn told(msg: impl Into<String>) -> AppError {
@@ -363,36 +374,39 @@ fn version_key(v: SnmpVersion) -> &'static str {
     }
 }
 
-/// `GET /v1/discovery/switches`: everyone who may use discovery.
+/// `GET /v1/discovery/switches`: the account's own.
 pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<SwitchList>, AppError> {
-    access(&state, &user).await?;
-    let rows = state.db.call(|c| all(c)).await?;
+    access(&state, &user)?;
+    let rows = state.db.call(move |c| all(c, &user.uid)).await?;
     Ok(Json(SwitchList {
         switches: rows.into_iter().map(|r| r.switch).collect(),
     }))
 }
 
-/// `POST /v1/discovery/switches` (admins): saved, then polled.
+/// `POST /v1/discovery/switches`: saved, then polled.
 pub async fn create(
     S(state): S<State>,
-    AdminUser(admin): AdminUser,
+    user: AuthUser,
     ApiJson(req): ApiJson<SwitchRequest>,
 ) -> Result<Json<Switch>, AppError> {
-    access(&state, &admin).await?;
+    access(&state, &user)?;
     let c = check(&state, &req, None)?;
     let id = Uuid::new_v4().to_string();
     let sealed = seal(&state, &id, &c.secret);
-    let by = admin.uid.clone();
+    let by = user.uid.clone();
     let now = super::scan::now_ms();
     let key = id.clone();
     let sw = state
         .db
         .call(move |db| {
-            let n: i64 =
-                db.query_row("SELECT count(*) FROM discovery_switches", [], |r| r.get(0))?;
+            let n: i64 = db.query_row(
+                "SELECT count(*) FROM discovery_switches WHERE created_by = ?1",
+                [&by],
+                |r| r.get(0),
+            )?;
             if n >= MAX_SWITCHES {
                 return Err(told(format!(
-                    "This server keeps at most {MAX_SWITCHES} switches."
+                    "You can add at most {MAX_SWITCHES} switches."
                 )));
             }
             db.execute(
@@ -421,18 +435,19 @@ pub async fn create(
     Ok(Json(sw))
 }
 
-/// `PUT /v1/discovery/switches/{id}` (admins): a secret left empty keeps
+/// `PUT /v1/discovery/switches/{id}`: a secret left empty keeps
 /// the saved one.
 pub async fn update(
     S(state): S<State>,
-    AdminUser(admin): AdminUser,
+    user: AuthUser,
     Path(id): Path<Uuid>,
     ApiJson(req): ApiJson<SwitchRequest>,
 ) -> Result<Json<Switch>, AppError> {
-    access(&state, &admin).await?;
+    access(&state, &user)?;
     let key = id.to_string();
     let k = key.clone();
-    let old = state.db.call(move |db| one(db, &k)).await?;
+    let uid = user.uid.clone();
+    let old = state.db.call(move |db| own(db, &k, &uid)).await?;
     let saved = unseal(&state.keys.switch_seal, &key, &old.secret)?;
     let c = check(&state, &req, Some(saved))?;
     let sealed = seal(&state, &key, &c.secret);
@@ -463,17 +478,22 @@ pub async fn update(
     Ok(Json(sw))
 }
 
-/// `DELETE /v1/discovery/switches/{id}` (admins).
+/// `DELETE /v1/discovery/switches/{id}`.
 pub async fn remove(
     S(state): S<State>,
-    AdminUser(admin): AdminUser,
+    user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Empty>, AppError> {
-    access(&state, &admin).await?;
+    access(&state, &user)?;
     let key = id.to_string();
     let n = state
         .db
-        .call(move |db| Ok(db.execute("DELETE FROM discovery_switches WHERE id = ?1", [key])?))
+        .call(move |db| {
+            Ok(db.execute(
+                "DELETE FROM discovery_switches WHERE id = ?1 AND created_by = ?2",
+                [key, user.uid],
+            )?)
+        })
         .await?;
     if n == 0 {
         return Err(AppError::code(ErrorCode::NotFound));
@@ -481,15 +501,17 @@ pub async fn remove(
     Ok(Json(Empty {}))
 }
 
-/// `POST /v1/discovery/switches/{id}/poll` (admins): polls now and
+/// `POST /v1/discovery/switches/{id}/poll`: polls now and
 /// answers once it is done.
 pub async fn poll_now(
     S(state): S<State>,
-    AdminUser(admin): AdminUser,
+    user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Switch>, AppError> {
-    access(&state, &admin).await?;
+    access(&state, &user)?;
     let key = id.to_string();
+    let k = key.clone();
+    state.db.call(move |db| own(db, &k, &user.uid)).await?;
     poll(&state, &key).await?;
     let sw = state.db.call(move |db| Ok(one(db, &key)?.switch)).await?;
     Ok(Json(sw))
@@ -628,9 +650,6 @@ async fn poll_due(state: &State) -> Result<(), AppError> {
     let due: Vec<String> = state
         .db
         .call(move |c| {
-            if !super::read_settings(c)?.enabled {
-                return Ok(Vec::new());
-            }
             let mut st = c.prepare(
                 "SELECT id FROM discovery_switches WHERE last_poll IS NULL OR last_poll <= ?1",
             )?;
@@ -668,9 +687,9 @@ fn known(c: &Connection, a: &super::Access) -> Result<HashMap<String, Known>, Ap
     let mut st = c.prepare(
         "SELECT d.record, d.detail FROM discovery_devices d
          JOIN discovery_networks n ON n.id = d.network
-         WHERE ?1 OR n.owner = ?2",
+         WHERE n.owner = ?1",
     )?;
-    let rows = st.query_map(params![a.is_admin || a.shared, a.uid], |r| {
+    let rows = st.query_map([&a.uid], |r| {
         Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
     })?;
     let mut out = HashMap::new();
@@ -698,12 +717,15 @@ fn known(c: &Connection, a: &super::Access) -> Result<HashMap<String, Known>, Ap
 
 /// `GET /v1/discovery/topology`.
 pub async fn topology(S(state): S<State>, user: AuthUser) -> Result<Json<Topology>, AppError> {
-    let a = access(&state, &user).await?;
-    let (rows, known) = state.db.call(move |c| Ok((all(c)?, known(c, &a)?))).await?;
-    Ok(Json(build(&rows, &known, user.is_admin)))
+    let a = access(&state, &user)?;
+    let (rows, known) = state
+        .db
+        .call(move |c| Ok((all(c, &a.uid)?, known(c, &a)?)))
+        .await?;
+    Ok(Json(build(&rows, &known)))
 }
 
-fn build(rows: &[Row], known: &HashMap<String, Known>, admin: bool) -> Topology {
+fn build(rows: &[Row], known: &HashMap<String, Known>) -> Topology {
     let learned: Vec<Learned> = rows
         .iter()
         .map(|r| {
@@ -789,7 +811,6 @@ fn build(rows: &[Row], known: &HashMap<String, Known>, admin: bool) -> Topology 
                 });
             }
             let mut devices = Vec::new();
-            let mut hidden = 0u32;
             for m in on.get(&(i, p.index)).map(Vec::as_slice).unwrap_or_default() {
                 let mac = topology::mac_text(m);
                 match known.get(&mac) {
@@ -799,16 +820,16 @@ fn build(rows: &[Row], known: &HashMap<String, Known>, admin: bool) -> Topology 
                         ip: k.ip.clone(),
                         kind: k.kind.clone(),
                     }),
-                    None if admin => devices.push(PortDevice {
+                    // Their own switch: every address on it is theirs to see.
+                    None => devices.push(PortDevice {
                         mac,
                         name: None,
                         ip: None,
                         kind: None,
                     }),
-                    None => hidden += 1,
                 }
             }
-            if neighbours.is_empty() && devices.is_empty() && hidden == 0 {
+            if neighbours.is_empty() && devices.is_empty() {
                 continue;
             }
             ports.push(TopologyPort {
@@ -817,7 +838,7 @@ fn build(rows: &[Row], known: &HashMap<String, Known>, admin: bool) -> Topology 
                 uplink: p.is_uplink() || p.neighbours.iter().any(|n| which(i, n).is_some()),
                 neighbours,
                 devices,
-                hidden,
+                hidden: 0,
             });
         }
         switches.push(TopologySwitch {

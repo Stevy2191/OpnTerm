@@ -474,19 +474,6 @@ fn hub_server(dir: &Path) -> (Server, String, Uuid, Uuid, Account) {
     assert_eq!(st, 200, "{reg}");
     let a = access(&reg);
     let me = user_id(&reg);
-    let (st, v) = s.put_auth(
-        "/v1/admin/settings",
-        &a,
-        &json!({"registration_open": true, "require_2fa": false,
-                "server_sessions": {"on": true}}),
-    );
-    assert_eq!(st, 200, "{v}");
-    let (st, v) = s.put_auth(
-        &format!("/v1/admin/users/{me}/server-sessions"),
-        &a,
-        &json!({"allowed": true}),
-    );
-    assert_eq!(st, 200, "{v}");
     let port = {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()

@@ -28,23 +28,17 @@ pub mod schedules;
 pub mod store;
 pub mod switches;
 
-use crate::api::{AdminUser, ApiJson, AuthUser, State};
+use crate::api::{AdminUser, AuthUser, State};
 use crate::config::DiscoveryConfig;
 use crate::error::AppError;
-use crate::{db, now};
+use crate::now;
 use axum::Json;
-use axum::extract::{Path, State as S};
-use opnterm_proto::discovery::{Interface, LogEntry, LogResponse, NetworkMode, Settings, Status};
-use opnterm_proto::server_sessions::AllowRequest;
-use opnterm_proto::{Empty, ErrorCode};
+use axum::extract::State as S;
+use opnterm_proto::ErrorCode;
+use opnterm_proto::discovery::{Interface, LogEntry, LogResponse, NetworkMode, Status};
 use rusqlite::{OptionalExtension, params};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Settings keys.
-pub const ENABLED_SETTING: &str = "discovery_enabled";
-pub const SHARED_SETTING: &str = "discovery_shared_inventory";
-pub const SCHEDULED_SETTING: &str = "discovery_scheduled_scans";
 
 /// Scans running on the whole server at once.
 pub const MAX_RUNNING: usize = 3;
@@ -78,110 +72,58 @@ impl Discovery {
     }
 }
 
-/// The admin's discovery settings.
-pub fn read_settings(c: &rusqlite::Connection) -> Result<Settings, AppError> {
-    Ok(Settings {
-        enabled: db::get_setting_or(c, ENABLED_SETTING, true)?,
-        shared_inventory: db::get_setting(c, SHARED_SETTING)?,
-        scheduled_scans: db::get_setting(c, SCHEDULED_SETTING)?,
-    })
-}
-
-/// Who is asking, and what they may see.
+/// Who is asking: they see and change only what is theirs.
 #[derive(Debug, Clone)]
 pub struct Access {
     pub uid: String,
     pub email: String,
-    pub is_admin: bool,
-    /// Shared inventory is on.
-    pub shared: bool,
 }
 
 impl Access {
     /// Sees (and changes) what `owner` owns.
     pub fn sees(&self, owner: &str) -> bool {
-        self.is_admin || self.shared || owner == self.uid
+        owner == self.uid
     }
 }
 
-/// Why `uid` may not scan, or `None` when it may.
-fn why_not(
-    config: &DiscoveryConfig,
-    settings: &Settings,
-    is_admin: bool,
-    allowed: bool,
-) -> Option<&'static str> {
-    if !config.enabled {
-        Some("network discovery is turned off in this server's settings (OPNTERM_DISCOVERY)")
-    } else if !settings.enabled {
-        Some("an admin turned network discovery off on this server")
-    } else if !is_admin && !allowed {
-        Some("an admin has not allowed network discovery for your account")
-    } else {
-        None
-    }
+/// Why nobody may scan from this server, or `None`: only its own
+/// configuration can turn discovery off.
+fn why_not(config: &DiscoveryConfig) -> Option<&'static str> {
+    (!config.enabled)
+        .then_some("network discovery is turned off in this server's settings (OPNTERM_DISCOVERY)")
 }
 
-/// The account's own discovery flag and the settings.
-async fn lookup(state: &State, uid: &str) -> Result<(bool, Settings), AppError> {
-    let uid = uid.to_string();
-    state
-        .db
-        .call(move |c| {
-            let allowed: Option<bool> = c
-                .query_row(
-                    "SELECT discovery FROM users WHERE id = ?1 AND disabled = 0",
-                    [&uid],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            Ok((allowed.unwrap_or(false), read_settings(c)?))
-        })
-        .await
-}
-
-/// `user` may use discovery: what they may see, or `forbidden` with why.
-pub(crate) async fn access(state: &State, user: &AuthUser) -> Result<Access, AppError> {
-    let (allowed, settings) = lookup(state, &user.uid).await?;
-    if let Some(why) = why_not(&state.discovery.config, &settings, user.is_admin, allowed) {
+/// `user` as discovery sees them, or `forbidden` with why.
+pub(crate) fn access(state: &State, user: &AuthUser) -> Result<Access, AppError> {
+    if let Some(why) = why_not(&state.discovery.config) {
         return Err(AppError::Api(ErrorCode::Forbidden, why));
     }
     Ok(Access {
         uid: user.uid.clone(),
         email: user.email.clone(),
-        is_admin: user.is_admin,
-        shared: settings.shared_inventory,
     })
 }
 
-/// Whether the account `uid` may scan now (a schedule's owner).
+/// The account `uid` (a schedule's owner), unless it is disabled.
 pub(crate) async fn permitted(state: &State, uid: &str) -> Result<Option<Access>, AppError> {
     let id = uid.to_string();
-    let who: Option<(String, bool)> = state
+    let email: Option<String> = state
         .db
         .call(move |c| {
             Ok(c.query_row(
-                "SELECT email, is_admin FROM users WHERE id = ?1 AND disabled = 0",
+                "SELECT email FROM users WHERE id = ?1 AND disabled = 0",
                 [&id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
             .optional()?)
         })
         .await?;
-    let Some((email, is_admin)) = who else {
-        return Ok(None);
-    };
-    let (allowed, settings) = lookup(state, uid).await?;
-    Ok(
-        why_not(&state.discovery.config, &settings, is_admin, allowed)
-            .is_none()
-            .then(|| Access {
-                uid: uid.to_string(),
-                email,
-                is_admin,
-                shared: settings.shared_inventory,
-            }),
-    )
+    Ok(email
+        .filter(|_| state.discovery.config.enabled)
+        .map(|email| Access {
+            uid: uid.to_string(),
+            email,
+        }))
 }
 
 /// An address of `net` other than `own`, to ask the relay about.
@@ -216,13 +158,10 @@ pub(crate) fn interfaces(state: &State) -> Vec<Interface> {
 
 /// `GET /v1/discovery`.
 pub async fn status(S(state): S<State>, user: AuthUser) -> Result<Json<Status>, AppError> {
-    let (allowed, settings) = lookup(&state, &user.uid).await?;
-    let why = why_not(&state.discovery.config, &settings, user.is_admin, allowed);
+    let why = why_not(&state.discovery.config);
     let access = Access {
         uid: user.uid.clone(),
         email: user.email.clone(),
-        is_admin: user.is_admin,
-        shared: settings.shared_inventory,
     };
     let d = &state.discovery;
     Ok(Json(Status {
@@ -237,78 +176,14 @@ pub async fn status(S(state): S<State>, user: AuthUser) -> Result<Json<Status>, 
         } else {
             Vec::new()
         },
-        shared_inventory: settings.shared_inventory,
-        scheduled_scans: settings.scheduled_scans,
+        shared_inventory: false,
+        scheduled_scans: true,
         running: if why.is_none() {
             d.scans.running_for(&access)
         } else {
             Vec::new()
         },
     }))
-}
-
-/// Saves the admin's discovery settings (in `put_settings`'s transaction).
-pub(crate) fn save_settings(c: &rusqlite::Connection, s: &Settings) -> Result<(), AppError> {
-    for (k, v) in [
-        (ENABLED_SETTING, s.enabled),
-        (SHARED_SETTING, s.shared_inventory),
-        (SCHEDULED_SETTING, s.scheduled_scans),
-    ] {
-        c.execute(
-            "INSERT INTO settings (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![k, if v { "true" } else { "false" }],
-        )?;
-    }
-    Ok(())
-}
-
-/// After the settings changed: discovery off stops every scan.
-pub(crate) fn settings_changed(state: &State, s: &Settings) {
-    if !s.enabled {
-        state
-            .discovery
-            .scans
-            .stop_where(|_| true, "an admin turned network discovery off");
-    }
-}
-
-/// `PUT /v1/admin/users/{id}/discovery`. Taking it away stops the
-/// account's scans (its networks and schedules stay, and run again if it
-/// is allowed again).
-pub async fn set_allowed(
-    S(state): S<State>,
-    _admin: AdminUser,
-    Path(id): Path<String>,
-    ApiJson(req): ApiJson<AllowRequest>,
-) -> Result<Json<Empty>, AppError> {
-    let id = uuid::Uuid::parse_str(&id)
-        .map_err(|_| AppError::code(ErrorCode::NotFound))?
-        .to_string();
-    let uid = id.clone();
-    let changed = state
-        .db
-        .call(move |c| {
-            Ok(c.execute(
-                "UPDATE users SET discovery = ?2 WHERE id = ?1",
-                params![uid, req.allowed],
-            )?)
-        })
-        .await?;
-    if changed == 0 {
-        return Err(AppError::code(ErrorCode::NotFound));
-    }
-    if !req.allowed {
-        state.discovery.scans.stop_where(
-            |s| s.owner == id && !s.owner_is_admin,
-            "an admin took network discovery away from your account",
-        );
-    }
-    tracing::info!(
-        "network discovery {} for an account",
-        if req.allowed { "allowed" } else { "taken away" }
-    );
-    Ok(Json(Empty {}))
 }
 
 /// The account was disabled: its scans stop.
@@ -380,19 +255,17 @@ pub(crate) fn log_ask(
     Ok(())
 }
 
-/// `GET /v1/admin/discovery/log`: the newest scans, newest first.
-pub async fn read_log(
-    S(state): S<State>,
-    _admin: AdminUser,
-) -> Result<Json<LogResponse>, AppError> {
+/// `GET /v1/admin/discovery/log`: the asker's own newest scans, newest
+/// first.
+pub async fn read_log(S(state): S<State>, admin: AdminUser) -> Result<Json<LogResponse>, AppError> {
     let entries = state
         .db
-        .call(|c| {
+        .call(move |c| {
             let mut st = c.prepare(
                 "SELECT email, targets, started, ended, found, outcome, scheduled
-                 FROM discovery_log ORDER BY id DESC LIMIT ?1",
+                 FROM discovery_log WHERE user_id = ?2 ORDER BY id DESC LIMIT ?1",
             )?;
-            let rows = st.query_map([LOG_PAGE], |r| {
+            let rows = st.query_map(params![LOG_PAGE, admin.0.uid], |r| {
                 Ok(LogEntry {
                     email: r.get(0)?,
                     targets: r.get(1)?,
@@ -424,34 +297,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn who_may_scan() {
+    fn only_the_servers_configuration_turns_discovery_off() {
         let on = DiscoveryConfig::default();
         let off = DiscoveryConfig {
             enabled: false,
             ..Default::default()
         };
-        let s = Settings::default();
-        assert_eq!(why_not(&on, &s, true, false), None);
-        assert_eq!(why_not(&on, &s, false, true), None);
-        assert!(
-            why_not(&on, &s, false, false)
-                .unwrap()
-                .contains("not allowed")
-        );
-        assert!(
-            why_not(&off, &s, true, true)
-                .unwrap()
-                .contains("OPNTERM_DISCOVERY")
-        );
-        let s = Settings {
-            enabled: false,
-            ..Default::default()
-        };
-        assert!(
-            why_not(&on, &s, true, true)
-                .unwrap()
-                .contains("turned network discovery off")
-        );
+        assert_eq!(why_not(&on), None);
+        assert!(why_not(&off).unwrap().contains("OPNTERM_DISCOVERY"));
     }
 
     #[test]

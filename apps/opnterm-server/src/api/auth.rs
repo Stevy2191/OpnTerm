@@ -335,10 +335,6 @@ fn create_user(
         true,
     )?;
     email_free(&tx, &new.email)?;
-    if is_admin {
-        new_server_defaults(&tx)?;
-    }
-    let server_sessions = db::get_setting(&tx, crate::sessions::NEW_ACCOUNTS_SETTING)?;
     let recovery = new.recovery;
     let id = uuid::Uuid::new_v4();
     let uid = id.to_string();
@@ -346,9 +342,9 @@ fn create_user(
     let username = db::free_username(&tx, &opnterm_proto::username_from_email(&new.email))?;
     tx.execute(
         "INSERT INTO users (id, email, auth_hash, kdf_salt, kdf_m, kdf_t, kdf_p, vault_header,
-                            totp_enabled, is_admin, created, disabled, server_sessions,
+                            totp_enabled, is_admin, created, disabled,
                             recovery_hash, recovery_sealed, username)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, 0, ?11, ?12, ?13, ?14)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10, 0, ?11, ?12, ?13)",
         params![
             uid,
             new.email,
@@ -360,7 +356,6 @@ fn create_user(
             new.vault_header,
             is_admin,
             now,
-            server_sessions,
             recovery_hash,
             recovery_sealed,
             username
@@ -388,24 +383,6 @@ fn create_user(
         username: Some(username),
     };
     Ok((user, started))
-}
-
-/// What a new server starts with, written as its first admin account is
-/// made: browser terminals on, server sessions on and new accounts allowed
-/// to use them. Only settings never written are set, and this runs once: a server set up before keeps what
-/// it has.
-pub(crate) fn new_server_defaults(c: &Connection) -> Result<(), AppError> {
-    for k in [
-        "web_client",
-        crate::sessions::ON_SETTING,
-        crate::sessions::NEW_ACCOUNTS_SETTING,
-    ] {
-        c.execute(
-            "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, 'true')",
-            [k],
-        )?;
-    }
-    Ok(())
 }
 
 /// Insert a session and its first refresh token; returns (session id, token).
@@ -754,9 +731,6 @@ pub async fn account_setup(
                     recovery_sealed
                 ],
             )?;
-            if user.info.is_admin {
-                new_server_defaults(&tx)?;
-            }
             let started = if db::get_setting(&tx, "require_2fa")? {
                 Started::TotpSetup(new_challenge(
                     &tx,

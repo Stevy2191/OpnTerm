@@ -85,14 +85,13 @@ fn groups(devices: Vec<DiscoveredDevice>, scanned: Vec<Ipv4Addr>, typed: &[Subne
     out
 }
 
-/// The networks `a` may match a scan against: everyone's with Shared
-/// inventory on, else their own.
+/// The networks `a` may match a scan against: their own.
 fn rows_for(c: &Connection, a: &Access) -> Result<Vec<NetworkRow>, AppError> {
     let mut st = c.prepare(
         "SELECT id, subnet, gateway_mac, wifi, name, first_seen, last_seen FROM discovery_networks
-         WHERE ?1 OR owner = ?2",
+         WHERE owner = ?1",
     )?;
-    let rows = st.query_map(params![a.shared, a.uid], |r| {
+    let rows = st.query_map([&a.uid], |r| {
         Ok(NetworkRow {
             id: r.get(0)?,
             subnet: r.get(1)?,
@@ -349,8 +348,8 @@ const NETWORK_SELECT: &str = "SELECT n.id, n.subnet, n.gateway_mac, n.wifi, n.na
 fn network(c: &Connection, a: &Access, id: i64) -> Result<Network, AppError> {
     let n = c
         .query_row(
-            &format!("{NETWORK_SELECT} WHERE n.id = ?1 AND (?2 OR n.owner = ?3)"),
-            params![id, a.is_admin || a.shared, a.uid],
+            &format!("{NETWORK_SELECT} WHERE n.id = ?1 AND n.owner = ?2"),
+            params![id, a.uid],
             |r| network_row(r, a),
         )
         .optional()?;
@@ -359,16 +358,14 @@ fn network(c: &Connection, a: &Access, id: i64) -> Result<Network, AppError> {
 
 /// `GET /v1/discovery/networks`: newest first.
 pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<NetworkList>, AppError> {
-    let a = super::access(&state, &user).await?;
+    let a = super::access(&state, &user)?;
     let networks = state
         .db
         .call(move |c| {
             let mut st = c.prepare(&format!(
-                "{NETWORK_SELECT} WHERE ?1 OR n.owner = ?2 ORDER BY n.last_seen DESC, n.id"
+                "{NETWORK_SELECT} WHERE n.owner = ?1 ORDER BY n.last_seen DESC, n.id"
             ))?;
-            let rows = st.query_map(params![a.is_admin || a.shared, a.uid], |r| {
-                network_row(r, &a)
-            })?;
+            let rows = st.query_map([&a.uid], |r| network_row(r, &a))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
         .await?;
@@ -393,7 +390,7 @@ pub async fn get(
     user: AuthUser,
     Path(id): Path<i64>,
 ) -> Result<Json<NetworkDevices>, AppError> {
-    let a = super::access(&state, &user).await?;
+    let a = super::access(&state, &user)?;
     let out = state
         .db
         .call(move |c| {
@@ -425,7 +422,7 @@ pub async fn rename(
     Path(id): Path<i64>,
     ApiJson(req): ApiJson<NetworkEdit>,
 ) -> Result<Json<Network>, AppError> {
-    let a = super::access(&state, &user).await?;
+    let a = super::access(&state, &user)?;
     let name = req.name.as_deref().and_then(clean_user_name);
     let n = state
         .db
@@ -447,7 +444,7 @@ pub async fn forget(
     user: AuthUser,
     Path(id): Path<i64>,
 ) -> Result<Json<Empty>, AppError> {
-    let a = super::access(&state, &user).await?;
+    let a = super::access(&state, &user)?;
     state
         .db
         .call(move |c| {
@@ -512,7 +509,7 @@ pub async fn edit_device(
     Path((id, key)): Path<(i64, String)>,
     ApiJson(req): ApiJson<DeviceEdit>,
 ) -> Result<Json<Device>, AppError> {
-    let a = super::access(&state, &user).await?;
+    let a = super::access(&state, &user)?;
     let kind = match req.kind.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
         None => None,
         Some(k) => {
@@ -550,7 +547,7 @@ pub async fn forget_device(
     user: AuthUser,
     Path((id, key)): Path<(i64, String)>,
 ) -> Result<Json<Empty>, AppError> {
-    let a = super::access(&state, &user).await?;
+    let a = super::access(&state, &user)?;
     state
         .db
         .call(move |c| {
@@ -577,7 +574,7 @@ pub async fn wake_device(
     user: AuthUser,
     Path((id, key)): Path<(i64, String)>,
 ) -> Result<Json<Empty>, AppError> {
-    let a = super::access(&state, &user).await?;
+    let a = super::access(&state, &user)?;
     let rec = state
         .db
         .call(move |c| {

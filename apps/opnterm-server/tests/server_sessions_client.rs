@@ -8,8 +8,7 @@ mod common;
 
 use common::*;
 use opnterm_core::session::{CloseReason, SessionEvent, SessionHandle, SessionInput};
-use opnterm_proto::AdminSettings;
-use opnterm_proto::server_sessions::{Kind, Policy, Size};
+use opnterm_proto::server_sessions::{Kind, Size};
 use opnterm_sync::server_run::{Start, StartError, start};
 use opnterm_sync::*;
 use std::io::{Read, Write};
@@ -154,14 +153,6 @@ fn the_apps_run_attach_detach_and_end_server_sessions() {
             &shared,
         );
 
-        // Off on the server (a new server starts with them on): the app
-        // connects directly.
-        switch(&c, &shared, false).await;
-        assert!(matches!(go(host).await, Err(StartError::Off)));
-        switch(&c, &shared, true).await;
-        admin_set_server_sessions(&c, &shared, me, true)
-            .await
-            .unwrap();
         // Started, attached over the app's client.
         let running = go(host).await.unwrap();
         assert_eq!(running.host, host);
@@ -247,32 +238,6 @@ async fn sign_up(s: &Server) -> (Client, SharedSession, Uuid) {
     (c, SharedSession::new(admin.session), me)
 }
 
-/// The admin's "Server sessions" switch.
-async fn switch(c: &Client, shared: &SharedSession, on: bool) {
-    admin_set_settings(
-        c,
-        shared,
-        &AdminSettings {
-            account_unlock: None,
-            history_days: None,
-            session_limits: None,
-            registration_open: false,
-            require_2fa: false,
-            web_client: None,
-            server_sessions: Some(Policy { on }),
-            signin_animation: None,
-            update_check: None,
-            server_sessions_new_accounts: None,
-            discovery: None,
-            remember_days: None,
-            monitoring: None,
-            device_unlock: None,
-        },
-    )
-    .await
-    .unwrap();
-}
-
 /// An SSH host from the app's side: the app asks about its key, the answer
 /// syncs, and the session runs with the login of the workspace, which never
 /// reaches the server's disk readable.
@@ -350,10 +315,6 @@ fn commands_run_on_a_files_session() {
     let port = line_server();
     runtime().block_on(async {
         let (c, shared, me) = sign_up(&s).await;
-        switch(&c, &shared, true).await;
-        admin_set_server_sessions(&c, &shared, me, true)
-            .await
-            .unwrap();
         let (m, ssh, telnet) = seed(
             |at| {
                 let m = moved::Moved::new(&s, at, me);
@@ -510,10 +471,6 @@ fn nothing_of_a_session_is_written_to_disk() {
     let port = line_server();
     runtime().block_on(async {
         let (c, shared, me) = sign_up(&s).await;
-        switch(&c, &shared, true).await;
-        admin_set_server_sessions(&c, &shared, me, true)
-            .await
-            .unwrap();
         let host = seed(
             |at| moved::Moved::new(&s, at, me).telnet(&s, at, port),
             &shared,

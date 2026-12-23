@@ -3,9 +3,8 @@
 //! has Scheduled scans on and the account may still scan. A schedule
 //! whose account already runs a scan waits for the next minute.
 
-use super::{Access, SCHEDULED_SETTING, access};
+use super::{Access, access};
 use crate::api::{ApiJson, AuthUser, State};
-use crate::db;
 use crate::error::AppError;
 use axum::Json;
 use axum::extract::{Path, State as S};
@@ -70,35 +69,24 @@ const SELECT: &str = "SELECT s.id, s.targets, s.ports, s.every_minutes, s.enable
 
 fn one(c: &Connection, a: &Access, id: &str) -> Result<Schedule, AppError> {
     c.query_row(
-        &format!("{SELECT} WHERE s.id = ?1 AND (?2 OR s.owner = ?3)"),
-        params![id, a.is_admin || a.shared, a.uid],
+        &format!("{SELECT} WHERE s.id = ?1 AND s.owner = ?2"),
+        params![id, a.uid],
         |r| row(r, a),
     )
     .optional()?
     .ok_or(AppError::code(ErrorCode::NotFound))
 }
 
-fn scheduled_on(c: &Connection) -> Result<(), AppError> {
-    if db::get_setting(c, SCHEDULED_SETTING)? {
-        Ok(())
-    } else {
-        Err(AppError::Api(
-            ErrorCode::Forbidden,
-            "an admin has not turned scheduled scans on for this server",
-        ))
-    }
-}
-
 /// `GET /v1/discovery/schedules`.
 pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<ScheduleList>, AppError> {
-    let a = access(&state, &user).await?;
+    let a = access(&state, &user)?;
     let schedules = state
         .db
         .call(move |c| {
             let mut st = c.prepare(&format!(
-                "{SELECT} WHERE ?1 OR s.owner = ?2 ORDER BY s.created, s.id"
+                "{SELECT} WHERE s.owner = ?1 ORDER BY s.created, s.id"
             ))?;
-            let rows = st.query_map(params![a.is_admin || a.shared, a.uid], |r| row(r, &a))?;
+            let rows = st.query_map([&a.uid], |r| row(r, &a))?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
         })
         .await?;
@@ -119,12 +107,11 @@ pub async fn create(
     user: AuthUser,
     ApiJson(req): ApiJson<ScheduleRequest>,
 ) -> Result<Json<Schedule>, AppError> {
-    let a = access(&state, &user).await?;
+    let a = access(&state, &user)?;
     check(&req, state.discovery.config.max_addresses)?;
     let s = state
         .db
         .call(move |c| {
-            scheduled_on(c)?;
             let n: i64 = c.query_row(
                 "SELECT COUNT(*) FROM discovery_schedules WHERE owner = ?1",
                 [&a.uid],
@@ -168,15 +155,12 @@ pub async fn update(
     Path(id): Path<String>,
     ApiJson(req): ApiJson<ScheduleRequest>,
 ) -> Result<Json<Schedule>, AppError> {
-    let a = access(&state, &user).await?;
+    let a = access(&state, &user)?;
     check(&req, state.discovery.config.max_addresses)?;
     let s = state
         .db
         .call(move |c| {
             let old = one(c, &a, &id)?;
-            if req.enabled {
-                scheduled_on(c)?;
-            }
             let next = req.enabled.then(|| {
                 let every = i64::from(req.every_minutes) * 60_000;
                 match (old.enabled, old.next_run_ms) {
@@ -210,7 +194,7 @@ pub async fn delete(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Empty>, AppError> {
-    let a = access(&state, &user).await?;
+    let a = access(&state, &user)?;
     state
         .db
         .call(move |c| {
@@ -253,10 +237,6 @@ pub(crate) async fn run_due(state: &State) -> Result<(), AppError> {
     let due: Vec<Due> = state
         .db
         .call(move |c| {
-            let s = super::read_settings(c)?;
-            if !s.enabled || !s.scheduled_scans {
-                return Ok(Vec::new());
-            }
             let mut st = c.prepare(
                 "SELECT id, owner, targets, ports, every_minutes FROM discovery_schedules
                  WHERE enabled = 1 AND next_run <= ?1 ORDER BY next_run",
@@ -275,7 +255,7 @@ pub(crate) async fn run_due(state: &State) -> Result<(), AppError> {
         .await?;
     for d in due {
         let Some(a) = super::permitted(state, &d.owner).await? else {
-            // Not allowed now: it waits, and runs once allowed again.
+            // Its account is disabled: it waits until it is on again.
             let id = d.id.clone();
             let next = now + i64::from(MIN_WAIT_MINUTES) * 60_000;
             state

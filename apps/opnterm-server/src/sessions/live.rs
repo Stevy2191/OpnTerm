@@ -402,23 +402,19 @@ pub async fn sweep(state: &State) {
     let allowed = state
         .db
         .call(|c| {
-            let policy = super::read_policy(c)?;
-            let mut st =
-                c.prepare("SELECT id FROM users WHERE server_sessions = 1 AND disabled = 0")?;
+            let mut st = c.prepare("SELECT id FROM users WHERE disabled = 0")?;
             let ids = st
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<Result<std::collections::HashSet<_>, _>>()?;
-            Ok((policy, ids))
+            Ok(ids)
         })
         .await;
-    let Ok((policy, users)) = allowed else {
+    let Ok(users) = allowed else {
         return;
     };
     for r in running {
-        if !policy.on {
-            r.end("an admin turned server sessions off");
-        } else if !users.contains(&r.user) {
-            r.end("your account may no longer use server sessions");
+        if !users.contains(&r.user) {
+            r.end("the account was disabled");
         }
     }
 }

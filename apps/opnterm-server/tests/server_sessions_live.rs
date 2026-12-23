@@ -35,19 +35,6 @@ fn server(dir: &std::path::Path, env: &[(&str, &str)]) -> (Server, String, Uuid)
     let (s, _admin, reg) = with_admin_env(dir, &all);
     let a = access(&reg);
     let me = Uuid::parse_str(reg["user"]["id"].as_str().unwrap()).unwrap();
-    let (st, v) = s.put_auth(
-        "/v1/admin/settings",
-        &a,
-        &json!({"registration_open": true, "require_2fa": false,
-                "server_sessions": {"on": true}}),
-    );
-    assert_eq!(st, 200, "{v}");
-    let (st, v) = s.put_auth(
-        &format!("/v1/admin/users/{me}/server-sessions"),
-        &a,
-        &json!({"allowed": true}),
-    );
-    assert_eq!(st, 200, "{v}");
     (s, a, me)
 }
 
@@ -337,7 +324,7 @@ fn starting_needs_an_allowed_address() {
 }
 
 #[test]
-fn limits_and_the_admin_end_sessions() {
+fn limits_and_tickets() {
     let dir = tempfile::tempdir().unwrap();
     let (s, a, me) = server(dir.path(), &[("OPNTERM_SESSIONS_MAX_PER_USER", "1")]);
     let m = moved::Moved::new(&s, &a, me);
@@ -374,43 +361,6 @@ fn limits_and_the_admin_end_sessions() {
     let mut again = connect_ws(&s, &t, None).unwrap();
     let (_, (code, _)) = until_closed(&mut again);
     assert_eq!(code, opnterm_proto::relay::CLOSE_REFUSED);
-
-    // Taking server sessions away from the account ends its sessions.
-    let (st, _) = s.put_auth(
-        &format!("/v1/admin/users/{me}/server-sessions"),
-        &a,
-        &json!({"allowed": false}),
-    );
-    assert_eq!(st, 200);
-    let (ended, (code, _)) = until_closed(&mut ws);
-    assert_eq!(code, ss::close::ENDED);
-    assert_eq!(
-        ended.as_deref(),
-        Some("an admin took server sessions away from your account")
-    );
-
-    // Turning server sessions off ends them too.
-    s.put_auth(
-        &format!("/v1/admin/users/{me}/server-sessions"),
-        &a,
-        &json!({"allowed": true}),
-    );
-    wait_for("the first session to go", || {
-        running(&s, &a)["sessions"].as_array().unwrap().is_empty()
-    });
-    let id = started(&s, &a, &m, port);
-    let (mut ws, _, _) = attach(&s, &a, &id);
-    s.put_auth(
-        "/v1/admin/settings",
-        &a,
-        &json!({"registration_open": true, "require_2fa": false,
-                "server_sessions": {"on": false}}),
-    );
-    let (ended, _) = until_closed(&mut ws);
-    assert_eq!(
-        ended.as_deref(),
-        Some("an admin turned server sessions off")
-    );
 }
 
 #[test]

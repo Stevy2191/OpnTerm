@@ -422,7 +422,6 @@ fn wait_screen(s: &opnterm_mobile::Session, want: &str) {
 
 #[test]
 fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
-    use opnterm_proto::server_sessions::Policy;
     let dir = tempfile::tempdir().unwrap();
     let key = b64(&[5u8; 32]);
     let server = Server::start_with(
@@ -447,34 +446,7 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
         let SignInOutcome::SignedIn(admin) = out.next else {
             panic!("signed in")
         };
-        let me = admin.session.user.id;
-        let shared = SharedSession::new(admin.session);
-        admin_set_settings(
-            &c,
-            &shared,
-            &opnterm_proto::AdminSettings {
-                account_unlock: None,
-                history_days: None,
-                session_limits: None,
-                registration_open: false,
-                require_2fa: false,
-                web_client: None,
-                server_sessions: Some(Policy { on: true }),
-                signin_animation: None,
-                update_check: None,
-                server_sessions_new_accounts: None,
-                discovery: None,
-                remember_days: None,
-                monitoring: None,
-                device_unlock: None,
-            },
-        )
-        .await
-        .unwrap();
-        admin_set_server_sessions(&c, &shared, me, true)
-            .await
-            .unwrap();
-        shared
+        SharedSession::new(admin.session)
     });
     let running = |rt: &tokio::runtime::Runtime| {
         rt.block_on(running_server_sessions(&c, &shared))

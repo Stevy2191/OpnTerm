@@ -178,14 +178,12 @@ pub fn create_pending_admin(
         .map_err(sql)?;
     // The setup link is no longer needed.
     tx.execute("DELETE FROM setup", []).map_err(sql)?;
-    let server_sessions = db::get_setting(&tx, crate::sessions::NEW_ACCOUNTS_SETTING)
-        .map_err(|e| format!("{e:?}"))?;
     let expires = now + PENDING_SECS;
     tx.execute(
         "INSERT INTO users (id, email, auth_hash, kdf_salt, kdf_m, kdf_t, kdf_p, vault_header,
-                            totp_enabled, is_admin, created, disabled, server_sessions,
+                            totp_enabled, is_admin, created, disabled,
                             username, pending_until)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, x'', 0, 1, ?8, 0, ?9, ?10, ?11)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, x'', 0, 1, ?8, 0, ?9, ?10)",
         params![
             uuid::Uuid::new_v4().to_string(),
             email,
@@ -195,7 +193,6 @@ pub fn create_pending_admin(
             KDF.t,
             KDF.p,
             now,
-            server_sessions,
             username,
             expires
         ],
