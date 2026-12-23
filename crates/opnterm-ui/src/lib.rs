@@ -46,6 +46,7 @@ pub mod run_books;
 pub mod run_dialog;
 pub mod runs;
 pub mod runs_view;
+pub mod save_config;
 pub mod scan;
 pub mod schedules_dialog;
 pub mod scripts_view;

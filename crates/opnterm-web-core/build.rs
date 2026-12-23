@@ -63,6 +63,30 @@ fn profile(out: &mut String, p: &Profile) {
             );
         }
     }
+    match &p.enable {
+        None => out.push_str(", enable: None"),
+        Some(e) => {
+            let _ = write!(
+                out,
+                ", enable: Some(Enable {{ command: {:?}.into(), password_pattern: {:?}.into() }})",
+                e.command, e.password_pattern,
+            );
+        }
+    }
+    match &p.config {
+        None => out.push_str(", config: None"),
+        Some(c) => {
+            let _ = write!(
+                out,
+                ", config: Some(ConfigCommand {{ command: {:?}.into(), drop: vec![",
+                c.command
+            );
+            for d in &c.drop {
+                let _ = write!(out, "{d:?}.into(),");
+            }
+            out.push_str("] })");
+        }
+    }
     out.push_str(" },\n");
 }
 

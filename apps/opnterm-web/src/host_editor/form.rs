@@ -10,13 +10,17 @@ use leptos::html;
 use leptos::prelude::*;
 use opnterm_web_core::core::algorithms::AlgorithmPolicy;
 use opnterm_web_core::core::credentials::{CredentialDraft, SignInKind};
+use opnterm_web_core::core::destinations::{check_config_folder, check_config_name};
 use opnterm_web_core::core::forms::{
     inheritable_text, parse_font_size, parse_inheritable, parse_scrollback,
 };
 use opnterm_web_core::core::forward::PortForward;
-use opnterm_web_core::core::ids::{CredentialId, HostId, NetworkId, SnippetId, WorkspaceId};
+use opnterm_web_core::core::ids::{
+    CredentialId, DestinationId, HostId, NetworkId, SnippetId, WorkspaceId,
+};
 use opnterm_web_core::core::model::{
-    CredentialChoice, DeviceProfile, HostSettings, Inheritable, OnDrop, OnExit, QuickAction, Route,
+    ConfigSave, CredentialChoice, DeviceProfile, HostSettings, Inheritable, OnDrop, OnExit,
+    QuickAction, Route,
 };
 use opnterm_web_core::editing::{algorithms_problem, main_mount_setting};
 use opnterm_web_core::look;
@@ -60,6 +64,15 @@ pub(crate) struct Form {
     pub on_exit: RwSignal<String>,
     /// "inherit", "none" or a snippet id.
     pub startup: RwSignal<String>,
+    /// Save configs to: "inherit", "none" or a destination id, the folder
+    /// in it and the file name.
+    pub configs: RwSignal<String>,
+    pub config_folder: RwSignal<String>,
+    pub config_name: RwSignal<String>,
+    /// The destination's name, kept with it.
+    pub config_label: RwSignal<String>,
+    /// As it was set: its destination may be on another computer.
+    pub config_kept: StoredValue<Option<ConfigSave>>,
     /// "inherit", "off" or the seconds between checks.
     pub status: RwSignal<String>,
     /// "inherit", "none" or a network id.
@@ -203,6 +216,10 @@ impl Form {
             Inheritable::Value(None) => ("none", String::new()),
             Inheritable::Value(Some(c)) => ("command", c.clone()),
         };
+        let config_kept = match &s.config_save {
+            Inheritable::Value(c) => c.clone(),
+            Inheritable::Inherit => None,
+        };
         let sg = |v: String| RwSignal::new(v);
         Form {
             cred: sg(cred.into()),
@@ -231,6 +248,23 @@ impl Form {
                 None => "none".into(),
                 Some(id) => id.0.to_string(),
             })),
+            configs: sg(text_of(&s.config_save, |v| match v {
+                None => "none".into(),
+                Some(c) => c.destination.0.to_string(),
+            })),
+            config_folder: sg(config_kept
+                .as_ref()
+                .map(|c| c.folder.clone())
+                .unwrap_or_default()),
+            config_name: sg(config_kept
+                .as_ref()
+                .map(|c| c.name.clone())
+                .unwrap_or_default()),
+            config_label: sg(config_kept
+                .as_ref()
+                .map(|c| c.label.clone())
+                .unwrap_or_default()),
+            config_kept: StoredValue::new(config_kept),
             status: sg(text_of(&s.status_check_secs, |v| match v {
                 None => "off".into(),
                 Some(n) => n.to_string(),
@@ -346,6 +380,20 @@ impl Form {
             id => Inheritable::Value(Some(SnippetId(
                 parse_id(id).ok_or("Choose a startup snippet.")?,
             ))),
+        };
+        out.config_save = match self.configs.get_untracked().as_str() {
+            "inherit" => Inheritable::Inherit,
+            "none" => Inheritable::Value(None),
+            id => {
+                let destination =
+                    DestinationId(parse_id(id).ok_or("Choose where configs are saved.")?);
+                Inheritable::Value(Some(ConfigSave {
+                    destination,
+                    label: self.config_label.get_untracked(),
+                    folder: check_config_folder(&self.config_folder.get_untracked())?,
+                    name: check_config_name(&self.config_name.get_untracked())?,
+                }))
+            }
         };
         out.status_check_secs = match self.status.get_untracked().as_str() {
             "inherit" => Inheritable::Inherit,

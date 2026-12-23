@@ -170,6 +170,7 @@ impl HostEditor {
             RowId::CommandHistory => self.history_ctl(ctx, theme, cx),
             RowId::OnDrop => self.on_drop_ctl(ctx, theme, cx),
             RowId::OnExit => self.on_exit_ctl(ctx, theme, cx),
+            RowId::SaveConfigsTo => self.save_configs_ctl(ctx, theme, cx),
             RowId::StartupSnippet => self.startup_snippet_ctl(ctx, theme, cx),
             RowId::FillSu => self.fill_su_ctl(ctx, theme, cx),
             RowId::QuickActions => self.quick_actions_ctl(theme, cx),

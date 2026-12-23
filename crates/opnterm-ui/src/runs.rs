@@ -18,6 +18,7 @@ use std::sync::Arc;
 use gpui::{App, AsyncApp, Entity, Global};
 use opnterm_connect::script::{ScriptEnd, run_device_script, run_host_script};
 use opnterm_connect::{CredentialPrompter, NeverPrompt, Target};
+use opnterm_core::config_targets::RunSave;
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
 use opnterm_core::run_history::{LocalHistory, RunEntry, RunKind, RunTarget, TargetState};
@@ -49,9 +50,9 @@ pub struct RunRequest {
     pub parallel: usize,
     /// Where a device script's files go (a folder per run is made in it).
     pub folder: PathBuf,
-    /// A backup destination (#21) instead: a device script's files, or a
+    /// Backup destinations (#21) instead: a device script's files, or a
     /// host script's output when it exits 0, are saved there.
-    pub destination: Option<opnterm_core::destinations::Destination>,
+    pub save: RunSave,
 }
 
 /// The most of a host script's output kept for a destination.
@@ -337,6 +338,8 @@ fn host_job(
         (_, Protocol::Ssh) => {}
         _ => return Err("Host scripts run on SSH hosts.".into()),
     }
+    // Nowhere to save: said before signing in.
+    req.save.of(host)?;
     let plan = connect_plan(h, snap, ws);
     let dialer = crate::networks::dialer(d, &plan);
     let sudo = match req.sudo && req.script.kind.on_host() {
@@ -349,11 +352,9 @@ fn host_job(
             },
         },
     };
-    let device = DeviceHost {
-        name: h.name.clone(),
-        address: h.address.clone(),
-        user: plan.username_hint.clone().unwrap_or_default(),
-    };
+    let kind = opnterm_state::effective(h, snap, ws).device_profile.value;
+    let user = plan.username_hint.clone().unwrap_or_default();
+    let device = DeviceHost::of(h, &snap.folders, &kind, user);
     let target = Target::Remote {
         host: plan.host.clone(),
         settings: plan.settings.clone(),
@@ -439,7 +440,7 @@ fn start_host(data: &Entity<AppData>, id: Uuid, index: usize, cx: &mut App) {
             cx.update(|cx| {
                 let r = runs(cx);
                 if let Some(l) = r.live.get_mut(&id)
-                    && l.request.destination.is_some()
+                    && l.request.save.to_destination()
                     && l.request.script.kind.on_host()
                 {
                     let out = l.outputs.entry(index).or_default();
@@ -469,7 +470,7 @@ fn start_host(data: &Entity<AppData>, id: Uuid, index: usize, cx: &mut App) {
             if !rest.is_empty() {
                 let r = runs(cx);
                 if let Some(l) = r.live.get_mut(&id)
-                    && l.request.destination.is_some()
+                    && l.request.save.to_destination()
                 {
                     l.outputs.entry(index).or_default().push_str(&rest);
                 }
@@ -486,7 +487,13 @@ fn start_host(data: &Entity<AppData>, id: Uuid, index: usize, cx: &mut App) {
 /// Host `index` of run `id` ended: record it, save its files, start the next.
 fn host_done(data: &Entity<AppData>, id: Uuid, index: usize, end: ScriptEnd, cx: &mut App) {
     let (dest, output) = match runs(cx).live.get_mut(&id) {
-        Some(l) => (l.request.destination.clone(), l.outputs.remove(&index)),
+        Some(l) => (
+            l.request
+                .hosts
+                .get(index)
+                .and_then(|h| l.request.save.of(*h).ok().flatten()),
+            l.outputs.remove(&index),
+        ),
         None => (None, None),
     };
     if let Some(d) = dest {
@@ -533,6 +540,11 @@ fn save_to_destination(
             (v, bytes)
         })
         .collect();
+    // A config's line says where in the destination (#161).
+    let own_line = matches!(
+        runs(cx).live.get(&id).map(|l| &l.request.save),
+        Some(RunSave::PerHost(_))
+    );
     let name = dest.name.clone();
     let rx = match crate::destinations::access(data.read(cx), &dest) {
         Ok(a) => crate::destinations::save_all(cx, dest, a, files),
@@ -556,6 +568,7 @@ fn save_to_destination(
                     Ok(results) => {
                         for r in results {
                             match r {
+                                Ok(s) if own_line => t.append(&format!("{}\n", s.line())),
                                 Ok(s) => t.append(&format!("{name}: {}\n", s.describe())),
                                 Err(err) => {
                                     t.append(&format!("{name}: {err}\n"));

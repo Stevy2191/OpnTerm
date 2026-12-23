@@ -295,6 +295,9 @@ impl RunsView {
                 let view = cx.new(|cx| RunDialog::new(data, workspace, Some(script), hosts, cx));
                 self.modals.update(cx, |m, cx| m.show(view, cx));
             }
+            AgainPlan::SaveConfigs { workspace, hosts } => {
+                crate::save_config::ask(&self.data, &self.modals, workspace, hosts, cx)
+            }
             AgainPlan::Snippet { .. } => cx.emit(RunsEvent::Again(plan)),
             AgainPlan::Confirm {
                 ref question,

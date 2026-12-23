@@ -632,6 +632,13 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                     crate::terminal::attach_running(ctx, terms, ws, h, id)
                 }));
             }
+            if terminals
+                && ctx.with_workspace(ws, |w| crate::save_config::offered(w, h)) == Some(true)
+            {
+                out.push(act("Save config", move || {
+                    crate::save_config::save_host(ctx, ws, h)
+                }));
+            }
             out.push(act("Open metrics", move || {
                 ctx.workspace.set(Some(ws));
                 show_page(ctx, Pane::Metrics(h));
@@ -718,10 +725,17 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 }),
                 Item::Line,
             ];
+            if terminals {
+                v.push(act("Save configs\u{2026}", move || {
+                    crate::save_config::save_folder(ctx, ws, f)
+                }));
+            }
             if ctx.disc.allowed() {
                 v.push(act("Scan network\u{2026}", move || {
                     crate::discovery::open(ctx, ws, Some(f))
                 }));
+            }
+            if terminals || ctx.disc.allowed() {
                 v.push(Item::Line);
             }
             v.push(act("Rename\u{2026}", move || {

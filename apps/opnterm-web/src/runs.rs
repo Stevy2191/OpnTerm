@@ -18,10 +18,12 @@ use std::rc::Rc;
 use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::connect::plan;
+use opnterm_web_core::core::config_targets::RunSave;
 use opnterm_web_core::core::destinations::Destination;
 use opnterm_web_core::core::ids::{FolderId, HostId, ScriptId, WorkspaceId};
+use opnterm_web_core::core::inherit::{folder_chain, resolve};
 use opnterm_web_core::core::model::{Host, Protocol};
-use opnterm_web_core::core::output_name::NameVars;
+use opnterm_web_core::core::output_name::{NameVars, expand};
 use opnterm_web_core::core::scripts::{self, HOST_SCRIPT_WARNING, Script};
 use opnterm_web_core::dest::DestFile;
 use opnterm_web_core::run::ScriptEnd;
@@ -30,7 +32,6 @@ use opnterm_web_core::run::run_history::{
     DEFAULT_PARALLEL, LocalHistory, RunEntry, RunKind, RunTarget, TargetState, duration_text,
 };
 use opnterm_web_core::script::{Stop, run_device_script, run_host_script};
-use opnterm_web_core::session::Net;
 use opnterm_web_core::transfer::save_bytes;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -64,7 +65,7 @@ struct Live {
     stop: Stop,
     /// Where each host's files (device scripts) or output (host scripts)
     /// are saved (#21).
-    destination: Option<Destination>,
+    save: RunSave,
 }
 
 /// The most of a host script's output kept for a destination.
@@ -284,6 +285,30 @@ fn start(ctx: Ctx, live: Live) -> Uuid {
     id
 }
 
+/// Runs the built-in script `script` on `hosts`, each one's files saved
+/// where `save` says, and shows Runs (#161).
+pub(crate) fn start_built_in(
+    ctx: Ctx,
+    workspace: WorkspaceId,
+    script: Script,
+    hosts: Vec<HostId>,
+    save: RunSave,
+) {
+    let live = Live {
+        workspace,
+        script,
+        hosts,
+        values: BTreeMap::new(),
+        sudo: false,
+        sudo_password: None,
+        parallel: DEFAULT_PARALLEL,
+        stop: Stop::default(),
+        save,
+    };
+    start(ctx, live);
+    open(ctx, None);
+}
+
 fn cancel(ctx: Ctx, id: Uuid) {
     let Some(live) = LIVE.with(|l| l.borrow().get(&id).cloned()) else {
         return;
@@ -369,15 +394,21 @@ fn start_host(ctx: Ctx, id: Uuid, index: usize, live: Rc<Live>) {
         h.settings.about.sudo_password =
             opnterm_web_core::core::inherit::sudo_password_in(&h, &w.folders);
         let p = plan(w, host, &[]).map_err(|e| e.to_string())?;
-        let mut folder: Vec<String> =
-            opnterm_web_core::core::inherit::folder_chain(&w.folders, h.folder)
-                .into_iter()
-                .map(|f| f.name.clone())
-                .collect();
+        let mut folder: Vec<String> = folder_chain(&w.folders, h.folder)
+            .into_iter()
+            .map(|f| f.name.clone())
+            .collect();
         folder.reverse();
-        Ok::<_, String>((h, p, folder))
+        // Nowhere to save: said before signing in.
+        let to = live.save.of(host)?;
+        let ws = w.workspace.as_ref().ok_or("The workspace is gone.")?;
+        let kind = resolve(&h, &folder_chain(&w.folders, h.folder), ws, &[])
+            .device_profile
+            .value;
+        let device = DeviceHost::of(&h, &w.folders, &kind, String::new());
+        Ok::<_, String>((h, p, folder, to, device))
     });
-    let (h, p, folder) = match job {
+    let (h, p, folder, to, device) = match job {
         Some(Ok(j)) => j,
         Some(Err(e)) => return host_done(ctx, id, index, ScriptEnd::Failed(e)),
         None => {
@@ -419,20 +450,8 @@ fn start_host(ctx: Ctx, id: Uuid, index: usize, live: Rc<Live>) {
     } else {
         None
     };
-    let Some(shared) = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared())) else {
-        return host_done(ctx, id, index, ScriptEnd::Failed("Signed out.".into()));
-    };
-    let net = Net {
-        client: Rc::new(crate::app::client()),
-        shared,
-    };
     let ask = page_ask(ctx, ctx.terms, live.workspace, 0);
     let run_id = format!("{}{index}", &id.simple().to_string()[..12]);
-    let device = DeviceHost {
-        name: h.name.clone(),
-        address: h.address.clone(),
-        user: String::new(),
-    };
     let (date, time) = crate::snippets::date_time();
     let vars = NameVars {
         job: live.script.name.clone(),
@@ -443,8 +462,17 @@ fn start_host(ctx: Ctx, id: Uuid, index: usize, live: Rc<Live>) {
         ..Default::default()
     };
     leptos::task::spawn_local(async move {
+        // Often started right after a setting was changed: its sync may run.
+        let Some(net) = crate::server_page::net_when_free(ctx).await else {
+            return host_done(
+                ctx,
+                id,
+                index,
+                ScriptEnd::Failed(crate::server_page::BUSY.into()),
+            );
+        };
         // A host script's output, for the destination.
-        let keep = live.destination.is_some() && live.script.kind.on_host();
+        let keep = to.is_some() && live.script.kind.on_host();
         let mut output = String::new();
         let mut log = |t: String| {
             if keep && output.len() + t.len() <= MAX_OUTPUT {
@@ -480,12 +508,48 @@ fn start_host(ctx: Ctx, id: Uuid, index: usize, live: Rc<Live>) {
             )
             .await
         };
-        let end = match &live.destination {
+        let own_place = matches!(live.save, RunSave::PerHost(_));
+        let end = match &to {
+            Some(d) if own_place && !crate::destinations::page_saves(d) => {
+                as_download(id, index, d, &vars, end)
+            }
             Some(d) => to_destination(ctx, id, index, d, vars, end, output).await,
             None => end,
         };
         host_done(ctx, id, index, end);
     });
+}
+
+/// A config whose destination the page can't reach (a share, or a folder on
+/// a computer): a download, named as the setting says (#161).
+fn as_download(
+    id: Uuid,
+    index: usize,
+    d: &Destination,
+    vars: &NameVars,
+    end: ScriptEnd,
+) -> ScriptEnd {
+    let ScriptEnd::Wrote(mut files) = end else {
+        return end;
+    };
+    for f in &mut files {
+        let vars = NameVars {
+            file: f.name.clone(),
+            ..vars.clone()
+        };
+        if let Some(name) = expand(&d.pattern, &vars).ok().and_then(|mut p| p.pop()) {
+            f.name = name;
+        }
+    }
+    append(
+        id,
+        index,
+        &format!(
+            "Offered as a download: the page can\u{2019}t save to {}.\n",
+            d.name
+        ),
+    );
+    ScriptEnd::Wrote(files)
 }
 
 /// Saves what host `index` made to `d`: a device script's files, or a
@@ -520,6 +584,12 @@ async fn to_destination(
         }],
         _ => return end,
     };
+    // A config's line says where in the destination (#161).
+    let own_line = LIVE.with(|l| {
+        l.borrow()
+            .get(&id)
+            .is_some_and(|l| matches!(l.save, RunSave::PerHost(_)))
+    });
     append(id, index, &format!("Saving to {}\u{2026}\n", d.name));
     let results = match crate::destinations::save_to(ctx, d, &files).await {
         Ok(r) => r,
@@ -528,6 +598,7 @@ async fn to_destination(
     let mut failed = Vec::new();
     for (f, r) in files.iter().zip(results) {
         match r {
+            Ok(s) if own_line => append(id, index, &format!("{}\n", s.line())),
             Ok(s) => append(id, index, &format!("{}: {}.\n", f.vars.file, s.describe())),
             Err(e) => failed.push(format!("{}: {e}", f.vars.file)),
         }
@@ -771,7 +842,7 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
                     sudo_password: (with_sudo && !typed.is_empty()).then(|| Zeroizing::new(typed)),
                     parallel: parallel.get_untracked(),
                     stop: Stop::default(),
-                    destination,
+                    save: destination.map_or(RunSave::WithRun, RunSave::One),
                 },
             );
             on_started(id);
@@ -1286,6 +1357,9 @@ pub(crate) fn RunsPage() -> impl IntoView {
                                 PICKED.with(|p| p.set(Some(script)));
                                 PICKED_HOSTS.with(|p| p.set(Some(hosts)));
                                 new_run.set(true);
+                            }
+                            AgainPlan::SaveConfigs { workspace, hosts } => {
+                                crate::save_config::ask(ctx, workspace, hosts);
                             }
                             AgainPlan::Snippet { workspace, snippet, hosts } => {
                                 crate::again::snippet(ctx, workspace, snippet, hosts);

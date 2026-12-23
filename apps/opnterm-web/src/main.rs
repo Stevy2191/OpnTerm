@@ -73,6 +73,8 @@ mod running;
 #[cfg(target_arch = "wasm32")]
 mod runs;
 #[cfg(target_arch = "wasm32")]
+mod save_config;
+#[cfg(target_arch = "wasm32")]
 mod schedules;
 #[cfg(target_arch = "wasm32")]
 mod scripts;

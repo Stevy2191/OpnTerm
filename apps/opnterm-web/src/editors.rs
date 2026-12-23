@@ -519,7 +519,7 @@ fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView
     let about = crate::about::AboutForm::new(&defaults.about);
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
-    let section = RwSignal::new(Section::Basics);
+    let section = RwSignal::new(crate::host_editor::first_section());
     let parent_now = Signal::derive(move || parse_id(&in_parent.get()).map(FolderId));
     let layer = Signal::derive(move || Layer::Folder {
         parent: parent_now.get(),

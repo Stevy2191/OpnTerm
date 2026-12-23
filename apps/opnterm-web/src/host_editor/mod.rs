@@ -214,6 +214,20 @@ pub(crate) fn adder(
     }
 }
 
+thread_local! {
+    static OPEN_AT: std::cell::Cell<Section> = const { std::cell::Cell::new(Section::Basics) };
+}
+
+/// The next editor opens at `section`.
+pub(crate) fn open_at(section: Section) {
+    OPEN_AT.with(|s| s.set(section));
+}
+
+/// The section an editor opens at.
+pub(crate) fn first_section() -> Section {
+    OPEN_AT.with(|s| s.replace(Section::Basics))
+}
+
 /// The control of one row.
 pub(crate) fn control(id: RowId, p: Props) -> AnyView {
     use RowId::*;
@@ -226,7 +240,7 @@ pub(crate) fn control(id: RowId, p: Props) -> AnyView {
             look::control(id, p)
         }
         Scrollback | FontSize | Tmux | LogSession | CommandHistory | OnDrop | OnExit
-        | StartupSnippet | FillSu | QuickActions => terminal::control(id, p),
+        | StartupSnippet | SaveConfigsTo | FillSu | QuickActions => terminal::control(id, p),
         Metrics | StatusChecks | MainDisk | IgnoreMounts | WatchPaths | ContainerAlerts
         | JobAlerts => monitoring::control(id, p),
         PortForwards => forwarding::control(id, p),
@@ -362,7 +376,7 @@ pub(crate) fn HostEditor(
     let about = crate::about::AboutForm::new(&form.settings.about);
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
-    let section = RwSignal::new(Section::Basics);
+    let section = RwSignal::new(first_section());
     let folder_now = Signal::derive(move || parse_id(&in_folder.get()).map(FolderId));
     let layer = Signal::derive(move || Layer::Host {
         id: host_id,

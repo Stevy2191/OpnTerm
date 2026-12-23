@@ -16,6 +16,7 @@ use gpui::{
     Size, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px, size,
 };
 use opnterm_core::bulk_edit::BulkEdit;
+use opnterm_core::destinations::{check_config_folder, check_config_name};
 use opnterm_core::host_editor::{
     MORE_SETTINGS, RowId, Section, Target, applies, back_text, from_text, search, section_rows,
     sections, ssh_only,
@@ -23,7 +24,8 @@ use opnterm_core::host_editor::{
 use opnterm_core::ids::{CredentialId, FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::{EffectiveSettings, InheritField, clear_override};
 use opnterm_core::model::{
-    Credential, CredentialChoice, Folder, Host, HostSettings, Inheritable, Protocol, Workspace,
+    Credential, CredentialChoice, DEFAULT_CONFIG_NAME, Folder, Host, HostSettings, Inheritable,
+    Protocol, Workspace,
 };
 use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_state::{
@@ -131,6 +133,9 @@ pub struct HostEditor {
     forwards: Vec<ForwardFields>,
     proxy_mode: ProxyMode,
     proxy_command: Entity<TextField>,
+    /// Save configs to: the folder in the destination, and the file name.
+    config_folder: Entity<TextField>,
+    config_name: Entity<TextField>,
     /// About tab (#103): a new tag, the notes; General: the sudo password.
     tag_input: Entity<TextField>,
     notes: Entity<TextField>,
@@ -301,6 +306,17 @@ impl HostEditor {
                 .mono()
                 .placeholder("cloudflared access ssh --hostname %h")
         });
+        let (folder_text, name_text) = match &form.settings.config_save {
+            Inheritable::Value(Some(c)) => (c.folder.clone(), c.name.clone()),
+            _ => Default::default(),
+        };
+        let config_folder =
+            cx.new(|cx| TextField::new(&folder_text, cx).placeholder("Switch Configs/ATS"));
+        let config_name = cx.new(|cx| {
+            TextField::new(&name_text, cx)
+                .mono()
+                .placeholder(DEFAULT_CONFIG_NAME)
+        });
         let tag_input =
             cx.new(|cx| TextField::new("", cx).placeholder("Type a tag and press Enter"));
         let notes = cx.new(|cx| {
@@ -372,6 +388,8 @@ impl HostEditor {
             &own_user,
             &own_password,
             &proxy_command,
+            &config_folder,
+            &config_name,
         ] {
             subs.push(cx.subscribe(f, |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Submit => this.save(cx),
@@ -421,6 +439,8 @@ impl HostEditor {
             forwards,
             proxy_mode,
             proxy_command,
+            config_folder,
+            config_name,
             tag_input,
             notes,
             files_path,
@@ -459,12 +479,30 @@ impl HostEditor {
         editor
     }
 
+    /// Opens at `section`.
+    pub fn at(mut self, section: Section) -> Self {
+        self.section = section;
+        self
+    }
+
     /// Opens the editor of `folder` in the modal layer.
     pub fn show_folder(
         data: Entity<AppData>,
         modals: Entity<ModalLayer>,
         workspace: WorkspaceId,
         folder: FolderId,
+        cx: &mut App,
+    ) {
+        Self::show_folder_at(data, modals, workspace, folder, Section::Basics, cx)
+    }
+
+    /// [`HostEditor::show_folder`], at `section`.
+    pub fn show_folder_at(
+        data: Entity<AppData>,
+        modals: Entity<ModalLayer>,
+        workspace: WorkspaceId,
+        folder: FolderId,
+        section: Section,
         cx: &mut App,
     ) {
         let found = data
@@ -481,7 +519,7 @@ impl HostEditor {
             let mut e = Self::with_form(data, modals, workspace, None, form, cx);
             e.target = Target::Folder;
             e.folder = Some(folder);
-            e
+            e.at(section)
         });
         layer.update(cx, |m, cx| m.show(view, cx));
     }
@@ -658,6 +696,16 @@ impl HostEditor {
         match parse_proxy_command(self.proxy_mode, self.proxy_command.read(cx).text()) {
             Ok(v) => self.form.settings.proxy_command = v,
             Err(e) => errs.push(e),
+        }
+        if let Inheritable::Value(Some(c)) = &mut self.form.settings.config_save {
+            match check_config_folder(self.config_folder.read(cx).text()) {
+                Ok(v) => c.folder = v,
+                Err(e) => errs.push(e),
+            }
+            match check_config_name(self.config_name.read(cx).text()) {
+                Ok(v) => c.name = v,
+                Err(e) => errs.push(e),
+            }
         }
     }
 
@@ -936,6 +984,7 @@ impl HostEditor {
             RowId::KeepaliveMaxMisses => &[&self.keepalive_misses],
             RowId::MainDisk => &[&self.main_mount],
             RowId::ProxyCommand => &[&self.proxy_command],
+            RowId::SaveConfigsTo => &[&self.config_folder, &self.config_name],
             RowId::FilesOpenIn => &[&self.files_path],
             RowId::Tags => &[&self.tag_input],
             RowId::IgnoreMounts => &[&self.ignore_input],

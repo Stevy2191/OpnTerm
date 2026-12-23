@@ -45,7 +45,7 @@ type Rgba = [u8; 4];
 
 mod data {
     use super::*;
-    use opnterm_highlight::Paging;
+    use opnterm_highlight::{ConfigCommand, Enable, Paging};
     include!(concat!(env!("OUT_DIR"), "/look_data.rs"));
 }
 

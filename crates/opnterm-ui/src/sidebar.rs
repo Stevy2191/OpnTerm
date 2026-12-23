@@ -1182,6 +1182,12 @@ impl SidebarView {
                 cx.emit(SidebarEvent::StartTunnels(w, h))
             }
             (MenuItem::RunScript, MenuTarget::Node(w, n)) => self.run_script(w, n, cx),
+            (MenuItem::SaveConfig, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                crate::save_config::save_host(&self.data, &self.modals, w, h, cx)
+            }
+            (MenuItem::SaveConfig, MenuTarget::Node(w, NodeRef::Folder(f))) => {
+                crate::save_config::save_folder(&self.data, &self.modals, w, f, cx)
+            }
             (MenuItem::StopTunnels, MenuTarget::Node(_, NodeRef::Host(h))) => {
                 cx.emit(SidebarEvent::StopTunnels(h))
             }
@@ -2225,6 +2231,7 @@ impl SidebarView {
                     "Import SSH config\u{2026}".into(),
                 ),
                 (MenuItem::RunScript, "Run script\u{2026}".into()),
+                (MenuItem::SaveConfig, "Save configs\u{2026}".into()),
             ],
             MenuTarget::Node(w, NodeRef::Host(h)) => {
                 let (ssh, telnet, forwards, services, docker) = self
@@ -2267,6 +2274,9 @@ impl SidebarView {
                 }
                 if ssh || telnet {
                     items.push((MenuItem::RunScript, "Run script\u{2026}".to_string()));
+                }
+                if crate::save_config::offered(self.data.read(cx), w, h) {
+                    items.push((MenuItem::SaveConfig, "Save config".to_string()));
                 }
                 if self.menu_address(menu.target, cx).is_some() {
                     items.push((MenuItem::Nmap, "Scan with nmap".to_string()));
@@ -2357,6 +2367,8 @@ enum MenuItem {
     OpenMetrics,
     /// "Run script…" (#19) on a host or a folder's hosts.
     RunScript,
+    /// "Save config" (#161) on a switch, or on a folder's.
+    SaveConfig,
     /// "Scan with nmap": the Nmap page on the host's address.
     Nmap,
     StartTunnels,

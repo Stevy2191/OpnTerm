@@ -611,7 +611,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   included: `send("show running-config")` types a command into a terminal session and
   returns its output once the prompt is back (pages are turned, a changed prompt such
   as `(config)#` is followed); `write_file(name, text)` saves a file; `print` adds to
-  the log; `host.name`, `host.address` and `params.<name>` are there. Rhai here has
+  the log; `host.name`, `host.address` and `params.<name>` are there. `enable()` goes
+  to the switch's privileged mode with the host's saved sudo password, and `config()`
+  returns its whole config by its device type, without pages and lines that change
+  each time (#161). Rhai here has
   functions (`fn`) but no closures, `import` or clock, and its integers are 64-bit.
   The files go in
   `~/OpnTerm Runs/<script> <date>/` on the desktop, are offered as downloads on the
@@ -626,6 +629,31 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   them: `run-history.json` in the data folder on the desktop and the phone, sealed
   with the account key in the browser. Runs on hosts of a server workspace also go to
   the account's run history (#108, below).
+
+**Save switch configs** (#161)
+- **Save config** in a switch's menu, or **Save configs…** in a folder's for every
+  switch in it and in the folders inside, reads each one's running config and saves it
+  where you chose (desktop and web page). It runs like any script, so **Runs** shows
+  each switch's result, and **Run again** saves them again. The first time, it leads
+  you to the setting below.
+- **Save configs to** in a host's or a folder's settings, under Terminal: a backup
+  destination, a folder in it and a file name, such as `Switch Configs/ATS` and
+  `{host} {date}.cfg` (`{host}`, `{folder}`, `{date}`, `{time}`; the example under it
+  shows the result). Set on a folder, it works for every switch in it.
+- A switch that needs an **enable password** uses the host's or the folder's **Sudo
+  password**.
+- A config that is the same as the last one saved is not saved again: the run says
+  "Unchanged since" and when. Times and counters that change on every read are left
+  out of the file.
+- Works for the switch and router kinds under **Device type** that OpnTerm knows how to
+  read. A host counts as a switch by its device type: set it on the host or its folder,
+  or let the first terminal recognise it. A config that comes back incomplete, or as an
+  error, is never saved.
+- The config and the passwords are not shown in the run and not kept in its history.
+  The files themselves are plain text and hold password hashes and community names, so
+  keep them somewhere private.
+- The web page saves to SFTP destinations; for a share or a folder on a computer it
+  offers each config as a download.
 
 **Backup destinations** (#21)
 - A place that **Send and save output** and **Runs** save files to (on the phone,

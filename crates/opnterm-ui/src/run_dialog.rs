@@ -14,6 +14,7 @@ use gpui::{
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div,
     prelude::*, px,
 };
+use opnterm_core::config_targets::RunSave;
 use opnterm_core::ids::{FolderId, HostId, ScriptId, WorkspaceId};
 use opnterm_core::model::{Host, Protocol};
 use opnterm_core::run_history::DEFAULT_PARALLEL;
@@ -291,7 +292,7 @@ impl RunDialog {
             sudo_password: (sudo && !typed.is_empty()).then(|| Zeroizing::new(typed)),
             parallel: self.parallel,
             folder: self.folder.clone(),
-            destination,
+            save: destination.map_or(RunSave::WithRun, RunSave::One),
         };
         self.sudo_password.update(cx, |f, cx| f.set_text("", cx));
         // An approval rule may hold it on some hosts (#110): then the whole

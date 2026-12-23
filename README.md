@@ -72,6 +72,8 @@ host once you're in.
 - A sudo password saved on a host or a whole folder, typed in for you when `sudo` asks.
 - tmux sessions that survive a dropped connection, and a session browser.
 - Telnet for switches and routers, and an SFTP file manager with **Edit on my Mac**.
+- Save the configs of a whole folder of switches to a NAS, an SFTP server or a folder
+  in one click.
 
 **Organising**
 - Folders inside folders, with defaults that hosts inherit, and saved credentials.

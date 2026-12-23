@@ -26,6 +26,7 @@ fn signal(id: RowId, f: Form) -> Option<(RwSignal<String>, &'static str)> {
         DeviceType => (f.device, "inherit"),
         Tmux => (f.tmux, "inherit"),
         StartupSnippet => (f.startup, "inherit"),
+        SaveConfigsTo => (f.configs, "inherit"),
         CommandHistory => (f.history, "inherit"),
         LogSession => (f.log, "inherit"),
         OnDrop => (f.on_drop, "inherit"),
