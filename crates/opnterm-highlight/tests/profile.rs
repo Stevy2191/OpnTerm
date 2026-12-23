@@ -4,7 +4,17 @@ use opnterm_highlight::*;
 #[test]
 fn builtins_parse_and_validate() {
     let ids: Vec<_> = builtin_profiles().iter().map(|p| p.id.as_str()).collect();
-    assert_eq!(ids, ["cisco-ios", "junos", "linux", "macos", "windows"]);
+    assert_eq!(
+        ids,
+        [
+            "cisco-ios",
+            "edgeswitch",
+            "junos",
+            "linux",
+            "macos",
+            "windows"
+        ]
+    );
     for p in builtin_profiles() {
         assert!(!p.rules.is_empty());
         assert!(!p.detect.is_empty());
@@ -81,4 +91,70 @@ fn slugs() {
     assert_eq!(slugify("My Switch (lab)"), "my-switch-lab");
     assert_eq!(slugify("!!!"), "profile");
     assert!(valid_id(&slugify(&"Long name ".repeat(10))));
+}
+
+fn builtin(id: &str) -> &'static Profile {
+    builtin_profiles().iter().find(|p| p.id == id).unwrap()
+}
+
+fn drops(p: &Profile, line: &str) -> bool {
+    let c = p.config.as_ref().unwrap();
+    c.drop.iter().any(|d| compile(d).unwrap().is_match(line))
+}
+
+#[test]
+fn cisco_ios_has_enable_and_config() {
+    let p = builtin("cisco-ios");
+    assert_eq!(p.enable.as_ref().unwrap().command, "enable");
+    assert_eq!(p.config.as_ref().unwrap().command, "show running-config");
+    assert!(drops(
+        p,
+        "! Last configuration change at 10:40:38 UTC Mon Dec 21 2026"
+    ));
+    assert!(drops(p, "ntp clock-period 17179870"));
+    assert!(!drops(p, "hostname core-sw-01"));
+}
+
+#[test]
+fn edgeswitch_is_recognised() {
+    let id = |line: &str| detect(builtin_profiles(), &[line]).map(|p| p.id.as_str());
+    assert_eq!(id("(EdgeSwitch) >"), Some("edgeswitch"));
+    assert_eq!(id("(UBNT EdgeSwitch) #"), Some("edgeswitch"));
+    assert_eq!(id("(UBNT EdgeSwitch) (Config)#"), Some("edgeswitch"));
+    assert_eq!(id("core-sw-01#"), Some("cisco-ios"));
+}
+
+#[test]
+fn edgeswitch_paging_and_drop() {
+    let p = builtin("edgeswitch");
+    let pg = p.paging.as_ref().unwrap();
+    assert_eq!(pg.off_command.as_deref(), Some("terminal length 0"));
+    let more = compile(pg.more_pattern.as_deref().unwrap()).unwrap();
+    assert!(more.is_match("--More-- or (q)uit"));
+    assert!(drops(
+        p,
+        "!System Up Time          \"5 days 3 hrs 2 mins 10 secs\""
+    ));
+    assert!(drops(
+        p,
+        "!Current SNTP Synchronized Time: Dec 21 10:40:38 2026 UTC"
+    ));
+}
+
+#[test]
+fn enable_and_config_are_checked_and_survive_a_round_trip() {
+    let bad =
+        "version = 1\nid = \"x\"\nname = \"X\"\n[config]\ncommand = \"show run\"\ndrop = ['(']\n";
+    assert!(matches!(
+        parse_profile(bad),
+        Err(ProfileError::BadPattern { .. })
+    ));
+    let bad = "version = 1\nid = \"x\"\nname = \"X\"\n[config]\ncommand = \"\"\n";
+    assert!(parse_profile(bad).is_err());
+    for p in builtin_profiles() {
+        assert_eq!(&parse_profile(&to_toml(p)).unwrap(), p);
+    }
+    for id in ["linux", "macos", "windows", "junos"] {
+        assert!(builtin(id).config.is_none(), "{id}");
+    }
 }

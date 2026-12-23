@@ -8,6 +8,23 @@ name = "Cisco IOS"
 off = "terminal length 0"
 more = '-+ ?More ?-+'
 
+# Saving the config (#161): from ">" to "#", then the command that prints
+# it, without the lines that change on their own.
+[enable]
+command = "enable"
+password = '(?i)password:\s*$'
+
+[config]
+command = "show running-config"
+drop = [
+  '^Building configuration\.\.\.',
+  '^Current configuration : \d+ bytes',
+  '^! Last configuration change',
+  '^! NVRAM config last updated',
+  '^! No configuration change since',
+  '^ntp clock-period',
+]
+
 [[detect]]
 pattern = '^[\w.-]+(\(config[^)]*\))?[#>]\s*$'
 
