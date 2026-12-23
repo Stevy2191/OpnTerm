@@ -995,6 +995,47 @@ exit 0'
     cmp "$dir/compose.yml" "$REPO/deploy/compose.yml"
 }
 
+@test "host networking: says how to reach it and which firewall rule is needed" {
+    # Docker's published ports skip ufw; with host networking ufw applies, and
+    # a proxy elsewhere just hangs.
+    stub_docker_ok
+    as_root() { :; }
+    export OPNTERM_UFW_CONF=$BATS_TEST_TMPDIR/ufw.conf
+    printf 'ENABLED=yes\n' >"$OPNTERM_UFW_CONF"
+    run main --yes --dir "$BATS_TEST_TMPDIR/a" --url https://term.example.net --discovery-network host
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"A proxy in Docker"*"not opnterm-server or localhost"* ]]
+    [[ $output == *"sudo ufw allow from PROXY-IP to any port 8740 proto tcp"* ]]
+    # On the local network: for everyone there. With Caddy: its own ports.
+    run main --yes --dir "$BATS_TEST_TMPDIR/b" --proxy local --discovery-network host
+    [[ $output == *"sudo ufw allow 8740/tcp"* ]]
+    run main --yes --dir "$BATS_TEST_TMPDIR/c" --proxy caddy --domain term.example.net --discovery-network host
+    [[ $output == *"sudo ufw allow 80,443/tcp"* ]]
+    # Not without the firewall, and not on Docker's network.
+    run main --yes --dir "$BATS_TEST_TMPDIR/d" --url https://term.example.net
+    [ "$status" -eq 0 ]
+    [[ $output != *"ufw"* && $output != *"A proxy in Docker"* ]]
+    printf 'ENABLED=no\n' >"$OPNTERM_UFW_CONF"
+    run main --yes --dir "$BATS_TEST_TMPDIR/e" --url https://term.example.net --discovery-network host
+    [ "$status" -eq 0 ]
+    [[ $output != *"ufw allow"* ]]
+}
+
+@test "going back keeps the sessions key the devices know" {
+    install_for_update
+    sed -i '/^OPNTERM_SESSIONS_KEY=/d' "$DIR/.env"
+    echo 0.3.5 >"$BATS_TEST_TMPDIR/next"
+    printf '{"version":"0.3.5"}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    local key
+    key=$(grep '^OPNTERM_SESSIONS_KEY=' "$DIR/.env")
+    echo 0.3.4 >"$BATS_TEST_TMPDIR/next"
+    run "$DIR/opnterm-server" rollback --yes
+    [ "$status" -eq 0 ]
+    [ "$(grep '^OPNTERM_SESSIONS_KEY=' "$DIR/.env")" = "$key" ]
+}
+
 @test "interactive: answering no at the summary writes nothing" {
     stub_docker_ok
     as_root() { :; }
@@ -1454,8 +1495,8 @@ updated_to_035() {
 
 @test "an update that does not start goes back by itself" {
     install_for_update
-    # "compose up" leaves the server without an answer.
-    echo "" >"$BATS_TEST_TMPDIR/next"
+    # The new version never answers; the old one does once it is back.
+    echo 0.3.4 >"$BATS_TEST_TMPDIR/next"
     export OPNTERM_WAIT_UP=0
     printf '{"version":"0.3.5"}' >"$DIR/data/update/request"
     run "$DIR/opnterm-server" apply-update
@@ -1465,6 +1506,17 @@ updated_to_035() {
     grep -qx 'OPNTERM_VERSION=0.3.4' "$DIR/.env"
     grep -q '"state":"failed","version":"0.3.5".*went back to 0.3.4' "$DIR/data/update/status"
     grep -q '"id":"[0-9a-f]\{32\}"' "$DIR/data/rolled-back"
+}
+
+@test "an update that does not start says so when the old version does not answer either" {
+    install_for_update
+    echo "" >"$BATS_TEST_TMPDIR/next"
+    export OPNTERM_WAIT_UP=0 OPNTERM_WAIT_BACK=0
+    printf '{"version":"0.3.5"}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    [ "$status" -ne 0 ]
+    [[ $output == *"0.3.4 does not answer either"* ]]
+    grep -q '"state":"failed".*does not answer either' "$DIR/data/update/status"
 }
 
 @test "an update makes a sessions key when there is none, after the backup" {

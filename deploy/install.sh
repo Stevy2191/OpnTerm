@@ -517,7 +517,8 @@ ask_discovery() {
     say ""
     say "Let discovery see this network fully?"
     say "  1) Yes: run the server with host networking (Linux), so scans find MAC addresses,"
-    say "     manufacturers and Bonjour names (server tunnels can then not be published)"
+    say "     manufacturers and Bonjour names. This machine's firewall then applies to the"
+    say "     server's port, and tunnels can then not be published"
     say "  2) No: keep it on Docker's own network (scans find addresses, ports and some names)"
     while true; do
         answer=$(ask "Choice" "$default") || return 1
@@ -1503,7 +1504,7 @@ note_rollback() {
 # the version it was made with. The data there is now is set aside in ASIDE.
 # Fails, with nothing changed, when FILE cannot be read.
 go_back() {
-    local file=$1 from stamp tmp
+    local file=$1 from stamp tmp key
     from=$(backup_version "$file")
     tar -tzf "$file" data .env compose.yml >/dev/null 2>&1 || return 1
     compose stop "$SERVICE" >/dev/null 2>&1 || true
@@ -1526,6 +1527,11 @@ go_back() {
         return 1
     fi
     [[ -z $from ]] || env_set "$ENV" OPNTERM_VERSION "$from"
+    # Devices know the server by its sessions key: one made since stays.
+    if [[ -z $(env_get "$ENV" OPNTERM_SESSIONS_KEY)$(env_get "$ENV" OPNTERM_SESSIONS_KEY_FILE) ]]; then
+        key=$(env_get "$ENV.before-rollback-$stamp" OPNTERM_SESSIONS_KEY)
+        [[ -z $key ]] || env_set "$ENV" OPNTERM_SESSIONS_KEY "$key"
+    fi
     # Whether this machine has the updater is not part of the backup.
     if [[ -f $ASIDE/update/updater && ! -L $ASIDE/update/updater && -d $DIR/data/update ]]; then
         cp -p "$ASIDE/update/updater" "$DIR/data/update/updater"
@@ -1628,9 +1634,9 @@ version_newer() {
     [[ $1 != "$2" ]] && [[ $(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1) == "$1" ]]
 }
 
-# wait_up PORT VERSION: the server answers with VERSION within 2 minutes.
+# wait_up PORT VERSION [SECONDS]: the server answers with VERSION in time.
 wait_up() {
-    local deadline=$((SECONDS + ${OPNTERM_WAIT_UP:-120}))
+    local deadline=$((SECONDS + ${3:-${OPNTERM_WAIT_UP:-120}}))
     while ((SECONDS < deadline)); do
         [[ $(running_version) == "$2" ]] && return 0
         sleep 3
@@ -1744,6 +1750,10 @@ cmd_apply_update() {
     if ! wait_up "$(env_get "$ENV" OPNTERM_PORT)" "$want"; then
         say "The server did not come up on $want: going back to $cur."
         if go_back "$file"; then
+            if ! wait_up "$(env_get "$ENV" OPNTERM_PORT)" "$cur" "${OPNTERM_WAIT_BACK:-120}"; then
+                update_status failed "$want" "the new server did not start, and after going back $cur does not answer either: see its log on the host"
+                die "the server did not come up on $want, and after going back $cur does not answer either; see: opnterm-server status"
+            fi
             update_status failed "$want" "the new server did not start, so it went back to $cur"
             die "the server did not come up on $want; it is back on $cur"
         fi
@@ -2119,6 +2129,25 @@ wait_healthy() {
     say "The server did not become healthy in ${HEALTH_TIMEOUT}s. Last log lines:"
     compose "$dir" logs --no-color --tail 50 "$SERVICE" >&2 || true
     exit 1
+}
+
+# firewall_hint PROXY PORT: with host networking this machine's firewall
+# applies to the server (Docker's published ports skip ufw): a proxy it does
+# not let through hangs until it times out. Only said, never changed.
+firewall_hint() {
+    local conf=${OPNTERM_UFW_CONF:-/etc/ufw/ufw.conf}
+    grep -qsi '^ENABLED=yes' "$conf" || return 0
+    echo
+    echo "This machine's firewall (ufw) is on, and with host networking it applies to the server."
+    echo "Until it lets people through, the page hangs and times out. Allow it with:"
+    case $1 in
+        caddy) echo "  sudo ufw allow 80,443/tcp" ;;
+        http) echo "  sudo ufw allow $2/tcp" ;;
+        *)
+            echo "  sudo ufw allow from PROXY-IP to any port $2 proto tcp"
+            echo "(PROXY-IP: the address of the machine your proxy runs on, as this machine sees it.)"
+            ;;
+    esac
 }
 
 # yes / no / unknown: does the server still wait for its first admin?
@@ -2717,8 +2746,12 @@ main() {
         *)
             echo "  Point your proxy at http://$lan:$port with WebSockets on"
             echo "  (http://localhost:$port when the proxy runs on this machine outside Docker)."
+            if [[ $network == host ]]; then
+                echo "  A proxy in Docker, on this machine too, uses that address, not opnterm-server or localhost."
+            fi
             ;;
     esac
+    [[ $network != host ]] || firewall_hint "$proxy" "$port"
     local admin="" made=""
     case $(setup_needed "$port") in
         yes)

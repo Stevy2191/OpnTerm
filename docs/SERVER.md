@@ -45,6 +45,31 @@ free one), and only what the answer needs:
    `http://<this machine's LAN address>:8740`, plain HTTP, so use it only on a
    network you trust.
 
+**Host networking and firewalls.** If you answer yes to "Let discovery see this
+network fully?", the server listens on the machine itself, and the machine's firewall
+applies to it. Your other containers can work without a rule because Docker's
+published ports skip `ufw`; this one can't. The sign of a missing rule is a page that
+hangs for some seconds and then times out (a 502 or 504 from the proxy), while
+`http://localhost:8740/healthz` answers on the server itself. The installer prints the
+rule when it sees that `ufw` is on. With a proxy on another machine (its address here is
+`192.0.2.30`):
+
+```sh
+sudo ufw allow from 192.0.2.30 to any port 8740 proto tcp
+```
+
+- **A proxy in Docker on the same machine:** its requests come from its Docker network,
+  so allow that network (often `172.16.0.0/12`) instead.
+- **Only on your local network:** `sudo ufw allow 8740/tcp`. **Caddy set up here:**
+  `sudo ufw allow 80,443/tcp`.
+- **firewalld:** `sudo firewall-cmd --permanent --add-port=8740/tcp`, then
+  `sudo firewall-cmd --reload` (this opens the port to everyone who can reach the machine).
+- **What to forward to:** `http://<the machine's address>:8740`. The container name
+  `opnterm-server` does not work with host networking, and `localhost` inside the
+  proxy's container is that container.
+
+To go back to Docker's network, re-run the installer with `--discovery-network bridge`.
+
 If the port you enter is taken, it says what is using it, suggests the next free one
 and asks again. **Which proxy addresses to trust** for visitors' addresses is not asked
 unless you run it with `--advanced` (see
@@ -164,7 +189,9 @@ proxy you already run (Nginx Proxy Manager, Traefik, Cloudflare Tunnel, …), an
 address everywhere:
 
 1. **Point the proxy at the server:** `http://<server-host>:8740` (the installer
-   prints the exact address at the end), with WebSockets on. For example:
+   prints the exact address at the end), with WebSockets on. If the server uses host
+   networking and the page hangs, see
+   [Host networking and firewalls](#install). For example:
    - **Cloudflare Tunnel:** in the Cloudflare dashboard (Zero Trust → Networks →
      Tunnels → your tunnel → Public Hostname, called "Published application routes"
      in newer dashboards), add a hostname such as `opnterm.example.net` with service
@@ -344,8 +371,10 @@ Account → User name**.
   4. sets `OPNTERM_VERSION` and `OPNTERM_PINNED=ghcr.io/stevy2191/opnterm-server@sha256:…`
      in `.env` (so the server runs that exact image, not a tag that could be moved),
      pulls it and starts it. If the pull fails, the old version is started again;
-     if the new server does not answer, the backup stays and `opnterm-server
-     rollback` goes back (it restores the `.env` with the previous pin).
+     if the new server does not answer within 2 minutes, it goes back to the
+     version and the data from before by itself, and the page says so. A missing
+     `OPNTERM_SESSIONS_KEY` is made first (the server does not start without one
+     from 0.7.0 on).
 
   With `minisign` on the host, the updater checks the signature with it rather than
   with the running server, so a server from before 0.6.2 (which cannot check it)
@@ -358,11 +387,16 @@ Account → User name**.
   commit) after the image, with the release key, so it is not part of `SHA256SUMS`.
 
   The page shows the progress and reloads once the new server answers.
-  `opnterm-server rollback` goes back: it puts the newest pre-update backup's
-  `data/`, `.env` and `compose.yml` back (the current `data/` is kept aside as
-  `data.before-rollback-<time>`) and starts the version from before. Anything
-  changed since the update (accounts, synced items) is undone. Without systemd
-  (or with `OPNTERM_NO_UPDATER=1` while installing) there is no button; the page
+
+- **Undo an update:** `opnterm-server rollback` on the host puts the server back to
+  how it was before the last update: the version **and** the data (`data/`, `.env` and
+  `compose.yml` from the backup made then). Anything changed since (accounts, synced
+  items) is undone; the data from after the update is kept aside as
+  `data.before-rollback-<time>`, so delete that once all is well. The host goes back only
+  to the backup it made itself: its checksum is in `.before-update` in the install
+  folder, which the server's container cannot write.
+
+  Without systemd (or with `OPNTERM_NO_UPDATER=1` while installing) there is no button; the page
   says to run `opnterm-server upgrade`. Installs from before 0.4.0 get the updater
   by running the installer (or `opnterm-server upgrade`) once.
 - **Back up:** the server backs itself up. In OpnTerm, as an admin, open
