@@ -64,6 +64,7 @@ pub struct EffectiveSettings {
     pub main_mount: Sourced<Option<String>>,
     pub container_alerts: Sourced<bool>,
     pub job_alerts: Sourced<bool>,
+    pub serial_line: Sourced<crate::serial::SerialLine>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +96,7 @@ pub enum InheritField {
     MainMount,
     ContainerAlerts,
     JobAlerts,
+    SerialLine,
 }
 
 /// Folder ancestry, nearest first. Stops at a missing folder or the first repeated id.
@@ -204,6 +206,7 @@ pub fn resolve(
         main_mount: pick(&layers, |s| &s.main_mount),
         container_alerts: pick(&layers, |s| &s.container_alerts),
         job_alerts: pick(&layers, |s| &s.job_alerts),
+        serial_line: pick(&layers, |s| &s.serial_line),
     }
 }
 
@@ -328,5 +331,6 @@ pub fn clear_override(host: &mut Host, field: InheritField) {
         InheritField::MainMount => s.main_mount = Inheritable::Inherit,
         InheritField::ContainerAlerts => s.container_alerts = Inheritable::Inherit,
         InheritField::JobAlerts => s.job_alerts = Inheritable::Inherit,
+        InheritField::SerialLine => s.serial_line = Inheritable::Inherit,
     }
 }

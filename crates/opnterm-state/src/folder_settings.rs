@@ -43,6 +43,7 @@ pub fn field_is_set(s: &HostSettings, field: InheritField) -> bool {
         InheritField::MainMount => set(&s.main_mount),
         InheritField::ContainerAlerts => set(&s.container_alerts),
         InheritField::JobAlerts => set(&s.job_alerts),
+        InheritField::SerialLine => set(&s.serial_line),
     }
 }
 

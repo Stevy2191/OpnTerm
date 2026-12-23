@@ -231,6 +231,14 @@ pub struct HostSettings {
     /// WireGuard networks; older records inherit, and the app default is
     /// none.
     pub network: Inheritable<Option<NetworkId>>,
+    /// How a serial console's line is set; folders pass it down. Added in
+    /// 0.8.0; older records inherit.
+    pub serial_line: Inheritable<crate::serial::SerialLine>,
+    /// The port a serial host means. Host-only. Added in 0.8.0.
+    pub serial_device: crate::serial::SerialDevice,
+    /// Open this host when its adapter is plugged in. Host-only; importing
+    /// turns it off. Added in 0.8.0.
+    pub serial_auto_open: bool,
     /// Tags, notes, colour and icon, parent host, sudo password, features
     /// and further jump hosts (#103). Host-only, except that a folder's own
     /// look colours its row. Added in 0.5.0; older records have none.
@@ -311,6 +319,12 @@ pub struct HostSettingsRecord {
     pub proxy_command: Inheritable<Option<String>>,
     #[serde(default = "inherit")]
     pub network: Inheritable<Option<NetworkId>>,
+    #[serde(default = "inherit")]
+    pub serial_line: Inheritable<crate::serial::SerialLine>,
+    #[serde(default)]
+    pub serial_device: crate::serial::SerialDevice,
+    #[serde(default)]
+    pub serial_auto_open: bool,
     /// Always written, like `remote_forwards`.
     #[serde(default)]
     pub about: crate::about::HostAbout,
@@ -375,6 +389,9 @@ impl From<HostSettingsRecord> for HostSettings {
             jump_host: r.jump_host,
             proxy_command: r.proxy_command,
             network: r.network,
+            serial_line: r.serial_line,
+            serial_device: r.serial_device,
+            serial_auto_open: r.serial_auto_open,
             about: r.about,
         }
     }
@@ -442,6 +459,9 @@ impl From<HostSettings> for HostSettingsRecord {
             jump_host: s.jump_host,
             proxy_command: s.proxy_command,
             network: s.network,
+            serial_line: s.serial_line,
+            serial_device: s.serial_device,
+            serial_auto_open: s.serial_auto_open,
             about: s.about,
         }
     }
@@ -486,6 +506,9 @@ impl Default for HostSettings {
             jump_host: Inheritable::Inherit,
             proxy_command: Inheritable::Inherit,
             network: Inheritable::Inherit,
+            serial_line: Inheritable::Inherit,
+            serial_device: Default::default(),
+            serial_auto_open: false,
             about: crate::about::HostAbout::default(),
         }
     }
@@ -537,6 +560,9 @@ impl HostSettings {
             jump_host: Inheritable::Value(None),
             proxy_command: Inheritable::Value(None),
             network: Inheritable::Value(None),
+            serial_line: Inheritable::Value(Default::default()),
+            serial_device: Default::default(),
+            serial_auto_open: false,
             about: crate::about::HostAbout::default(),
         }
     }

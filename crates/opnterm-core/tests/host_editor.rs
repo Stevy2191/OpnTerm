@@ -31,6 +31,7 @@ const ALL_FIELDS: [InheritField; 27] = [
     InheritField::MainMount,
     InheritField::ContainerAlerts,
     InheritField::JobAlerts,
+    InheritField::SerialLine,
 ];
 
 fn fixture() -> (Workspace, Vec<Folder>, Host) {
@@ -75,7 +76,8 @@ fn every_inherit_field_has_a_row() {
             | InheritField::StatusCheckSecs
             | InheritField::MainMount
             | InheritField::ContainerAlerts
-            | InheritField::JobAlerts => {}
+            | InheritField::JobAlerts
+            | InheritField::SerialLine => {}
         }
         let n = rows().iter().filter(|r| r.field == Some(f)).count();
         assert_eq!(n, 1, "{f:?} is on {n} rows");

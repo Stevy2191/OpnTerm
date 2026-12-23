@@ -513,6 +513,7 @@ impl ImportMaps {
     /// forwards do not start on their own.
     pub fn remap_settings(&self, s: &mut HostSettings, ws: crate::ids::WorkspaceId) {
         s.start_tunnels = false;
+        s.serial_auto_open = false;
         if let Inheritable::Value(Some(id)) = s.jump_host {
             s.jump_host = match self.hosts.get(&id) {
                 Some(n) => Inheritable::Value(Some(*n)),
@@ -655,6 +656,7 @@ pub fn plan_import(
     let fix_settings = |s: &mut HostSettings| {
         // Importing never starts forwards.
         s.start_tunnels = false;
+        s.serial_auto_open = false;
         fix_jump(s);
         fix_network(s);
         fix_credential(s)

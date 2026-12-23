@@ -55,6 +55,7 @@ pub mod same_machine;
 pub mod scheduled_jobs;
 pub mod scripts;
 pub mod secret;
+pub mod serial;
 pub mod server_session;
 pub mod server_work;
 pub mod services;

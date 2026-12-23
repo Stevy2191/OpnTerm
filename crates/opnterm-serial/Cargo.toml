@@ -1,0 +1,18 @@
+[package]
+name = "opnterm-serial"
+description = "Serial console sessions for OpnTerm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+opnterm-core = { path = "../opnterm-core", default-features = false }
+bytes.workspace = true
+# Without `libudev`: Linux then needs no extra package (ports come from /sys).
+serialport = { version = "4.10", default-features = false }
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

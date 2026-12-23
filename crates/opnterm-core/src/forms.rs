@@ -60,6 +60,7 @@ impl HostForm {
         let mut f = Self::from_host(h);
         f.name = copy_name(&h.name);
         f.settings.start_tunnels = false;
+        f.settings.serial_auto_open = false;
         if let CredentialChoice::Own(c) = &mut f.settings.credential {
             c.id = CredentialId::new();
         }
@@ -247,6 +248,7 @@ pub fn inherited_hint(
         InheritField::MainMount => e.main_mount.source,
         InheritField::ContainerAlerts => e.container_alerts.source,
         InheritField::JobAlerts => e.job_alerts.source,
+        InheritField::SerialLine => e.serial_line.source,
     };
     source_label(&source, folders)
 }

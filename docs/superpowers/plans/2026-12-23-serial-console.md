@@ -13,7 +13,7 @@ host. Mac, Windows and Linux.
 ## Settled here
 
 - **Crate:** `serialport` 4.x (MPL-2.0), without its default `libudev` feature, so the Linux
-  packages need nothing new. Only `opnterm-serial`, `opnterm-connect` and the desktop app
+  packages need nothing new. Only `opnterm-serial` and the desktop app
   build it: not the server, the web page or the phone.
 - **Settings:** the line (speed, data bits, parity, stop bits, flow control, what Enter
   sends, local echo) is one inheritable group, so a folder can set it for its hosts. The
@@ -34,7 +34,8 @@ host. Mac, Windows and Linux.
 2. `opnterm-serial`: list ports, open one, a session over it, Send Break, change the line,
    unplugged means a closed session with a plain reason. Plain words for a busy port and for
    a port the user may not open (Linux `dialout` group).
-3. `opnterm-connect`: `Protocol::Serial` opens a session.
+3. The desktop opens a serial tab straight from `opnterm-serial`. `opnterm-connect` stays
+   network-only, so the server and phone never build it.
 4. Desktop: host editor (device list, the line, Enter, echo, auto-open) and the folder's
    serial defaults.
 5. Desktop: the serial tab's bar (line, Send Break, Change speed, Close port / Open port),

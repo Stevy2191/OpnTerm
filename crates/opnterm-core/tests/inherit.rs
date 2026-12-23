@@ -218,6 +218,7 @@ fn clear_override_makes_host_inherit() {
         InheritField::MainMount,
         InheritField::ContainerAlerts,
         InheritField::JobAlerts,
+        InheritField::SerialLine,
     ] {
         clear_override(&mut h, field);
     }
@@ -619,5 +620,31 @@ fn monitor_scope_resolves_host_folder_defaults_app() {
         monitor_scope(&plain, &[], &w.defaults).status_check_secs,
         Some(60),
         "the app default is on, every 60 s"
+    );
+}
+
+#[test]
+fn a_serial_line_comes_from_the_folder_and_old_records_still_load() {
+    use opnterm_core::serial::{SerialDevice, SerialLine};
+    let w = ws();
+    let mut consoles = folder(&w, "Consoles", None);
+    let fast = SerialLine {
+        speed: 115_200,
+        ..SerialLine::default()
+    };
+    consoles.defaults.serial_line = Inheritable::Value(fast.clone());
+    let h = host(&w, Some(consoles.id));
+    assert_eq!(resolve(&h, &[&consoles], &w, &[]).serial_line.value, fast);
+
+    let mut v = serde_json::to_value(HostSettings::default()).unwrap();
+    for key in ["serial_line", "serial_device", "serial_auto_open"] {
+        assert!(v.as_object_mut().unwrap().remove(key).is_some(), "{key}");
+    }
+    let s: HostSettings = serde_json::from_value(v).unwrap();
+    assert_eq!(s.serial_device, SerialDevice::AnyUsb);
+    assert!(!s.serial_auto_open);
+    assert_eq!(
+        resolve(&host(&w, None), &[], &w, &[]).serial_line.value,
+        SerialLine::default()
     );
 }
