@@ -123,8 +123,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
     private val _screen = MutableStateFlow(startScreen())
     val screen: StateFlow<Screen> = _screen.asStateFlow()
 
-    private val _hosts = MutableStateFlow<List<HostInfo>>(emptyList())
-    val hosts: StateFlow<List<HostInfo>> = _hosts.asStateFlow()
+    private val hostList = HostList<HostInfo, FolderInfo>({ core.hosts() }, { core.folders() })
+    val hosts: StateFlow<List<HostInfo>> = hostList.hosts
 
     private val _snippets = MutableStateFlow<List<SnippetInfo>>(emptyList())
     val snippets: StateFlow<List<SnippetInfo>> = _snippets.asStateFlow()
@@ -510,8 +510,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     // ----- the host list (#103) -----
 
-    private val _folders = MutableStateFlow<List<FolderInfo>>(emptyList())
-    val folders: StateFlow<List<FolderInfo>> = _folders.asStateFlow()
+    val folders: StateFlow<List<FolderInfo>> = hostList.folders
 
     /** What the signed-in servers see of the hosts they monitor: host id to "up", "down" or "attention". */
     private val _hostStatus = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -674,8 +673,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     private suspend fun reloadHostsNow() {
         withContext(Dispatchers.Default) {
-            _hosts.value = core.hosts()
-            _folders.value = core.folders()
+            hostList.reload()
         }
     }
 
@@ -819,7 +817,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         core.lock()
         handOver.ask(null, null)
         wentBack.ask(null, null)
-        _hosts.value = emptyList()
+        hostList.clear()
         _servers.value = core.linkedServers()
         go(Screen.Unlock)
     }
@@ -830,15 +828,14 @@ class AppState(app: Application) : AndroidViewModel(app) {
             core.lock()
             handOver.ask(null, null)
             wentBack.ask(null, null)
-            _hosts.value = emptyList()
+            hostList.clear()
             if (_screen.value !is Screen.Terminal) go(Screen.Unlock)
         }
     }
 
     fun reloadHosts() = run {
         withContext(Dispatchers.Default) {
-            _hosts.value = core.hosts()
-            _folders.value = core.folders()
+            hostList.reload()
             _workspaces.value = core.workspaces()
             _servers.value = core.linkedServers()
         }
@@ -853,7 +850,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     fun deleteHost(id: String) = run {
         withContext(Dispatchers.Default) { core.deleteHost(id) }
-        _hosts.value = withContext(Dispatchers.Default) { core.hosts() }
+        reloadHostsNow()
         syncNow()
     }
 
@@ -932,7 +929,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
                     reloadWentBack()
                     if (core.isUnlocked()) followAccountLook()
                     if (changed && core.isUnlocked()) {
-                        _hosts.value = core.hosts()
+                        hostList.reload()
                         _workspaces.value = core.workspaces()
                         _snippets.value = core.snippets()
                     }
@@ -1072,7 +1069,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) { core.removeServer(id) }
         withContext(Dispatchers.Default) {
             _servers.value = core.linkedServers()
-            _hosts.value = core.hosts()
+            hostList.reload()
             _workspaces.value = core.workspaces()
         }
     }
@@ -1360,7 +1357,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     /** Opens host `hostId` attached to its session `sessionId` on the server. */
     fun attachOnServer(hostId: String, sessionId: String) {
-        val host = _hosts.value.firstOrNull { it.id == hostId }
+        val host = hosts.value.firstOrNull { it.id == hostId }
         if (host == null) {
             showError("That host isn\u2019t in an unlocked workspace here.")
             return
