@@ -117,7 +117,8 @@ class EndToEndTest {
         // The section line says "N lines · ..."; the list behind has no such row.
         val terminal = hasText("Terminal") and hasText("lines", substring = true)
         waitFor { rule.onAllNodes(terminal).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNode(terminal).performClick()
+        // Under More settings, below the basics.
+        rule.onNode(terminal).performScrollTo().performClick()
         waitForText("When the shell exits")
     }
 
@@ -180,20 +181,17 @@ class EndToEndTest {
         // An empty vault shows the first-host screen with its New host button.
         waitForText("Add your first host")
         shot("0-empty")
-        // The editor opens on its list of sections; Connection holds the
-        // name, address and login, and Back returns to the list.
+        // The editor opens on the basics (name, address and login), with the
+        // other sections under More settings; Back returns there.
         tapUntilText("New host", "Search settings")
-        waitForText("Connection")
-        rule.onNodeWithText("Connection").performClick()
         enter("Name", "fixture")
         enter("Address", "10.0.2.2")
         enter("Port", "2222")
         enter("Username", "opnterm")
         enter("Password (optional)", "opnterm")
-        rule.onNodeWithContentDescription("Back to the sections").performClick()
         // Services on (page 6's Scheduled jobs live there; the Tools picker
         // lists only hosts that offer it).
-        rule.onNodeWithText("Look & features").performClick()
+        rule.onNodeWithText("Look & features").performScrollTo().performClick()
         rule.onNodeWithTag("feature-services").performScrollTo().performClick()
         rule.onNodeWithContentDescription("Back to the sections").performClick()
         rule.onNodeWithText("Save").performClick()

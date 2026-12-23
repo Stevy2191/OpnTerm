@@ -255,7 +255,8 @@ with Browser(1300, 900) as b:
     # Several at once (#165): tick boxes, Shift and Ctrl clicks, one question,
     # one archive.
     sh("cd /home/opnterm/w5 && mkdir -p many/sub/empty && cd many && for i in 1 2 3 4; do echo file$i > f$i.txt; done"
-       " && echo deep > sub/deep.txt && mkdir target && echo keep > target/keep.txt && ln -s target link && touch .secret")
+       " && echo deep > sub/deep.txt && mkdir target && echo keep > target/keep.txt && ln -s target link && touch .secret"
+       " && chown -R opnterm: /home/opnterm/w5/many")
     b.js(F + ".querySelector('.nav-refresh').click()")
     wait_row("many", "the folder of many")
     rowbtn('many', 'many')
