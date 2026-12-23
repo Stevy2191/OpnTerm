@@ -12,6 +12,7 @@ mod credentials;
 mod dashboard;
 mod destinations;
 mod docker;
+mod editing;
 mod error;
 mod files;
 mod host_sections;

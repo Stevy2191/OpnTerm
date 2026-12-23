@@ -2070,7 +2070,7 @@ impl SettingsView {
             .child(Self::section("Server tabs", theme))
             .child(Self::row_w(
                 opnterm_sync::server_tabs::CLOSE_SETTING_TITLE,
-                Some("For a host that runs on the server: closing its tab ends the session there, keeps it running to attach to again (it counts toward your sessions on the server), or asks. Quitting does the same. A session that runs tmux keeps running. Right-click a tab to choose for that tab."),
+                Some("For hosts of a server workspace: end the session, keep it running so you can come back to it later, or ask each time. Quitting does the same. A session in tmux always keeps running. Right-click a tab to choose for that tab only."),
                 close_server,
                 400.0,
                 theme,

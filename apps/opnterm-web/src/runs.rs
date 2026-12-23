@@ -692,8 +692,8 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
         .unwrap_or(0)
     };
     let run = move |_| {
-        if !ctx.server.get_untracked().browser_terminals() {
-            error.set(Some(crate::text::TERMINALS_OFF.into()));
+        if !ctx.server.get_untracked().is_ready() {
+            error.set(Some(crate::text::NOT_READY.into()));
             return;
         }
         let Some(script) = current() else {

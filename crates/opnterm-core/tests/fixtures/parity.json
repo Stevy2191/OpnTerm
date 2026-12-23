@@ -153,12 +153,12 @@
     "on_drop_reconnect": true,
     "close_on_exit": false,
     "from": {
-      "sudo_autofill": "from Linux",
-      "su_autofill": "from Linux",
-      "on_exit": "from Prod",
-      "on_drop": "from Host defaults",
-      "keepalive_max_misses": "from Host defaults",
-      "command_history": "from app default"
+      "sudo_autofill": "From folder Linux",
+      "su_autofill": "From folder Linux",
+      "on_exit": "From folder Prod",
+      "on_drop": "From Host defaults",
+      "keepalive_max_misses": "From Host defaults",
+      "command_history": "App default"
     }
   }
 }

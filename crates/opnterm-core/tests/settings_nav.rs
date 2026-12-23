@@ -246,7 +246,7 @@ fn every_row_of_the_plan_table_maps_to_a_page() {
         // Host defaults (from the host editor)
         (Client::Desktop, "Scrollback", HostDefaults),
         (Client::Web, "Sign in as", HostDefaults),
-        (Client::Android, "Jump hosts", HostDefaults),
+        (Client::Android, "Jump host", HostDefaults),
         // Networks, Backups, Security
         (Client::Desktop, "Networks", Networks),
         (Client::Android, "Networks", Networks),
@@ -263,10 +263,9 @@ fn every_row_of_the_plan_table_maps_to_a_page() {
         (Client::Web, "Invites", UsersInvites),
         (Client::Web, "Recovery", UsersInvites),
         (Client::Desktop, "Allow new users to register", UsersInvites),
-        (Client::Web, "Browser terminals", Features),
         (Client::Web, "Push with ntfy", Features),
         (Client::Web, "Activity", ServerSessions),
-        (Client::Desktop, "Server sessions", ServerSessions),
+        (Client::Desktop, "Limits", ServerSessions),
         (Client::Web, "Server information", ServerUpdates),
         (Client::Web, "Server backups", ServerUpdates),
         (Client::Web, "Server updates", ServerUpdates),
@@ -332,21 +331,20 @@ fn host_defaults_sections_are_the_inheriting_rows() {
     assert_eq!(
         names,
         [
-            "Connection",
+            "Basics",
             "Terminal",
+            "Connection",
+            "Forwarding",
             "Monitoring",
-            "Routing",
             "Security"
         ]
     );
     let ids: Vec<_> = s.iter().flat_map(|(_, r)| r.iter().copied()).collect();
     assert!(!ids.is_empty());
-    // Every row that inherits is in one of the five sections: none is lost.
-    let inheriting = host_editor::rows()
-        .iter()
-        .filter(|r| r.field.is_some())
-        .count();
-    assert_eq!(ids.len(), inheriting);
+    // Every row that inherits is in one of the sections: none is lost.
+    for r in host_editor::rows().iter().filter(|r| r.field.is_some()) {
+        assert!(ids.contains(&r.id), "{:?}", r.id);
+    }
     for (_, rows) in &s {
         assert!(!rows.is_empty());
     }
@@ -384,9 +382,9 @@ fn host_defaults_show_as_from_host_defaults() {
     assert_eq!(eff.scrollback.source, Source::App);
     assert_eq!(
         host_editor::from_text(&eff.scrollback.source, &[]),
-        "from app default"
+        "App default"
     );
-    // A workspace default shows on the host as "from Host defaults".
+    // A workspace default shows on the host as "From Host defaults".
     w.defaults.scrollback = Inheritable::Value(4000);
     let eff = resolve(&h, &[], &w, &[]);
     assert_eq!(
@@ -395,7 +393,7 @@ fn host_defaults_show_as_from_host_defaults() {
     );
     assert_eq!(
         host_editor::from_text(&eff.scrollback.source, &[]),
-        "from Host defaults"
+        "From Host defaults"
     );
     // The host's own value wins; "Use inherited" goes back to Host defaults.
     h.settings.scrollback = Inheritable::Value(100);

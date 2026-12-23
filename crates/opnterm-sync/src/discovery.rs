@@ -10,7 +10,6 @@ use opnterm_proto::discovery::{
     ScanList, ScanRequest, ScanStarted, Schedule, ScheduleList, ScheduleRequest, SnmpRequest,
     Status, Switch, SwitchList, SwitchRequest, Topology,
 };
-use opnterm_proto::server_sessions::AllowRequest;
 use opnterm_proto::{Empty, paths};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -299,24 +298,6 @@ pub async fn remove_schedule<T: Transport>(
         Method::Delete,
         &paths::discovery_schedule(id),
         NO_BODY,
-    )
-    .await?;
-    Ok(())
-}
-
-/// Allows (or stops allowing) account `user` to use discovery (admins).
-pub async fn admin_set_allowed<T: Transport>(
-    client: &ServerClient<T>,
-    shared: &SharedSession,
-    user: Uuid,
-    allowed: bool,
-) -> Result<(), SyncError> {
-    let _: Empty = call(
-        client,
-        shared,
-        Method::Put,
-        &paths::admin_user_discovery(user),
-        Some(&AllowRequest { allowed }),
     )
     .await?;
     Ok(())

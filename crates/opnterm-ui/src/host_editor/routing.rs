@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Routing section: where SSH opens from, the jump hosts in order, the
-//! WireGuard network and the proxy command.
+//! How a host is reached: the jump hosts in order, the WireGuard network
+//! and the proxy command.
 
-use opnterm_core::model::Route;
 use opnterm_state::networks::{network_choices, network_outcome};
 
 use super::controls::{acc, note, select_ctl, small};
@@ -10,65 +9,6 @@ use super::rows::{Ctx, line};
 use super::*;
 
 impl HostEditor {
-    /// "Connect from": Automatic, This device or Through a server. Only a
-    /// server workspace has a server to go through.
-    pub(super) fn open_ssh_from_ctl(
-        &mut self,
-        ctx: &Ctx,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let server = ctx.server_workspace();
-        let a = acc!(Route, route);
-        let cur = self.form.settings.route.clone();
-        let route = match &cur {
-            Inheritable::Value(r) => *r,
-            Inheritable::Inherit => (a.pick)(&ctx.resolved(a.field)).value,
-        };
-        let automatic = self.form.settings.about.automatic;
-        let selected = if automatic {
-            0
-        } else if route == Route::ViaServer {
-            2
-        } else {
-            1
-        };
-        let needs_server = theme.strings.get("needs_server", false).to_string();
-        let mut track = segments(theme).max_w_full();
-        for (i, label) in ["Automatic", "This device", "Through a server"]
-            .into_iter()
-            .enumerate()
-        {
-            let seg = segment(("open-ssh-from", i), label, selected == i, server, theme);
-            track = track.child(if server {
-                seg.on_click(cx.listener(move |this, _, _, cx| {
-                    let s = &mut this.form.settings;
-                    s.about.automatic = i == 0;
-                    match i {
-                        1 => s.route = Inheritable::Value(Route::Direct),
-                        2 => s.route = Inheritable::Value(Route::ViaServer),
-                        _ => {}
-                    }
-                    this.test = TestState::Idle;
-                    cx.notify();
-                }))
-            } else {
-                seg.tooltip(tooltip(needs_server.clone()))
-            });
-        }
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(6.0))
-            .child(track)
-            .child(if server {
-                note(a, &cur, ctx, theme, cx)
-            } else {
-                small(format!("({needs_server})"), theme).into_any_element()
-            })
-            .into_any_element()
-    }
-
     /// Jump hosts: the first one, then the ones after it.
     pub(super) fn jump_hosts_ctl(
         &mut self,
@@ -124,15 +64,17 @@ impl HostEditor {
                 }),
             ));
         }
-        items.push(DropdownItem::new(
-            "Use inherited",
-            cur == Inheritable::Inherit,
-            cx.listener(|this, _, _, cx| {
-                this.form.settings.jump_host = Inheritable::Inherit;
-                this.test = TestState::Idle;
-                this.set_dropdown(None, cx);
-            }),
-        ));
+        if ctx.target != Target::Many {
+            items.push(DropdownItem::new(
+                back_text(&ie.jump_host.source),
+                cur == Inheritable::Inherit,
+                cx.listener(|this, _, _, cx| {
+                    this.form.settings.jump_host = Inheritable::Inherit;
+                    this.test = TestState::Idle;
+                    this.set_dropdown(None, cx);
+                }),
+            ));
+        }
         let weak = cx.weak_entity();
         let dd = dropdown(
             "jump-host",
@@ -150,12 +92,16 @@ impl HostEditor {
             Inheritable::Value(v) => v.is_some(),
             Inheritable::Inherit => ie.jump_host.value.is_some_and(|id| id != me),
         };
-        let then = self.then_through(snap, has_first, theme, cx);
-        let outcome = match jump_preview(preview, snap, ws) {
+        // The ones after the first are each host's own.
+        let then = matches!(ctx.target, Target::Host | Target::Many)
+            .then(|| self.then_through(snap, has_first, theme, cx))
+            .flatten();
+        // What one host makes of it; a folder is checked when it is saved.
+        let outcome = (ctx.target == Target::Host).then(|| match jump_preview(preview, snap, ws) {
             Ok(v) if v.is_empty() => caption("Connects directly.", theme),
             Ok(v) => caption(format!("Connects through {}.", v.join(", then ")), theme),
             Err(e) => error_text(format!("Cannot connect this way: {e}."), theme),
-        };
+        });
         div()
             .flex()
             .flex_col()
@@ -166,7 +112,7 @@ impl HostEditor {
                     .child(note(a, &cur, ctx, theme, cx)),
             )
             .children(then)
-            .child(outcome)
+            .children(outcome)
             .into_any_element()
     }
 
@@ -189,13 +135,14 @@ impl HostEditor {
             theme,
             cx,
         );
-        let outcome = network_outcome(&ctx.now(), &snap.networks);
+        let outcome = (ctx.target == Target::Host)
+            .then(|| caption(network_outcome(&ctx.now(), &snap.networks), theme));
         div()
             .flex()
             .flex_col()
             .gap(px(6.0))
             .child(dd)
-            .child(caption(outcome, theme))
+            .children(outcome)
             .into_any_element()
     }
 
@@ -213,9 +160,13 @@ impl HostEditor {
             Some(c) => c.clone(),
             None => "none".to_string(),
         };
-        let mut modes = segments(theme).w(px(300.0));
+        let inherit = match ctx.target {
+            Target::Many => "Leave as it is",
+            _ => back_text(&ie.proxy_command.source),
+        };
+        let mut modes = segments(theme).w(px(340.0));
         for (j, (label, mode)) in [
-            ("Use inherited", ProxyMode::Inherit),
+            (inherit, ProxyMode::Inherit),
             ("None", ProxyMode::Off),
             ("Command", ProxyMode::Command),
         ]
@@ -241,9 +192,10 @@ impl HostEditor {
         let through_jump = jump_preview(&ctx.preview, snap, ws).is_ok_and(|v| !v.is_empty());
         let mut col = div().flex().flex_col().gap(px(6.0)).child(modes);
         col = match self.proxy_mode {
+            ProxyMode::Inherit if ctx.target == Target::Many => col,
             ProxyMode::Inherit => col.child(small(
                 format!(
-                    "{inherited}, {}",
+                    "{inherited} \u{b7} {}",
                     from_text(&ie.proxy_command.source, &snap.folders)
                 ),
                 theme,

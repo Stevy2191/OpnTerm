@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.Checkbox
@@ -62,6 +63,7 @@ sealed interface ListRow {
 
     data class Folder(
         override val key: String,
+        val id: String,
         val name: String,
         val depth: Int,
         val colour: Color?,
@@ -97,10 +99,9 @@ data class HostFilter(
     /** "up", "down", "unchecked". */
     val status: Set<String> = emptySet(),
     val pinned: Boolean = false,
-    val onServer: Boolean = false,
 ) {
-    val active: Boolean get() = tags.isNotEmpty() || protocols.isNotEmpty() || status.isNotEmpty() || pinned || onServer
-    val count: Int get() = tags.size + protocols.size + status.size + (if (pinned) 1 else 0) + (if (onServer) 1 else 0)
+    val active: Boolean get() = tags.isNotEmpty() || protocols.isNotEmpty() || status.isNotEmpty() || pinned
+    val count: Int get() = tags.size + protocols.size + status.size + (if (pinned) 1 else 0)
 }
 
 /** "up", "down", "attention", or null when no server checks it. */
@@ -128,7 +129,6 @@ fun matchesFilter(h: HostInfo, f: HostFilter, pinned: Set<String>, statuses: Map
         if (s !in f.status) return false
     }
     if (f.pinned && h.id !in pinned) return false
-    if (f.onServer && !h.onServer) return false
     return true
 }
 
@@ -223,7 +223,7 @@ fun buildHostRows(
                 val isCollapsed = key in collapsed && !searching
                 val known = inFolder.filter { statuses[it.id] != null }
                 out += ListRow.Folder(
-                    key, f.name, depth, f.colourRgb?.let { lookColour(it) }, f.iconPath,
+                    key, f.id, f.name, depth, f.colourRgb?.let { lookColour(it) }, f.iconPath,
                     online = known.count { statuses[it.id] != "down" },
                     total = inFolder.size,
                     monitored = known.isNotEmpty(),
@@ -244,10 +244,10 @@ fun buildHostRows(
 private fun Modifier.indent(depth: Int) = padding(start = (16 + 18 * depth).dp)
 
 @Composable
-fun FolderRow(row: ListRow.Folder, onToggle: () -> Unit) {
+fun FolderRow(row: ListRow.Folder, onEdit: () -> Unit, onToggle: () -> Unit) {
     val tint = row.colour ?: MaterialTheme.colorScheme.onSurfaceVariant
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onToggle).indent(row.depth).padding(end = 16.dp, top = 6.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onToggle).indent(row.depth).padding(end = 4.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -264,6 +264,9 @@ fun FolderRow(row: ListRow.Folder, onToggle: () -> Unit) {
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        IconButton(onClick = onEdit) {
+            Icon(Icons.Filled.Edit, "Edit folder ${row.name}", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
 }
 

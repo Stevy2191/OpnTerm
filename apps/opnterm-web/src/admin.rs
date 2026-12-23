@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The server's sections of Settings (admins only): what the app's admin
-//! settings did, on the server's own web page. Users (disable, reset two-factor, server
-//! sessions), invite links, sign-in rules and the default sign-in animation,
-//! server features, backups, the connection logs, tunnels, and the server's
+//! settings did, on the server's own web page. Users (disable, reset two-factor),
+//! invite links, sign-in rules and the default sign-in animation,
+//! push notifications, limits, backups, the connection logs, tunnels, and the server's
 //! version with an opt-in update notice.
 //!
 //! The server checks every request: these screens only show what an admin
@@ -18,7 +18,7 @@ use opnterm_web_core::browser;
 use opnterm_web_core::proto::history::{DAYS_DEFAULT, DAYS_MAX, DAYS_MIN};
 use opnterm_web_core::proto::hub::NOT_MOVED;
 use opnterm_web_core::proto::level2::{Tunnel, TunnelList, TunnelState};
-use opnterm_web_core::proto::server_sessions::{Limits, LogEntry, Policy};
+use opnterm_web_core::proto::server_sessions::{Limits, LogEntry};
 use opnterm_web_core::proto::{
     AdminSettings, AdminUser, BackupSchedule, BackupSettings, BackupStatus, BackupTarget,
     CreateInviteResponse, DEFAULT_SIGNIN_ANIMATION, REMEMBER_DAYS_DEFAULT, REMEMBER_DAYS_MAX,
@@ -116,14 +116,6 @@ impl Admin {
         self.act_or(
             move |sh| async move { sync::admin_set_settings(&client(), &sh, &s).await },
             move |s: AdminSettings| {
-                // The page's own Connect and Files follow at once.
-                if let Some(on) = s.web_client {
-                    self.ctx.server.update(|st| {
-                        if let crate::text::ServerState::Ready(info) = st {
-                            info.browser_terminals = Some(on);
-                        }
-                    });
-                }
                 settings.set(Some(s));
             },
             // A checkbox already shows the change: show the saved state.
@@ -220,14 +212,11 @@ pub(crate) fn ServerSection(which: SettingsPage) -> impl IntoView {
                     <Recovery />
                 }
                 .into_any(),
-                SettingsPage::Features => view! {
-                    <Features />
-                    <h3 class="settings-sub" data-row="features.push">"Push notifications"</h3>
-                    <Push />
-                }
+                SettingsPage::Features => view! { <Push /> }
                 .into_any(),
                 SettingsPage::ServerSessions => view! {
-                    <div class="admin-part"><RunHistory /></div>
+                    <h3 class="settings-sub" data-row="sessions.limits">"Limits"</h3>
+                    <SessionLimits />
                     <h3 class="settings-sub" data-row="sessions.activity">"Activity"</h3>
                     <Logs />
                     <h3 class="settings-sub">"Tunnels"</h3>
@@ -488,15 +477,7 @@ fn Users() -> impl IntoView {
     };
     reload();
     let me = move || ad.me().map(|u| u.id);
-    let sessions_on = move || {
-        ad.settings
-            .get()
-            .and_then(|s| s.server_sessions)
-            .is_some_and(|p| p.on)
-    };
     let require_2fa = move || ad.settings.get().is_some_and(|s| s.require_2fa);
-    // None: a server that predates network discovery.
-    let discovery = move || ad.settings.get().and_then(|s| s.discovery);
     let row = move |u: AdminUser| {
         let mine = me() == Some(u.id);
         let id = u.id;
@@ -558,24 +539,6 @@ fn Users() -> impl IntoView {
                 });
             }
         };
-        let allow_discovery = move |ev: leptos::ev::Event| {
-            let to = event_target_checked(&ev);
-            ad.act(
-                move |sh| async move {
-                    sync::discovery::admin_set_allowed(&client(), &sh, id, to).await
-                },
-                move |()| reload(),
-            );
-        };
-        let allow = move |ev: leptos::ev::Event| {
-            let to = event_target_checked(&ev);
-            ad.act(
-                move |sh| async move {
-                    sync::admin_set_server_sessions(&client(), &sh, id, to).await
-                },
-                move |()| reload(),
-            );
-        };
         view! {
             <tr class="user" class:off=u.disabled data-email=email.clone()>
                 <td>
@@ -591,47 +554,6 @@ fn Users() -> impl IntoView {
                         n => Some(view! { <span class="muted small passkeys">{format!(" \u{b7} {n} passkeys")}</span> }.into_any()),
                     }}
                 </td>
-                <td>
-                    {move || if sessions_on() {
-                        view! {
-                            <input
-                                type="checkbox"
-                                class="allow-sessions"
-                                aria-label="Allow server sessions"
-                                prop:checked=u.server_sessions
-                                disabled=move || ad.working.get()
-                                on:change=allow
-                            />
-                        }
-                        .into_any()
-                    } else {
-                        view! { <span class="muted small">"Off"</span> }.into_any()
-                    }}
-                </td>
-                <Show when=move || discovery().is_some()>
-                    <td>
-                        {move || match discovery() {
-                            Some(d) if !d.enabled => {
-                                view! { <span class="muted small">"Off"</span> }.into_any()
-                            }
-                            _ if u.is_admin => {
-                                view! { <span class="muted small" title="Admins may always scan">"Always"</span> }
-                                    .into_any()
-                            }
-                            _ => view! {
-                                <input
-                                    type="checkbox"
-                                    class="allow-discovery"
-                                    aria-label="Allow discovery"
-                                    prop:checked=u.discovery
-                                    disabled=move || ad.working.get()
-                                    on:change=allow_discovery
-                                />
-                            }
-                            .into_any(),
-                        }}
-                    </td>
-                </Show>
                 <td class="state">
                     {if u.disabled { "Disabled" } else { "Active" }}
                     {(!u.moved).then(|| view! { <div class="muted small">{NOT_MOVED}</div> })}
@@ -674,10 +596,6 @@ fn Users() -> impl IntoView {
                             <th>"Email"</th>
                             <th>"Role"</th>
                             <th>"Two-factor"</th>
-                            <th title="May use server sessions">"Server sessions"</th>
-                            <Show when=move || discovery().is_some()>
-                                <th title="May use network discovery">"Discovery"</th>
-                            </Show>
                             <th>"State"</th>
                             <th></th>
                         </tr>
@@ -798,11 +716,10 @@ fn SignInRules() -> impl IntoView {
             <Show when=move || ad.settings.get().is_some_and(|s| s.device_unlock.is_some())>
                 {switch(
                     "device-unlock",
-                    "Sign-in passkeys can unlock the vault",
-                    "Each person can turn it on for a browser (Workspaces): then a passkey from any \
-                     passkey manager opens the vault there, without the master password. The \
-                     server keeps half of the key and never sees the vault keys. Off: removed \
-                     from every browser."
+                    "Open the vault with a passkey",
+                    "People can choose, for each browser, to open their vault with a passkey \
+                     instead of the master password. The server can\u{2019}t open it. Turning \
+                     this off takes it away everywhere: the master password still works."
                         .into(),
                     move || ad.settings.get().is_some_and(|s| s.device_unlock.unwrap_or(true)),
                     loaded,
@@ -813,13 +730,11 @@ fn SignInRules() -> impl IntoView {
             <Show when=move || ad.settings.get().is_some_and(|s| s.account_unlock.is_some())>
                 {switch(
                     "account-unlock",
-                    "Accounts can unlock with any passkey sign-in",
+                    "Signing in with a passkey also opens the vault",
                     if has_sessions_key(ad.ctx) {
-                        "Lets each person turn on (Workspaces) that signing in with a \
-                         passkey, on any browser, also opens their vault, as most web apps do. \
-                         This server then keeps what opens those vaults, sealed under its \
-                         sessions key: whoever has the server's database and that key can read \
-                         them. Off: removed from every account."
+                        "For people who choose it, on any browser. The server then holds what \
+                         opens their vaults: whoever has full access to the server could read \
+                         them. Turning this off takes it away for everyone."
                             .into()
                     } else {
                         "Needs OPNTERM_SESSIONS_KEY in the server's .env (re-run install.sh to \
@@ -834,11 +749,9 @@ fn SignInRules() -> impl IntoView {
             {crate::settings::row(
                 "\u{201c}Remember me\u{201d} lasts at most",
                 Some(format!(
-                    "Days. With \u{201c}Remember me\u{201d} ticked at sign-in, a browser stays \
-                     signed in after it is closed, without the password or two-factor code; the \
-                     master password still unlocks the vault. 0 turns it off, \
-                     {REMEMBER_DAYS_MAX} is the most. Lowering it shortens browsers already \
-                     remembered."
+                    "Days a browser stays signed in (up to {REMEMBER_DAYS_MAX}, 0 turns it off). \
+                     The vault still asks for the master password. A lower number also counts \
+                     for browsers already remembered."
                 )),
                 view! {
                     <input
@@ -923,9 +836,8 @@ fn RunHistory() -> impl IntoView {
             {crate::settings::row(
                 "Keep run history for",
                 Some(format!(
-                    "Days. How long this server keeps everyone\u{2019}s run history (end-to-end \
-                     encrypted), {DAYS_MIN} to {DAYS_MAX}. Lowering it deletes older runs at \
-                     once."
+                    "Days ({DAYS_MIN} to {DAYS_MAX}), for everyone. Older runs are deleted, also \
+                     when you lower this."
                 )),
                 view! {
                     <input
@@ -1006,90 +918,20 @@ fn limit_row(
     )
 }
 
-// ----- Features -----
-
+/// What the server keeps running, and for how long.
 #[component]
-fn Features() -> impl IntoView {
+fn SessionLimits() -> impl IntoView {
     let ad = expect_context::<Admin>();
-    let loaded = move || ad.settings.get().is_some() && !ad.working.get();
-    let sessions_on = move || {
-        ad.settings
-            .get()
-            .and_then(|s| s.server_sessions)
-            .is_some_and(|p| p.on)
-    };
-    let discovery = move || {
-        ad.settings
-            .get()
-            .and_then(|s| s.discovery)
-            .unwrap_or_default()
-    };
-    let ctx = expect_context::<Ctx>();
-    let capture = move || match ctx.disc.status.get() {
-        Some(Ok(s)) if s.capture => {
-            "Listening for devices passively: ARP and DHCP capture is on (set by the installer)."
-        }
-        Some(Ok(s)) if s.listening => {
-            "Listening for Bonjour announcements. ARP and DHCP capture is off: answer yes to \
-             \u{201c}Listen for devices passively\u{201d} when you run the installer again to turn it on."
-        }
-        _ => {
-            "Passive listening is off: it needs host networking, chosen when you run the installer. \
-             ARP and DHCP capture also needs the installer\u{2019}s \u{201c}Listen for devices \
-             passively\u{201d}."
-        }
-    };
     view! {
         <div class="admin-part">
-            {switch(
-                "browser-terminals",
-                "Browser terminals",
-                "Lets people open SSH and Telnet sessions and files on this page. Encryption \
-                 still happens in their browser, but the server connects to their hosts for \
-                 them and logs which ones (Activity). When off, the page still shows and edits hosts."
-                    .into(),
-                move || ad.settings.get().is_some_and(|s| s.web_client.unwrap_or(false)),
-                loaded,
-                move |on| ad.save(move |s| s.web_client = Some(on)),
-            )}
-            {switch(
-                "sessions-on",
-                "Server sessions",
-                "For the server workspaces of users you allow (Users), the server runs sessions, \
-                 tunnels, checks and scheduled snippets, also with the app closed. Someone who \
-                 takes over the running server can use those workspaces\u{2019} credentials."
-                    .into(),
-                sessions_on,
-                loaded,
-                move |on| ad.save(move |s| s.server_sessions = Some(Policy { on })),
-            )}
-            // None: a server that predates the setting.
-            <Show when=move || {
-                ad.settings.get().is_some_and(|s| s.server_sessions_new_accounts.is_some())
-            }>
-                {switch(
-                    "sessions-new-accounts",
-                    "New accounts may use server sessions",
-                    "People who join from now on are allowed server sessions (Users shows and \
-                     changes who is)."
-                        .into(),
-                    move || {
-                        ad.settings
-                            .get()
-                            .is_some_and(|s| s.server_sessions_new_accounts.unwrap_or(false))
-                    },
-                    move || loaded() && sessions_on(),
-                    move |on| ad.save(move |s| s.server_sessions_new_accounts = Some(on)),
-                )}
-            </Show>
             // None: a server that predates editable limits (#116).
             <Show when=move || ad.settings.get().is_some_and(|s| s.session_limits.is_some())>
                 {limit_row(
                     ad,
                     "limit-per-account",
-                    "Server sessions per account",
-                    "Each person may have this many sessions running on the server at once \
-                     (1 to 1000); a closed tab kept running counts. Each sees their own count."
+                    "Open sessions per person",
+                    "Terminals and file sessions one person can have open at once, with those \
+                     left running after their tab was closed (1 to 1000)."
                         .into(),
                     |l| l.max_per_user,
                     |l, v| l.max_per_user = v.min(Limits::MAX_PER_USER),
@@ -1097,80 +939,31 @@ fn Features() -> impl IntoView {
                 {limit_row(
                     ad,
                     "limit-total",
-                    "Server sessions in all",
-                    "Sessions running on the whole server (1 to 10000).".into(),
+                    "Open sessions for everyone together",
+                    "For the whole server (1 to 10000).".into(),
                     |l| l.max_total,
                     |l, v| l.max_total = v.min(Limits::MAX_TOTAL),
                 )}
                 {limit_row(
                     ad,
                     "limit-idle",
-                    "A detached terminal ends after",
-                    "Hours with nobody attached or typing (1 to 8760).".into(),
+                    "End a terminal nobody uses after",
+                    "Hours since its tab was closed or anyone typed (1 to 8760).".into(),
                     |l| l.idle_hours,
                     |l, v| l.idle_hours = v.min(Limits::MAX_HOURS),
                 )}
                 {limit_row(
                     ad,
                     "limit-idle-tmux",
-                    "A detached terminal running tmux ends after",
-                    "Hours, for terminals opened with Start in tmux (1 to 8760).".into(),
+                    "End one that runs tmux after",
+                    "Hours, for terminals opened with Start in tmux (1 to 8760). What runs in \
+                     tmux on the host goes on."
+                        .into(),
                     |l| l.idle_tmux_hours,
                     |l, v| l.idle_tmux_hours = v.min(Limits::MAX_HOURS),
                 )}
             </Show>
-            // None: a server that predates the switch (#83).
-            <Show when=move || ad.settings.get().is_some_and(|s| s.monitoring.is_some())>
-                {switch(
-                    "monitoring",
-                    "Monitoring",
-                    "The server checks, every minute, the hosts of server workspaces with \
-                     Collect metrics on, for the Dashboard and Metrics. Needs Server sessions. \
-                     Off: no host is checked; tunnels and scheduled snippets still work."
-                        .into(),
-                    move || sessions_on() && ad.settings.get().is_some_and(|s| s.monitoring.unwrap_or(true)),
-                    move || loaded() && sessions_on(),
-                    move |on| ad.save(move |s| s.monitoring = Some(on)),
-                )}
-            </Show>
-            <Show when=move || ad.settings.get().is_some_and(|s| s.discovery.is_some())>
-                {switch(
-                    "discovery-enabled",
-                    "Network discovery",
-                    "Lets admins, and users you allow (Users), have this server scan its networks \
-                     and keep an inventory of what it found (Scan network\u{2026} in a \
-                     workspace\u{2019}s menu). Each scan is logged."
-                        .into(),
-                    move || discovery().enabled,
-                    loaded,
-                    move |on| ad.save(move |s| s.discovery.get_or_insert_with(Default::default).enabled = on),
-                )}
-                {switch(
-                    "discovery-shared",
-                    "Shared inventory",
-                    "Everyone allowed to use discovery sees one inventory of this server\u{2019}s \
-                     networks. Off: each person sees their own scans, and admins see everyone\u{2019}s."
-                        .into(),
-                    move || discovery().shared_inventory,
-                    move || loaded() && discovery().enabled,
-                    move |on| ad.save(move |s| {
-                        s.discovery.get_or_insert_with(Default::default).shared_inventory = on
-                    }),
-                )}
-                {switch(
-                    "discovery-scheduled",
-                    "Scheduled scans",
-                    "Lets people have the server scan a network on its own, every 15 minutes to \
-                     every day. Off stops every schedule."
-                        .into(),
-                    move || discovery().scheduled_scans,
-                    move || loaded() && discovery().enabled,
-                    move |on| ad.save(move |s| {
-                        s.discovery.get_or_insert_with(Default::default).scheduled_scans = on
-                    }),
-                )}
-                <p class="muted small" id="discovery-capture">{capture}</p>
-            </Show>
+            <RunHistory />
         </div>
     }
 }
@@ -1693,8 +1486,8 @@ fn Logs() -> impl IntoView {
                     "Refresh"
                 </button>
             </div>
-            <h3 class="settings-sub">"Browser terminals"</h3>
-            <p class="muted small">"Connections this page made through the server, newest first."</p>
+            <h3 class="settings-sub">"Connections"</h3>
+            <p class="muted small">"Hosts people connected to from this page, newest first."</p>
             <div class="table-wrap">
                 <table class="ftable relay-log">
                     <thead><tr>
@@ -1705,7 +1498,7 @@ fn Logs() -> impl IntoView {
                 </table>
             </div>
             {move || relay.get().is_some_and(|r| r.is_empty()).then(|| view! { <p class="muted small">"None yet."</p> })}
-            <h3 class="settings-sub">"Server sessions"</h3>
+            <h3 class="settings-sub">"Sessions, tunnels and scheduled snippets"</h3>
             <div class="table-wrap">
                 <table class="ftable sessions-log">
                     <thead><tr>

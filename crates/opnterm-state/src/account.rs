@@ -387,9 +387,6 @@ pub struct AdminUserRow {
     /// The button: its label and the `disabled` value it sets. `None` for
     /// yourself (the server refuses that too).
     pub action: Option<(&'static str, bool)>,
-    /// The server-sessions button: its label and the `allowed` value it
-    /// sets (shown only while the server offers a level).
-    pub sessions_action: (&'static str, bool),
 }
 
 pub use opnterm_sync::pin::{SessionsKeyView, sessions_key_view};
@@ -471,9 +468,6 @@ pub fn admin_rows(users: &[AdminUser], me: Uuid) -> Vec<AdminUserRow> {
             if u.disabled {
                 details.push("disabled");
             }
-            if u.server_sessions {
-                details.push("server sessions allowed");
-            }
             AdminUserRow {
                 id: u.id,
                 email: clean_text(&u.email),
@@ -486,11 +480,6 @@ pub fn admin_rows(users: &[AdminUser], me: Uuid) -> Vec<AdminUserRow> {
                 } else {
                     ("Disable", true)
                 }),
-                sessions_action: if u.server_sessions {
-                    ("Stop server sessions", false)
-                } else {
-                    ("Allow server sessions", true)
-                },
             }
         })
         .collect()

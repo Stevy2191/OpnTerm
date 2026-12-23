@@ -103,9 +103,10 @@ pub enum DeviceProfile {
     Named(String),
 }
 
-/// Where a host's connections are made ("Connect from"). Only a server
-/// workspace has a server: in a Local one it is always `Direct` (see
-/// [`crate::inherit::resolve`]).
+/// Where a host's connections are made. The workspace decides: `ViaServer`
+/// on a server, else `Direct` (see [`crate::inherit::resolve`]). Older
+/// versions let a host choose ("Connect from"); what they saved is kept and
+/// not used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Route {
     /// This device.

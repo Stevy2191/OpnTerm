@@ -316,7 +316,7 @@ fn card_tone(r: &Row) -> &'static str {
 /// The buttons a host's card shows: its protocol's, as its Features
 /// switches and the browser allow, without More (the card's menu button).
 fn card_actions(ctx: Ctx, id: HostId) -> Vec<HostAction> {
-    let terminals = ctx.server.get().browser_terminals();
+    let terminals = ctx.server.get().is_ready();
     ctx.with_ws(|w| {
         w.host(id)
             .map(|h| view::card_buttons(h.protocol, &h.settings.about.features, true, terminals))
@@ -539,7 +539,7 @@ fn urgent_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
     };
     let down = r.badge == Badge::Down;
     let checked = format!("Checked {}", age_text(browser::unix_ms() - r.at_ms));
-    let connectable = ctx.server.get().browser_terminals()
+    let connectable = ctx.server.get().is_ready()
         && ws.is_some()
         && ctx
             .with_ws(|w| w.host(id).map(|h| h.protocol))

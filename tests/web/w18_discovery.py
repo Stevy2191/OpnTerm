@@ -5,8 +5,8 @@ workspace's menu opens the Discovery tab; the server scans this machine
 bridge-networking note, and the saved hosts it already is; the person's
 own name, type and notes are kept by the server; the table is exported
 as CSV and JSON; Add as host puts it in the vault, and Connect opens a
-terminal to it; Admin shows the discovery switches and Allow discovery;
-and a member without Allow discovery gets no Scan network…."""
+terminal to it; and another account has discovery too, with none of the
+first one's scans in it."""
 import csv
 import glob
 import json
@@ -316,16 +316,7 @@ with Browser(1400, 950) as b:
     b.wait(ACTIVE + "?.querySelector('.xterm-rows')?.innerText.includes('$')", "the prompt", 30)
     print("7 Connect opens a terminal to found-ssh")
 
-    # The admin's side: the switches and Allow discovery.
-    b.admin("Features")
-    settled(b)
-    assert b.js("document.querySelector('#discovery-enabled').checked")
-    assert not b.js("document.querySelector('#discovery-shared').checked")
-    assert not b.js("document.querySelector('#discovery-scheduled').checked")
-    assert "Passive listening is off" in b.js("document.querySelector('#discovery-capture').innerText")
-    b.close_settings()
-
-    # A member without Allow discovery: no Scan network….
+    # Another account has discovery too, and sees only its own scans.
     b.admin("Invites")
     settled(b)
     b.js("document.querySelector('#create-invite').click()")
@@ -349,25 +340,12 @@ with Browser(1400, 950) as b:
     time.sleep(2)
     items = ws_menu(b)
     assert "Import SSH config…" in items, items
-    assert "Scan network…" not in items, items
-    assert not b.js("!!document.querySelector('.discovery-tab')")
-    print("8 a member without Allow discovery: no Scan network…")
-
-    # The admin allows them: Discovery in Users.
-    b.settings("Sign out")
-    b.wait("!!document.querySelector('input[autocomplete=username]')", "the sign-in screen")
-    b.open()
-    b.sign_in()
-    b.admin("Users")
-    settled(b)
-    row = f"document.querySelector('tr.user[data-email=\"{MEMBER}\"]')"
-    b.wait(f"!!{row}?.querySelector('.allow-discovery')", "Allow discovery")
-    assert not b.js(f"{row}.querySelector('.allow-discovery').checked")
-    b.js(f"{row}.querySelector('.allow-discovery').click()")
-    settled(b)
-    b.wait(f"{row}.querySelector('.allow-discovery').checked", "the member allowed")
-    b.shot("w18-2-users.png")
-    b.close_settings()
-    print("9 the admin allows the member in Users")
+    assert "Scan network…" in items, items
+    b.menu(".ws-head", "Scan network…")
+    b.wait("!!document.querySelector('.disc-views .segments')", "the member's Discovery")
+    time.sleep(1)
+    assert b.js("document.querySelectorAll('.disc-row').length") == 0, "another account's devices"
+    b.shot("w18-2-member.png")
+    print("8 a new member has discovery, with nothing of the first account in it")
 
     b.assert_clean("10")

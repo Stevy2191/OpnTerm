@@ -15,12 +15,6 @@ use crate::app::Ctx;
 use crate::discovery::net_when_free;
 use crate::modal::{Ask, Dialog, Parts, ask_then, modal, segments};
 
-fn is_admin(ctx: Ctx) -> bool {
-    ctx.rev.track();
-    ctx.account
-        .with_value(|a| a.as_ref().is_some_and(|a| a.user().is_admin))
-}
-
 /// Loads the switches and the map.
 pub(crate) fn load(ctx: Ctx) {
     let d = ctx.disc;
@@ -105,17 +99,12 @@ pub(crate) fn MapView() -> impl IntoView {
     }
     let now = RwSignal::new(js_sys::Date::now() as i64);
     let rows = move || {
-        let admin = is_admin(ctx);
         let Some(list) = d.switches.get() else {
             return view! { <p class="muted small">"Loading\u{2026}"</p> }.into_any();
         };
         if list.is_empty() {
-            let text = if admin {
-                "No switches yet. Add a managed switch, with its SNMP community or SNMPv3 user, \
-                 and the server reads its LLDP and CDP neighbours and its forwarding table."
-            } else {
-                "No switches yet. An admin adds them."
-            };
+            let text = "No switches yet. Add a managed switch, with its SNMP community or SNMPv3 \
+                 user, and the server reads its LLDP and CDP neighbours and its forwarding table.";
             return view! { <p class="muted small" id="no-switches">{text}</p> }.into_any();
         }
         let polling = d.polling.get();
@@ -135,7 +124,6 @@ pub(crate) fn MapView() -> impl IntoView {
                                 <br />
                                 <span class="small switch-poll" class:err=s.error.is_some() && !busy>{poll_text}</span>
                             </span>
-                            {admin.then(|| view! {
                                 <button type="button" class="secondary switch-poll-now" disabled=busy on:click=move |_| poll(ctx, st.get_value().id)>
                                     "Poll now"
                                 </button>
@@ -145,7 +133,6 @@ pub(crate) fn MapView() -> impl IntoView {
                                 <button type="button" class="link danger switch-remove" on:click=move |_| remove(ctx, &st.get_value())>
                                     "Remove\u{2026}"
                                 </button>
-                            })}
                         </li>
                     }
                 }).collect_view()}
@@ -168,16 +155,14 @@ pub(crate) fn MapView() -> impl IntoView {
                     now.set(js_sys::Date::now() as i64);
                     load(ctx);
                 }>"Refresh"</button>
-                <Show when=move || is_admin(ctx)>
-                    <button type="button" id="add-switch" on:click=move |_| edit(ctx, None)>
-                        "Add switch\u{2026}"
-                    </button>
-                </Show>
+                <button type="button" id="add-switch" on:click=move |_| edit(ctx, None)>
+                    "Add switch\u{2026}"
+                </button>
             </div>
             {rows}
             <p class="muted small">
-                "The server polls each switch every 15 minutes, where the relay\u{2019}s rules allow. \
-                 Its SNMP secret is kept encrypted on the server and never shown again."
+                "The server reads each switch every 15 minutes. Its SNMP community or password is kept \
+                 encrypted there and never shown again. Only you see your switches."
             </p>
         </section>
         <section class="card disc-map-card">{drawing}</section>
@@ -257,7 +242,7 @@ fn TopologyMap(topology: Topology) -> impl IntoView {
     }
 }
 
-/// Add switch… and Edit…: admins only.
+/// Add switch… and Edit….
 #[component]
 pub(crate) fn SwitchDialog() -> impl IntoView {
     let ctx = expect_context::<Ctx>();

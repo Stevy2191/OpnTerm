@@ -272,21 +272,17 @@ fn with_login(mut h: Host) -> Host {
     h
 }
 
+/// In a server workspace a host's terminals go through the server, except
+/// where the server can't: it can't ask for a login, and port forwards end
+/// on the device.
 #[test]
-fn every_host_whose_tab_runs_on_the_server_carries_the_badge() {
-    let kind = WorkspaceKind::Server {
-        url: "https://opnterm.example.test".into(),
-    };
-    let badges = |kind: WorkspaceKind| {
+fn hosts_of_a_server_workspace_go_through_it() {
+    let runs = |kind: WorkspaceKind| {
         let w = ws("Team", kind);
-        let mut lab = folder(w.id, None, "lab", SortMode::Alphabetical, 1);
-        lab.defaults.route = Inheritable::Value(Route::Direct);
-        let direct = with_login(host(w.id, Some(lab.id), "direct", "x", 1));
-        let mut own = with_login(host(w.id, Some(lab.id), "own choice", "x", 2));
-        own.settings.route = Inheritable::Value(Route::ViaServer);
-        // The server can't ask for a login, and forwards run on the device.
-        let asks = host(w.id, None, "asks", "x", 1);
-        let plain = with_login(host(w.id, None, "plain", "x", 2));
+        let mut old = with_login(host(w.id, None, "old", "x", 1));
+        // An older version's Connect from changes nothing.
+        old.settings.route = Inheritable::Value(Route::Direct);
+        let asks = host(w.id, None, "asks", "x", 2);
         let mut forwards = with_login(host(w.id, None, "forwards", "x", 3));
         forwards.settings.forwards = vec![opnterm_core::forward::PortForward::local(
             8080,
@@ -294,26 +290,20 @@ fn every_host_whose_tab_runs_on_the_server_carries_the_badge() {
             80,
         )];
         let snap = WorkspaceSnapshot {
-            folders: vec![lab.clone()],
-            hosts: vec![direct, own, asks, plain, forwards],
+            hosts: vec![old, asks, forwards],
             ..Default::default()
         };
-        build_rows(&[view(&w, snap)], "", &[lab.id].into())
-            .into_iter()
-            .filter_map(|r| match r {
-                Row::Host { name, badge, .. } => badge.map(|b| (name, b)),
-                _ => None,
-            })
+        snap.hosts
+            .iter()
+            .filter(|h| opnterm_state::host_draft::connect_plan(h, &snap, &w).terminal_on_server())
+            .map(|h| h.name.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        badges(kind),
-        [
-            ("own choice".to_string(), "Server"),
-            ("plain".to_string(), "Server")
-        ]
-    );
-    assert_eq!(badges(WorkspaceKind::Local), []);
+    let server = WorkspaceKind::Server {
+        url: "https://opnterm.example.test".into(),
+    };
+    assert_eq!(runs(server), ["old"]);
+    assert!(runs(WorkspaceKind::Local).is_empty());
 }
 
 #[test]

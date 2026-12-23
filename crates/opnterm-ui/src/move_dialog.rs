@@ -56,7 +56,7 @@ impl MoveDialog {
             data,
             source,
             selection,
-            title: format!("Move {what} to\u{2026}").into(),
+            title: format!("Move {what} to another workspace").into(),
             targets,
             error: None,
             focus: cx.focus_handle(),
@@ -130,9 +130,9 @@ impl Render for MoveDialog {
                                 .child(self.title.clone()),
                         )
                         .child(div().text_color(theme.text_muted).child(
-                            "Its credentials and host keys are copied with it, and it is \
-                             deleted here once it is there. The credentials and snippets here \
-                             are kept.",
+                            "What you move leaves this workspace. The credentials and host \
+                             keys it needs are copied along; the ones here stay, and so do \
+                             your snippets.",
                         ))
                         .child(list)
                         .children(none)

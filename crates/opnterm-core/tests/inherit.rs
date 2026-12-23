@@ -87,11 +87,11 @@ fn nearest_folder_wins() {
 #[test]
 fn falls_to_workspace_then_app() {
     let mut w = on_a_server(ws());
-    w.defaults.route = Inheritable::Value(Route::Direct);
+    w.defaults.tmux = Inheritable::Value(true);
     let h = host(&w, None);
     let e = resolve(&h, &[], &w, &[]);
-    assert_eq!(e.route.value, Route::Direct);
-    assert_eq!(e.route.source, Source::Workspace);
+    assert!(e.tmux.value);
+    assert_eq!(e.tmux.source, Source::Workspace);
     assert_eq!(e.scrollback.value, 10_000);
     assert_eq!(e.scrollback.source, Source::App);
     assert_eq!(e.keepalive_secs.value, 30);
@@ -259,35 +259,12 @@ fn on_a_server(mut w: Workspace) -> Workspace {
 }
 
 #[test]
-fn hosts_of_a_server_workspace_run_on_the_server_unless_told_otherwise() {
-    let (local, server) = (ws(), on_a_server(ws()));
-    let on = |h: &Host, folders: &[&Folder], w: &Workspace| {
-        let e = resolve(h, folders, w, &[]);
-        (through_server(h, &e, w), e.route.value, e.route.source)
-    };
-    let h = host(&server, None);
-    assert_eq!(on(&h, &[], &server), (true, Route::ViaServer, Source::App));
-    // A Local workspace has no server, whatever the host says.
-    let mut l = host(&local, None);
-    assert_eq!(on(&l, &[], &local), (false, Route::Direct, Source::App));
-    l.settings.route = Inheritable::Value(Route::ViaServer);
-    l.settings.about.automatic = true;
-    assert_eq!(on(&l, &[], &local), (false, Route::Direct, Source::App));
-    // This device, from the folder; the host's own choice wins.
-    let mut f = folder(&server, "Lab", None);
-    f.defaults.route = Inheritable::Value(Route::Direct);
-    let mut h = host(&server, Some(f.id));
-    let want = (false, Route::Direct, Source::Folder(f.id));
-    assert_eq!(on(&h, &[&f], &server), want);
-    h.settings.route = Inheritable::Value(Route::ViaServer);
-    assert_eq!(
-        on(&h, &[&f], &server),
-        (true, Route::ViaServer, Source::Host)
+fn hosts_of_a_server_workspace_go_through_the_server() {
+    assert!(through_server(&on_a_server(ws())));
+    assert!(
+        !through_server(&ws()),
+        "a workspace on this device has none"
     );
-    // Automatic uses the server when the device can't reach the host.
-    h.settings.route = Inheritable::Value(Route::Direct);
-    h.settings.about.automatic = true;
-    assert!(on(&h, &[&f], &server).0);
 }
 
 fn with_sudo(mut f: Folder, pw: &str) -> Folder {
@@ -623,7 +600,7 @@ fn monitor_scope_resolves_host_folder_defaults_app() {
 }
 
 /// A saved sudo password is offered without a second switch: the host's
-/// own, else the nearest folder's. Turned off on purpose, it stays off.
+/// own, else the nearest folder's.
 #[test]
 fn a_saved_sudo_password_is_offered() {
     use opnterm_core::secret::Secret;
@@ -639,6 +616,29 @@ fn a_saved_sudo_password_is_offered() {
     assert_eq!(on(&h, &f, &w), (true, Source::Folder(f.id)));
     h.settings.about.sudo_password = Some(Secret::from("own-pw"));
     assert_eq!(on(&h, &f, &w), (true, Source::Host));
+}
+
+/// The nearest layer that says anything about sudo decides: a folder that
+/// has a password offers it, whatever an old switch there says, and a host
+/// can still say no.
+#[test]
+fn the_nearest_sudo_setting_decides() {
+    let w = ws();
+    let mut f = with_sudo(folder(&w, "Lab", None), "folder-pw");
     f.defaults.sudo_autofill = Inheritable::Value(false);
-    assert_eq!(on(&h, &f, &w), (false, Source::Folder(f.id)));
+    let mut h = host(&w, Some(f.id));
+    let offered = |h: &Host, f: &Folder| resolve(h, &[f], &w, &[]).sudo_autofill.value;
+    assert!(offered(&h, &f));
+    assert_eq!(
+        opnterm_core::inherit::sudo_password_source(&h, &[&f]),
+        Some(Source::Folder(f.id))
+    );
+    h.settings.sudo_autofill = Inheritable::Value(false);
+    assert!(!offered(&h, &f));
+    h.settings.about.sudo_password = Some(opnterm_core::secret::Secret::from("own"));
+    assert!(offered(&h, &f));
+    assert_eq!(
+        opnterm_core::inherit::sudo_password_source(&h, &[&f]),
+        Some(Source::Host)
+    );
 }

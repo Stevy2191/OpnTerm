@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The host editor's shared model: its seven sections, their rows (label,
-//! help and the inherited setting each edits), the "from ..." text of an
-//! inherited value, search, and the one-line summary the phone shows per
+//! The one editor of hosts, folders and Host defaults: its sections, their
+//! rows (label, help and the inherited setting each edits), which rows each
+//! of them has ([`applies`]), where an inherited value comes from, search, and the one-line summary the phone shows per
 //! section. The desktop, web and phone editors all draw from this, so the
 //! copy and the order stay the same on every client.
 
@@ -10,47 +10,119 @@ use crate::model::{CredentialKind, Folder, Host, OnDrop};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
-    Connection,
+    Basics,
     Look,
     Terminal,
-    Monitoring,
+    Connection,
     Forwarding,
-    Routing,
+    Monitoring,
     Security,
 }
 
 impl Section {
     pub const ALL: [Section; 7] = [
-        Section::Connection,
+        Section::Basics,
         Section::Look,
         Section::Terminal,
-        Section::Monitoring,
+        Section::Connection,
         Section::Forwarding,
-        Section::Routing,
+        Section::Monitoring,
         Section::Security,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Section::Connection => "Connection",
+            Section::Basics => "Basics",
             Section::Look => "Look & features",
             Section::Terminal => "Terminal",
-            Section::Monitoring => "Monitoring",
+            Section::Connection => "Connection",
             Section::Forwarding => "Forwarding",
-            Section::Routing => "Routing",
+            Section::Monitoring => "Monitoring",
             Section::Security => "Security",
         }
     }
+}
+
+/// The heading over every section after Basics.
+pub const MORE_SETTINGS: &str = "More settings";
+
+/// What an editor edits. All of them show the same rows in the same order;
+/// one that makes no sense for it is left out ([`applies`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Host,
+    Folder,
+    /// The workspace's Host defaults.
+    Defaults,
+    /// Several hosts at once: only what is changed is saved, to all of them.
+    Many,
+}
+
+impl Target {
+    /// Beside a value set here and not inherited.
+    pub fn own_text(self) -> &'static str {
+        match self {
+            Target::Host => "Set on this host",
+            Target::Folder => "Set on this folder",
+            Target::Defaults => "Set in Host defaults",
+            Target::Many => "Will be changed",
+        }
+    }
+}
+
+/// Whether an editor of `target` has the row `id`.
+pub fn applies(target: Target, id: RowId) -> bool {
+    use RowId::*;
+    match target {
+        Target::Host => true,
+        // What a folder passes down, and its own name, place and look.
+        Target::Folder => {
+            row(id).field.is_some() || matches!(id, NameFolder | ColourIcon | AlgorithmLists)
+        }
+        Target::Defaults => row(id).field.is_some() || id == AlgorithmLists,
+        Target::Many => {
+            row(id).field.is_some()
+                || matches!(
+                    id,
+                    ColourIcon | Tags | FilesOpenIn | TerminalTheme | AlgorithmLists
+                )
+        }
+    }
+}
+
+/// Whether the row `id` is for SSH hosts alone.
+pub fn ssh_only(id: RowId) -> bool {
+    use RowId::*;
+    matches!(
+        id,
+        SudoPassword
+            | FillSu
+            | UseAgent
+            | Keepalive
+            | KeepaliveMaxMisses
+            | AgentForwarding
+            | Environment
+            | LegacyAlgorithms
+            | AlgorithmLists
+    )
+}
+
+/// The sections with a row for `target`, in order.
+pub fn sections(target: Target) -> Vec<Section> {
+    Section::ALL
+        .into_iter()
+        .filter(|s| section_rows(*s).any(|r| applies(target, r.id)))
+        .collect()
 }
 
 /// Shown next to the Agent forwarding toggle on a device with no SSH agent
 /// of its own (the phone, the web client): the toggle stays, and says this.
 pub const AGENT_FORWARDING_NEEDS_AGENT: &str = "Needs an SSH agent on this device";
 
-/// Shown next to Fill sudo and Fill su in the browser: its terminal types no
-/// passwords, so the switches only count in the apps.
+/// Shown next to su in the browser: its terminal offers the sudo password,
+/// but none for su, so that switch only counts in the apps.
 pub const FILL_NEEDS_THE_APPS: &str =
-    "Used by the apps. The browser's terminal does not fill passwords.";
+    "Used by the desktop and phone apps. The browser does not offer one for su.";
 
 /// What the editors say when a search matches no setting.
 pub fn no_settings_match(term: &str) -> String {
@@ -63,13 +135,8 @@ pub enum RowId {
     NameFolder,
     Address,
     SignInAs,
-    UseAgent,
     SudoPassword,
-    DeviceType,
-    Keepalive,
-    KeepaliveMaxMisses,
-    AgentForwarding,
-    Environment,
+    JumpHosts,
     Features,
     ColourIcon,
     Tags,
@@ -77,17 +144,25 @@ pub enum RowId {
     FilesOpenIn,
     TerminalTheme,
     Notes,
+    DeviceType,
     Scrollback,
     FontSize,
     Tmux,
-    LogSession,
+    StartupSnippet,
+    QuickActions,
     CommandHistory,
+    LogSession,
     OnDrop,
     OnExit,
-    StartupSnippet,
-    FillSudo,
     FillSu,
-    QuickActions,
+    UseAgent,
+    Keepalive,
+    KeepaliveMaxMisses,
+    Environment,
+    Network,
+    ProxyCommand,
+    PortForwards,
+    AgentForwarding,
     Metrics,
     StatusChecks,
     MainDisk,
@@ -95,12 +170,6 @@ pub enum RowId {
     WatchPaths,
     ContainerAlerts,
     JobAlerts,
-    PortForwards,
-    AgentForwardingMirror,
-    OpenSshFrom,
-    JumpHosts,
-    Network,
-    ProxyCommand,
     HostKey,
     LegacyAlgorithms,
     AlgorithmLists,
@@ -120,86 +189,51 @@ pub struct Row {
 static ROWS: &[Row] = &[
     Row {
         id: RowId::Protocol,
-        section: Section::Connection,
+        section: Section::Basics,
         label: "Protocol",
         help: "RDP, VNC and Serial come later.",
         field: None,
     },
     Row {
         id: RowId::NameFolder,
-        section: Section::Connection,
+        section: Section::Basics,
         label: "Name & folder",
         help: "",
         field: None,
     },
     Row {
         id: RowId::Address,
-        section: Section::Connection,
+        section: Section::Basics,
         label: "Address",
         help: "",
         field: None,
     },
     Row {
         id: RowId::SignInAs,
-        section: Section::Connection,
+        section: Section::Basics,
         label: "Sign in as",
-        help: "Folder, saved credential, just this host, or your SSH agent.",
+        help: "Which username and password, or key, to use.",
         field: Some(InheritField::Credential),
     },
     Row {
-        id: RowId::UseAgent,
-        section: Section::Connection,
-        label: "Try the SSH agent first",
-        help: "Sign in with your SSH agent before the saved credential.",
-        field: Some(InheritField::UseAgent),
-    },
-    Row {
         id: RowId::SudoPassword,
-        section: Section::Connection,
+        section: Section::Basics,
         label: "Sudo password",
-        help: "Offered when sudo asks. Enter fills it, Esc lets you type.",
+        help: "Offered when sudo asks: Enter fills it in, Esc lets you type.",
         field: Some(InheritField::SudoAutofill),
     },
     Row {
-        id: RowId::DeviceType,
-        section: Section::Connection,
-        label: "Device type",
-        help: "Picks the highlighting rules.",
-        field: Some(InheritField::DeviceProfile),
-    },
-    Row {
-        id: RowId::Keepalive,
-        section: Section::Connection,
-        label: "Keepalive",
-        help: "Keeps idle sessions alive through firewalls.",
-        field: Some(InheritField::Keepalive),
-    },
-    Row {
-        id: RowId::KeepaliveMaxMisses,
-        section: Section::Connection,
-        label: "Give up after",
-        help: "Missed keepalive replies before the connection counts as dropped.",
-        field: Some(InheritField::KeepaliveMaxMisses),
-    },
-    Row {
-        id: RowId::AgentForwarding,
-        section: Section::Connection,
-        label: "Agent forwarding",
-        help: "Lets this host use your local SSH agent to hop onward.",
-        field: Some(InheritField::AgentForwarding),
-    },
-    Row {
-        id: RowId::Environment,
-        section: Section::Connection,
-        label: "Environment",
-        help: "Sent when the session starts. Sessions the server runs for this host do not get them yet.",
-        field: None,
+        id: RowId::JumpHosts,
+        section: Section::Basics,
+        label: "Jump host",
+        help: "Connect through another host first. Add more to go through several, in order.",
+        field: Some(InheritField::JumpHost),
     },
     Row {
         id: RowId::Features,
         section: Section::Look,
         label: "Buttons on its card",
-        help: "Lit ones show on the host card. Automatic follows what the host offers.",
+        help: "Automatic shows what the host offers.",
         field: None,
     },
     Row {
@@ -220,14 +254,14 @@ static ROWS: &[Row] = &[
         id: RowId::ListedUnder,
         section: Section::Look,
         label: "Listed under",
-        help: "Put it under a host, e.g. VMs under their hypervisor.",
+        help: "Show it under another host, such as a VM under its hypervisor.",
         field: None,
     },
     Row {
         id: RowId::FilesOpenIn,
         section: Section::Look,
         label: "Files open in",
-        help: "",
+        help: "The folder Files starts in.",
         field: None,
     },
     Row {
@@ -245,53 +279,32 @@ static ROWS: &[Row] = &[
         field: None,
     },
     Row {
+        id: RowId::DeviceType,
+        section: Section::Terminal,
+        label: "Device type",
+        help: "Decides how the output is coloured.",
+        field: Some(InheritField::DeviceProfile),
+    },
+    Row {
         id: RowId::Scrollback,
         section: Section::Terminal,
         label: "Scrollback",
-        help: "How many lines the terminal keeps.",
+        help: "How many lines the terminal remembers.",
         field: Some(InheritField::Scrollback),
     },
     Row {
         id: RowId::FontSize,
         section: Section::Terminal,
         label: "Font size",
-        help: "Skin default unless set.",
+        help: "",
         field: Some(InheritField::FontSize),
     },
     Row {
         id: RowId::Tmux,
         section: Section::Terminal,
         label: "Start in tmux",
-        help: "Attach to or create a tmux session when it connects.",
+        help: "Your work keeps running on the host when you disconnect.",
         field: Some(InheritField::Tmux),
-    },
-    Row {
-        id: RowId::LogSession,
-        section: Section::Terminal,
-        label: "Session logging",
-        help: "Plain text in ~/OpnTerm Logs.",
-        field: Some(InheritField::LogSession),
-    },
-    Row {
-        id: RowId::CommandHistory,
-        section: Section::Terminal,
-        label: "Command history",
-        help: "Remember commands typed here for search and autocomplete.",
-        field: Some(InheritField::CommandHistory),
-    },
-    Row {
-        id: RowId::OnDrop,
-        section: Section::Terminal,
-        label: "When the connection drops",
-        help: "Keeps the scrollback either way. Show Reconnect or Reconnect on its own.",
-        field: Some(InheritField::OnDrop),
-    },
-    Row {
-        id: RowId::OnExit,
-        section: Section::Terminal,
-        label: "When the shell exits",
-        help: "Close the tab, or Keep the tab (Enter reconnects).",
-        field: Some(InheritField::OnExit),
     },
     Row {
         id: RowId::StartupSnippet,
@@ -301,38 +314,115 @@ static ROWS: &[Row] = &[
         field: Some(InheritField::StartupSnippet),
     },
     Row {
-        id: RowId::FillSudo,
+        id: RowId::QuickActions,
         section: Section::Terminal,
-        label: "Fill sudo",
-        help: "Same switch as on Connection. Enter fills it, Esc lets you type.",
+        label: "Quick actions",
+        help: "Buttons in its terminal and on its card that run a command.",
         field: None,
+    },
+    Row {
+        id: RowId::CommandHistory,
+        section: Section::Terminal,
+        label: "Remember commands",
+        help: "For the command history: search and suggestions.",
+        field: Some(InheritField::CommandHistory),
+    },
+    Row {
+        id: RowId::LogSession,
+        section: Section::Terminal,
+        label: "Save terminal output",
+        help: "As plain text, in ~/OpnTerm Logs.",
+        field: Some(InheritField::LogSession),
+    },
+    Row {
+        id: RowId::OnDrop,
+        section: Section::Terminal,
+        label: "When the connection drops",
+        help: "Show a Reconnect button, or reconnect by itself. What is on the screen stays.",
+        field: Some(InheritField::OnDrop),
+    },
+    Row {
+        id: RowId::OnExit,
+        section: Section::Terminal,
+        label: "When the shell exits",
+        help: "Close the tab, or keep the tab open (Enter reconnects).",
+        field: Some(InheritField::OnExit),
     },
     Row {
         id: RowId::FillSu,
         section: Section::Terminal,
-        label: "Fill su",
-        help: "Offered when su asks, with this host\u{2019}s sudo password (or the login one). Enter fills it, Esc lets you type.",
+        label: "Offer a password for su",
+        help: "When su asks: the sudo password, or the login one. Enter fills it in.",
         field: Some(InheritField::SuAutofill),
     },
     Row {
-        id: RowId::QuickActions,
-        section: Section::Terminal,
-        label: "Quick actions",
-        help: "One-click buttons in this host's terminal and on its card.",
+        id: RowId::UseAgent,
+        section: Section::Connection,
+        label: "Try the SSH agent first",
+        help: "Sign in with the keys in your SSH agent before anything else.",
+        field: Some(InheritField::UseAgent),
+    },
+    Row {
+        id: RowId::Keepalive,
+        section: Section::Connection,
+        label: "Keep idle sessions open",
+        help: "Sends a keepalive every so often, so a firewall does not cut the connection.",
+        field: Some(InheritField::Keepalive),
+    },
+    Row {
+        id: RowId::KeepaliveMaxMisses,
+        section: Section::Connection,
+        label: "Give up after",
+        help: "Keepalives without an answer before the connection counts as lost.",
+        field: Some(InheritField::KeepaliveMaxMisses),
+    },
+    Row {
+        id: RowId::Environment,
+        section: Section::Connection,
+        label: "Environment variables",
+        help: "Set when a terminal opens. Terminals opened through your OpnTerm server do not get them yet.",
         field: None,
+    },
+    Row {
+        id: RowId::Network,
+        section: Section::Connection,
+        label: "WireGuard network",
+        help: "Turned on before connecting.",
+        field: Some(InheritField::Network),
+    },
+    Row {
+        id: RowId::ProxyCommand,
+        section: Section::Connection,
+        label: "Proxy command",
+        help: "Advanced. Used instead of jump hosts.",
+        field: Some(InheritField::ProxyCommand),
+    },
+    Row {
+        id: RowId::PortForwards,
+        section: Section::Forwarding,
+        label: "Port forwards",
+        help: "Open when you connect. One that is turned off is kept but not started.",
+        field: None,
+    },
+    Row {
+        id: RowId::AgentForwarding,
+        section: Section::Forwarding,
+        label: "Agent forwarding",
+        help: "Lets the host use the SSH agent on your computer to sign in to the next one.",
+        field: Some(InheritField::AgentForwarding),
     },
     Row {
         id: RowId::Metrics,
         section: Section::Monitoring,
         label: "Collect metrics",
-        help: "Off: only checks up or down.",
+        help: "Processor, memory and disk. Off: only whether it is up.",
         field: Some(InheritField::Metrics),
     },
     Row {
         id: RowId::StatusChecks,
         section: Section::Monitoring,
         label: "Status checks",
-        help: "Turn off, or slow down, for hosts running Fail2Ban so probes don't get you banned.",
+        help: "How often to look whether it is up. Slow this down, or turn it off, for hosts that ban repeated connections (Fail2Ban).",
         field: Some(InheritField::StatusCheckSecs),
     },
     Row {
@@ -345,92 +435,50 @@ static ROWS: &[Row] = &[
     Row {
         id: RowId::IgnoreMounts,
         section: Section::Monitoring,
-        label: "Ignore mounts",
-        help: "Hidden from disk usage and never alert. Mount paths, like /rom. Disk types aren't matched yet.",
+        label: "Ignore disks",
+        help: "Never shown and never alerted about. Mount paths, like /rom.",
         field: Some(InheritField::IgnoreMounts),
     },
     Row {
         id: RowId::WatchPaths,
         section: Section::Monitoring,
         label: "Also watch paths",
-        help: "Paths that aren't their own mount, such as bind mounts.",
+        help: "Folders that are not a disk of their own, such as bind mounts.",
         field: None,
     },
     Row {
         id: RowId::ContainerAlerts,
         section: Section::Monitoring,
         label: "Container alerts",
-        help: "Alert when a container turns unhealthy, keeps restarting or exits with an error.",
+        help: "When a container turns unhealthy, keeps restarting or exits with an error.",
         field: Some(InheritField::ContainerAlerts),
     },
     Row {
         id: RowId::JobAlerts,
         section: Section::Monitoring,
         label: "Scheduled job alerts",
-        help: "Alert when a cron job or systemd timer fails or misses its run.",
+        help: "When a cron job or systemd timer fails or misses its run.",
         field: Some(InheritField::JobAlerts),
-    },
-    Row {
-        id: RowId::PortForwards,
-        section: Section::Forwarding,
-        label: "Port forwards",
-        help: "Open when you connect. Turn one off to keep it without starting it.",
-        field: None,
-    },
-    Row {
-        id: RowId::AgentForwardingMirror,
-        section: Section::Forwarding,
-        label: "Agent forwarding",
-        help: "Same switch as on Connection.",
-        field: None,
-    },
-    Row {
-        id: RowId::OpenSshFrom,
-        section: Section::Routing,
-        label: "Connect from",
-        help: "Automatic uses this device when it can reach the host, otherwise your OpnTerm server.",
-        field: Some(InheritField::Route),
-    },
-    Row {
-        id: RowId::JumpHosts,
-        section: Section::Routing,
-        label: "Jump hosts",
-        help: "Connect through these hosts in order.",
-        field: Some(InheritField::JumpHost),
-    },
-    Row {
-        id: RowId::Network,
-        section: Section::Routing,
-        label: "Network",
-        help: "Bring this tunnel up before connecting.",
-        field: Some(InheritField::Network),
-    },
-    Row {
-        id: RowId::ProxyCommand,
-        section: Section::Routing,
-        label: "Proxy command",
-        help: "Advanced. Overrides jump hosts.",
-        field: Some(InheritField::ProxyCommand),
     },
     Row {
         id: RowId::HostKey,
         section: Section::Security,
         label: "Host key",
-        help: "You're warned if it ever changes.",
+        help: "You are warned if it ever changes.",
         field: None,
     },
     Row {
         id: RowId::LegacyAlgorithms,
         section: Section::Security,
-        label: "Legacy algorithms",
-        help: "Only for old switches and appliances that can't be upgraded. Insecure.",
+        label: "Allow old encryption",
+        help: "Legacy algorithms, for old switches and appliances that cannot be updated. Not secure.",
         field: Some(InheritField::Algorithms),
     },
     Row {
         id: RowId::AlgorithmLists,
         section: Section::Security,
         label: "Algorithms",
-        help: "Usually left alone. Use defaults, or Override for this host.",
+        help: "Usually left alone.",
         field: None,
     },
 ];
@@ -440,22 +488,39 @@ pub fn rows() -> &'static [Row] {
     ROWS
 }
 
+/// The row `id`.
+pub fn row(id: RowId) -> &'static Row {
+    ROWS.iter()
+        .find(|r| r.id == id)
+        .expect("every id has a row")
+}
+
 /// The rows of one section, in order.
 pub fn section_rows(section: Section) -> impl Iterator<Item = &'static Row> {
     ROWS.iter().filter(move |r| r.section == section)
 }
 
-/// "from <folder name>", "from Host defaults" or "from app default".
-/// A value the host sets itself says "set on this host".
+/// Where a value comes from: "From folder Lab", "From Host defaults",
+/// "App default", or "Set on this host".
 pub fn from_text(source: &Source, folders: &[Folder]) -> String {
     match source {
-        Source::Host => "set on this host".into(),
+        Source::Host => Target::Host.own_text().into(),
         Source::Folder(id) => match folders.iter().find(|f| f.id == *id) {
-            Some(f) => format!("from {}", f.name),
-            None => "from folder".into(),
+            Some(f) => format!("From folder {}", f.name),
+            None => "From its folder".into(),
         },
-        Source::Workspace => "from Host defaults".into(),
-        Source::App => "from app default".into(),
+        Source::Workspace => "From Host defaults".into(),
+        Source::App => "App default".into(),
+    }
+}
+
+/// The button that drops a value set here, named after what takes its
+/// place (`above`: where the value would come from).
+pub fn back_text(above: &Source) -> &'static str {
+    match above {
+        Source::Folder(_) => "Use the folder\u{2019}s",
+        Source::Workspace => "Use Host defaults",
+        Source::Host | Source::App => "Use the app default",
     }
 }
 
@@ -511,7 +576,7 @@ fn protocol_text(p: crate::model::Protocol) -> &'static str {
 pub fn section_summary(section: Section, host: &Host, eff: &EffectiveSettings) -> String {
     let s = &host.settings;
     match section {
-        Section::Connection => {
+        Section::Basics => {
             let user = match &eff.credential.value {
                 ResolvedCredential::Saved(c) | ResolvedCredential::Own(c)
                     if !c.username.is_empty() =>
@@ -521,12 +586,17 @@ pub fn section_summary(section: Section, host: &Host, eff: &EffectiveSettings) -
                 _ => String::new(),
             };
             let port = host.port.map(|p| format!(":{p}")).unwrap_or_default();
-            format!(
+            let mut out = format!(
                 "{} · {user}{}{port} · {}",
                 protocol_text(host.protocol),
                 host.address,
                 credential_text(&eff.credential.value)
-            )
+            );
+            let hops = usize::from(eff.jump_host.value.is_some()) + s.about.then_through.len();
+            if hops > 0 {
+                out.push_str(&format!(" · {}", plural(hops, "jump host", "jump hosts")));
+            }
+            out
         }
         Section::Look => {
             let tags = &s.about.tags;
@@ -569,18 +639,8 @@ pub fn section_summary(section: Section, host: &Host, eff: &EffectiveSettings) -
                 on_off(eff.agent_forwarding.value)
             )
         }
-        Section::Routing => {
-            let mut parts = vec![
-                match eff.route.value {
-                    crate::model::Route::Direct => "Direct",
-                    crate::model::Route::ViaServer => "Through a server",
-                }
-                .to_string(),
-            ];
-            let hops = usize::from(eff.jump_host.value.is_some()) + s.about.then_through.len();
-            if hops > 0 {
-                parts.push(plural(hops, "jump host", "jump hosts"));
-            }
+        Section::Connection => {
+            let mut parts = vec![format!("Keepalive {} s", eff.keepalive_secs.value)];
             if eff.network.value.is_some() {
                 parts.push("WireGuard".into());
             }
@@ -591,9 +651,9 @@ pub fn section_summary(section: Section, host: &Host, eff: &EffectiveSettings) -
         }
         Section::Security => {
             let legacy = if eff.algorithms.value.legacy_enabled {
-                "Legacy algorithms on (insecure)"
+                "Old encryption allowed (not secure)"
             } else {
-                "Legacy algorithms off"
+                "Old encryption off"
             };
             legacy.into()
         }

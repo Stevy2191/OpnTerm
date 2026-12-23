@@ -123,7 +123,7 @@ with Browser(1300, 900) as b:
     b.shot("w17-1-deleted-credential.png")
     b.js("document.querySelector('.banner.err .fix').click()")
     b.dialog("cred-gone", "the host editor")
-    assert b.js("window.__top().querySelector('.modal-tab.current').innerText.trim()") == "Connection"
+    assert b.js("window.__top().querySelector('.modal-tab.current').innerText.trim()") == "Basics"
     assert not b.js("!!document.querySelector('.banner.err')")
     b.js("window.__seg('Sign in as', 'Saved credential')")
     b.wait("!!window.__label('Saved credential')", "the credential choice")
@@ -185,26 +185,25 @@ with Browser(1300, 900) as b:
     b.save()
     b.wait("window.__top().querySelector('.err')?.innerText.startsWith('Scrollback must be')", "a bad number")
     b.js("window.__set('Scrollback', '4000'); window.__set('Font size', '15')")
-    assert b.js("window.__switch('Fill sudo').checked") is False, "filling sudo is off by default"
-    b.js("window.__flip('Session logging'); window.__flip('Fill sudo')")
+    assert b.js("window.__switch('Sudo password').checked") is False, "filling sudo is off by default"
+    b.js("window.__flip('Save terminal output'); window.__flip('Sudo password')")
     b.save()
     closed(b, "the terminal settings saved")
     edit(b, "old-key", "Terminal")
     assert b.js("window.__label('Scrollback').querySelector('input').value") == "4000"
     assert b.js("window.__label('Font size').querySelector('input').value") == "15"
-    assert b.js("window.__switch('Session logging').checked") is True
+    assert b.js("window.__switch('Save terminal output').checked") is True
     # Filling sudo prompts is off by default, so the flip turned it on.
-    assert b.js("window.__switch('Fill sudo').checked") is True
+    assert b.js("window.__switch('Sudo password').checked") is True
     b.shot("w17-4-terminal.png")
     b.cancel()
     closed(b, "the editor closed")
     print("5 scrollback, font size, logging and sudo filling edited in the browser")
 
     # Nothing to set for it: hosts connect from the server.
-    edit(b, "cred-gone", "Routing")
-    assert "Server sessions" not in b.js("window.__top().innerText"), "the old setting"
-    assert b.js("[...window.__top().querySelectorAll('[aria-label=\"Connect from\"] .segment')]"
-                ".find(x => x.getAttribute('aria-checked') == 'true').innerText") == "Through a server"
+    edit(b, "cred-gone", "Connection")
+    text = b.js("window.__top().innerText")
+    assert "Server sessions" not in text and "Connect from" not in text, "the old setting"
     b.cancel()
     closed(b, "the editor closed")
     # The server's sessions key was pinned at sign-in (#75): the session runs

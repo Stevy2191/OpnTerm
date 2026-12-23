@@ -63,6 +63,8 @@ import uniffi.opnterm_mobile.EditorRow
 import uniffi.opnterm_mobile.EditorSection
 import uniffi.opnterm_mobile.NetworkChoice
 import uniffi.opnterm_mobile.NetworkPick
+import uniffi.opnterm_mobile.basicsSection
+import uniffi.opnterm_mobile.moreSettingsTitle
 
 @Composable
 private fun Caption(text: String) {
@@ -81,11 +83,11 @@ private fun SwitchRow(title: String, caption: String?, checked: Boolean, enabled
 }
 
 /**
- * A host's editor (#103), full screen: a list of the seven sections of the
- * shared host editor model (Connection, Look & features, Terminal,
- * Monitoring, Forwarding, Routing, Security), each opening as its own
- * screen of stacked rows. "Search settings" is at the top, Save in the top
- * bar and Test connection at the bottom of the list.
+ * A host's editor (#103), full screen: the basics (name, address, sign in,
+ * sudo password) first and open, then "More settings", the other sections
+ * of the shared host editor model, each opening as its own screen of
+ * stacked rows. "Search settings" is at the top, Save in the top bar and
+ * Test connection at the bottom.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -114,10 +116,6 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
     var network by remember { mutableStateOf(host?.network ?: NetworkChoice.Inherit) }
     var jump by rememberSaveable { mutableStateOf(host?.jumpHostId ?: "") }
     var thenThrough by rememberSaveable { mutableStateOf(about?.thenThrough ?: emptyList()) }
-    // Connect from the server: as chosen here, or null for what the host
-    // has or inherits.
-    var serverPick by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    var automatic by rememberSaveable { mutableStateOf(about?.automatic ?: false) }
     val allHosts by state.hosts.collectAsStateWithLifecycle()
     val folders by state.folders.collectAsStateWithLifecycle()
     val credentials by state.credentials.collectAsStateWithLifecycle()
@@ -188,7 +186,6 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
         tagText = ""
     }
     val ws = workspaceId
-    val synced = workspaces.firstOrNull { it.id == ws }?.server != null
     val sameWs = allHosts.filter { it.workspaceId == ws && it.id != host?.id }
     val sshHosts = sameWs.filter { it.protocol == "ssh" }
     val wsFolders = folders.filter { it.workspaceId == ws }.sortedBy { it.path.lowercase() }
@@ -229,7 +226,6 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
         },
         keyPassphrase = if (signIn == "key" && newKey != null) passphrase else null,
         jumpHostId = if (protocol == "ssh" && jump != (host?.jumpHostId ?: "")) jump else null,
-        onServer = serverPick,
         about = HostAboutInput(
             folderId = folderId,
             tags = tags + tagText.split(',').map { it.trim() }.filter { it.isNotEmpty() },
@@ -243,7 +239,6 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                 else -> null
             },
             thenThrough = if (jump.isEmpty()) emptyList() else thenThrough,
-            automatic = synced && automatic,
             features = listOf("terminal", "files", "tmux", "tunnels", "services", "docker", "metrics").map { FeatureSetting(it, features[it]) },
             filesPath = filesPath,
             terminalTheme = terminalTheme,
@@ -387,9 +382,15 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                     if (about?.hasSudoPassword == true && !sudoRemoved) {
                         TextButton(onClick = { sudoRemoved = true; sudo = "" }) { Text("Remove the saved sudo password") }
                     }
-                    Caption("Offered at sudo prompts in the terminal, for a host that signs in with a key. Not set: the login password.")
-
-                if (info != null && d != null) DraftRow("FillSudo", info, d, profiles, agentHint, wsSnippets)
+                    val own = sudo.isNotEmpty() || (about?.hasSudoPassword == true && !sudoRemoved)
+                    val from = info?.sudoFrom
+                    if (own) {
+                        Caption("Offered when sudo asks in the terminal.")
+                    } else {
+                        Caption(if (from != null) "$from. Type one here to use another for this host." else "None saved: the login password is offered instead.")
+                        // Without a saved one, whether the login password is offered.
+                        if (from == null && info != null && d != null) DraftRow("FillSudo", info, d, profiles, agentHint, wsSnippets)
+                    }
             }
             "Features" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Caption("What the host offers: each shows as a pill on its row, and a tap opens it. Automatic until you set one.")
@@ -463,35 +464,6 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
             } else {
                 Caption("Save the host first, then add snippets only for it.")
             }
-            "OpenSshFrom" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val from = when {
-                    !synced -> "phone"
-                    automatic -> "auto"
-                    serverPick ?: (info?.connectServer ?: true) -> "server"
-                    else -> "phone"
-                }
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                    listOf("auto" to "Automatic", "phone" to "This phone", "server" to "Server").forEachIndexed { i, (v, l) ->
-                        SegmentedButton(
-                            selected = from == v,
-                            enabled = synced || v == "phone",
-                            onClick = {
-                                if (synced) serverPick = v != "phone"
-                                automatic = v == "auto"
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(i, 3),
-                        ) { Text(l) }
-                    }
-                }
-                Caption(
-                    if (!synced) "Needs a server: link one under Settings, Servers, and use a workspace on it."
-                    else when (from) {
-                        "auto" -> "This phone when it reaches the host (or its first jump host) within 1.5 s; otherwise the server runs the session."
-                        "server" -> "The server runs the session: it keeps going while the phone sleeps or changes network; the server signs in with the saved password or key."
-                        else -> "This phone connects itself."
-                    },
-                )
-            }
             "JumpHosts" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // ----- Jump hosts -----
                     if (sshHosts.isEmpty() && jump.isEmpty()) {
@@ -561,13 +533,14 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
     }
 
     val term = search.trim()
+    val basics = remember { basicsSection() }
     val sectionRows = { section: String ->
         (editorRows.filter { it.section == section } + PHONE_ROWS.filter { it.section == section })
-            .filter { rowShown(it.id, ssh) }
+            .filter { rowShown(it, ssh) }
     }
     val found = remember(term) { state.core.hostEditorSearch(term).toSet() }
-    val matches = editorRows.filter { it.id in found && rowShown(it.id, ssh) } +
-        PHONE_ROWS.filter { rowShown(it.id, ssh) && (it.label.contains(term, true) || it.help.contains(term, true)) }
+    val matches = editorRows.filter { it.id in found && rowShown(it, ssh) } +
+        PHONE_ROWS.filter { rowShown(it, ssh) && (it.label.contains(term, true) || it.help.contains(term, true)) }
     val current = editorSections.firstOrNull { it.id == page }
     val goBack = { if (term.isNotEmpty()) search = "" else if (page != null) page = null else onDismiss() }
 
@@ -601,7 +574,11 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        if (term.isEmpty()) SectionList(editorSections, { page = it }, testRow) else SearchRows(matches, editorSections, state.core.hostEditorNoMatch(term), control)
+                        if (term.isEmpty()) {
+                            SectionRows(sectionRows(basics), control)
+                            Text(moreSettingsTitle(), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                            SectionList(editorSections.filter { it.id != basics }, { page = it }, testRow)
+                        } else SearchRows(matches, editorSections, state.core.hostEditorNoMatch(term), control)
                     }
                     else -> SectionRows(sectionRows(page!!), control)
                 }

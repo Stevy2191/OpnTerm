@@ -334,23 +334,16 @@ impl Unchecked {
             Unchecked::Settings => NOT_CHECKED_TEXT.into(),
             Unchecked::Protocol => "The server checks SSH and Telnet hosts only.".into(),
             Unchecked::Server(NotChecking::NoSessionsKey) => "The server has no sessions key, so \
-                it cannot check hosts. Ask the server's admin to set one up."
+                it can't check hosts. Run \"opnterm-server upgrade\" on its host to make one."
                 .into(),
-            Unchecked::Server(NotChecking::SessionsOff) => {
-                "Server sessions are off on this server, \
-                so it does not check hosts. Ask the server's admin to turn them on."
-                    .into()
-            }
-            Unchecked::Server(NotChecking::NotAllowed) => "Your account is not allowed to use \
-                server sessions, so the server does not check your hosts. Ask the server's \
-                admin to allow it."
+            // Only an older server says these.
+            Unchecked::Server(NotChecking::SessionsOff | NotChecking::NotAllowed)
+            | Unchecked::MonitoringOff => "Host checks are switched off on this older server. \
+                Update it to have your hosts checked."
                 .into(),
             Unchecked::Server(NotChecking::NotMoved) => {
                 format!("The server does not check hosts yet. {NOT_MOVED}")
             }
-            Unchecked::MonitoringOff => "Monitoring is off on this server, so it does not \
-                check hosts. Ask the server's admin to turn it on (Settings, Features)."
-                .into(),
             Unchecked::Refused(why) => {
                 format!("The server's network rules do not allow this host: {why}")
             }
@@ -1476,7 +1469,7 @@ mod tests {
         let all = why(&m);
         assert_eq!(all[0].1, Unchecked::Server(NotChecking::NotAllowed));
         assert_eq!(all[3].1, Unchecked::Settings);
-        assert!(all[0].1.text().contains("admin"));
+        assert!(all[0].1.text().contains("Update it"));
         m.not_checking = Some(NotChecking::NotMoved);
         assert!(why(&m)[0].1.text().ends_with(NOT_MOVED));
         // Monitoring turned off (#83), with server sessions allowed.
@@ -1485,7 +1478,7 @@ mod tests {
         let all = why(&m);
         assert_eq!(all[0].1, Unchecked::MonitoringOff);
         assert_eq!(all[3].1, Unchecked::Settings);
-        assert!(all[0].1.text().contains("Monitoring is off"));
+        assert!(all[0].1.text().contains("Update it"));
     }
 
     #[test]

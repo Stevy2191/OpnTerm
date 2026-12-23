@@ -51,8 +51,6 @@ pub struct HostAboutInfo {
     pub has_sudo_password: bool,
     /// Jump hosts after the first, in order.
     pub then_through: Vec<String>,
-    /// Connect from Automatic: the phone when it reaches the host.
-    pub automatic: bool,
     pub features: Vec<FeatureState>,
     /// Its place in the user's own order (compares as text).
     pub order_key: String,
@@ -94,7 +92,6 @@ pub struct HostAboutInput {
     /// `None` keeps the saved one, `Some("")` removes it.
     pub sudo_password: Option<String>,
     pub then_through: Vec<String>,
-    pub automatic: bool,
     pub features: Vec<FeatureSetting>,
     /// The folder Files opens in (#103): `None` leaves it, empty: home.
     #[uniffi(default = None)]
@@ -157,7 +154,6 @@ pub(crate) fn about_info(h: &Host, hosts: &[Host], tmux: bool) -> HostAboutInfo 
         notes: a.notes.clone(),
         has_sudo_password: a.sudo_password.is_some(),
         then_through: a.then_through.iter().map(|i| i.0.to_string()).collect(),
-        automatic: a.automatic,
         features: Feature::ALL
             .into_iter()
             .map(|f| FeatureState {
@@ -262,7 +258,6 @@ pub(crate) fn apply_about(
             a.then_through.push(id);
         }
     }
-    a.automatic = input.automatic;
     if let Some(p) = input.files_path {
         let p = p.trim();
         a.files_path = (!p.is_empty() && p != "~").then(|| p.to_string());

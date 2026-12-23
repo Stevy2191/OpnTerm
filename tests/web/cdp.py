@@ -272,6 +272,12 @@ class Page:
         self.wait("!document.querySelector('.menu')", "the picker closed")
         return names
 
+    def new_workspace(self):
+        """Opens the New workspace dialog from the title bar's picker."""
+        self.js("document.querySelector('.ws-switch').click()")
+        self.wait("!!document.querySelector('.menu')", "the workspace picker")
+        self.js("[...document.querySelectorAll('.menu .menu-item')].find(x => x.innerText.includes('New workspace')).click()")
+
     def show_workspace(self, name):
         """Shows workspace `name` (the drawer lists one at a time) from the
         title bar's picker."""
@@ -350,9 +356,8 @@ class Page:
         section = {"Users": "Users & invites", "Invites": "Users & invites",
                    "Users and invites": "Users & invites", "Sign-in": "Users & invites",
                    "Sign-in and security": "Users & invites", "Recovery": "Users & invites",
-                   "Push notifications": "Features",
-                   "Logs": "Server sessions", "Tunnels": "Server sessions",
-                   "Sessions": "Server sessions", "Activity": "Server sessions",
+                   "Logs": "Activity & limits", "Tunnels": "Activity & limits",
+                   "Sessions": "Activity & limits", "Activity": "Activity & limits",
                    "Backups": "Server & updates", "Server backups": "Server & updates",
                    "Server": "Server & updates", "Server and updates": "Server & updates",
                    }.get(name, name)

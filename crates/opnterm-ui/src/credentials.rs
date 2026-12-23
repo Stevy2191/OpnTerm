@@ -29,7 +29,6 @@ use opnterm_state::{
 
 use crate::connector::ConnectorHandle;
 use crate::dialogs::{ConfirmDialog, Dismissed};
-use crate::folder_panel::FolderPanel;
 use crate::host_editor::HostEditor;
 use crate::icons::{credential_kind, icon};
 use crate::modal::ModalLayer;
@@ -712,7 +711,7 @@ impl Render for CredentialsView {
                                 chip.cursor_pointer()
                                     .hover(|s| s.bg(theme.bg_panel))
                                     .on_click(move |_, _, cx| {
-                                        FolderPanel::show(data.clone(), modals.clone(), w, f, cx)
+                                        HostEditor::show_folder(data.clone(), modals.clone(), w, f, cx)
                                     })
                             }
                             DefaultFor::Workspace => chip,

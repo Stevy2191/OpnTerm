@@ -66,8 +66,8 @@ const EDIT_MAX: u64 = 1_000_000;
 
 /// Opens the files of `host` in a new tab, where `place` says.
 pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, place: Place) {
-    if !ctx.server.get_untracked().browser_terminals() {
-        ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+    if !ctx.server.get_untracked().is_ready() {
+        ctx.error.set(Some(crate::text::NOT_READY.into()));
         return;
     }
     let name = ctx
@@ -341,7 +341,7 @@ impl Fx {
             let opened = if p.on_server {
                 match server::open_sftp(&net, &p, ask.clone(), approval).await {
                     Ok(Ok(c)) => {
-                        self.note.set(Some("Runs on the server.".into()));
+                        self.note.set(None);
                         Ok(c)
                     }
                     Ok(Err(why)) => {
@@ -541,10 +541,10 @@ impl Fx {
     /// Another format chosen: the suggested name follows it, unless typed.
     fn set_format(self, f: Format) {
         let old = self.archive_format.get_untracked();
-        if let Some(Naming::Compress(item)) = self.naming.get_untracked() {
-            if self.name_text.get_untracked() == archive::archive_name(&item, old) {
-                self.name_text.set(archive::archive_name(&item, f));
-            }
+        if let Some(Naming::Compress(item)) = self.naming.get_untracked()
+            && self.name_text.get_untracked() == archive::archive_name(&item, old)
+        {
+            self.name_text.set(archive::archive_name(&item, f));
         }
         self.archive_format.set(f);
     }

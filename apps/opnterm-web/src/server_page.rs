@@ -315,8 +315,7 @@ pub(crate) fn ServerPage() -> impl IntoView {
             </p>
             <Show when=move || !on.offered()>
                 <p class="muted">
-                    "This server runs nothing for you: an admin turns server sessions on in \
-                     Settings, Server sessions."
+                    "Nothing here yet."
                 </p>
             </Show>
             <crate::approvals_view::ApprovalsSection />

@@ -224,14 +224,10 @@ pub(crate) fn settings(ws: &WorkspaceView, host: &Host) -> EffectiveSettings {
 }
 
 /// Whether the page's connections to `host` run on the server.
-pub fn runs_on_server(ws: &WorkspaceView, host: &Host) -> bool {
-    on_server(ws, host, &settings(ws, host))
-}
-
 fn on_server(ws: &WorkspaceView, host: &Host, eff: &EffectiveSettings) -> bool {
     use opnterm_core::hub_target::{jump_hops, server_runs};
     let w = ws.workspace_ref();
-    !host.settings.about.automatic && server_runs(host, eff, &jump_hops(host, &ws.snapshot(), w), w)
+    server_runs(host, eff, &jump_hops(host, &ws.snapshot(), w), w)
 }
 
 fn login(host: &Host, eff: &EffectiveSettings) -> Result<Login, PlanError> {
@@ -554,7 +550,7 @@ mod tests {
             p.terminal.sudo_password.as_ref().map(Secret::expose),
             Some("folder-pw")
         );
-        // The host's own wins; turning the switch off on the host drops it.
+        // The host's own wins, and is offered without another switch.
         host_mut(&mut w, h).settings.about.sudo_password = Some(Secret::from("own"));
         let p = plan(&w, h, &[]).unwrap();
         assert_eq!(
@@ -562,6 +558,9 @@ mod tests {
             Some("own")
         );
         host_mut(&mut w, h).settings.sudo_autofill = Inheritable::Value(false);
+        assert!(plan(&w, h, &[]).unwrap().terminal.sudo_password.is_some());
+        // A host without one of its own can refuse the folder's.
+        host_mut(&mut w, h).settings.about.sudo_password = None;
         assert!(plan(&w, h, &[]).unwrap().terminal.sudo_password.is_none());
     }
 
@@ -688,17 +687,10 @@ mod tests {
         let ask = own(&w, CredentialKind::AskEveryTime);
         host_mut(&mut w, asks).settings.credential = ask;
         assert!(!of(&w, asks));
-        // Connect from This device, for the host or for all.
+        // What older versions called Connect from changes nothing.
         host_mut(&mut w, switch).settings.route = Inheritable::Value(Route::Direct);
-        assert!(!of(&w, switch));
-        host_mut(&mut w, switch).settings.route = Inheritable::Inherit;
-        w.workspace.as_mut().unwrap().defaults.route = Inheritable::Value(Route::Direct);
-        assert!(!of(&w, switch));
-        w.workspace.as_mut().unwrap().defaults.route = Inheritable::Inherit;
-        // Connect from Automatic: the browser uses the relay (#103).
         host_mut(&mut w, switch).settings.about.automatic = true;
-        assert!(!of(&w, switch));
-        host_mut(&mut w, switch).settings.about.automatic = false;
+        assert!(of(&w, switch));
         // A host that isn't saved: the server doesn't have it.
         let t = opnterm_core::quick::parse("telnet://192.0.2.9").unwrap();
         let quick = opnterm_core::quick::quick_host(&t, w.id());

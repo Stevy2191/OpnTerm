@@ -18,7 +18,7 @@ impl HostEditor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let a = acc!(Scrollback, scrollback);
-        let hint = format!("{} lines", (a.pick)(&ctx.resolved(a.field)).value);
+        let hint = (a.pick)(&ctx.resolved(a.field)).value.to_string();
         self.number_ctl(self.scrollback.clone(), a, hint, "lines", ctx, theme, cx)
     }
 

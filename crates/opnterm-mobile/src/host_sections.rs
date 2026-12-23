@@ -8,7 +8,9 @@
 use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::forms::{parse_font_size, parse_inheritable, parse_scrollback};
 use opnterm_core::forward::{ForwardKind, PortForward, validate_forwards};
-use opnterm_core::host_editor::{Section, from_text, rows, search, section_summary};
+use opnterm_core::host_editor::{
+    Row, Section, Target, applies, back_text, from_text, rows, search, section_summary, ssh_only,
+};
 use opnterm_core::ids::SnippetId;
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::{Source, Sourced, folder_chain, resolve};
@@ -40,11 +42,13 @@ pub struct ForwardInfo {
 }
 
 /// One inherited setting: the host's own value as text (empty: inherited)
-/// and what it inherits, e.g. "30 s (From folder “Lab”)".
+/// and what it is without one, e.g. "30 s · From folder Lab". `back` is the
+/// button that drops the own value: "Use the folder’s".
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SettingText {
     pub own: String,
     pub inherited: String,
+    pub back: String,
 }
 
 /// An on/off setting: the host's own (`None`: inherited) and what it
@@ -54,6 +58,7 @@ pub struct SettingSwitch {
     pub own: Option<bool>,
     pub inherited_on: bool,
     pub inherited: String,
+    pub back: String,
 }
 
 /// A setting whose value can be "nothing": `own` is `None` when inherited,
@@ -62,6 +67,7 @@ pub struct SettingSwitch {
 pub struct SettingOpt {
     pub own: Option<String>,
     pub inherited: String,
+    pub back: String,
 }
 
 /// A list setting: the host's own list (`None`: inherited).
@@ -69,6 +75,7 @@ pub struct SettingOpt {
 pub struct SettingList {
     pub own: Option<Vec<String>>,
     pub inherited: String,
+    pub back: String,
 }
 
 /// A quick action: a button that sends `command`.
@@ -80,9 +87,9 @@ pub struct HostQuickAction {
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct HostSectionsInfo {
-    /// The server makes the host's connections (Connect from), as set on
-    /// it or inherited.
-    pub connect_server: bool,
+    /// Whose sudo password it uses without one of its own: "From folder
+    /// Lab".
+    pub sudo_from: Option<String>,
     /// Seconds between keepalives (0: off).
     pub keepalive: SettingText,
     pub scrollback: SettingText,
@@ -199,9 +206,9 @@ fn own_text<T: std::fmt::Display>(v: &Inheritable<T>) -> String {
     opnterm_core::forms::inheritable_text(v)
 }
 
-/// "30 s (from Lab)": a value and where it comes from.
+/// "30 s · From folder Lab": a value and where it comes from.
 fn with_source(text: impl std::fmt::Display, source: &Source, folders: &[Folder]) -> String {
-    format!("{text} ({})", from_text(source, folders))
+    format!("{text} \u{b7} {}", from_text(source, folders))
 }
 
 fn switch(own: &Inheritable<bool>, got: &Sourced<bool>, folders: &[Folder]) -> SettingSwitch {
@@ -212,6 +219,7 @@ fn switch(own: &Inheritable<bool>, got: &Sourced<bool>, folders: &[Folder]) -> S
         },
         inherited_on: got.value,
         inherited: with_source(on_off(got.value), &got.source, folders),
+        back: back_text(&got.source).into(),
     }
 }
 
@@ -323,42 +331,44 @@ pub(crate) fn sections_info(
         ..host.clone()
     };
     let chain = folder_chain(folders, host.folder);
-    let own = resolve(host, &chain, workspace, &[]);
     let e = resolve(&bare, &chain, workspace, &[]);
-    let from = |s: &Source| from_text(s, folders);
     let s = &host.settings;
     HostSectionsInfo {
-        connect_server: opnterm_core::inherit::through_server(host, &own, workspace),
+        sudo_from: opnterm_core::inherit::sudo_password_source(&bare, &chain)
+            .map(|s| from_text(&s, folders)),
         keepalive: SettingText {
             own: own_text(&s.keepalive_secs),
-            inherited: format!(
-                "{} ({})",
+            inherited: with_source(
                 match e.keepalive_secs.value {
                     0 => "Off".to_string(),
                     n => format!("{n} s"),
                 },
-                from(&e.keepalive_secs.source)
+                &e.keepalive_secs.source,
+                folders,
             ),
+            back: back_text(&e.keepalive_secs.source).into(),
         },
         scrollback: SettingText {
             own: own_text(&s.scrollback),
-            inherited: format!(
-                "{} lines ({})",
-                e.scrollback.value,
-                from(&e.scrollback.source)
+            inherited: with_source(
+                format!("{} lines", e.scrollback.value),
+                &e.scrollback.source,
+                folders,
             ),
+            back: back_text(&e.scrollback.source).into(),
         },
         font_size: SettingText {
             own: own_text(&s.font_size),
-            inherited: format!(
-                "{} ({})",
+            inherited: with_source(
                 if e.font_size.value > 0.0 {
                     format!("{} pt", e.font_size.value)
                 } else {
                     "Skin default".into()
                 },
-                from(&e.font_size.source)
+                &e.font_size.source,
+                folders,
             ),
+            back: back_text(&e.font_size.source).into(),
         },
         log_session: switch(&s.log_session, &e.log_session, folders),
         device_profile: SettingText {
@@ -367,11 +377,12 @@ pub(crate) fn sections_info(
                 Inheritable::Value(DeviceProfile::Auto) => "auto".into(),
                 Inheritable::Value(DeviceProfile::Named(id)) => id.clone(),
             },
-            inherited: format!(
-                "{} ({})",
+            inherited: with_source(
                 device_text(&e.device_profile.value),
-                from(&e.device_profile.source)
+                &e.device_profile.source,
+                folders,
             ),
+            back: back_text(&e.device_profile.source).into(),
         },
         sudo_autofill: switch(&s.sudo_autofill, &e.sudo_autofill, folders),
         metrics: switch(&s.metrics, &e.metrics, folders),
@@ -391,6 +402,7 @@ pub(crate) fn sections_info(
                 &e.keepalive_max_misses.source,
                 folders,
             ),
+            back: back_text(&e.keepalive_max_misses.source).into(),
         },
         on_drop: SettingText {
             own: match s.on_drop {
@@ -399,6 +411,7 @@ pub(crate) fn sections_info(
                 Inheritable::Value(OnDrop::Reconnect) => "reconnect".into(),
             },
             inherited: with_source(on_drop_text(e.on_drop.value), &e.on_drop.source, folders),
+            back: back_text(&e.on_drop.source).into(),
         },
         on_exit: SettingText {
             own: match s.on_exit {
@@ -407,6 +420,7 @@ pub(crate) fn sections_info(
                 Inheritable::Value(OnExit::KeepTab) => "keep_tab".into(),
             },
             inherited: with_source(on_exit_text(e.on_exit.value), &e.on_exit.source, folders),
+            back: back_text(&e.on_exit.source).into(),
         },
         status_checks: SettingText {
             own: match s.status_check_secs {
@@ -419,6 +433,7 @@ pub(crate) fn sections_info(
                 &e.status_check_secs.source,
                 folders,
             ),
+            back: back_text(&e.status_check_secs.source).into(),
         },
         startup_snippet: SettingOpt {
             own: match &s.startup_snippet {
@@ -436,6 +451,7 @@ pub(crate) fn sections_info(
                 &e.startup_snippet.source,
                 folders,
             ),
+            back: back_text(&e.startup_snippet.source).into(),
         },
         main_mount: SettingOpt {
             own: opt_text(&s.main_mount),
@@ -447,6 +463,7 @@ pub(crate) fn sections_info(
                 &e.main_mount.source,
                 folders,
             ),
+            back: back_text(&e.main_mount.source).into(),
         },
         proxy_command: SettingOpt {
             own: opt_text(&s.proxy_command),
@@ -458,6 +475,7 @@ pub(crate) fn sections_info(
                 &e.proxy_command.source,
                 folders,
             ),
+            back: back_text(&e.proxy_command.source).into(),
         },
         ignore_mounts: SettingList {
             own: match &s.ignore_mounts {
@@ -473,6 +491,7 @@ pub(crate) fn sections_info(
                 &e.ignore_mounts.source,
                 folders,
             ),
+            back: back_text(&e.ignore_mounts.source).into(),
         },
         watch_paths: s.watch_paths.clone(),
         env: s.env.iter().map(|(k, v)| format!("{k}={v}")).collect(),
@@ -495,6 +514,7 @@ pub(crate) fn sections_info(
                 &e.algorithms.source,
                 folders,
             ),
+            back: back_text(&e.algorithms.source).into(),
         },
     }
 }
@@ -729,18 +749,26 @@ pub struct EditorRow {
     pub help: String,
     /// The inherited setting it edits (empty for a host-only row).
     pub field: String,
+    /// Only for SSH hosts.
+    pub ssh_only: bool,
+}
+
+pub(crate) fn editor_row(r: &Row) -> EditorRow {
+    EditorRow {
+        id: format!("{:?}", r.id),
+        section: format!("{:?}", r.section),
+        label: r.label.into(),
+        help: r.help.into(),
+        field: r.field.map(|f| format!("{f:?}")).unwrap_or_default(),
+        ssh_only: ssh_only(r.id),
+    }
 }
 
 pub(crate) fn editor_rows() -> Vec<EditorRow> {
     rows()
         .iter()
-        .map(|r| EditorRow {
-            id: format!("{:?}", r.id),
-            section: format!("{:?}", r.section),
-            label: r.label.into(),
-            help: r.help.into(),
-            field: r.field.map(|f| format!("{f:?}")).unwrap_or_default(),
-        })
+        .filter(|r| applies(Target::Host, r.id))
+        .map(editor_row)
         .collect()
 }
 
@@ -889,19 +917,59 @@ fn editor_host(
             h.folder = folder;
             h
         }
-        None => Host {
-            id: HostId::new(),
-            workspace: ws,
-            folder,
-            name: String::new(),
-            protocol: Protocol::Ssh,
-            address: String::new(),
-            port: None,
-            order_key: OrderKey::first(),
-            settings: HostSettings::default(),
-        },
+        None => bare_host(ws, folder, HostSettings::default()),
     };
     Ok((host, ws))
+}
+
+/// A host with nothing but `settings`, in `folder`.
+pub(crate) fn bare_host(ws: WorkspaceId, folder: Option<FolderId>, settings: HostSettings) -> Host {
+    Host {
+        id: HostId::new(),
+        workspace: ws,
+        folder,
+        name: String::new(),
+        protocol: Protocol::Ssh,
+        address: String::new(),
+        port: None,
+        order_key: OrderKey::first(),
+        settings,
+    }
+}
+
+/// The input that changes nothing: what the sections hold for `info`.
+#[cfg(test)]
+pub(crate) fn unchanged(info: &HostSectionsInfo) -> HostSectionsInput {
+    HostSectionsInput {
+        keepalive: info.keepalive.own.clone(),
+        scrollback: info.scrollback.own.clone(),
+        font_size: info.font_size.own.clone(),
+        log_session: info.log_session.own,
+        device_profile: info.device_profile.own.clone(),
+        sudo_autofill: info.sudo_autofill.own,
+        metrics: info.metrics.own,
+        forwards: info.forwards.clone(),
+        start_tunnels: info.start_tunnels,
+        tmux: info.tmux.own,
+        use_agent: info.use_agent.own,
+        agent_forwarding: info.agent_forwarding.own,
+        command_history: info.command_history.own,
+        su_autofill: info.su_autofill.own,
+        container_alerts: info.container_alerts.own,
+        job_alerts: info.job_alerts.own,
+        keepalive_max_misses: info.keepalive_max_misses.own.clone(),
+        on_drop: info.on_drop.own.clone(),
+        on_exit: info.on_exit.own.clone(),
+        status_checks: info.status_checks.own.clone(),
+        startup_snippet: info.startup_snippet.own.clone(),
+        main_mount: info.main_mount.own.clone(),
+        proxy_command: info.proxy_command.own.clone(),
+        ignore_mounts: info.ignore_mounts.own.clone(),
+        watch_paths: info.watch_paths.clone(),
+        env: info.env.clone(),
+        quick_actions: info.quick_actions.clone(),
+        legacy_algorithms: info.legacy_algorithms.own,
+    }
 }
 
 #[cfg(test)]
@@ -914,42 +982,9 @@ mod tests {
         assert_eq!(r.len(), opnterm_core::host_editor::rows().len());
         let keep = r.iter().find(|r| r.id == "Keepalive").unwrap();
         assert_eq!(keep.section, "Connection");
+        assert!(keep.ssh_only);
         assert_eq!(keep.field, "Keepalive");
         assert_eq!(r.iter().find(|r| r.id == "Address").unwrap().field, "");
-    }
-
-    /// The input that changes nothing: what the sections hold for `info`.
-    fn input_of(info: &HostSectionsInfo) -> HostSectionsInput {
-        HostSectionsInput {
-            keepalive: info.keepalive.own.clone(),
-            scrollback: info.scrollback.own.clone(),
-            font_size: info.font_size.own.clone(),
-            log_session: info.log_session.own,
-            device_profile: info.device_profile.own.clone(),
-            sudo_autofill: info.sudo_autofill.own,
-            metrics: info.metrics.own,
-            forwards: info.forwards.clone(),
-            start_tunnels: info.start_tunnels,
-            tmux: info.tmux.own,
-            use_agent: info.use_agent.own,
-            agent_forwarding: info.agent_forwarding.own,
-            command_history: info.command_history.own,
-            su_autofill: info.su_autofill.own,
-            container_alerts: info.container_alerts.own,
-            job_alerts: info.job_alerts.own,
-            keepalive_max_misses: info.keepalive_max_misses.own.clone(),
-            on_drop: info.on_drop.own.clone(),
-            on_exit: info.on_exit.own.clone(),
-            status_checks: info.status_checks.own.clone(),
-            startup_snippet: info.startup_snippet.own.clone(),
-            main_mount: info.main_mount.own.clone(),
-            proxy_command: info.proxy_command.own.clone(),
-            ignore_mounts: info.ignore_mounts.own.clone(),
-            watch_paths: info.watch_paths.clone(),
-            env: info.env.clone(),
-            quick_actions: info.quick_actions.clone(),
-            legacy_algorithms: info.legacy_algorithms.own,
-        }
     }
 
     fn bare(settings: HostSettings) -> (Host, Workspace) {
@@ -980,10 +1015,11 @@ mod tests {
         assert_eq!(
             labels,
             [
-                "Connection",
+                "Basics",
                 "Terminal",
+                "Connection",
+                "Forwarding",
                 "Monitoring",
-                "Routing",
                 "Security"
             ]
         );
@@ -1010,11 +1046,11 @@ mod tests {
         let (host, ws) = bare(HostSettings::default());
         let info = sections_info(&host, &[], &ws, &[]);
         let mut s = host.settings.clone();
-        apply_sections(&mut s, &input_of(&info), Protocol::Ssh).unwrap();
+        apply_sections(&mut s, &unchanged(&info), Protocol::Ssh).unwrap();
         assert_eq!(s, host.settings);
         assert_eq!(
             info.status_checks.inherited,
-            "Every 1 min (from app default)"
+            "Every 1 min \u{b7} App default"
         );
     }
 
@@ -1023,7 +1059,7 @@ mod tests {
         let (host, ws) = bare(HostSettings::default());
         let info = sections_info(&host, &[], &ws, &[]);
         let mut s = host.settings.clone();
-        let mut input = input_of(&info);
+        let mut input = unchanged(&info);
         input.ignore_mounts = Some((0..65).map(|i| format!("/m{i}")).collect());
         let e = apply_sections(&mut s, &input, Protocol::Ssh).unwrap_err();
         assert!(e.to_string().contains("at most 64 entries"), "{e}");
@@ -1036,7 +1072,7 @@ mod tests {
     fn every_new_setting_round_trips() {
         let (host, ws) = bare(HostSettings::default());
         let info = sections_info(&host, &[], &ws, &[]);
-        let mut input = input_of(&info);
+        let mut input = unchanged(&info);
         input.tmux = Some(true);
         input.use_agent = Some(false);
         input.agent_forwarding = Some(true);
@@ -1090,7 +1126,7 @@ mod tests {
         assert_eq!(info2.legacy_algorithms.own, Some(true));
         assert!(!info2.forwards[0].enabled);
         let mut again = s.clone();
-        apply_sections(&mut again, &input_of(&info2), Protocol::Ssh).unwrap();
+        apply_sections(&mut again, &unchanged(&info2), Protocol::Ssh).unwrap();
         assert_eq!(again, s);
 
         // Bad values are refused.
@@ -1122,7 +1158,7 @@ mod tests {
     #[test]
     fn sections_round_trip_and_check() {
         let (host, ws) = bare(HostSettings::default());
-        let base = input_of(&sections_info(&host, &[], &ws, &[]));
+        let base = unchanged(&sections_info(&host, &[], &ws, &[]));
         let mut s = HostSettings::default();
         let input = HostSectionsInput {
             keepalive: "30".into(),
@@ -1221,10 +1257,10 @@ mod parity {
         assert_eq!(project(&e, &host), fx["expected"]);
     }
 
-    /// The part of "On (from Linux)" in the brackets.
+    /// The part of "On · From folder Linux" after the dot.
     fn from_of(text: &str) -> String {
-        let open = text.rfind(" (").expect("a source in brackets");
-        text[open + 2..text.len() - 1].to_string()
+        let (_, from) = text.rsplit_once(" \u{b7} ").expect("a source");
+        from.to_string()
     }
 
     /// What the phone connects the fixture's host with, built in a real

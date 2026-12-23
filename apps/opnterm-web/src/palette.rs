@@ -216,8 +216,8 @@ fn run(ctx: Ctx, t: Target) {
         Target::Lock => ctx.lock(),
         Target::Quick(t) => {
             let Some(ws) = ctx.workspace_id() else { return };
-            if !ctx.server.get_untracked().browser_terminals() {
-                ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+            if !ctx.server.get_untracked().is_ready() {
+                ctx.error.set(Some(crate::text::NOT_READY.into()));
                 return;
             }
             crate::terminal::quick_connect(ctx, ctx.terms, ws, &t);

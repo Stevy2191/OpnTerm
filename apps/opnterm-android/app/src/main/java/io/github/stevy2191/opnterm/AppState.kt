@@ -659,12 +659,6 @@ class AppState(app: Application) : AndroidViewModel(app) {
         syncNow()
     }
 
-    fun tagHosts(ids: List<String>, tag: String) = run {
-        withContext(Dispatchers.Default) { core.tagHosts(ids, tag) }
-        reloadHostsNow()
-        syncNow()
-    }
-
     fun reorderHost(id: String, after: String?) = run {
         withContext(Dispatchers.Default) { core.reorderHost(id, after) }
         reloadHostsNow()

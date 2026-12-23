@@ -213,6 +213,8 @@ with Browser(1300, 800) as b:
     b.js("document.querySelector('input[type=password]').value = %s; document.querySelector('form button[type=submit]').click()"
          % json.dumps(PASSWORD))
     b.wait("document.querySelector('h1')?.innerText != 'Locked'", "unlocked")
+    b.wait("[...document.querySelectorAll('.tab .tab-name')].some(t => t.innerText.trim() == 'modern')",
+           "the terminal's tab back")
     b.js("[...document.querySelectorAll('.tab .tab-name')].find(t => t.innerText.trim() == 'modern').click()")
     time.sleep(0.3)
     b.type("echo still-$((1+1))")

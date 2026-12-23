@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Terminal section: scrollback, font size, tmux, logging, history,
-//! what a drop or an exit does, the startup snippet, sudo and su, and the
+//! what a drop or an exit does, the startup snippet, su, and the
 //! quick actions.
 
 use super::controls::{Choice, chip, number_ctl, on_off, seg_ctl, select_ctl, switch_ctl};
@@ -20,14 +20,6 @@ const ON_EXIT: &[(&str, &str)] = &[
     ("keep", "Keep the tab (Enter reconnects)"),
 ];
 
-/// The "Fill sudo" setting, shared by Connection's Sudo password row and
-/// this section's mirror of it.
-pub(super) fn sudo_choice(p: Props) -> Choice {
-    Choice::new(p.form.sudo, |e| {
-        (on_off(e.sudo_autofill.value), e.sudo_autofill.source)
-    })
-}
-
 pub(super) fn control(id: RowId, p: Props) -> AnyView {
     let (env, f) = (p.env, p.form);
     let on = Signal::stored(true);
@@ -36,7 +28,7 @@ pub(super) fn control(id: RowId, p: Props) -> AnyView {
             env,
             "Scrollback",
             f.scrollback,
-            |e| (format!("{} lines", e.scrollback.value), e.scrollback.source),
+            |e| (e.scrollback.value.to_string(), e.scrollback.source),
             "lines",
         )
         .into_any(),
@@ -67,7 +59,7 @@ pub(super) fn control(id: RowId, p: Props) -> AnyView {
             <div class="he-stack">
                 {switch_ctl(
                     env,
-                    "Session logging",
+                    "Save terminal output",
                     Choice::new(f.log, |e| (on_off(e.log_session.value), e.log_session.source)),
                     on,
                     None,
@@ -81,7 +73,7 @@ pub(super) fn control(id: RowId, p: Props) -> AnyView {
         .into_any(),
         RowId::CommandHistory => switch_ctl(
             env,
-            "Command history",
+            "Remember commands",
             Choice::new(f.history, |e| {
                 (on_off(e.command_history.value), e.command_history.source)
             }),
@@ -110,13 +102,10 @@ pub(super) fn control(id: RowId, p: Props) -> AnyView {
         )
         .into_any(),
         RowId::StartupSnippet => startup(p).into_any(),
-        RowId::FillSudo => {
-            apps_only(switch_ctl(env, "Fill sudo", sudo_choice(p), on, None).into_any())
-        }
         RowId::FillSu => apps_only(
             switch_ctl(
                 env,
-                "Fill su",
+                "Offer a password for su",
                 Choice::new(f.su, |e| {
                     (on_off(e.su_autofill.value), e.su_autofill.source)
                 }),

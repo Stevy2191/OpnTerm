@@ -117,13 +117,15 @@ with Browser(1200, 900) as b:
     settled(b)
     print("5 registration opened, default animation Off")
 
-    tab(b, "Features")
-    assert checked(b, "#browser-terminals"), "browser terminals off"
-    assert not checked(b, "#sessions-on")
-    assert b.js("document.querySelector('#monitoring').disabled"), "monitoring without server sessions"
-    assert not b.js("!!document.querySelector('#sessions-stored')"), "the old second switch"
-    b.shot("w10-4-features.png")
-    print("6 features: browser terminals on")
+    tab(b, "Activity")
+    for old in ("#browser-terminals", "#sessions-on", "#monitoring", "#discovery-enabled"):
+        assert not b.js(f"!!document.querySelector('{old}')"), old
+    fill(b, "#limit-per-account", "50")
+    b.js("document.querySelector('#limit-per-account').dispatchEvent(new Event('change', {bubbles: true}))")
+    settled(b)
+    assert b.js("document.querySelector('#limit-per-account').value") == "50"
+    b.shot("w10-4-limits.png")
+    print("6 no switches for what people may use; the limits are saved")
 
     tab(b, "Backups")
     b.wait("document.querySelector('#backup-key')?.innerText.includes('No backup key')", "the backup status")
@@ -165,42 +167,5 @@ with Browser(1200, 900) as b:
     b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts again")
     print("10 kept after reloading; back to the hosts")
 
-    # Browser terminals off: hosts still show and open, Connect and Files go.
-    CONNECT = "!!window.__row('modern')?.querySelector('.term-btn')"
-    PICK = "window.__row('modern').click()"
-
-    def menu_items():
-        b.js("window.__context(window.__row('modern'))")
-        items = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "the host menu")
-        b.js("document.querySelector('.menu-backdrop').click()")
-        return items
-
-    b.js(PICK)
-    b.wait(CONNECT, "Connect with terminals on")
-    assert "Open terminal" in menu_items()
-    tab(b, "Features")
-    toggle(b, "#browser-terminals")
-    assert not checked(b, "#browser-terminals")
-    b.close_settings()
-    b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts")
-    b.js(PICK)
-    b.wait("!!document.querySelector('.terminals-off')", "the note that terminals are off")
-    assert not b.js(CONNECT), "Connect while terminals are off"
-    items = menu_items()
-    assert "Edit\u2026" in items and "Open terminal" not in items and "Open files" not in items, items
-    b.shot("w10-7-terminals-off.png")
-    # Another browser (a fresh page) sees it too.
-    b.call("Page.reload")
-    b.wait(READY, "the page again")
-    b.sign_in()
-    b.js(PICK)
-    b.wait("!!document.querySelector('.terminals-off')", "the note after signing in again")
-    tab(b, "Features")
-    toggle(b, "#browser-terminals")
-    b.close_settings()
-    b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts")
-    b.js(PICK)
-    b.wait(CONNECT, "Connect again")
-    print("11 browser terminals off: no Connect or Files, hosts still shown; on again")
     b.assert_clean("admin")
 print("w10_admin passed")

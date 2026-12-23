@@ -334,11 +334,7 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
 private fun StatusBar(open: OpenSession, status: SessionStatus, hostStats: String?, grid: Pair<Int, Int>?) {
     val note = when (val s = status) {
         SessionStatus.Connecting -> "Connecting\u2026"
-        // Runs on the server: it keeps going while the phone sleeps.
-        SessionStatus.Connected -> listOfNotNull(
-            if (open.session?.onServer() == true) "On the server" else null,
-            hostStats,
-        ).joinToString(" \u00b7 ").ifEmpty { null }
+        SessionStatus.Connected -> hostStats?.ifEmpty { null }
         is SessionStatus.Closed -> s.reason
     }
     Row(

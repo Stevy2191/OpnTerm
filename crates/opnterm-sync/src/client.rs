@@ -683,24 +683,6 @@ impl<T: Transport> ServerClient<T> {
         .await
     }
 
-    pub async fn admin_set_server_sessions(
-        &self,
-        access: &str,
-        user: uuid::Uuid,
-        allowed: bool,
-    ) -> Result<(), SyncError> {
-        let body = to_value(&ss::AllowRequest { allowed })?;
-        let _: Empty = self
-            .call(
-                Method::Put,
-                &paths::admin_user_server_sessions(user),
-                Some(body),
-                Some(access),
-            )
-            .await?;
-        Ok(())
-    }
-
     pub async fn admin_server_sessions_log(
         &self,
         access: &str,

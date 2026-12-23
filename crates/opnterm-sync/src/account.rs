@@ -610,21 +610,6 @@ pub async fn server_session_exec<T: Transport>(
     shared.note(client.server_session_exec(access.expose(), id, &req).await)
 }
 
-/// Lets an account use server sessions, or takes that away (admins).
-pub async fn admin_set_server_sessions<T: Transport>(
-    client: &ServerClient<T>,
-    shared: &SharedSession,
-    user: uuid::Uuid,
-    allowed: bool,
-) -> Result<(), SyncError> {
-    let access = fresh_access(client, shared).await?;
-    shared.note(
-        client
-            .admin_set_server_sessions(access.expose(), user, allowed)
-            .await,
-    )
-}
-
 /// The newest server-session events (admins).
 pub async fn admin_server_sessions_log<T: Transport>(
     client: &ServerClient<T>,

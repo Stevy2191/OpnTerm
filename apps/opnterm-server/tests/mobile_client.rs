@@ -46,7 +46,6 @@ fn host(name: &str, workspace_id: Option<String>) -> HostInput {
         private_key: None,
         key_passphrase: None,
         jump_host_id: None,
-        on_server: None,
         about: None,
         credential_id: None,
         sections: None,
@@ -478,7 +477,6 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
             private_key: None,
             key_passphrase: None,
             jump_host_id: None,
-            on_server: Some(true),
             about: None,
             credential_id: None,
             sections: None,
@@ -518,42 +516,6 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
     wait_screen(&again, "> again");
     assert_eq!(running(&rt), 1);
     again.disconnect();
-
-    // Off: the phone connects itself, starting nothing on the server.
-    phone
-        .save_host(HostInput {
-            id: Some(id.clone()),
-            name: "switch".into(),
-            address: "127.0.0.1".into(),
-            port: Some(port),
-            protocol: "telnet".into(),
-            username: String::new(),
-            password: None,
-            network: NetworkChoice::Inherit,
-            workspace_id: None,
-            tmux: None,
-            private_key: None,
-            key_passphrase: None,
-            jump_host_id: None,
-            on_server: Some(false),
-            about: None,
-            credential_id: None,
-            sections: None,
-        })
-        .unwrap();
-    rt.block_on(async {
-        for s in running_server_sessions(&c, &shared).await.unwrap().sessions {
-            end_server_session(&c, &shared, s.id).await.unwrap();
-        }
-    });
-    let direct = phone
-        .clone()
-        .connect(id, 80, 24, std::sync::Arc::new(Quiet))
-        .unwrap();
-    wait_screen(&direct, "ready");
-    assert!(!direct.on_server());
-    assert_eq!(running(&rt), 0);
-    direct.disconnect();
 }
 
 /// The account's workspaces the server holds a key of, and whether the

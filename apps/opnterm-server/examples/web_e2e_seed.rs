@@ -21,8 +21,7 @@ use opnterm_proto::{AdminSettings, B64, PushItem, PushRequest};
 use opnterm_sync::hub_move::{HubNet, Move, MoveInput, MoveNet, MoveState};
 use opnterm_sync::{
     Envelope, HttpTransport, JoinToken, ServerAddress, ServerClient, SharedSession, SignInOutcome,
-    admin_create_invite, admin_set_server_sessions, admin_set_settings, admin_users,
-    create_account, envelope, push_items,
+    admin_create_invite, admin_set_settings, create_account, envelope, push_items,
 };
 use opnterm_vault::UnlockedVault;
 use serde::Serialize;
@@ -159,8 +158,8 @@ async fn main() {
     )
     .await
     .expect("the web client turned on");
-    // OPNTERM_SEED_SERVER_SESSIONS=1: server sessions on, and
-    // allowed for the admin, for the tests that use them.
+    // OPNTERM_SEED_SERVER_SESSIONS=1: server sessions on, for the
+    // tests that use them.
     if std::env::var_os("OPNTERM_SEED_SERVER_SESSIONS").is_some() {
         admin_set_settings(
             &c,
@@ -184,16 +183,6 @@ async fn main() {
         )
         .await
         .expect("server sessions turned on");
-        let users = admin_users(&c, &shared).await.expect("the accounts");
-        let id = users
-            .users
-            .iter()
-            .find(|u| u.email == EMAIL)
-            .expect("the admin")
-            .id;
-        admin_set_server_sessions(&c, &shared, id, true)
-            .await
-            .expect("server sessions allowed");
     }
 
     let ws = WorkspaceId(Uuid::new_v4());

@@ -171,8 +171,6 @@ pub(crate) struct Ctx {
     /// later error never shows it): opens the host editor where the fix
     /// is.
     pub(crate) error_fix: RwSignal<Option<(String, WorkspaceId, PlanFix)>>,
-    /// The tab the next host editor opens on (then back to General).
-    pub(crate) editor_tab: StoredValue<usize>,
     /// Why the workspaces are not handed to the server (#131), and whether
     /// the person said "Not now".
     pub(crate) hand_over: RwSignal<Option<(String, bool)>>,
@@ -194,6 +192,9 @@ pub(crate) struct Ctx {
     pub(crate) filter: RwSignal<String>,
     pub(crate) expanded: RwSignal<HashSet<FolderId>>,
     pub(crate) selected: RwSignal<Option<Sel>>,
+    /// Hosts chosen together (Ctrl/Cmd-click, Shift-click, their tick
+    /// boxes), all of one workspace; none: just `selected`.
+    pub(crate) chosen: RwSignal<Option<(WorkspaceId, Vec<HostId>)>>,
     pub(crate) pane: RwSignal<Pane>,
     /// The open dialogs (editors), the newest on top.
     pub(crate) dialogs: RwSignal<Vec<crate::modal::Dialog>>,
@@ -276,13 +277,9 @@ impl Ctx {
             .map(|(_, ws, f)| (ws, f))
     }
 
-    /// Opens the host editor where `fix` is.
+    /// Opens the host editor, whose first page has what `fix` names.
     fn open_fix(self, ws: WorkspaceId, fix: PlanFix) {
         self.error.set(None);
-        self.editor_tab.set_value(match fix {
-            PlanFix::Credential(_) => 0,
-            PlanFix::ConnectThrough(_) => 5,
-        });
         crate::frame::open_in(
             self,
             ws,
@@ -310,7 +307,6 @@ impl Ctx {
             busy: RwSignal::new(false),
             error: RwSignal::new(None),
             error_fix: RwSignal::new(None),
-            editor_tab: StoredValue::new(0),
             hand_over: RwSignal::new(None),
             asking_hand_over: StoredValue::new(false),
             note: RwSignal::new(None),
@@ -322,6 +318,7 @@ impl Ctx {
             filter: RwSignal::new(String::new()),
             expanded: RwSignal::new(HashSet::new()),
             selected: RwSignal::new(None),
+            chosen: RwSignal::new(None),
             pane: RwSignal::new(Pane::Empty),
             dialogs: RwSignal::new(Vec::new()),
             side_open: RwSignal::new(false),
@@ -426,6 +423,7 @@ impl Ctx {
         self.dialogs.set(Vec::new());
         crate::modal::dismiss_question();
         self.selected.set(None);
+        self.chosen.set(None);
         self.menu.set(None);
         self.filter.set(String::new());
         self.expanded.set(HashSet::new());

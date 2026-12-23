@@ -227,8 +227,6 @@ pub enum Row {
         name: String,
         address: String,
         protocol: &'static str,
-        /// Its terminals run on the server (Connect from): "Server".
-        badge: Option<&'static str>,
         /// Its colour, icon and tags (#103).
         look: RowLook,
         /// Listed under another host, one level deeper.
@@ -404,14 +402,12 @@ fn emit_host(
     {
         return;
     }
-    let badge = crate::connect::runs_on_server(ws, h).then_some("Server");
     out.push(Row::Host {
         id: h.id,
         depth,
         name: h.name.clone(),
         address: h.address.clone(),
         protocol: protocol_label(h.protocol),
-        badge,
         look: RowLook::of(&h.settings.about),
         nested,
     });

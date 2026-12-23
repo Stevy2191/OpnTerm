@@ -1499,8 +1499,8 @@ fn open_host_as(
         .with(|q| q.borrow_mut().take())
         .filter(|(h, _)| *h == host)
         .map(|(_, bytes)| bytes);
-    if !ctx.server.get_untracked().browser_terminals() {
-        ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+    if !ctx.server.get_untracked().is_ready() {
+        ctx.error.set(Some(crate::text::NOT_READY.into()));
         return;
     }
     let mut taken: Vec<String> = terms
@@ -1972,7 +1972,17 @@ async fn open_somewhere(
     server: Option<uuid::Uuid>,
     approval: Option<uuid::Uuid>,
 ) -> Result<session::Session, String> {
-    if let Some(sid) = server {
+    // Its session has ended: a new one, without asking for the old.
+    let gone = match server {
+        Some(sid) if p.on_server => server::running(net)
+            .await
+            .is_ok_and(|l| l.sessions.iter().all(|r| r.id != sid)),
+        _ => false,
+    };
+    if gone {
+        set_server(terms, id, None);
+    }
+    if let Some(sid) = server.filter(|_| !gone) {
         match server::attach(net, sid, size, events.clone()).await {
             Ok((s, _)) => return Ok(s),
             Err(e) => {

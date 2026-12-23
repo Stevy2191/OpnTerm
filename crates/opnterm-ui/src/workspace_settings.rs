@@ -33,8 +33,7 @@ use opnterm_state::{
 };
 use opnterm_sync::{
     ServerAddress, SyncError, admin_backup_run, admin_backup_status, admin_create_invite,
-    admin_set_disabled, admin_set_server_sessions, admin_set_settings, admin_settings, admin_users,
-    check_server, sign_out,
+    admin_set_disabled, admin_set_settings, admin_settings, admin_users, check_server, sign_out,
 };
 
 use crate::account_dialogs::{ServerPasswordDialog, TwoFactorDialog, TwoFactorOffDialog};
@@ -77,7 +76,7 @@ pub enum AdminPart {
     Users,
     /// Features.
     Features,
-    /// Server sessions.
+    /// Activity & limits.
     Sessions,
     /// Server & updates.
     Updates,
@@ -88,10 +87,8 @@ impl AdminPart {
     fn managed_text(self) -> &'static str {
         match self {
             AdminPart::Users => "Users, invites, sign-in rules and recovery",
-            AdminPart::Features => "Server features, network discovery and push with ntfy",
-            AdminPart::Sessions => {
-                "Server sessions, activity, tunnels and how long run history is kept"
-            }
+            AdminPart::Features => "Push notifications with ntfy",
+            AdminPart::Sessions => "Activity, limits and how long run history is kept",
             AdminPart::Updates => "Server information, backups and updates",
         }
     }
@@ -389,12 +386,8 @@ impl WorkspacesPane {
             if shown.is_none() {
                 let text = match self.sessions.get(&ws) {
                     Some(None) | None => "Asking the server\u{2026}",
-                    Some(Some(Ok(st))) if !st.allowed => {
-                        "This server runs nothing for you: an admin allows server sessions \
-                         for your account on the server\u{2019}s web page."
-                    }
                     Some(Some(Err(_))) => "The server could not be asked.",
-                    Some(Some(Ok(_))) => "Nothing runs on the server for you now.",
+                    Some(Some(Ok(_))) => "Nothing here yet.",
                 };
                 out = out.child(caption(text, theme));
             }
@@ -644,10 +637,11 @@ impl WorkspacesPane {
         let pane = cx.weak_entity();
         let view = cx.new(|cx| {
             ConfirmDialog::new(
-                "Trust the new sessions key?".to_string(),
+                "Trust the new server key?".to_string(),
                 format!(
-                    "The server now shows {fp}. Only trust it if your admin confirms they \
-                     changed the key. Whoever holds this key can open your server workspaces."
+                    "The server now shows {fp}. Trust it if the server was installed anew or its \
+                     key was replaced. If not, someone else may be answering in its place: they \
+                     could open your server workspaces."
                 ),
                 "Trust it",
                 move |cx| {
@@ -672,7 +666,7 @@ impl WorkspacesPane {
         let st = match self.sessions.get(&ws)? {
             None => {
                 return Some(row(
-                    "Server sessions",
+                    "Server key",
                     Some("Checking\u{2026}".into()),
                     div(),
                     theme,
@@ -680,7 +674,7 @@ impl WorkspacesPane {
             }
             Some(Err(e)) => {
                 return Some(row(
-                    "Server sessions",
+                    "Server key",
                     Some(e.clone()),
                     small("sess-retry", "Try again", ButtonKind::Secondary, theme).on_click(
                         cx.listener(move |this, _, _, cx| this.load_sessions(ws, true, cx)),
@@ -717,47 +711,6 @@ impl WorkspacesPane {
         } else {
             r
         })
-    }
-
-    fn set_user_sessions(
-        &mut self,
-        ws: WorkspaceId,
-        user: uuid::Uuid,
-        allowed: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.admin.get(&ws).is_some_and(|a| a.loading) {
-            return;
-        }
-        let Some(rx) = session_call(&self.data, ws, cx, move |client, shared| async move {
-            admin_set_server_sessions(&client, &shared, user, allowed).await?;
-            admin_users(&client, &shared).await
-        }) else {
-            return;
-        };
-        self.admin.entry(ws).or_default().loading = true;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let r = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err(SyncError::Network("interrupted".into())));
-            let _ = this.update(cx, |this, cx| {
-                let a = this.admin.entry(ws).or_default();
-                a.loading = false;
-                match r {
-                    Ok(u) => {
-                        a.users = u.users;
-                        a.error = None;
-                    }
-                    Err(e) => this.admin_failed(ws, e),
-                }
-                // Your own access may have changed.
-                this.load_sessions(ws, true, cx);
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// Loads the admin settings and users of `ws` (admins only).
@@ -1939,80 +1892,6 @@ impl WorkspacesPane {
                         theme,
                     ));
             }
-            // None: the server has no web client files (or predates them).
-            if let Some(web) = s.web_client.filter(|_| part == AdminPart::Features) {
-                let url = self.url(ws, cx).unwrap_or_default();
-                g = g.child(row(
-                    "Browser terminals",
-                    Some(format!(
-                        "Lets people open sessions and files on this server's web page \
-                         ({}/app/). Encryption still happens in their browser; the server \
-                         connects to their hosts for them and logs which ones. On older servers this also turns the page off.",
-                        url.trim_end_matches('/')
-                    )),
-                    switch("adm-web", web, !loading, theme).when(!loading, |b| {
-                        b.on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_admin(
-                                ws,
-                                AdminSettings {
-                                    account_unlock: None,
-                                    history_days: None,
-                                    session_limits: None,
-                                    registration_open: reg,
-                                    require_2fa: tfa,
-                                    web_client: Some(!web),
-                                    server_sessions: None,
-                                    signin_animation: None,
-                                    update_check: None,
-                                    server_sessions_new_accounts: None,
-                                    discovery: None,
-                                    remember_days: None,
-                                    monitoring: None,
-                                    device_unlock: None,
-                                },
-                                cx,
-                            )
-                        }))
-                    }),
-                    theme,
-                ));
-            }
-            // None: the server predates server sessions.
-            if let Some(p) = s.server_sessions.filter(|_| part == AdminPart::Sessions) {
-                let set = move |policy: opnterm_proto::server_sessions::Policy| AdminSettings {
-                    account_unlock: None,
-                    history_days: None,
-                    session_limits: None,
-                    registration_open: reg,
-                    require_2fa: tfa,
-                    web_client: None,
-                    server_sessions: Some(policy),
-                    signin_animation: None,
-                    update_check: None,
-                    server_sessions_new_accounts: None,
-                    discovery: None,
-                    remember_days: None,
-                    monitoring: None,
-                    device_unlock: None,
-                };
-                g = g.child(row(
-                    "Server sessions",
-                    Some(
-                        "For the server workspaces of users you allow, the server runs \
-                             sessions, tunnels, checks and scheduled snippets, also with the \
-                             app closed. Someone who takes over the running server can use \
-                             those workspaces\u{2019} credentials."
-                            .into(),
-                    ),
-                    switch("adm-sess", p.on, !loading, theme).when(!loading, |b| {
-                        b.on_click(cx.listener(move |this, _, _, cx| {
-                            let policy = opnterm_proto::server_sessions::Policy { on: !p.on };
-                            this.set_admin(ws, set(policy), cx)
-                        }))
-                    }),
-                    theme,
-                ));
-            }
         }
         if part == AdminPart::Users {
             let invite_btn = small(
@@ -2086,12 +1965,7 @@ impl WorkspacesPane {
                 );
             }
         }
-        let sessions_on = a
-            .settings
-            .as_ref()
-            .and_then(|s| s.server_sessions)
-            .is_some_and(|p| p.on);
-        if sessions_on && part == AdminPart::Sessions {
+        if part == AdminPart::Sessions {
             g = g.child(self.admin_tunnels_group(ws, cx, theme));
         }
         if part == AdminPart::Updates
@@ -2115,7 +1989,6 @@ impl WorkspacesPane {
         );
         for (i, r) in rows.into_iter().enumerate() {
             let (id, action) = (r.id, r.action);
-            let (sess_label, sess_allow) = r.sessions_action;
             users = users.child(
                 div()
                     .flex()
@@ -2141,17 +2014,6 @@ impl WorkspacesPane {
                                 theme,
                             )),
                     )
-                    .when(sessions_on, |row| {
-                        let b = button(("adm-user-sess", i), sess_label, ButtonKind::Ghost, theme)
-                            .h(px(28.0));
-                        row.child(if loading {
-                            disabled(b)
-                        } else {
-                            b.on_click(cx.listener(move |this, _, _, cx| {
-                                this.set_user_sessions(ws, id, sess_allow, cx)
-                            }))
-                        })
-                    })
                     .children(action.map(|(label, disable)| {
                         let b = button(("adm-user", i), label, ButtonKind::Secondary, theme)
                             .h(px(28.0));

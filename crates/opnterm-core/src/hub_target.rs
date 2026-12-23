@@ -68,8 +68,8 @@ pub fn target_for(
     )
 }
 
-/// Whether the server makes `host`'s connections: it connects from there
-/// (Connect from), and the server can sign in to it by itself. `settings`
+/// Whether the server makes `host`'s connections: its workspace is on one,
+/// and the server can sign in to it by itself. `settings`
 /// and `jumps`: from [`effective`] and [`jump_hops`]. A terminal on a
 /// device that starts the host's port forwards stays on that device (see
 /// [`starts_forwards`]).
@@ -79,7 +79,7 @@ pub fn server_runs(
     jumps: &Result<Vec<JumpHop>, JumpError>,
     ws: &Workspace,
 ) -> bool {
-    through_server(host, settings, ws) && target_through(host, settings, jumps, &[]).is_ok()
+    through_server(ws) && target_through(host, settings, jumps, &[]).is_ok()
 }
 
 /// Whether opening a terminal on `host` starts port forwards on the device.

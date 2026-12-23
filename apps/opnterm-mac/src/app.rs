@@ -4655,7 +4655,6 @@ impl Shell {
             unsent: opnterm_ui::sync_runner::send_changes(&self.data, ws, cx),
             command,
             attached,
-            automatic: opnterm_state::server_route::automatic_check(plan),
             approval,
         })
     }

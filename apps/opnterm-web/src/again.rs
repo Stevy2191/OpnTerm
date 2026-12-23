@@ -109,8 +109,8 @@ fn act(ctx: Ctx, title: String, ws: WorkspaceId, host: HostId, again: Again) {
         });
         return;
     }
-    if !ctx.server.get_untracked().browser_terminals() {
-        ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+    if !ctx.server.get_untracked().is_ready() {
+        ctx.error.set(Some(crate::text::NOT_READY.into()));
         return;
     }
     let kind = match again {

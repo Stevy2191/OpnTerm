@@ -25,18 +25,12 @@ pub fn status_text(state: &ServerState) -> String {
 }
 
 impl ServerState {
-    /// Browser terminals are on (or the server predates the switch's new
-    /// meaning, when the page was only served with them on). Off while the
-    /// server is not known yet.
-    pub fn browser_terminals(&self) -> bool {
-        match self {
-            ServerState::Ready(info) => info.browser_terminals.unwrap_or(true),
-            _ => false,
-        }
+    /// The server answers, so the page can open sessions and files.
+    pub fn is_ready(&self) -> bool {
+        matches!(self, ServerState::Ready(_))
     }
 }
 
-/// Why Connect and Files are missing.
 /// How to check, from outside, that a server serves an official build of
 /// this page (`deploy/check-web.sh`). A check the server showed about
 /// itself would prove nothing, so this only points to the script.
@@ -63,9 +57,9 @@ pub fn go_back_question(version: &str, at: &str) -> String {
     )
 }
 
-pub const TERMINALS_OFF: &str = "Browser terminals are turned off on this server, so this page \
-     can't open sessions or files. You can still see and edit your hosts. An admin can turn \
-     them on.";
+/// Why Connect and Files are missing.
+pub const NOT_READY: &str = "The server can't be reached now, so this page can't open sessions or \
+     files. It connects again by itself.";
 
 /// Passwords and keys leave the clipboard again after a while.
 pub fn clears(what: CopyWhat) -> bool {
@@ -434,29 +428,9 @@ mod tests {
     }
 
     #[test]
-    fn browser_terminals_switch() {
-        let info = |t| {
-            ServerState::Ready(InfoResponse {
-                account_unlock: None,
-                history_days: None,
-                server_version: "0.3.0".into(),
-                api_version: 1,
-                registration_open: false,
-                setup_needed: false,
-                require_2fa: false,
-                sessions_key: None,
-                browser_terminals: t,
-                remember_days: None,
-                monitoring: None,
-                device_unlock: None,
-            })
-        };
-        assert!(info(Some(true)).browser_terminals());
-        assert!(!info(Some(false)).browser_terminals());
-        // An older server served the page only with them on.
-        assert!(info(None).browser_terminals());
-        assert!(!ServerState::Checking.browser_terminals());
-        assert!(!ServerState::Failed("x".into()).browser_terminals());
+    fn sessions_open_once_the_server_answers() {
+        assert!(!ServerState::Checking.is_ready());
+        assert!(!ServerState::Failed("x".into()).is_ready());
     }
 
     #[test]

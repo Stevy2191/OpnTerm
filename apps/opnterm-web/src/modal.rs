@@ -26,6 +26,8 @@ pub(crate) enum Dialog {
         id: Option<HostId>,
         folder: Option<FolderId>,
     },
+    /// The hosts chosen in the list (`Ctx::chosen`), edited together.
+    Chosen,
     /// Folder settings: a folder, or a new one in `parent`.
     Folder {
         id: Option<FolderId>,

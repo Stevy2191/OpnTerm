@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The host editor's sections, search and inheritance: "When the shell
 exits" set to Keep the tab is saved and shown again when the editor is
-reopened (and "Use inherited" takes it back); saving a host without
+reopened (and the button beside it takes it back); saving a host without
 touching a setting writes no override of it; the search finds a setting
 under its section."""
 import json
@@ -38,35 +38,35 @@ with Browser(1400, 900) as b:
     # Untouched: inherited, and saving writes no override.
     edit(b)
     assert b.js("window.__segval(%r)" % EXIT) == "Close the tab", b.js("window.__segval(%r)" % EXIT)
-    assert note(b, EXIT).startswith("from "), note(b, EXIT)
+    assert note(b, EXIT).startswith("App default"), note(b, EXIT)
     b.save()
     closed(b, "the host saved untouched")
     edit(b)
-    assert note(b, EXIT).startswith("from "), "saving without a change wrote an override: " + note(b, EXIT)
+    assert note(b, EXIT).startswith("App default"), "saving without a change wrote an override: " + note(b, EXIT)
     print("1 an untouched setting stays inherited after a save")
 
     # Keep the tab: saved, and shown again on reopening.
     b.js("window.__seg(%r, 'Keep the tab')" % EXIT)
     assert b.js("window.__segval(%r)" % EXIT) == "Keep the tab (Enter reconnects)"
-    assert note(b, EXIT).startswith("set on this host"), note(b, EXIT)
+    assert note(b, EXIT).startswith("Set on this host"), note(b, EXIT)
     b.save()
     closed(b, "the host saved with Keep the tab")
     edit(b)
     assert b.js("window.__segval(%r)" % EXIT) == "Keep the tab (Enter reconnects)", \
         b.js("window.__segval(%r)" % EXIT)
-    assert note(b, EXIT).startswith("set on this host"), note(b, EXIT)
+    assert note(b, EXIT).startswith("Set on this host"), note(b, EXIT)
     print("2 When the shell exits: Keep the tab is saved and shown again")
 
-    # Use inherited takes it back.
+    # The button beside it takes it back.
     b.js("window.__hrow(%r).querySelector('.use-inherited').click()" % EXIT)
     assert b.js("window.__segval(%r)" % EXIT) == "Close the tab"
     b.save()
     closed(b, "the host saved with the setting inherited again")
     edit(b)
-    assert note(b, EXIT).startswith("from "), note(b, EXIT)
+    assert note(b, EXIT).startswith("App default"), note(b, EXIT)
     b.cancel()
     closed(b, "the editor closed")
-    print("3 Use inherited puts it back")
+    print("3 the button beside it puts it back")
 
     # Search finds a setting under its section, whichever section is open.
     edit(b, "Connection")
@@ -117,6 +117,25 @@ with Browser(1400, 900) as b:
             if attempt == 5:
                 raise
     assert "before-42" in b.screen(), "the scrollback was lost on reconnect"
+    assert "attached to" not in b.screen(), b.screen()
     print("5 Keep the tab: the exited shell stays, Enter reconnects, the scrollback is kept")
 
-    b.assert_clean(6)
+    # With Close the tab, a shell that exits cleanly takes its tab along,
+    # also when the server runs it.
+    b.open_drawer()
+    edit(b)
+    b.js("window.__seg(%r, 'Close the tab')" % EXIT)
+    b.save()
+    closed(b, "the host saved with Close the tab")
+    screen = "%s[0]?.querySelector('.xterm-rows')?.innerText" % VISIBLE
+    b.close_drawer()
+    b.type("exit")
+    b.wait("(%s.match(/Press Enter to reconnect/g) || []).length >= 1 && !%s.trim().endsWith('$')" % (screen, screen),
+           "the shell exited again", 20)
+    b.type("")
+    b.wait("%s.trim().endsWith('$')" % screen, "the new shell's prompt", 30)
+    b.type("exit 0")
+    b.wait("document.querySelectorAll('.tab-close').length == 0", "the tab closed by itself", 20)
+    print("6 Close the tab: a clean exit closes it")
+
+    b.assert_clean(7)

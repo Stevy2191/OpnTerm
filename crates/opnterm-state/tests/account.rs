@@ -359,15 +359,6 @@ fn admin_rows_hide_disabling_yourself() {
         admin_rows(&[enabled], me)[0].action,
         Some(("Disable", true))
     );
-    // Server sessions: allowed for yourself too (it is per account).
-    assert_eq!(rows[0].sessions_action, ("Allow server sessions", true));
-    let allowed = AdminUser {
-        server_sessions: true,
-        ..users[0].clone()
-    };
-    let r = &admin_rows(&[allowed], me)[0];
-    assert_eq!(r.sessions_action, ("Stop server sessions", false));
-    assert!(r.details.contains("server sessions allowed"));
 }
 
 #[test]
@@ -743,7 +734,7 @@ fn hand_over_asks_once_and_remembers_the_answer() {
     // A key problem is shown, and tried again.
     let p = SyncError::SessionsKey(opnterm_sync::pin::KeyProblem::NoKey);
     assert!(h.failed(a, &p));
-    assert!(h.note(a).unwrap().contains("no sessions key") && h.due(a, false));
+    assert!(h.note(a).unwrap().contains("no key of its own") && h.due(a, false));
     // Any other error is the round's.
     assert!(!h.failed(a, &SyncError::Network("x".into())));
     h.on_lock(a);

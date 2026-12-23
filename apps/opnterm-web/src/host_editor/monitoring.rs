@@ -55,16 +55,10 @@ pub(super) fn control(id: RowId, p: Props) -> AnyView {
 /// Collect metrics: the server checks the host by itself.
 fn metrics(p: Props) -> impl IntoView {
     let (env, f) = (p.env, p.form);
-    let ctx = env.ctx;
     let c = Choice::new(f.metrics, |e| (on_off(e.metrics.value), e.metrics.source));
-    // An admin turned monitoring off on this server (#83).
-    let monitoring_off = move || matches!(ctx.server.get(), crate::text::ServerState::Ready(i) if i.monitoring == Some(false));
     let text = move || {
         if c.value(env) != "on" {
             "Off: the server does not check this host for the Dashboard."
-        } else if monitoring_off() {
-            "Monitoring is off on this server, so it does not check hosts. Ask the server's \
-             admin to turn it on (Settings, Features)."
         } else {
             "The server checks this host and shows its status, CPU, memory, disk and Docker on \
              the Dashboard."
@@ -172,7 +166,9 @@ fn main_disk(p: Props) -> impl IntoView {
                     on:input=move |ev| f.main_mount.set(event_target_value(&ev))
                 />
             </label>
-            {move || if is_own() {
+            {move || if env.kind.is_many() {
+                ().into_any()
+            } else if is_own() {
                 view! {
                     <span class="caption he-note">
                         {own}
@@ -185,7 +181,7 @@ fn main_disk(p: Props) -> impl IntoView {
                                 f.main_none.set(false);
                             }
                         >
-                            "Use inherited"
+                            {move || env.eff(|e| env.back(e.main_mount.source))}
                         </button>
                     </span>
                 }
@@ -242,8 +238,10 @@ fn ignore(p: Props) -> impl IntoView {
     view! {
         <div class="he-stack">
             <div class="chips">{chips}</div>
-            {adder("Ignore mounts", "/rom", "+ Mount", f.ignore_input, add)}
-            {move || if is_own() {
+            {adder("Ignore disks", "/rom", "+ Mount", f.ignore_input, add)}
+            {move || if env.kind.is_many() {
+                ().into_any()
+            } else if is_own() {
                 view! {
                     <span class="caption he-note">
                         {own}
@@ -253,7 +251,7 @@ fn ignore(p: Props) -> impl IntoView {
                             class="link use-inherited"
                             on:click=move |_| f.ignore.set(Inheritable::Inherit)
                         >
-                            "Use inherited"
+                            {move || env.eff(|e| env.back(e.ignore_mounts.source))}
                         </button>
                     </span>
                 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Forwarding section: the host's port forwards, each with its own
-//! on/off, the tunnels the server keeps for it, and agent forwarding.
+//! on/off, and the tunnels the server keeps for it.
 
 use super::Props;
 use leptos::prelude::*;
@@ -10,7 +10,6 @@ use opnterm_web_core::host_editor::RowId;
 pub(super) fn control(id: RowId, p: Props) -> AnyView {
     match id {
         RowId::PortForwards => port_forwards(p).into_any(),
-        RowId::AgentForwardingMirror => super::connection::agent_forwarding(p).into_any(),
         _ => ().into_any(),
     }
 }

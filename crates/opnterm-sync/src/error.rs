@@ -294,11 +294,11 @@ fn api_text(e: &ApiError) -> String {
             "Too many connections are open. Close one and try again. {}",
             server_text(&e.message)
         ),
-        ErrorCode::ServerSessionsOff => "Server sessions are not on for your account on this \
-             server. Ask its admin, or connect directly."
+        ErrorCode::ServerSessionsOff => "This server is too old to open sessions for every \
+             account. Update it."
             .into(),
-        ErrorCode::SessionsKeyChanged => "The server\u{2019}s sessions key changed. Check it in \
-             Settings before handing it anything."
+        ErrorCode::SessionsKeyChanged => "The server\u{2019}s key changed. Check it in Settings, \
+             Workspaces, before you connect."
             .into(),
         ErrorCode::ServerSessionsBusy => format!(
             "You have as many sessions running on the server as it allows. End one in \

@@ -15,6 +15,8 @@ use gpui::{
     StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, prelude::*,
     px,
 };
+use opnterm_core::bulk_edit::BulkEdit;
+use opnterm_core::files::{ClickMode, click_selection};
 use opnterm_core::ids::{AccountId, FolderId, HostId, WorkspaceId};
 use opnterm_core::main_layout::{
     CardHas, DRAWER, HostAction, LOCAL_LABEL, MORE_MENU, card_actions, fit_actions,
@@ -30,7 +32,6 @@ use opnterm_state::{
 };
 
 use crate::dialogs::{ConfirmDialog, NameDialog};
-use crate::folder_panel::FolderPanel;
 use crate::host_editor::HostEditor;
 use crate::modal::ModalLayer;
 use crate::settings::AppSettings;
@@ -38,7 +39,7 @@ use crate::ssh_config_dialog::SshConfigDialog;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::transfer::{ExportDialog, ImportDialog};
-use crate::widgets::{ButtonKind, button, tooltip};
+use crate::widgets::{ButtonKind, button, checkbox, tooltip};
 
 /// What the window must do for the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +156,9 @@ pub struct SidebarView {
     expanded: HashSet<FolderId>,
     known_folders: HashSet<FolderId>,
     selected: Option<(WorkspaceId, NodeRef)>,
+    /// Hosts chosen together (Ctrl/Cmd-click, Shift-click or their tick
+    /// boxes), all of one workspace; empty: just `selected`.
+    chosen: Option<(WorkspaceId, Vec<HostId>)>,
     menu: Option<ContextMenu>,
     /// The account switcher is open.
     scope_menu: bool,
@@ -264,6 +268,7 @@ impl SidebarView {
             expanded: HashSet::new(),
             known_folders: HashSet::new(),
             selected: None,
+            chosen: None,
             menu: None,
             scope_menu: false,
             drop_hover: None,
@@ -313,6 +318,7 @@ impl SidebarView {
         self.scope_menu = false;
         if self.selected.is_some_and(|(sw, _)| sw != w) {
             self.selected = None;
+            self.chosen = None;
         }
         AppSettings::update(cx, |s| s.sidebar_workspace = Some(w));
         cx.notify();
@@ -410,6 +416,7 @@ impl SidebarView {
                 Some((_, NodeRef::Folder(f))) => self.toggle_expanded(f),
                 None => {}
             },
+            "escape" if self.chosen.is_some() => self.chosen = None,
             "left" => {
                 if let Some((_, NodeRef::Folder(f))) = self.selected {
                     self.expanded.remove(&f);
@@ -903,6 +910,70 @@ impl SidebarView {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
+    /// A click on host `h` with Ctrl/Cmd or Shift held, or on its tick box.
+    fn choose(&mut self, w: WorkspaceId, h: HostId, mode: ClickMode, cx: &mut Context<Self>) {
+        let order: Vec<String> = self
+            .rows(cx)
+            .into_iter()
+            .filter_map(|(rw, r)| match r {
+                Row::Host { id, .. } if rw == w => Some(id.0.to_string()),
+                _ => None,
+            })
+            .collect();
+        // The host clicked before is the first one chosen.
+        let before = match self.selected {
+            Some((sw, NodeRef::Host(s))) if sw == w => Some(s),
+            _ => None,
+        };
+        let mut chosen = self.chosen_in(w);
+        if chosen.is_empty() && mode == ClickMode::Toggle {
+            chosen.extend(before.filter(|b| *b != h));
+        }
+        let names: Vec<String> = chosen.iter().map(|h| h.0.to_string()).collect();
+        let anchor = before.map(|b| b.0.to_string());
+        let (now, _) = click_selection(&names, anchor.as_deref(), &order, &h.0.to_string(), mode);
+        let now: Vec<HostId> = now
+            .iter()
+            .filter_map(|n| uuid::Uuid::parse_str(n).ok().map(HostId))
+            .collect();
+        // Shift-click keeps where it started.
+        if mode != ClickMode::Range || before.is_none() {
+            self.selected = Some((w, NodeRef::Host(h)));
+        }
+        self.chosen = (!now.is_empty()).then_some((w, now));
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// The hosts of `w` chosen together that are still there.
+    fn chosen_in(&self, w: WorkspaceId) -> Vec<HostId> {
+        match &self.chosen {
+            Some((cw, hosts)) if *cw == w => hosts.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Edit on `host`: with others chosen, all of them together.
+    fn edit_chosen(&mut self, w: WorkspaceId, hosts: Vec<HostId>, cx: &mut Context<Self>) {
+        match hosts[..] {
+            [] => {}
+            [one] => self.edit_host(w, Some(one), None, cx),
+            _ => HostEditor::show_many(self.data.clone(), self.modals.clone(), w, hosts, cx),
+        }
+    }
+
+    /// "Move to workspace..." for the hosts chosen together.
+    fn move_chosen(&mut self, w: WorkspaceId, hosts: Vec<HostId>, cx: &mut Context<Self>) {
+        let what = format!("{} hosts", hosts.len());
+        let selection = opnterm_core::export::Selection {
+            folders: vec![],
+            hosts,
+        };
+        let data = self.data.clone();
+        let view = cx.new(|cx| crate::move_dialog::MoveDialog::new(data, w, selection, &what, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
     fn move_to(&mut self, w: WorkspaceId, n: NodeRef, cx: &mut Context<Self>) {
         let Some(snap) = self.data.read(cx).snapshot(w) else {
             return;
@@ -936,7 +1007,7 @@ impl SidebarView {
     }
 
     fn folder_settings(&mut self, w: WorkspaceId, f: FolderId, cx: &mut Context<Self>) {
-        FolderPanel::show(self.data.clone(), self.modals.clone(), w, f, cx);
+        HostEditor::show_folder(self.data.clone(), self.modals.clone(), w, f, cx);
     }
 
     /// Credentials of the current workspace (the rail's Credentials).
@@ -1098,6 +1169,16 @@ impl SidebarView {
             }
             (MenuItem::Edit, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 self.edit_host(w, Some(h), None, cx)
+            }
+            (MenuItem::Select, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                self.selected = None;
+                self.choose(w, h, ClickMode::Toggle, cx)
+            }
+            (MenuItem::EditChosen, MenuTarget::Node(w, _)) => {
+                self.edit_chosen(w, self.chosen_in(w), cx)
+            }
+            (MenuItem::MoveChosen, MenuTarget::Node(w, _)) => {
+                self.move_chosen(w, self.chosen_in(w), cx)
             }
             (MenuItem::Duplicate, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 let (data, modals) = (self.data.clone(), self.modals.clone());
@@ -1486,7 +1567,6 @@ impl SidebarView {
                 name,
                 protocol,
                 address,
-                badge,
                 look,
                 nested: _,
             } => {
@@ -1526,7 +1606,13 @@ impl SidebarView {
                     );
                 }
                 let (hid, node) = (*id, NodeRef::Host(*id));
-                let selected = self.selected == Some((w, node));
+                let chosen = self.chosen_in(w);
+                let ticked = chosen.contains(&hid);
+                let selected = if chosen.is_empty() {
+                    self.selected == Some((w, node))
+                } else {
+                    ticked
+                };
                 let place = match hover {
                     Some((hw, DropTarget::Node(n, p))) if hw == w && n == node => Some(p),
                     _ => None,
@@ -1572,6 +1658,17 @@ impl SidebarView {
                             .flex_row()
                             .items_start()
                             .gap(px(8.0))
+                            .when(!chosen.is_empty(), |d| {
+                                d.child(
+                                    checkbox(("host-tick", index), ticked, true, div(), theme)
+                                        .flex_shrink_0()
+                                        .mt(px(1.0))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.choose(w, hid, ClickMode::Toggle, cx)
+                                        })),
+                                )
+                            })
                             .child(div().flex_shrink_0().mt(px(4.0)).child(lead))
                             .child(
                                 div()
@@ -1585,25 +1682,6 @@ impl SidebarView {
                                             .flex_row()
                                             .items_center()
                                             .gap(px(5.0))
-                                            // A server-run host gets a small
-                                            // server icon before its name (#119).
-                                            .when(badge.is_some(), |d| {
-                                                d.child(
-                                                    div()
-                                                        .id(("host-server", index))
-                                                        .flex_shrink_0()
-                                                        .child(crate::device_icons::host_icon(
-                                                            opnterm_core::about::Icon::Server,
-                                                            theme.accent,
-                                                            12.0,
-                                                        ))
-                                                        .tooltip(tooltip(
-                                                            "Server sessions: the server runs \
-                                                             this host\u{2019}s sessions when \
-                                                             it can be reached",
-                                                        )),
-                                                )
-                                            })
                                             .child(div().min_w_0().truncate().child(name.clone())),
                                     )
                                     .child(
@@ -1641,6 +1719,14 @@ impl SidebarView {
                         d.child(self.host_buttons(index, w, hid, &actions, tunnel_on, theme, cx))
                     })
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                        let keys = e.modifiers();
+                        if keys.shift {
+                            return this.choose(w, hid, ClickMode::Range, cx);
+                        }
+                        if keys.secondary(cx) {
+                            return this.choose(w, hid, ClickMode::Toggle, cx);
+                        }
+                        this.chosen = None;
                         this.selected = Some((w, node));
                         this.menu = None;
                         if e.click_count() >= 2 {
@@ -2164,6 +2250,24 @@ impl SidebarView {
             }
         };
         let target = menu.target;
+        let items = match target {
+            MenuTarget::Node(w, NodeRef::Host(h))
+                if !menu.more && self.chosen_in(w).len() > 1 && self.chosen_in(w).contains(&h) =>
+            {
+                let n = self.chosen_in(w).len();
+                vec![
+                    (
+                        MenuItem::EditChosen,
+                        format!("{}\u{2026}", BulkEdit::title(n)),
+                    ),
+                    (
+                        MenuItem::MoveChosen,
+                        format!("Move {n} hosts to workspace\u{2026}"),
+                    ),
+                ]
+            }
+            _ => items,
+        };
         let mut list = div()
             .id("context-menu")
             .occlude()
@@ -2230,6 +2334,11 @@ enum MenuItem {
     StartTunnels,
     StopTunnels,
     Edit,
+    /// "Select": shows the tick boxes, with this host ticked.
+    Select,
+    /// "Edit 3 hosts" and "Move 3 hosts" on one of several chosen.
+    EditChosen,
+    MoveChosen,
     Duplicate,
     MoveTo,
     Rename,
@@ -2347,7 +2456,7 @@ impl Render for SidebarView {
                             .py(px(6.0))
                             .text_size(px(12.0))
                             .text_color(theme.text_muted)
-                            .child("Nothing synced yet \u{2014} sync arrives in a later update."),
+                            .child("No hosts yet."),
                     );
                 } else {
                     list = list.child(self.getting_started(i, *w, &theme, cx));
@@ -2382,6 +2491,64 @@ impl Render for SidebarView {
                     .text_size(px(12.0))
                     .text_color(theme.warning)
                     .child(n)
+            }))
+            .children(self.chosen.clone().map(|(w, hosts)| {
+                let n = hosts.len();
+                let moved = hosts.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .pt(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_between()
+                            .text_size(px(12.0))
+                            .text_color(theme.text_muted)
+                            .child(format!("{n} selected"))
+                            .child(
+                                div()
+                                    .id("chosen-clear")
+                                    .text_color(theme.accent)
+                                    .cursor(CursorStyle::PointingHand)
+                                    .child("Clear")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.chosen = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap(px(8.0))
+                            .child(
+                                button(
+                                    "chosen-edit",
+                                    "Edit\u{2026}",
+                                    ButtonKind::Secondary,
+                                    &theme,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.edit_chosen(w, hosts.clone(), cx),
+                                )),
+                            )
+                            .child(
+                                button(
+                                    "chosen-move",
+                                    "Move to workspace\u{2026}",
+                                    ButtonKind::Secondary,
+                                    &theme,
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.move_chosen(w, moved.clone(), cx),
+                                )),
+                            ),
+                    )
             }))
             .child(
                 div().flex().flex_row().px(px(12.0)).py(px(10.0)).child(
@@ -2554,6 +2721,7 @@ fn tunnel_glyph(mark: ForwardMark, theme: &Theme) -> Option<AnyElement> {
 fn host_menu_rest(s: &opnterm_skin::Strings) -> Vec<(MenuItem, String)> {
     vec![
         (MenuItem::Edit, "Edit host\u{2026}".into()),
+        (MenuItem::Select, "Select".into()),
         (MenuItem::Duplicate, "Duplicate\u{2026}".into()),
         (MenuItem::MoveTo, "Move to workspace\u{2026}".into()),
         (MenuItem::NewHost, s.get("new_host", false).into()),
