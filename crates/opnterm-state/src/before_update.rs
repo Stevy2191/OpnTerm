@@ -33,7 +33,7 @@ const KEEP: usize = 3;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
     /// The version whose data it is; empty when that one did not note it
-    /// (before 0.7.1).
+    /// (before 0.7.2).
     pub version: String,
     /// Unix seconds.
     pub at: i64,

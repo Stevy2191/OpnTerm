@@ -211,9 +211,9 @@ jobs:
           fi
 
       # Manual runs only: refuse an existing tag or a commit whose CI is not
-      # green, then create the tag here. A tag pushed with GITHUB_TOKEN does
-      # not start this workflow again, so this run does the release itself.
-      - name: Create the tag (manual run)
+      # green. The tag itself is made once everything is built, so a failed
+      # build can be run again with the same version.
+      - name: Check this version can be released (manual run)
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -229,10 +229,6 @@ jobs:
             echo "CI for $GITHUB_SHA is not green yet (${CI:-no run}); wait for it and run again."
             exit 1
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "OpnTerm ${TAG#v}" "$GITHUB_SHA"
-          git push origin "refs/tags/$TAG"
 
       - name: Install cargo-packager
         run: cargo install cargo-packager --locked --version 0.11.8
@@ -296,8 +292,14 @@ jobs:
           # An explicit size: hdiutil's own guess for -srcfolder is sometimes
           # too small ("create failed - No space left on device").
           SIZE_MB=$(( $(du -sm "$STAGE" | cut -f1) * 13 / 10 + 32 ))
-          hdiutil create -volname OpnTerm -srcfolder "$STAGE" -size "${SIZE_MB}m" -ov -format UDZO \
-            "$(dirname "$APP")/OpnTerm_${VERSION}_aarch64.dmg"
+          # macOS sometimes still holds the image ("create failed - Resource
+          # busy"): try again rather than lose the release.
+          for try in 1 2 3 4 5; do
+            hdiutil create -volname OpnTerm -srcfolder "$STAGE" -size "${SIZE_MB}m" -ov -format UDZO \
+              "$(dirname "$APP")/OpnTerm_${VERSION}_aarch64.dmg" && break
+            [ "$try" -lt 5 ] || { echo "hdiutil failed five times"; exit 1; }
+            sleep $((try * 10))
+          done
 
       - name: Locate the dmg
         id: paths
@@ -377,12 +379,35 @@ jobs:
             -x dist/SHA256SUMS.minisig dist/SHA256SUMS
           grep -qx "trusted comment: opnterm-release $TAG" dist/SHA256SUMS.minisig
 
+      # A tag pushed with GITHUB_TOKEN does not start this workflow again, so
+      # this run does the release itself.
+      - name: Create the tag (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "OpnTerm ${TAG#v}" "$GITHUB_SHA"
+          git push origin "refs/tags/$TAG"
+
+      # Everything since the last version people could install, whatever tags
+      # lie between.
+      - name: Find the last published release
+        id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          LAST="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          git rev-parse -q --verify "refs/tags/$LAST" >/dev/null
+          echo "range=$LAST..$TAG" >> "$GITHUB_OUTPUT"
+
       - name: Release notes (git-cliff)
         uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         id: cliff
         with:
           config: cliff.toml
-          args: --latest --strip header
+          args: --strip header ${{ steps.last.outputs.range }}
         env:
           OUTPUT: RELEASE_NOTES.md
 

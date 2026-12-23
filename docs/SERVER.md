@@ -388,7 +388,7 @@ Account → User name**.
 
   The page shows the progress and reloads once the new server answers.
 
-- **Undo an update:** **Go back to X.Y.Z** on the web page (from 0.7.1, Settings >
+- **Undo an update:** **Go back to X.Y.Z** on the web page (from 0.7.2, Settings >
   Server & updates), or `opnterm-server rollback` on the host, puts the server back
   to how it was before the last update: the version **and** the data (`data/`, `.env` and
   `compose.yml` from the backup made then). Anything changed since (accounts, synced
@@ -396,14 +396,14 @@ Account → User name**.
   `data.before-rollback-<time>`, so delete that once all is well. The host goes back only
   to the backup it made itself: its checksum is in `.before-update` in the install
   folder, which the server's container cannot write. The button needs the host's helper
-  from 0.7.1: run `opnterm-server upgrade` once if you came from an older version.
+  from 0.7.2: run `opnterm-server upgrade` once if you came from an older version.
 
-  The devices follow. From 0.7.1 on, the desktop and Android apps notice that the server
+  The devices follow. From 0.7.2 on, the desktop and Android apps notice that the server
   was put back and ask first: **Use the server's data** undoes on that device what was
   changed since, after keeping a copy (`before-rollback/` in OpnTerm's data folder, the
   newest 3). With **Not now** the account does not sync, and nothing is sent, until you
   choose. The web page follows by itself; Local workspaces are never touched. Update the
-  apps to 0.7.1 before you undo a server update: an older app does not ask, and its
+  apps to 0.7.2 before you undo a server update: an older app does not ask, and its
   newer items can stay out of step with the server. Some devices may have to sign in again.
 
   Without systemd (or with `OPNTERM_NO_UPDATER=1` while installing) there is no button; the page

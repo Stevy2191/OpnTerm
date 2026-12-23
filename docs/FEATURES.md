@@ -232,13 +232,13 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   patterns, colours, bold/italic/underline, whole-line rules, new profiles, import and
   export (see [Customizing](CUSTOMIZING.md#highlighting-profiles))
 
-**Undoing an update** (from 0.7.1)
+**Undoing an update** (from 0.7.2)
 - **Desktop:** at the first start of another version, OpnTerm first copies its data
   (hosts, settings, highlighting profiles, skins) to `before-update/` in its data folder;
   the newest 3 copies stay. **Settings > General > Go back to X.Y.Z** installs that
   release again, checked against its signature like an update, and puts the copy back.
   The data from before going back is kept in `before-going-back/`. Updates are then no
-  longer installed by themselves. The first version you can go back to is 0.7.1.
+  longer installed by themselves. The first version you can go back to is 0.7.2.
 - **Server:** see [Upgrade, back up and restore](SERVER.md#upgrade-back-up-and-restore).
   The apps ask before they follow a server that was put back, and keep a copy first.
 - **Android** has no way back: the system refuses an older version over a newer one.

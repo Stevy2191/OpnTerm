@@ -1185,7 +1185,7 @@ pub struct UpdateStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateRun>,
     /// What "Go back" goes back to: the host's backup from before the last
-    /// update (from 0.7.1). Absent when there is none.
+    /// update (from 0.7.2). Absent when there is none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollback: Option<RollbackPoint>,
 }
