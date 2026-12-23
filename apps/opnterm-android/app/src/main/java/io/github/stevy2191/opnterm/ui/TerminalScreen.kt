@@ -460,7 +460,7 @@ private fun FindDialog(open: OpenSession, onDismiss: () -> Unit) {
     val found = remember(query) {
         if (query.isBlank()) emptyList() else lines.asReversed().filter { it.contains(query.trim(), ignoreCase = true) }.take(100)
     }
-    AlertDialog(
+    FormDialog(
         onDismissRequest = onDismiss,
         title = { Text("Find in the scrollback") },
         text = {
@@ -530,7 +530,7 @@ internal fun PromptDialog(open: OpenSession, prompt: Prompt) {
             var user by remember(prompt.id) { mutableStateOf(prompt.username ?: "") }
             var password by remember(prompt.id) { mutableStateOf("") }
             var save by remember(prompt.id) { mutableStateOf(prompt.save.firstOrNull { it.start }?.key ?: "nothing") }
-            AlertDialog(
+            FormDialog(
                 onDismissRequest = {},
                 title = { Text("Sign in to ${open.host.name}") },
                 text = {
@@ -559,7 +559,7 @@ internal fun PromptDialog(open: OpenSession, prompt: Prompt) {
         }
         is Prompt.KeyboardInteractive -> {
             val answers = remember(prompt.id) { prompt.fields.map { mutableStateOf("") } }
-            AlertDialog(
+            FormDialog(
                 onDismissRequest = {},
                 title = { Text(prompt.name.ifBlank { open.host.name }) },
                 text = {

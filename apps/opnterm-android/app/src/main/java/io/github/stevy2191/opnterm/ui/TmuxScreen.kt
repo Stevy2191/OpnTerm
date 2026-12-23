@@ -212,7 +212,7 @@ fun TmuxScreen(state: AppState, host: HostInfo, pick: Boolean) {
     prompts.firstOrNull()?.let { p -> PromptDialog(conn, p) }
     renaming?.let { s ->
         var name by remember(s.id) { mutableStateOf(s.name) }
-        AlertDialog(
+        FormDialog(
             onDismissRequest = { renaming = null },
             title = { Text("Rename ${s.name}") },
             text = { OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true) },

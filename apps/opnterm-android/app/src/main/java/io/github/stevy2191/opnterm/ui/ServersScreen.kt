@@ -303,7 +303,7 @@ private fun LinkDialog(state: AppState, startUrl: String, startLogin: String, on
         code = ""
         if (linked) onClose() else stage = LinkStage.Code
     }
-    AlertDialog(
+    FormDialog(
         onDismissRequest = close,
         title = {
             Text(
@@ -431,7 +431,7 @@ private fun UnlockServerDialog(state: AppState, s: ServerInfo, onClose: () -> Un
     val error by state.error.collectAsStateWithLifecycle()
     var password by remember { mutableStateOf("") }
     val go = { state.unlockServer(s.id, password) { onClose() } }
-    AlertDialog(
+    FormDialog(
         onDismissRequest = { state.clearError(); onClose() },
         title = { Text("Unlock ${s.email}") },
         text = {

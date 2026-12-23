@@ -406,7 +406,7 @@ private fun ScheduledEditor(
     var enabled by remember { mutableStateOf(existing == null || existing.enabled || existing.turnedOff) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    AlertDialog(
+    FormDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (existing == null) "New scheduled snippet" else "Edit scheduled snippet") },
         text = {

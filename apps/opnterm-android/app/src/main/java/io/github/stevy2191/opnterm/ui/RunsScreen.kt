@@ -686,7 +686,7 @@ fun RunsScreen(state: AppState, scriptId: String?) {
         )
     }
     snippetAsk?.let { (sn, ids) ->
-        AlertDialog(
+        FormDialog(
             onDismissRequest = { snippetAsk = null },
             title = { Text("Send \u201c${sn.name}\u201d again?") },
             text = {

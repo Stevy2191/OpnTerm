@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -310,7 +309,7 @@ private fun ForwardDialog(onDismiss: () -> Unit, onAdd: (ForwardInfo) -> Unit) {
     val listenPort = listen.toIntOrNull()?.takeIf { it in 1..65535 }
     val toPort = port.toIntOrNull()?.takeIf { it in 1..65535 }
     val ok = listenPort != null && (kind == "socks" || (host.isNotBlank() && toPort != null))
-    AlertDialog(
+    FormDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add forward") },
         text = {
