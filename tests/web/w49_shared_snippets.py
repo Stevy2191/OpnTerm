@@ -153,7 +153,7 @@ with Browser(1500, 950) as b:
     print("7 sharing waits while a pane shows Files, and comes back")
 
     # A pane split off a shared one shares too; one left out says so.
-    b.menu(".tabstrip .tab:not(.page-tab)", "Split down")
+    b.menu(".pane-card.focused .pane-tabs .tab", "Split down")
     b.wait(VISIBLE + ".length == 3 && " + STRIP + ".includes('typing goes to 3 panes')", "the new pane sharing", 60)
     b.wait("window.__screen(2).includes('$')", "its prompt", 30)
     b.js("[...document.querySelectorAll('.pane-card.focused .pane-kbd')].pop().click()")

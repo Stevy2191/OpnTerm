@@ -82,7 +82,7 @@ with Browser(1280, 800) as b:
     print("2 Files in half a window:", cols)
 
     # The other half closed: everything is back, the choice was kept.
-    b.js("[...document.querySelectorAll('.pane-close')].pop().click()")
+    b.js("[...document.querySelectorAll('.pane-card .tab-close')].pop().click()")
     b.wait("(%s).length == 1" % FILES, "one half")
     b.wait("(%s) && (%s)" % (SIDE, TREE), "both sides again")
     cols = b.js(COLS)

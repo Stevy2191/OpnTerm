@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import VISIBLE, Browser  # noqa: E402
 
 OFFER = "document.querySelector('.banner.reopen')"
-NAMES = "[...document.querySelectorAll('.tab:not(.page-tab) .tab-name')].map(t => t.innerText.trim())"
+NAMES = "[...document.querySelectorAll('.tab:not(.page-tab):not(.split-tab) .tab-name')].map(t => t.innerText.trim())"
 SCREENS = "(" + VISIBLE + ").map(v => v.querySelector('.xterm-rows')?.innerText || '')"
 
 with Browser(1400, 900) as b:

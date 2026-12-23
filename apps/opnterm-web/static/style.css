@@ -2182,16 +2182,30 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 .pane-card.focused { border-color: var(--accent); }
 .pane-head {
   height: var(--pane-header-h); flex: none; display: flex; align-items: center; gap: 6px;
-  padding: 0 4px 0 8px; background: var(--bg); color: var(--muted);
+  padding: 0 4px 0 0; background: var(--bg); color: var(--muted);
   font-size: calc(11.5px * var(--z)); border-bottom: 1px solid var(--border); user-select: none;
 }
 .pane-card.focused .pane-head { background: var(--card); color: var(--text); }
-.pane-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pane-close, .pane-kbd {
-  width: 18px; height: 18px; flex: none; padding: 0; border: 0; border-radius: 4px;
+/* A pane's own tabs: small and plain in every skin. */
+.pane-tabs { flex: 1; min-width: 0; height: 100%; display: flex; overflow: hidden; }
+.pane-head .pane-tabs .tab {
+  height: 100%; min-width: 34px; max-width: 200px; flex: 0 1 auto; margin: 0; gap: 4px; padding: 0 4px 0 8px;
+  border: 0; border-right: 1px solid var(--border); border-radius: 0; overflow: hidden;
+}
+.pane-head .pane-tabs .tab.current {
+  min-width: 80px; background: var(--input); color: var(--text); font-weight: 400; box-shadow: inset 0 2px var(--muted);
+}
+.pane-head .pane-tabs .tab.current :is(.tab-close, .tab-title) { color: inherit; }
+.pane-card.focused .pane-tabs .tab.current { box-shadow: inset 0 2px var(--accent); }
+.pane-tabs .tab-name { flex: 1; min-width: 0; max-width: none; gap: 6px; }
+.pane-tabs .tab-close { flex: none; }
+.pane-tabs .tab:not(.current):not(:hover) .tab-close { display: none; }
+.split-tab .mask-ico { width: 12px; height: 12px; }
+.pane-kbd {
+  margin-left: 6px; width: 18px; height: 18px; flex: none; padding: 0; border: 0; border-radius: 4px;
   background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center;
 }
-.pane-close:hover, .pane-kbd:hover { color: var(--text); background: var(--input); }
+.pane-kbd:hover { color: var(--text); background: var(--input); }
 .pane-kbd.on { color: var(--warn); }
 .pane-kbd .mask-ico { width: 14px; height: 14px; }
 .bench.multi .tabview {

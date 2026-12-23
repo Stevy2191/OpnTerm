@@ -4,6 +4,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 
 **Terminal**
 - Local shell tab (your login shell), tabs and split panes
+- **Tabs in a split**: each pane shows its own tabs in its header, so every tab is always in
+  sight; drag one onto another pane to move it, or right-click it for its menu. The tab row
+  at the top names the split (`web-01 · 2 panes`), and from a page it takes you back to it.
+  With one pane the tabs are in the top row.
 - **Panes** (desktop): drag the gap between two panes to resize them, and double-click it to
   make them equal; a layout button puts every size back. A pane has a smallest size, and Split
   only shows where there is room. The button in a pane's header makes it **fill the window**

@@ -7,11 +7,13 @@ use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, CursorStyle, Div, Entity, FontWeight, Global, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, SharedString,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 use opnterm_skin::TabShape;
-use opnterm_state::{ForwardMark, LayoutPreset, SplitDir, Tab, TabKind, TabStatus, Workbench};
+use opnterm_state::{
+    ForwardMark, LayoutPreset, PaneId, SplitDir, Tab, TabEntry, TabKind, TabStatus, Workbench,
+};
 
 use crate::NewLocalTab;
 use crate::theme::{Theme, metrics as m};
@@ -208,11 +210,55 @@ fn shape(d: Div, shape: TabShape, theme: &Theme) -> Div {
     }
 }
 
+/// Where a tab is drawn: the window's row, or its pane's header (#135),
+/// where it is smaller and plain in every skin.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum TabPlace {
+    Row,
+    Pane { focused: bool },
+}
+
+/// A tab of a pane's header before its marks and title.
+fn pane_tab(active: bool, focused: bool, theme: &Theme) -> Div {
+    div()
+        .relative()
+        .h_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .px(px(8.0))
+        .min_w(px(if active { 110.0 } else { 34.0 }))
+        .max_w(px(180.0))
+        .border_r_1()
+        .border_color(theme.border)
+        .whitespace_nowrap()
+        .overflow_hidden()
+        .text_color(if active { theme.text } else { theme.text_muted })
+        .when(active, |d| {
+            d.bg(theme.bg_input)
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(2.0))
+                        .bg(if focused {
+                            theme.accent
+                        } else {
+                            theme.text_muted.opacity(0.6)
+                        }),
+                )
+        })
+}
+
 fn tab_element(
     tab: &Tab,
     active: bool,
     attention: bool,
     lone: bool,
+    place: TabPlace,
     workbench: &Entity<Workbench>,
     theme: &Theme,
 ) -> Div {
@@ -231,7 +277,7 @@ fn tab_element(
         .whitespace_nowrap();
     el = shape(el, theme.tab_shape, theme);
     // A connector tab's active finger is gold, with dark ink on it.
-    let gold_finger = active && theme.tab_shape == TabShape::Connector;
+    let gold_finger = active && place == TabPlace::Row && theme.tab_shape == TabShape::Connector;
     let ink = |c: Hsla| if gold_finger { theme.accent_text } else { c };
     // A dark chip under a coloured mark on the gold finger.
     let on_chip = |mark: Div| {
@@ -243,7 +289,9 @@ fn tab_element(
             .bg(theme.accent_text)
             .child(mark)
     };
-    el = if gold_finger {
+    el = if let TabPlace::Pane { focused } = place {
+        pane_tab(active, focused, theme)
+    } else if gold_finger {
         let (gold, gold_dark, _) = crate::chrome::gold(theme);
         el.bg(gpui::linear_gradient(
             180.0,
@@ -433,17 +481,111 @@ fn tab_element(
     })
 }
 
+/// One tab of `pane`, with its tools: shown with a click, dragged onto a
+/// pane (moves there, or splits it, #122), with a right-click menu.
+pub(crate) fn entry_tab(
+    entry: &TabEntry,
+    pane: PaneId,
+    place: TabPlace,
+    wb: &Workbench,
+    workbench: &Entity<Workbench>,
+    theme: &Theme,
+) -> Option<Stateful<Div>> {
+    let tab = wb.tab(entry.lead)?;
+    let id = tab.id;
+    let shown = wb.pane(pane).and_then(|(_, active)| active);
+    let here = shown.is_some_and(|a| entry.members.contains(&a));
+    let attention = entry.members.iter().any(|m| wb.needs_attention(*m));
+    let lone = entry.members.len() == 1;
+    let entity = workbench.clone();
+    let title: SharedString = tab.title.clone().into();
+    Some(
+        tab_element(tab, here, attention, lone, place, workbench, theme)
+            .id(("tab", id.0))
+            // A pane's tabs get narrow: the whole title.
+            .when(place != TabPlace::Row, |d| {
+                d.tooltip(crate::widgets::tooltip(title.clone()))
+            })
+            .on_drag(DraggedTab { tab: id, title }, |item, _, _, cx| {
+                cx.set_global(TabDrag::Tab(item.tab));
+                let title = item.title.clone();
+                cx.new(|_| TabDragPreview(title))
+            })
+            .on_mouse_down(MouseButton::Right, move |e, window, cx| {
+                cx.stop_propagation();
+                cx.set_global(TabMenu(Some((id, e.position))));
+                window.refresh();
+            })
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                entity.update(cx, |w, cx| {
+                    w.activate_entry(id);
+                    cx.notify();
+                });
+            }),
+    )
+}
+
+/// Over a split the row names it: each pane shows its own tabs (#135).
+/// Behind a page that fills the window it is a tab, back to the split.
+fn split_tab(
+    title: String,
+    behind: bool,
+    workbench: &Entity<Workbench>,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let workbench = workbench.clone();
+    div()
+        .id("split-tab")
+        .h(px(m::TAB_HEIGHT))
+        .min_w_0()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(m::TAB_INNER_GAP))
+        .px(px(m::TAB_PADDING_X))
+        .whitespace_nowrap()
+        .text_color(theme.text_muted)
+        .child(crate::icons::icon(
+            crate::icons::layout_preset(LayoutPreset::SideBySide),
+            12.0,
+            theme.text_muted,
+        ))
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(SharedString::from(title)),
+        )
+        .when(behind, |d| {
+            d.cursor(CursorStyle::PointingHand)
+                .hover(|s| s.text_color(theme.text))
+                .tooltip(crate::widgets::tooltip("Back to the split"))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    workbench.update(cx, |w, cx| {
+                        w.show_split();
+                        cx.notify();
+                    });
+                })
+        })
+}
+
 impl RenderOnce for TabStrip {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let wb = self.workbench.read(cx);
-        let (ids, active) = wb
-            .pane(wb.focused())
-            .map(|(t, a)| (t.to_vec(), a))
-            .unwrap_or_default();
-        let tabs: Vec<Tab> = ids.iter().filter_map(|t| wb.tab(*t).cloned()).collect();
+        let active = wb.active_tab();
         // A host's tool tabs join its terminal tab: one entry per host.
-        let entries = wb.entries(wb.focused());
+        // With a split the panes show their own tabs; only a page over it
+        // is a tab here.
+        let split = wb.split_title();
+        let page = wb.page_is_full();
+        let mut entries = wb.entries(wb.focused());
+        if split.is_some() {
+            entries.retain(|e| page && wb.tab(e.lead).is_some_and(|t| t.kind.is_page()));
+        }
 
         // The title bar's bottom line is drawn here as the first child rather
         // than as a border: GPUI paints borders after children, so a border
@@ -468,61 +610,20 @@ impl RenderOnce for TabStrip {
                     .h(px(1.0))
                     .bg(theme.border),
             );
-        for entry in &entries {
-            let Some(tab) = tabs.iter().find(|t| t.id == entry.lead) else {
-                continue;
-            };
-            let id = tab.id;
-            let here = active.is_some_and(|a| entry.members.contains(&a));
-            let attention = entry.members.iter().any(|m| wb.needs_attention(*m));
-            let workbench = self.workbench.clone();
-            strip = strip.child(
-                tab_element(
-                    tab,
-                    here,
-                    attention,
-                    entry.members.len() == 1,
-                    &self.workbench,
-                    &theme,
-                )
-                .id(("tab", id.0))
-                // Dragged onto a pane: moves there, or splits it (#122).
-                .on_drag(
-                    DraggedTab {
-                        tab: id,
-                        title: tab.title.clone().into(),
-                    },
-                    |item, _, _, cx| {
-                        cx.set_global(TabDrag::Tab(item.tab));
-                        let title = item.title.clone();
-                        cx.new(|_| TabDragPreview(title))
-                    },
-                )
-                .on_mouse_down(MouseButton::Right, move |e, window, cx| {
-                    cx.stop_propagation();
-                    cx.set_global(TabMenu(Some((id, e.position))));
-                    window.refresh();
-                })
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    workbench.update(cx, |w, cx| {
-                        // Already showing one of the host's tools: stay.
-                        let showing = w.entry_of(id).is_some_and(|e| {
-                            w.active_tab().is_some_and(|a| e.members.contains(&a))
-                        });
-                        if !showing {
-                            w.activate(id);
-                        }
-                        cx.notify();
-                    });
-                }),
-            );
+        if let Some(title) = split {
+            strip = strip.child(split_tab(title, page, &self.workbench, &theme));
         }
+        let pane = wb.focused();
+        strip = strip.children(
+            entries
+                .iter()
+                .filter_map(|e| entry_tab(e, pane, TabPlace::Row, wb, &self.workbench, &theme)),
+        );
         // A tab's right-click menu, while open and its tab still is.
         let menu = cx
             .try_global::<TabMenu>()
             .and_then(|m| m.0)
-            .and_then(|(t, at)| tabs.iter().find(|x| x.id == t).map(|t| (t.clone(), at)));
+            .and_then(|(t, at)| wb.tab(t).map(|t| (t.clone(), at)));
         if let Some((tab, at)) = menu {
             strip = strip.child(tab_menu(&tab, at, &self.workbench, &theme, cx));
         }
@@ -555,7 +656,7 @@ impl RenderOnce for TabStrip {
         let has_server = crate::server_sessions::ServerSessions::any(cx);
         let waiting = crate::approvals::waiting_count(cx);
         let on_server = active
-            .and_then(|a| tabs.iter().find(|t| t.id == a))
+            .and_then(|a| wb.tab(a))
             .is_some_and(|t| t.kind == TabKind::Server);
         let server = div()
             .id("server-open")

@@ -472,7 +472,7 @@ fn with_strip(body: AnyElement, active: Option<TabId>, cx: &Ctx) -> AnyElement {
 }
 
 /// A pane among several: a card with 8 px corners and a 24 px header (the
-/// shared keyboard badge, the tab's status and title, and ×). The focused
+/// shared keyboard badge, the pane's tabs, and fill the window). The focused
 /// pane has an accent border and a panel-coloured header; a pane in the
 /// shared keyboard group a warning-coloured border.
 fn pane_card(pane: PaneId, active: Option<TabId>, body: AnyElement, cx: &Ctx) -> AnyElement {
@@ -493,9 +493,9 @@ fn pane_card(pane: PaneId, active: Option<TabId>, body: AnyElement, cx: &Ctx) ->
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .h(px(PANE_HEADER))
-        .px(px(12.0))
+        .pr(px(8.0))
         .bg(if focused { theme.bg_panel } else { theme.bg })
         .font_family(theme.ui_font.clone())
         .text_size(px(11.0))
@@ -516,6 +516,7 @@ fn pane_card(pane: PaneId, active: Option<TabId>, body: AnyElement, cx: &Ctx) ->
         head = head.child(
             div()
                 .id(("pane-shared", pane.0))
+                .pl(px(8.0))
                 .flex()
                 .flex_shrink_0()
                 .items_center()
@@ -536,35 +537,25 @@ fn pane_card(pane: PaneId, active: Option<TabId>, body: AnyElement, cx: &Ctx) ->
                 }),
         );
     }
-    if let Some(t) = tab.filter(|t| {
-        matches!(
-            t.kind,
-            TabKind::Local
-                | TabKind::Host(_)
-                | TabKind::Files(_)
-                | TabKind::Tmux(_)
-                | TabKind::Services(_)
-                | TabKind::Docker(_)
-        )
-    }) {
-        head = head.child(crate::chrome::status_dot(
-            crate::tabs::status_color(&t.status, theme),
-            6.0,
+    // The pane's own tabs (#135).
+    let mut tabs = div()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .h_full()
+        .min_w_0()
+        .overflow_hidden();
+    for e in cx.wb.entries(pane) {
+        tabs = tabs.children(crate::tabs::entry_tab(
+            &e,
+            pane,
+            crate::tabs::TabPlace::Pane { focused },
+            cx.wb,
+            cx.entity,
             theme,
         ));
     }
-    head = head
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(SharedString::from(
-                    tab.map(|t| t.title.clone()).unwrap_or_default(),
-                )),
-        )
-        .child(div().flex_1());
+    head = head.child(tabs);
     let full = cx.full == Some(pane);
     let entity = cx.entity.clone();
     head = head.child(
@@ -608,32 +599,6 @@ fn pane_card(pane: PaneId, active: Option<TabId>, body: AnyElement, cx: &Ctx) ->
                 });
             }),
     );
-    if let Some(id) = active {
-        let entity = cx.entity.clone();
-        head = head.child(
-            div()
-                .id(("pane-close", pane.0))
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .size(px(16.0))
-                .rounded(px(3.0))
-                .text_size(px(12.0))
-                .text_color(theme.text_muted)
-                .hover(|s| s.text_color(theme.text))
-                .child("\u{00d7}")
-                .tooltip(crate::widgets::tooltip("Close tab"))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    // A tab with running forwards asks first (see Workbench).
-                    entity.update(cx, |w, cx| {
-                        w.request_close(id);
-                        cx.notify();
-                    });
-                }),
-        );
-    }
     let entity = cx.entity.clone();
     div()
         .id(("pane-card", pane.0))

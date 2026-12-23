@@ -2540,10 +2540,9 @@ pub fn SharedStrip() -> impl IntoView {
 }
 
 /// A pane's card frame (several panes): its border and its header, with
-/// the shown tab's title and its close button, and the shared keyboard
-/// badge. The tab's
-/// view sits inside it ([`panes::body_box`]).
-fn pane_card(terms: Terms, pane: PaneId) -> impl IntoView {
+/// the shared keyboard badge and the pane's tabs. The shown tab's view sits inside it ([`panes::body_box`]).
+fn pane_card(ctx: Ctx, pane: PaneId) -> impl IntoView {
+    let terms = ctx.terms;
     let place = move || {
         terms.bench.with(|b| {
             panes::rects(b.layout())
@@ -2561,10 +2560,6 @@ fn pane_card(terms: Terms, pane: PaneId) -> impl IntoView {
     };
     let focused = move || terms.bench.with(|b| b.focused() == pane);
     let in_group = move || terms.bench.with(|b| b.shared_panes().contains(&pane));
-    let tab = move || {
-        let id = shown()?;
-        terms.tabs.with(|t| t.iter().find(|t| t.id == id).cloned())
-    };
     // The badge: sharing is on, more than two panes show a terminal, and
     // this one shows a live one.
     let badge = move || {
@@ -2576,11 +2571,6 @@ fn pane_card(terms: Terms, pane: PaneId) -> impl IntoView {
                     .and_then(|(_, a)| a)
                     .is_some_and(|t| live.contains(&t))
         })
-    };
-    let dot = move || match tab().map(|t| t.state) {
-        Some(TabState::Open) => "dot ok",
-        Some(TabState::Connecting) => "dot busy",
-        _ => "dot off",
     };
     view! {
         <div
@@ -2618,21 +2608,7 @@ fn pane_card(terms: Terms, pane: PaneId) -> impl IntoView {
                         <span class="mask-ico i-keyboard" aria-hidden="true"></span>
                     </button>
                 </Show>
-                <span class=dot></span>
-                <span class="pane-title">{move || tab().map(|t| t.title).unwrap_or_default()}</span>
-                <button
-                    type="button"
-                    class="pane-close"
-                    title="Close tab"
-                    aria-label="Close tab"
-                    on:click=move |_| {
-                        if let Some(id) = shown() {
-                            terms.close(id);
-                        }
-                    }
-                >
-                    "\u{d7}"
-                </button>
+                {crate::frame::pane_tabs(ctx, pane)}
             </div>
         </div>
     }
@@ -2640,10 +2616,11 @@ fn pane_card(terms: Terms, pane: PaneId) -> impl IntoView {
 
 /// The sessions: every tab's view placed in its pane (all stay mounted,
 /// so sessions and scrollback survive; only the tab a pane shows is
-/// visible). With several panes each is a card with a header. The focused
-/// pane's tabs are in the tab row.
+/// visible). With several panes each is a card with its tabs in a header;
+/// one pane's are in the tab row.
 #[component]
 pub fn Bench() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
     let terms = expect_context::<Terms>();
     let cards = move || terms.bench.with(|b| panes::cards(b, terms.phone.get()));
     let card_panes = move || {
@@ -2668,7 +2645,7 @@ pub fn Bench() -> impl IntoView {
     view! {
         <div class="bench" class:multi=cards>
             <div class="bench-area">
-            <For each=card_panes key=|p| *p children=move |p| pane_card(terms, PaneId(p)) />
+            <For each=card_panes key=|p| *p children=move |p| pane_card(ctx, PaneId(p)) />
             <For
                 each=move || terms.tabs.get()
                 key=|t| t.id

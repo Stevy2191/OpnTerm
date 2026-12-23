@@ -2004,6 +2004,42 @@ fn page_title(ctx: Ctx) -> String {
     }
 }
 
+/// The session tabs of `pane` (on a phone every pane's) and which is
+/// current; in the tab row (`row`) none is while a page is shown.
+fn pane_sessions(terms: Terms, pane: PaneId, row: bool) -> Vec<(crate::terminal::Tab, bool)> {
+    let one = terms.phone.get();
+    let (ids, active) = terms.bench.with(|b| panes::pane_tabs(b, pane, one));
+    let shown = !row || terms.active.get().is_some();
+    let all = terms.tabs.get();
+    // A host's tools are one tab: the host tab's (the strip switches).
+    let active = active.and_then(|t| {
+        all.iter()
+            .find(|x| TabId(u64::from(x.id)) == t)
+            .map(|x| x.parent.unwrap_or(x.id))
+    });
+    ids.into_iter()
+        .filter_map(|t| {
+            all.iter()
+                .find(|x| TabId(u64::from(x.id)) == t && x.parent.is_none())
+                .map(|x| (x.clone(), shown && active == Some(x.id)))
+        })
+        .collect()
+}
+
+/// The tabs of `pane`, in its header (#135).
+pub(crate) fn pane_tabs(ctx: Ctx, pane: PaneId) -> impl IntoView {
+    let terms = ctx.terms;
+    view! {
+        <nav class="pane-tabs" aria-label="Tabs of this pane">
+            <For
+                each=move || pane_sessions(terms, pane, false)
+                key=|(t, a)| (t.id, t.title.clone(), t.state.clone(), *a)
+                children=move |(t, active)| session_tab(ctx, t, active)
+            />
+        </nav>
+    }
+}
+
 /// The tab row: the page's tab, the focused pane's session tabs, the
 /// new-tab button, then the Server button, Shared keyboard, the layout
 /// picker and Snippets. On a phone it is the whole title bar, with the
@@ -2012,25 +2048,18 @@ fn page_title(ctx: Ctx) -> String {
 pub(crate) fn TabRow() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let terms = ctx.terms;
+    // With a split each pane shows its own tabs, and the row names it.
+    let split = move || {
+        terms
+            .bench
+            .with(|b| panes::cards(b, terms.phone.get()).then(|| b.split_title()))
+            .flatten()
+    };
     let tabs = move || {
-        let one = terms.phone.get();
-        let pane = terms.bench.with(|b| b.focused());
-        let (ids, active) = terms.bench.with(|b| panes::pane_tabs(b, pane, one));
-        let shown = terms.active.get().is_some();
-        let all = terms.tabs.get();
-        // A host's tools are one tab: the host tab's (the strip switches).
-        let active = active.and_then(|t| {
-            all.iter()
-                .find(|x| TabId(u64::from(x.id)) == t)
-                .map(|x| x.parent.unwrap_or(x.id))
-        });
-        ids.into_iter()
-            .filter_map(|t| {
-                all.iter()
-                    .find(|x| TabId(u64::from(x.id)) == t && x.parent.is_none())
-                    .map(|x| (x.clone(), shown && active == Some(x.id)))
-            })
-            .collect::<Vec<_>>()
+        if split().is_some() {
+            return Vec::new();
+        }
+        pane_sessions(terms, terms.bench.with(|b| b.focused()), true)
     };
     let page_shown = move || terms.active.get().is_none();
     let look = expect_context::<Look>();
@@ -2081,6 +2110,19 @@ pub(crate) fn TabRow() -> impl IntoView {
                 />
                 <Show when=move || ctx.disc.open.get().is_some()>
                     {discovery_tab(ctx)}
+                </Show>
+                <Show when=move || split().is_some()>
+                    <div class="tab split-tab" class:current=move || !page_shown()>
+                        <button
+                            type="button"
+                            class="tab-name"
+                            title="The split terminals"
+                            on:click=move |_| terms.show_sessions()
+                        >
+                            <span class="mask-ico i-side-by-side" aria-hidden="true"></span>
+                            <span class="tab-title">{move || split().unwrap_or_default()}</span>
+                        </button>
+                    </div>
                 </Show>
                 <For
                     each=tabs
@@ -2252,7 +2294,7 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool) -> impl IntoView
                 on:click=move |_| terms.show_host_tab(id)
             >
                 <span class=dot></span>
-                <span class="tab-title">{title}</span>
+                <span class="tab-title" title=title.clone()>{title.clone()}</span>
             </button>
             <button
                 type="button"

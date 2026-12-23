@@ -49,8 +49,10 @@ with Browser(1500, 950) as b:
     def connect(name):
         b.js("window.__row(%s).querySelector('.term-btn').click()" % json.dumps(name))
 
-    # The focused pane's tabs, in the title bar.
-    TABS = "[...document.querySelectorAll('.tabstrip .tab:not(.page-tab)')]"
+    # With a split every pane has its own tabs in its header, and the tab
+    # row names the split (#135).
+    TABS = "[...document.querySelectorAll('.pane-card.focused .pane-tabs .tab')]"
+    ROW = "[...document.querySelectorAll('.tabstrip .tab:not(.page-tab)')].map(t => t.innerText.trim())"
 
     def focus_pane(i):
         b.js(VISIBLE + "[%d].dispatchEvent(new MouseEvent('mousedown', {bubbles: true}))" % i)
@@ -111,7 +113,8 @@ with Browser(1500, 950) as b:
     b.menu(".tabstrip .tab:not(.page-tab)", "Split right")
     b.wait(VISIBLE + ".length == 2 && window.__screen(1).includes('$')", "the second pane", 60)
     b.wait(TABS + ".length == 1 && " + VISIBLE + "[1].classList.contains('focused')", "the new pane focused")
-    b.menu(".tabstrip .tab:not(.page-tab)", "Split down")
+    assert b.js(ROW) == ["modern \u00b7 2 panes"], b.js(ROW)
+    b.menu(".pane-card.focused .pane-tabs .tab", "Split down")
     b.wait(VISIBLE + ".length == 3 && window.__screen(2).includes('$')", "the third pane", 60)
     r = b.js(VISIBLE + ".map(window.__rect)")
     assert r[0][0] < r[1][0] and r[1][0] == r[2][0] and r[1][1] < r[2][1], r
@@ -148,7 +151,7 @@ with Browser(1500, 950) as b:
     mouse_on(".shared-toggle")
     b.wait("!document.querySelector('.shared-strip')", "the shared keyboard off")
     keys_reach(2, "Shared keyboard off")
-    mouse_on(".pane-card.focused .pane-title")
+    mouse_on(".pane-card.focused .pane-tabs .tab-title")
     keys_reach(2, "a click on its own header")
     first = b.js("window.__rect(document.querySelector('.pane-card'))")
     mouse(first[0] + first[2] + 3, first[1] + first[3] / 2)
@@ -210,10 +213,10 @@ with Browser(1500, 950) as b:
     assert cards() == ["greet", "ios version", "key only"], cards()
     print("6 snippets: this pane, all tabs (after asking), the shared keyboard's panes; Show all")
 
-    # Drag the third pane's tab from the title bar onto the first pane.
+    # Drag the third pane's tab from its header onto the first pane.
     focus_pane(2)
     b.js("""(() => { window.__dt = new DataTransfer();
-        document.querySelector('.tabstrip .tab:not(.page-tab)')
+        document.querySelector('.pane-card.focused .pane-tabs .tab')
             .dispatchEvent(new DragEvent('dragstart', {dataTransfer: window.__dt, bubbles: true})); })()""")
     b.wait("document.querySelectorAll('.pane-drop').length == 3", "a drop zone on each pane")
     b.js("""(() => { const z = [...document.querySelectorAll('.pane-drop')]
@@ -222,12 +225,24 @@ with Browser(1500, 950) as b:
         z.dispatchEvent(new DragEvent('dragover', {dataTransfer: window.__dt, bubbles: true, cancelable: true}));
         z.dispatchEvent(new DragEvent('drop', {dataTransfer: window.__dt, bubbles: true, cancelable: true})); })()""")
     b.wait(VISIBLE + ".length == 2 && !document.querySelector('.pane-drop')", "the panes merged")
-    counts = []
+    # Every pane's tabs are in sight, whichever pane is focused.
+    heads = lambda: b.js("[...document.querySelectorAll('.pane-card')].map(p => p.querySelectorAll('.pane-tabs .tab').length)")
     for i in range(2):
         focus_pane(i)
-        counts.append(b.js(TABS + ".length"))
-    assert sorted(counts) == [1, 2], counts
-    print("7 a tab dragged to another pane")
+        assert sorted(heads()) == [1, 2], heads()
+    # A click on a tab of the pane that is not focused shows it there.
+    two = "[...document.querySelectorAll('.pane-card')].find(p => p.querySelectorAll('.pane-tabs .tab').length == 2)"
+    b.js("[...document.querySelectorAll('.pane-card')].find(p => p.querySelectorAll('.pane-tabs .tab').length == 1)"
+         ".querySelector('.tab-name').click()")
+    b.wait("!(%s).classList.contains('focused')" % two, "the other pane focused")
+    b.js("(%s).querySelector('.tab:not(.current) .tab-name').click()" % two)
+    b.wait("(%s).classList.contains('focused')" % two, "its pane focused by the tab")
+    # A page goes over the split; the row's split tab goes back to it.
+    b.js("document.querySelector('.tabstrip .page-tab').click()")
+    b.wait(VISIBLE + ".length == 0", "the Dashboard over the split")
+    b.js("document.querySelector('.tabstrip .split-tab .tab-name').click()")
+    b.wait(VISIBLE + ".length == 2", "back to the split")
+    print("7 a tab dragged to another pane; each pane has its own tabs")
     b.shot("w6-panes.png")
 
     term_bg = ("(() => { const v = " + VISIBLE + "[0]; return [...v.querySelectorAll('.xterm, .xterm *')]"
@@ -242,7 +257,7 @@ with Browser(1500, 950) as b:
 
     connect("modern-key")
     b.wait("document.querySelector('.statusbar .status-item.accent')?.innerText == 'Linux'"
-           " && document.querySelector('.tabstrip .tab.current')?.innerText.includes('modern-key')",
+           " && document.querySelector('.pane-card.focused .tab.current')?.innerText.includes('modern-key')",
            "Linux from the host", 30)
     print("9 the host's device type applies at once")
     b.assert_clean("10")

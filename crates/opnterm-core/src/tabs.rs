@@ -1376,9 +1376,7 @@ impl Workbench {
             return;
         }
         if let Some(page) = self.active_tab().filter(|_| self.page_is_full()) {
-            let (tabs, _) = self.pane(self.focused).expect("the focused pane");
-            let under = tabs.iter().copied().filter(|t| !self.is_page(*t));
-            match self.last_used(under) {
+            match self.behind_page() {
                 Some(t) => {
                     if let Some((_, active)) = pane_mut(&mut self.layout, self.focused) {
                         *active = Some(t);
@@ -1400,6 +1398,50 @@ impl Workbench {
             self.show_entry(e);
             true
         })
+    }
+
+    /// What the window's tab row says over a split, where each pane shows
+    /// its own tabs (#135): the focused pane's tab (behind a page that
+    /// fills the window) and the number of panes. `None` with one pane.
+    pub fn split_title(&self) -> Option<String> {
+        let n = self.pane_count();
+        if n < 2 {
+            return None;
+        }
+        let tab = self
+            .behind_page()
+            .or_else(|| self.active_tab())
+            .and_then(|t| self.tabs.get(&t));
+        Some(match tab {
+            Some(t) => format!("{} \u{b7} {n} panes", t.title),
+            None => format!("{n} panes"),
+        })
+    }
+
+    /// What the focused pane showed before the page that fills the window.
+    fn behind_page(&self) -> Option<TabId> {
+        self.active_tab().filter(|_| self.page_is_full())?;
+        let (tabs, _) = self.pane(self.focused)?;
+        self.last_used(tabs.iter().copied().filter(|t| !self.is_page(*t)))
+    }
+
+    /// Back to the split from the page that fills the window (which stays
+    /// open). A page with nothing behind it goes beside the other panes.
+    pub fn show_split(&mut self) {
+        if let Some(page) = self.active_tab().filter(|_| self.page_is_full()) {
+            match self.behind_page() {
+                Some(t) => self.activate(t),
+                None => self.put_beside(page),
+            }
+        }
+    }
+
+    /// Shows the tab of a pane's row that `tab` belongs to, with the tool
+    /// it showed last, and focuses that pane.
+    pub fn activate_entry(&mut self, tab: TabId) {
+        if let Some(e) = self.entry_of(tab) {
+            self.show_entry(&e);
+        }
     }
 
     /// Shows a tab of the row, with the tool it showed last.

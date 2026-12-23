@@ -290,3 +290,58 @@ fn a_page_left_alone_fills_the_next_split() {
     assert_eq!(wb.full_pane(), Some(p));
     let _ = new;
 }
+
+/// #135: with a split each pane shows its own tabs, and the window's row
+/// names the split.
+#[test]
+fn the_row_names_the_split() {
+    let mut wb = Workbench::new();
+    let web = wb.open(TabKind::Host(HostId::new()), "web-01".into());
+    let p = wb.focused();
+    assert_eq!(wb.split_title(), None, "one pane: the row has its tabs");
+    let db = wb.open(TabKind::Host(HostId::new()), "db-01".into());
+    let q = wb.split(p, SplitDir::Horizontal);
+    wb.move_tab(db, q, 0);
+    wb.activate(db);
+    wb.activate(web);
+    assert_eq!(wb.split_title().as_deref(), Some("web-01 \u{b7} 2 panes"));
+    wb.focus(q);
+    assert_eq!(wb.split_title().as_deref(), Some("db-01 \u{b7} 2 panes"));
+    // Over a page it still names what is behind it.
+    wb.open_settings();
+    assert_eq!(wb.split_title().as_deref(), Some("db-01 \u{b7} 2 panes"));
+}
+
+#[test]
+fn the_split_comes_back_from_a_page() {
+    let mut wb = Workbench::new();
+    let a = shell(&mut wb);
+    let p = wb.focused();
+    wb.split(p, SplitDir::Horizontal);
+    wb.activate(a);
+    wb.open_settings();
+    assert!(wb.page_is_full());
+    wb.show_split();
+    assert!(!wb.page_is_full());
+    assert_eq!((wb.focused(), wb.active_tab()), (p, Some(a)));
+    wb.show_split();
+    assert_eq!(wb.active_tab(), Some(a), "already there");
+}
+
+#[test]
+fn a_panes_tab_opens_the_tool_it_showed() {
+    let mut wb = Workbench::new();
+    let host = HostId::new();
+    let term = wb.open(TabKind::Host(host), "web".into());
+    let files = wb.open(TabKind::Files(host), "web".into());
+    let p = wb.focused();
+    let q = wb.split(p, SplitDir::Horizontal);
+    assert_eq!(wb.focused(), q);
+    // Behind another tab of its pane, in a pane that is not focused.
+    let other = shell(&mut wb);
+    wb.move_tab(other, p, 2);
+    wb.activate(other);
+    wb.focus(q);
+    wb.activate_entry(term);
+    assert_eq!((wb.focused(), wb.active_tab()), (p, Some(files)));
+}
