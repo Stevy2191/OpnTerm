@@ -6,5 +6,5 @@
 mod ports;
 mod session;
 
-pub use ports::list;
+pub use ports::{list, try_list};
 pub use session::{OpenError, SerialSession, UNPLUGGED, open};

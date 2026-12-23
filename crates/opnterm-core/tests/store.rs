@@ -81,6 +81,38 @@ fn save_and_load_host() {
     assert_eq!(repo.snapshot().unwrap().hosts.len(), 1);
 }
 
+/// A save lays its keys over what is stored: the other kind of port must
+/// not stay beside the new one, or the workspace no longer opens.
+#[test]
+fn a_serial_host_can_change_the_kind_of_port() {
+    use opnterm_core::serial::{SerialDevice, UsbId};
+    let store = Store::open_in_memory().unwrap();
+    let (ws, vault, _) = setup(&store, "A");
+    let repo = WorkspaceRepo {
+        store: &store,
+        vault: &vault,
+        workspace: ws.id,
+    };
+    let adapter = SerialDevice::Adapter(UsbId {
+        vid: 1,
+        pid: 2,
+        serial: Some("A1".into()),
+        label: "Cable".into(),
+    });
+    let mut h = host(ws.id, "console");
+    h.protocol = Protocol::Serial;
+    for device in [
+        adapter.clone(),
+        SerialDevice::Path("COM1".into()),
+        adapter,
+        SerialDevice::AnyUsb,
+    ] {
+        h.settings.serial_device = device;
+        repo.save_host(&h).unwrap();
+        assert_eq!(repo.hosts().unwrap(), vec![h.clone()]);
+    }
+}
+
 #[test]
 fn forget_known_host_removes_every_algorithm_of_that_host() {
     let store = Store::open_in_memory().unwrap();

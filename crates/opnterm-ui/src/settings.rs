@@ -2039,7 +2039,7 @@ impl SettingsView {
             .child(Self::section("Serial consoles", theme))
             .child(Self::row_w(
                 "When a serial adapter is plugged in",
-                Some("A USB console cable for a switch or router. A host set to open by itself, or an adapter set to always open, does so whatever is chosen here."),
+                Some("A USB console cable for a switch or router. With Ask, a host set to open by itself and an adapter set to always open still do."),
                 serial_plugged,
                 300.0,
                 theme,

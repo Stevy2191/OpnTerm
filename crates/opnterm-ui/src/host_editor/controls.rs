@@ -22,6 +22,8 @@ pub(crate) trait Editing: Sized + 'static {
     fn set_dd(&mut self, id: Option<&'static str>, cx: &mut Context<Self>);
     /// A setting was changed (an earlier "Test connection" result is stale).
     fn edited(&mut self) {}
+    /// "Use inherited" was picked for `field`: empty what is typed for it.
+    fn dropped(&mut self, _field: InheritField, _cx: &mut Context<Self>) {}
 }
 
 /// What an inherited setting resolves to, for "from X".
@@ -85,6 +87,7 @@ pub(crate) fn use_inherited<E: Editing, T: 'static>(
         .child("Use inherited")
         .on_click(cx.listener(move |this: &mut E, _, _, cx| {
             (acc.set)(this.settings_mut(), Inheritable::Inherit);
+            this.dropped(acc.field, cx);
             this.edited();
             cx.notify();
         }))

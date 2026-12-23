@@ -128,6 +128,23 @@ impl SerialLine {
     }
 }
 
+impl SerialLine {
+    /// How long `bytes` take to go out at this speed.
+    pub fn wire_time(&self, bytes: usize) -> std::time::Duration {
+        let data = match self.data_bits {
+            DataBits::Seven => 7,
+            DataBits::Eight => 8,
+        };
+        let stop = match self.stop_bits {
+            StopBits::One => 1,
+            StopBits::Two => 2,
+        };
+        let bits = 1 + data + u64::from(self.parity != Parity::None) + stop;
+        let micros = bytes as u64 * bits * 1_000_000 / u64::from(self.speed.max(1));
+        std::time::Duration::from_micros(micros)
+    }
+}
+
 /// A typed speed, or what is wrong with it.
 pub fn parse_speed(text: &str) -> Result<u32, String> {
     text.trim()
@@ -137,9 +154,9 @@ pub fn parse_speed(text: &str) -> Result<u32, String> {
         .ok_or_else(|| "Type a speed such as 9600 or 115200.".into())
 }
 
-/// Which port a serial host means.
+/// Which port a serial host means. Its variants keep their capital in the
+/// record: a save takes such a value whole ([`crate::json::overlay`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum SerialDevice {
     /// The first USB serial adapter plugged in.
     #[default]
@@ -180,6 +197,27 @@ impl PortInfo {
         }
     }
 
+    /// The same adapter, whatever it is called now.
+    fn same(&self, other: &PortInfo) -> bool {
+        let id = |p: &PortInfo| p.usb.as_ref().map(|u| (u.vid, u.pid, u.serial.clone()));
+        id(self) == id(other)
+    }
+
+    /// This very port among `ports`: by its name, or by the adapter's own
+    /// number under another name. Never one that is merely alike.
+    pub fn find_again<'a>(&self, ports: &'a [PortInfo]) -> Option<&'a PortInfo> {
+        let numbered = self.usb.as_ref().is_some_and(|u| u.serial.is_some());
+        ports
+            .iter()
+            .find(|p| p.path == self.path && self.same(p))
+            .or_else(|| ports.iter().find(|p| numbered && self.same(p)))
+    }
+
+    /// No other port of `ports` looks just like it.
+    pub fn is_unlike(&self, ports: &[PortInfo]) -> bool {
+        !ports.iter().any(|p| p.path != self.path && self.same(p))
+    }
+
     /// "usbserial-A10K", "COM3": for a tab's name.
     pub fn short_name(&self) -> &str {
         let name = self.path.rsplit('/').next().unwrap_or(&self.path);
@@ -188,6 +226,30 @@ impl PortInfo {
 }
 
 impl SerialDevice {
+    /// The port to open: the one `picked` (or used before) when it is
+    /// there, else one this means that is not `in_use` here, else one that
+    /// is.
+    pub fn choose<'a>(
+        &self,
+        ports: &'a [PortInfo],
+        picked: Option<&PortInfo>,
+        in_use: &[String],
+    ) -> Option<&'a PortInfo> {
+        picked
+            .and_then(|p| p.find_again(ports))
+            .filter(|p| self.means(p))
+            .or_else(|| {
+                ports
+                    .iter()
+                    .find(|p| self.means(p) && !in_use.contains(&p.path))
+            })
+            .or_else(|| self.find(ports))
+    }
+
+    fn means(&self, port: &PortInfo) -> bool {
+        self.find(std::slice::from_ref(port)).is_some()
+    }
+
     /// The port among `ports` this means now, if it is plugged in.
     pub fn find<'a>(&self, ports: &'a [PortInfo]) -> Option<&'a PortInfo> {
         match self {
@@ -291,8 +353,9 @@ pub enum OnPlugged<H> {
     Open(Option<H>),
 }
 
-/// `always`: the adapters set to open by themselves ([`UsbId::key`]). A host
-/// or adapter that says so opens whatever `setting` is.
+/// `always`: the adapters set to open by themselves on this computer
+/// ([`UsbId::key`]). "Do nothing" is for those too, and for a host that opens
+/// by itself: its setting may have come from another computer.
 pub fn on_plugged<H: Clone>(
     port: &PortInfo,
     saved: &[SavedConsole<H>],
@@ -302,6 +365,9 @@ pub fn on_plugged<H: Clone>(
     let Some(usb) = &port.usb else {
         return OnPlugged::Nothing;
     };
+    if setting == PluggedSetting::Off {
+        return OnPlugged::Nothing;
+    }
     // The host that names this adapter best.
     let best = |only_auto: bool| {
         saved
@@ -344,13 +410,24 @@ impl PortWatch {
         self.known.as_deref().unwrap_or_default()
     }
 
+    /// A look while everything is locked, when nothing opens: what is gone is
+    /// forgotten, so that it is new when it is back; what is new waits.
+    pub fn look_locked(&mut self, now: &[PortInfo]) {
+        if let Some(known) = &mut self.known {
+            known.retain(|k| now.iter().any(|p| p.path == k.path && p.same(k)));
+        }
+    }
+
     /// The USB adapters that are new since the last look. The first look
     /// finds none: those were there before.
     pub fn look(&mut self, now: Vec<PortInfo>) -> Vec<PortInfo> {
         let new = match &self.known {
             Some(before) => now
                 .iter()
-                .filter(|p| p.usb.is_some() && !before.contains(p))
+                .filter(|p| {
+                    let known = |b: &PortInfo| b.path == p.path && b.same(p);
+                    p.usb.is_some() && !before.iter().any(known)
+                })
                 .cloned()
                 .collect(),
             None => Vec::new(),
@@ -494,16 +571,22 @@ mod tests {
         // The host for this very adapter wins over "any adapter".
         let both = [any.clone(), exact.clone()];
         assert_eq!(on_plugged(&port, &both, Ask, &[]), OnPlugged::Ask(Some(2)));
-        // One that opens by itself does, also when the setting is Off.
+        // One that opens by itself does. "Do nothing" is for all of them: a
+        // host's own setting may have come from another computer.
         let auto = [exact, saved(3, SerialDevice::AnyUsb, true)];
-        assert_eq!(on_plugged(&port, &auto, Off, &[]), OnPlugged::Open(Some(3)));
+        assert_eq!(on_plugged(&port, &auto, Ask, &[]), OnPlugged::Open(Some(3)));
+        assert_eq!(on_plugged(&port, &auto, Off, &[]), OnPlugged::Nothing);
         let always = [port.usb.as_ref().unwrap().key()];
         assert_eq!(
-            on_plugged(&port, &[any], Off, &always),
+            on_plugged(&port, &[any], Ask, &always),
             OnPlugged::Open(Some(1))
         );
         let other = usb("/dev/ttyUSB1", Some("B2"));
-        assert_eq!(on_plugged(&other, &none, Off, &always), OnPlugged::Nothing);
+        assert_eq!(
+            on_plugged(&other, &none, Ask, &always),
+            OnPlugged::Ask(None)
+        );
+        assert_eq!(on_plugged(&port, &none, Off, &always), OnPlugged::Nothing);
     }
 
     #[test]
@@ -521,6 +604,75 @@ mod tests {
         assert_eq!(w.look(vec![a.clone(), b.clone(), built_in]), [b]);
         assert!(w.look(vec![]).is_empty());
         assert_eq!(w.look(vec![a.clone()]), [a]);
+    }
+
+    #[test]
+    fn what_goes_while_locked_is_new_when_it_comes_back() {
+        let (a, b) = (
+            usb("/dev/ttyUSB0", Some("A")),
+            usb("/dev/ttyUSB1", Some("B")),
+        );
+        let mut w = PortWatch::default();
+        w.look(vec![a.clone()]);
+        // Locked: A goes and comes back, B arrives.
+        w.look_locked(&[]);
+        w.look_locked(&[a.clone(), b.clone()]);
+        assert_eq!(w.look(vec![a.clone(), b.clone()]), [a.clone(), b]);
+        // Another name for the same adapter is not another adapter.
+        let mut renamed = a;
+        renamed.usb.as_mut().unwrap().label = "FT232R".into();
+        let mut w = PortWatch::default();
+        w.look(vec![usb("/dev/ttyUSB0", Some("A"))]);
+        assert!(w.look(vec![renamed]).is_empty());
+    }
+
+    #[test]
+    fn the_port_meant_is_the_one_that_opens() {
+        let (one, two) = (usb("/dev/ttyUSB0", None), usb("/dev/ttyUSB1", None));
+        let ports = [one.clone(), two.clone()];
+        let kind = SerialDevice::Adapter(one.usb.clone().unwrap());
+        let used = ["/dev/ttyUSB0".to_string()];
+        let path = |p: Option<&PortInfo>| p.map(|p| p.path.clone());
+        let (first, second) = (Some(one.path.clone()), Some(two.path.clone()));
+        // Two that cannot be told apart: the one that was picked.
+        assert_eq!(path(kind.choose(&ports, Some(&two), &[])), second);
+        // None picked: one that is free, else the one in use (to say so).
+        assert_eq!(path(kind.choose(&ports, None, &[])), first);
+        assert_eq!(path(kind.choose(&ports, None, &used)), second);
+        assert_eq!(path(kind.choose(&ports[..1], None, &used)), first);
+        let any = SerialDevice::AnyUsb;
+        assert_eq!(path(any.choose(&ports, Some(&two), &[])), second);
+        assert_eq!(path(any.choose(&ports, None, &used)), second);
+        // The picked one is gone: what the host means.
+        assert_eq!(path(any.choose(&ports[..1], Some(&two), &[])), first);
+    }
+
+    #[test]
+    fn the_same_adapter_is_found_again() {
+        let a = usb("/dev/ttyUSB0", Some("A"));
+        let moved = usb("/dev/ttyUSB3", Some("A"));
+        let b = usb("/dev/ttyUSB0", Some("B"));
+        assert_eq!(a.find_again(&[b.clone(), moved.clone()]), Some(&moved));
+        assert_eq!(a.find_again(&[b]), None);
+        // Two with one number between them: by the port's name first.
+        let twin = usb("/dev/ttyUSB1", Some("A"));
+        assert_eq!(twin.find_again(&[a, twin.clone()]), Some(&twin));
+        // Without a number only the name tells.
+        let cheap = usb("/dev/ttyUSB0", None);
+        assert_eq!(cheap.find_again(&[usb("/dev/ttyUSB1", None)]), None);
+        assert_eq!(cheap.find_again(std::slice::from_ref(&cheap)), Some(&cheap));
+    }
+
+    #[test]
+    fn time_on_the_wire() {
+        let l = SerialLine::default();
+        assert_eq!(l.wire_time(96).as_millis(), 100);
+        let l = SerialLine {
+            stop_bits: StopBits::Two,
+            parity: Parity::Even,
+            ..l
+        };
+        assert_eq!(l.wire_time(96).as_millis(), 120);
     }
 
     #[test]

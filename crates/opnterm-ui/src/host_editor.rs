@@ -253,6 +253,12 @@ impl HostEditor {
         let keepalive_misses = cx.new(|cx| {
             TextField::new(&inheritable_text(&form.settings.keepalive_max_misses), cx).mono()
         });
+        // Asking the system takes a moment: only for a serial host.
+        let ports = if form.protocol == Protocol::Serial {
+            opnterm_serial::list()
+        } else {
+            Vec::new()
+        };
         let serial_speed = crate::serial::speed_field(&form.settings.serial_line, cx);
         let main_mount = cx.new(|cx| {
             let text = match &form.settings.main_mount {
@@ -403,7 +409,7 @@ impl HostEditor {
             scrollback,
             font_size,
             serial_speed,
-            ports: opnterm_serial::list(),
+            ports,
             keepalive,
             keepalive_misses,
             main_mount,
@@ -982,6 +988,12 @@ impl Editing for HostEditor {
 
     fn edited(&mut self) {
         self.test = TestState::Idle;
+    }
+
+    fn dropped(&mut self, field: opnterm_core::inherit::InheritField, cx: &mut Context<Self>) {
+        if field == opnterm_core::inherit::InheritField::SerialLine {
+            self.serial_speed.update(cx, |f, cx| f.set_text("", cx));
+        }
     }
 }
 

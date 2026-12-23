@@ -7,7 +7,13 @@ use serialport::{SerialPortInfo, SerialPortType};
 /// The ports worth offering, USB adapters first. Empty when they cannot be
 /// listed: the caller then says that none were found.
 pub fn list() -> Vec<PortInfo> {
-    tidy(serialport::available_ports().unwrap_or_default(), is_real)
+    try_list().unwrap_or_default()
+}
+
+/// The same; `None` when they could not be listed this time, which does not
+/// mean that they are gone.
+pub fn try_list() -> Option<Vec<PortInfo>> {
+    Some(tidy(serialport::available_ports().ok()?, is_real))
 }
 
 /// Linux names 32 built-in ports whether they exist or not; the ones without

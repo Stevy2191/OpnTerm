@@ -76,6 +76,12 @@ impl Editing for FolderPanel {
     fn set_dd(&mut self, id: Option<&'static str>, cx: &mut Context<Self>) {
         self.set_dropdown(id, cx);
     }
+
+    fn dropped(&mut self, field: opnterm_core::inherit::InheritField, cx: &mut Context<Self>) {
+        if field == opnterm_core::inherit::InheritField::SerialLine {
+            self.serial_speed.update(cx, |f, cx| f.set_text("", cx));
+        }
+    }
 }
 
 pub struct FolderPanel {

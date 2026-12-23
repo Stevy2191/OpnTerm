@@ -127,7 +127,11 @@ pub fn host_detail(space: &Space, host: &Host) -> String {
     if !folders.is_empty() {
         parts.push(folders.join(" > "));
     }
-    parts.push(host.address.clone());
+    parts.push(if host.protocol == Protocol::Serial {
+        host.settings.serial_device.text()
+    } else {
+        host.address.clone()
+    });
     parts.join(" \u{b7} ")
 }
 

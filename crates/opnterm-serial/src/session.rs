@@ -190,6 +190,9 @@ fn run(
     // What is typed, cut after each Enter, as it goes out.
     let mut waiting: VecDeque<Outgoing> = VecDeque::new();
     let mut rest_until = Instant::now();
+    // When what is written so far has left the wire: the system takes it
+    // much faster than that.
+    let mut out_at = Instant::now();
     let mut buf = [0u8; 4096];
     let show = |bytes: Bytes| events.blocking_send(SessionEvent::Data(bytes)).is_ok();
     loop {
@@ -198,6 +201,11 @@ fn run(
                 Ok(SessionInput::Data(typed)) => {
                     if line.local_echo && !show(echo(&typed)) {
                         return CloseReason::Exited(None);
+                    }
+                    // Ctrl-C stops what is still waiting of a paste, too.
+                    if typed[..] == b"\x03"[..] {
+                        waiting.clear();
+                        rest_until = Instant::now();
                     }
                     for part in typed.split_inclusive(|b| *b == b'\r') {
                         waiting.push_back(Outgoing {
@@ -241,14 +249,17 @@ fn run(
         {
             let end = next.bytes.len().min(next.sent + PIECE);
             match port.write(&next.bytes[next.sent..end]) {
-                Ok(n) => next.sent += n,
+                Ok(n) => {
+                    next.sent += n;
+                    out_at = out_at.max(Instant::now()) + line.wire_time(n);
+                }
                 // The other end holds the line (flow control): try again.
                 Err(e) if passing(&e) => {}
                 Err(_) => return CloseReason::Error(UNPLUGGED.into()),
             }
             if next.sent == next.bytes.len() {
                 if next.ends_line {
-                    rest_until = Instant::now() + LINE_REST;
+                    rest_until = out_at.max(Instant::now()) + LINE_REST;
                 }
                 waiting.pop_front();
             }
@@ -424,6 +435,22 @@ mod tests {
             .unwrap();
         let rest = did[end_of_first + 1].0.0 - did[end_of_first].0.0;
         assert!(rest >= LINE_REST, "rested {rest:?}");
+        // The system takes a line faster than the wire does: the rest comes
+        // after its last character is out (100 at 9600: 105 ms).
+        let whole = did[end_of_first + 1].0.0 - did[0].0.0;
+        let wire = SerialLine::default().wire_time(101);
+        assert!(whole >= wire + LINE_REST, "next line after {whole:?}");
+    }
+
+    #[tokio::test]
+    async fn control_c_drops_the_rest_of_a_paste() {
+        let port = Fake::default();
+        let s = start(port.clone(), SerialLine::default()).unwrap();
+        type_in(&s, &"vlan 1\r".repeat(50)).await;
+        until("begun", || port.wrote().len() > 10).await;
+        type_in(&s, "\x03").await;
+        until("stopped", || port.wrote().ends_with(b"\x03")).await;
+        assert!(port.wrote().len() < 200);
     }
 
     #[tokio::test]

@@ -23,12 +23,16 @@ const TRY_AGAIN_AFTER: Duration = Duration::from_millis(400);
 struct SerialTab {
     control: Option<tokio::sync::mpsc::Sender<SerialControl>>,
     bar: Entity<SerialBar>,
-    device: SerialDevice,
+    /// The port it had last.
+    had: Option<PortInfo>,
     /// The adapter went away while it was open: plugged in again, it opens
     /// again.
     unplugged: bool,
     /// A speed chosen on the bar, kept when the port opens again.
     speed: Option<u32>,
+    /// Opened by plugging a cable in: its startup snippet is not typed into
+    /// whatever device that is.
+    by_itself: bool,
     _bar_events: Subscription,
 }
 
@@ -39,37 +43,56 @@ pub(super) struct Serial {
     tabs: HashMap<TabId, SerialTab>,
     card: Option<(Entity<SerialCard>, Subscription)>,
     list: Option<(WeakEntity<SerialPorts>, Subscription)>,
+    /// The port the next tab of a host opens, and whether plugging it in
+    /// opened the tab (nobody clicked).
+    next: HashMap<HostId, (PortInfo, bool)>,
     _look: Option<Task<()>>,
 }
 
-/// The ports `device` may use: "any adapter" skips the ones in use here.
-fn free_ports(ports: Vec<PortInfo>, device: &SerialDevice, in_use: &[String]) -> Vec<PortInfo> {
-    ports
-        .into_iter()
-        .filter(|p| *device != SerialDevice::AnyUsb || !in_use.contains(&p.path))
-        .collect()
+/// The port a tab opens.
+struct Wanted {
+    device: SerialDevice,
+    /// The one picked, or the one this tab had before.
+    port: Option<PortInfo>,
+    /// That one or none: nobody chose another.
+    only: bool,
 }
 
-/// Opens what `device` means now. Blocks.
-fn open_device(
-    device: &SerialDevice,
+impl Wanted {
+    fn among(&self, ports: &[PortInfo], in_use: &[String]) -> Option<PortInfo> {
+        match &self.port {
+            Some(p) if self.only => p.find_again(ports).cloned(),
+            p => self.device.choose(ports, p.as_ref(), in_use).cloned(),
+        }
+    }
+}
+
+/// Opens the port `wanted` means now. Blocks.
+fn open_wanted(
+    wanted: &Wanted,
     line: &SerialLine,
     in_use: &[String],
-) -> Result<(String, SerialSession), String> {
-    let ports = free_ports(opnterm_serial::list(), device, in_use);
-    let path = match (device.find(&ports), device) {
-        (Some(p), _) => p.path.clone(),
+) -> Result<(PortInfo, SerialSession), String> {
+    let port = match (
+        wanted.among(&opnterm_serial::list(), in_use),
+        &wanted.device,
+    ) {
+        (Some(p), _) => p,
         // A name the list does not have (a link in /dev) may still open.
-        (None, SerialDevice::Path(p)) => p.clone(),
+        (None, SerialDevice::Path(p)) => PortInfo {
+            path: p.clone(),
+            usb: None,
+        },
         (None, _) => return Err(OpenError::NotFound.to_string()),
     };
+    let path = port.path.clone();
     if in_use.contains(&path) {
         return Err("This port is open in another tab.".into());
     }
     let mut tried = 1;
     loop {
         match opnterm_serial::open(&path, line) {
-            Ok(s) => return Ok((path, s)),
+            Ok(s) => return Ok((port, s)),
             Err(OpenError::NotAllowed) if tried < TRIES => {
                 tried += 1;
                 std::thread::sleep(TRY_AGAIN_AFTER);
@@ -79,8 +102,8 @@ fn open_device(
     }
 }
 
-/// An unsaved host for `port`.
-fn console_on(port: &PortInfo, speed: u32, ws: WorkspaceId) -> Host {
+/// An unsaved host for `port`, one of `ports`.
+fn console_on(port: &PortInfo, ports: &[PortInfo], speed: u32, ws: WorkspaceId) -> Host {
     let default = SerialLine::default();
     Host {
         id: HostId::new(),
@@ -93,8 +116,9 @@ fn console_on(port: &PortInfo, speed: u32, ws: WorkspaceId) -> Host {
         order_key: OrderKey::first(),
         settings: HostSettings {
             serial_device: match &port.usb {
-                Some(u) => SerialDevice::Adapter(u.clone()),
-                None => SerialDevice::Path(port.path.clone()),
+                // Two that look the same are told apart by name only.
+                Some(u) if port.is_unlike(ports) => SerialDevice::Adapter(u.clone()),
+                _ => SerialDevice::Path(port.path.clone()),
             },
             // The usual speed stays inherited, so a folder can set it.
             serial_line: if speed == default.speed {
@@ -114,11 +138,13 @@ impl Shell {
             loop {
                 let ports = cx
                     .background_executor()
-                    .spawn(async { opnterm_serial::list() })
+                    .spawn(async { opnterm_serial::try_list() })
                     .await;
-                if this
-                    .update(cx, |shell, cx| shell.serial_look(ports, cx))
-                    .is_err()
+                // One failed look does not mean that all are gone.
+                if let Some(ports) = ports
+                    && this
+                        .update(cx, |shell, cx| shell.serial_look(ports, cx))
+                        .is_err()
                 {
                     break;
                 }
@@ -142,6 +168,7 @@ impl Shell {
         // While everything is locked nothing opens: an adapter plugged in
         // then counts as new once a workspace is unlocked.
         if self.serial.watch.started() && !self.serial_ready(cx) {
+            self.serial.watch.look_locked(&ports);
             return;
         }
         for port in self.serial.watch.look(ports) {
@@ -157,14 +184,35 @@ impl Shell {
     }
 
     fn serial_plugged(&mut self, port: PortInfo, cx: &mut Context<Self>) {
-        // A tab that lost this adapter goes on.
-        let back = self
+        // A tab opened it before this look saw it.
+        let one = std::slice::from_ref(&port);
+        let has = |t: &SerialTab| t.had.as_ref().is_some_and(|h| h.find_again(one).is_some());
+        if self
             .serial
             .tabs
-            .iter()
-            .find(|(_, t)| t.unplugged && t.device.find(std::slice::from_ref(&port)).is_some())
-            .map(|(t, _)| *t);
-        if let Some(tab) = back {
+            .values()
+            .any(|t| t.control.is_some() && has(t))
+        {
+            return;
+        }
+        // The tab that lost this adapter goes on. One without a number of
+        // its own may be back under another name.
+        let alike = |t: &SerialTab| {
+            t.had.as_ref().is_some_and(|h| {
+                h.usb
+                    .as_ref()
+                    .zip(port.usb.as_ref())
+                    .is_some_and(|(a, b)| a.serial == b.serial && a.same_adapter(b))
+            })
+        };
+        let lost = |f: &dyn Fn(&SerialTab) -> bool| {
+            let mut tabs = self.serial.tabs.iter();
+            tabs.find(|(_, t)| t.unplugged && f(t)).map(|(t, _)| *t)
+        };
+        if let Some(tab) = lost(&has).or_else(|| lost(&alike)) {
+            if let Some(t) = self.serial.tabs.get_mut(&tab) {
+                t.had = Some(port);
+            }
             let size = self
                 .content
                 .terminals
@@ -196,7 +244,7 @@ impl Shell {
         };
         match on_plugged(&port, &saved, setting, &always) {
             OnPlugged::Nothing => {}
-            OnPlugged::Open(host) => self.open_serial(host, &port, None, cx),
+            OnPlugged::Open(host) => self.open_serial(host, &port, None, true, cx),
             OnPlugged::Ask(host) => self.ask_serial(host, port, cx),
         }
     }
@@ -207,9 +255,11 @@ impl Shell {
         host: Option<(WorkspaceId, HostId)>,
         port: &PortInfo,
         speed: Option<u32>,
+        by_itself: bool,
         cx: &mut Context<Self>,
     ) {
         if let Some((ws, host)) = host {
+            self.serial.next.insert(host, (port.clone(), by_itself));
             self.open_host(ws, host, cx);
             return;
         }
@@ -217,8 +267,9 @@ impl Shell {
             return;
         };
         let speed = speed.unwrap_or(SerialLine::default().speed);
-        let h = console_on(port, speed, ws);
+        let h = console_on(port, self.serial.watch.ports(), speed, ws);
         let id = h.id;
+        self.serial.next.insert(id, (port.clone(), by_itself));
         self.quick_hosts.insert(id, h);
         self.open_host(ws, id, cx);
     }
@@ -250,7 +301,7 @@ impl Shell {
                             }
                         });
                     }
-                    this.open_serial(host, &port, None, cx);
+                    this.open_serial(host, &port, None, false, cx);
                 }
             }
             cx.notify();
@@ -275,7 +326,12 @@ impl Shell {
                 let Some(ws) = self.sidebar.read(cx).current_workspace(cx) else {
                     return;
                 };
-                let h = console_on(port, SerialLine::default().speed, ws);
+                let h = console_on(
+                    port,
+                    self.serial.watch.ports(),
+                    SerialLine::default().speed,
+                    ws,
+                );
                 cx.new(|cx| opnterm_ui::HostEditor::from_quick(data, modals, ws, &h, cx))
             }
         };
@@ -291,7 +347,7 @@ impl Shell {
         let view = cx.new(|cx| SerialPorts::new(ports, cx));
         let sub = cx.subscribe(&view, |this: &mut Shell, _, ev: &OpenPort, cx| {
             let ev = ev.clone();
-            this.open_serial(None, &ev.port, Some(ev.speed), cx);
+            this.open_serial(None, &ev.port, Some(ev.speed), false, cx);
         });
         self.serial.list = Some((view.downgrade(), sub));
         self.modals.update(cx, |m, cx| m.show(view, cx));
@@ -303,9 +359,19 @@ impl Shell {
 
     /// Opens the port of a serial host's tab; the rest goes the way of any
     /// other host tab.
-    pub(super) fn start_serial(&mut self, tab: TabId, plan: ConnectPlan, cx: &mut Context<Self>) {
+    pub(super) fn start_serial(
+        &mut self,
+        tab: TabId,
+        mut plan: ConnectPlan,
+        cx: &mut Context<Self>,
+    ) {
         let mut line = plan.settings.serial_line.value.clone();
         let device = plan.host.settings.serial_device.clone();
+        // Plugged in, or a try of its own: nobody is there to say that
+        // another port will do.
+        let auto = self.auto_attempts.contains(&tab);
+        let next = self.serial.next.remove(&plan.host.id);
+        let by_itself = next.as_ref().is_some_and(|(_, by)| *by);
         let t = self.serial.tabs.entry(tab).or_insert_with(|| {
             let bar = cx.new(|_| SerialBar::new(line.clone()));
             let sub = cx.subscribe(&bar, move |this: &mut Shell, _, ev, cx| {
@@ -314,13 +380,26 @@ impl Shell {
             SerialTab {
                 control: None,
                 bar,
-                device: device.clone(),
+                had: None,
                 unplugged: false,
                 speed: None,
+                by_itself: false,
                 _bar_events: sub,
             }
         });
-        t.device = device.clone();
+        let picked = next.is_some();
+        if let Some((port, _)) = next {
+            t.had = Some(port);
+            t.by_itself = by_itself;
+        }
+        if t.by_itself {
+            plan.startup = None;
+        }
+        let wanted = Wanted {
+            device,
+            port: t.had.clone(),
+            only: picked || auto,
+        };
         if let Some(s) = t.speed {
             line.speed = s;
         }
@@ -341,20 +420,21 @@ impl Shell {
             .spawn_bridged(
                 cx,
                 async move {
-                    tokio::task::spawn_blocking(move || open_device(&device, &opening, &in_use))
+                    tokio::task::spawn_blocking(move || open_wanted(&wanted, &opening, &in_use))
                         .await
                         .unwrap_or_else(|e| Err(e.to_string()))
                 },
                 move |result, cx| {
                     let _ = this.update(cx, |shell, cx| {
-                        let result = result.map(|(path, s)| {
+                        let result = result.map(|(port, s)| {
                             if let Some(t) = shell.serial.tabs.get_mut(&tab) {
                                 t.control = Some(s.control);
                                 t.unplugged = false;
+                                t.had = Some(port.clone());
                             }
                             bar.update(cx, |b, cx| {
                                 b.line = line;
-                                b.port = path;
+                                b.port = port.path;
                                 b.open = true;
                                 cx.notify();
                             });
@@ -468,25 +548,47 @@ mod tests {
     }
 
     #[test]
-    fn any_adapter_takes_one_that_is_not_in_use() {
-        let ports = vec![port("a"), port("b")];
+    fn a_tab_keeps_to_its_port_unless_someone_chooses() {
+        let ports = [port("a"), port("b")];
+        let any = |port: Option<PortInfo>, only| Wanted {
+            device: SerialDevice::AnyUsb,
+            port,
+            only,
+        };
+        let path =
+            |w: Wanted, ports: &[PortInfo], used: &[String]| w.among(ports, used).map(|p| p.path);
         let used = ["a".to_string()];
-        let any = free_ports(ports.clone(), &SerialDevice::AnyUsb, &used);
-        assert_eq!(SerialDevice::AnyUsb.find(&any).unwrap().path, "b");
-        // One named by its port is still found, to say that it is in use.
-        let named = SerialDevice::Path("a".into());
-        assert_eq!(free_ports(ports, &named, &used).len(), 2);
-        let said = open_device(&named, &SerialLine::default(), &used).err();
+        assert_eq!(path(any(None, false), &ports, &used).as_deref(), Some("b"));
+        // Its own port is gone: a try by itself does not take the other.
+        let had = Some(port("a"));
+        assert_eq!(path(any(had.clone(), true), &ports[1..], &[]), None);
+        let clicked = path(any(had, false), &ports[1..], &[]);
+        assert_eq!(clicked.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn a_port_in_use_here_says_so() {
+        let wanted = Wanted {
+            device: SerialDevice::Path("a".into()),
+            port: None,
+            only: false,
+        };
+        let said = open_wanted(&wanted, &SerialLine::default(), &["a".into()]).err();
         assert_eq!(said.as_deref(), Some("This port is open in another tab."));
     }
 
     #[test]
     fn an_unsaved_console_keeps_to_its_adapter() {
-        let h = console_on(&port("/dev/cu.usbserial-A10K"), 9600, WorkspaceId::new());
+        let p = port("/dev/cu.usbserial-A10K");
+        let h = console_on(&p, std::slice::from_ref(&p), 9600, WorkspaceId::new());
         assert_eq!(h.name, "Console \u{b7} usbserial-A10K");
         assert!(matches!(h.settings.serial_device, SerialDevice::Adapter(_)));
         assert_eq!(h.settings.serial_line, Inheritable::Inherit);
-        let fast = console_on(&port("x"), 115_200, WorkspaceId::new());
+        // A second one just like it: only the name tells them apart.
+        let twins = [p.clone(), port("y")];
+        let h = console_on(&p, &twins, 9600, WorkspaceId::new());
+        assert_eq!(h.settings.serial_device, SerialDevice::Path(p.path));
+        let fast = console_on(&port("x"), &[], 115_200, WorkspaceId::new());
         assert!(matches!(&fast.settings.serial_line, Inheritable::Value(l) if l.speed == 115_200));
     }
 }

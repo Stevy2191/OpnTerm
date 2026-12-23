@@ -32,6 +32,9 @@ impl HostEditor {
                 seg.on_click(cx.listener(move |this, _, _, cx| {
                     this.sync_form(cx);
                     this.form.set_protocol(p);
+                    if p == Protocol::Serial {
+                        this.ports = opnterm_serial::list();
+                    }
                     if !opnterm_core::host_editor::sections_for(p).contains(&this.section) {
                         this.section = Section::Connection;
                     }
