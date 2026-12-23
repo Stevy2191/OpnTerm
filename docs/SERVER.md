@@ -395,7 +395,8 @@ Account → User name**.
   items) is undone; the data from after the update is kept aside as
   `data.before-rollback-<time>`, so delete that once all is well. The host goes back only
   to the backup it made itself: its checksum is in `.before-update` in the install
-  folder, which the server's container cannot write.
+  folder, which the server's container cannot write. The button needs the host's helper
+  from 0.7.1: run `opnterm-server upgrade` once if you came from an older version.
 
   The devices follow. From 0.7.1 on, the desktop and Android apps notice that the server
   was put back and ask first: **Use the server's data** undoes on that device what was
@@ -498,8 +499,9 @@ if you don't want to wait.
   are combined. If both changed the same field, the later change wins and the other
   version is kept as a conflict notice in Settings > Workspaces, where **Restore** puts
   it back. An edit beats a delete.
-- **Workspaces:** an account can hold several workspaces (Home, Lab, ...). Use the
-  **+** next to an account in the sidebar (or **Add workspace**) for a new one, and a
+- **Workspaces:** an account can hold several workspaces (Home, Lab, ...). For a new
+  one, click the workspace's name at the top left and choose **+ New workspace** (or
+  **Add workspace…** in Settings > Workspaces), then **New workspace in** your account; use a
   workspace's menu to rename or delete it: that happens on every computer of the
   account. Local workspaces can be created, renamed and deleted the same way and never
   leave the computer. **Remove from this computer** in Settings > Workspaces takes an

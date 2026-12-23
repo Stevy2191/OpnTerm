@@ -891,11 +891,6 @@ impl SidebarView {
         }
     }
 
-    /// A new workspace in a signed-in account.
-    pub fn new_server_workspace(&mut self, a: AccountId, cx: &mut Context<Self>) {
-        new_workspace_dialog(&self.data, &self.modals, a, cx);
-    }
-
     fn edit_host(
         &mut self,
         w: WorkspaceId,
@@ -1840,27 +1835,7 @@ impl SidebarView {
                             })),
                     )
                 },
-            )
-            .when(self.data.read(cx).is_account_unlocked(account), |d| {
-                d.child(
-                    div()
-                        .id(("acct-new-ws", index))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(20.0))
-                        .rounded(px(5.0))
-                        .text_size(px(15.0))
-                        .cursor(CursorStyle::PointingHand)
-                        .hover(|s| s.bg(theme.bg_input).text_color(theme.text))
-                        .child("+")
-                        .tooltip(tooltip("New workspace in this account"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.new_server_workspace(account, cx)
-                        })),
-                )
-            });
+            );
         div()
             .flex()
             .flex_col()

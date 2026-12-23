@@ -104,7 +104,8 @@ impl TextField {
     }
 
     /// A multi-line, monospace field for code: keeps tabs and colours
-    /// the text with `colors`.
+    /// the text with `colors`. It draws no box and grows with its text: it
+    /// belongs in a box that scrolls.
     pub fn code(mut self, colors: Colors) -> Self {
         self.multiline = true;
         self.mono = true;
@@ -489,6 +490,7 @@ impl Render for TextField {
             row
         };
         *self.shown.borrow_mut() = runs;
+        let code = self.colors.is_some();
 
         div()
             .id("text-field")
@@ -509,14 +511,19 @@ impl Render for TextField {
             .flex()
             .w_full()
             .min_w_0()
-            .when(self.multiline, |d| d.h(px(96.0)).items_start().py(px(6.0)))
+            .when(code, |d| d.min_h_full().items_start())
+            .when(self.multiline && !code, |d| {
+                d.h(px(96.0)).items_start().py(px(6.0))
+            })
             .when(!self.multiline, |d| d.h(px(34.0)).items_center())
             .overflow_hidden()
-            .px(px(10.0))
-            .rounded(px(7.0))
-            .bg(theme.bg_input)
-            .border_1()
-            .border_color(if focused { theme.accent } else { theme.border })
+            .when(!code, |d| {
+                d.px(px(10.0))
+                    .rounded(px(7.0))
+                    .bg(theme.bg_input)
+                    .border_1()
+                    .border_color(if focused { theme.accent } else { theme.border })
+            })
             .text_color(theme.text)
             .when(self.mono, |d| {
                 d.font_family(theme.mono_font.clone()).text_size(px(12.5))
