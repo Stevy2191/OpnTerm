@@ -4,8 +4,8 @@ use crate::algorithms::AlgorithmPolicy;
 use crate::ids::SnippetId;
 use crate::ids::{CredentialId, FolderId, HostId, NetworkId};
 use crate::model::{
-    Credential, CredentialChoice, CredentialKind, DeviceProfile, Folder, Host, HostSettings,
-    Inheritable, OnDrop, OnExit, Route, Workspace, WorkspaceKind,
+    ConfigSave, Credential, CredentialChoice, CredentialKind, DeviceProfile, Folder, Host,
+    HostSettings, Inheritable, OnDrop, OnExit, Route, Workspace, WorkspaceKind,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +59,7 @@ pub struct EffectiveSettings {
     pub on_drop: Sourced<OnDrop>,
     pub on_exit: Sourced<OnExit>,
     pub startup_snippet: Sourced<Option<SnippetId>>,
+    pub config_save: Sourced<Option<ConfigSave>>,
     pub su_autofill: Sourced<bool>,
     pub status_check_secs: Sourced<Option<u32>>,
     pub main_mount: Sourced<Option<String>>,
@@ -90,6 +91,7 @@ pub enum InheritField {
     OnDrop,
     OnExit,
     StartupSnippet,
+    ConfigSave,
     SuAutofill,
     StatusCheckSecs,
     MainMount,
@@ -219,6 +221,7 @@ pub fn resolve(
         on_drop: pick(&layers, |s| &s.on_drop),
         on_exit: pick(&layers, |s| &s.on_exit),
         startup_snippet: pick(&layers, |s| &s.startup_snippet),
+        config_save: pick(&layers, |s| &s.config_save),
         su_autofill: pick(&layers, |s| &s.su_autofill),
         status_check_secs: pick(&layers, |s| &s.status_check_secs),
         main_mount: pick(&layers, |s| &s.main_mount),
@@ -348,6 +351,7 @@ pub fn clear_override(host: &mut Host, field: InheritField) {
         InheritField::OnDrop => s.on_drop = Inheritable::Inherit,
         InheritField::OnExit => s.on_exit = Inheritable::Inherit,
         InheritField::StartupSnippet => s.startup_snippet = Inheritable::Inherit,
+        InheritField::ConfigSave => s.config_save = Inheritable::Inherit,
         InheritField::SuAutofill => s.su_autofill = Inheritable::Inherit,
         InheritField::StatusCheckSecs => s.status_check_secs = Inheritable::Inherit,
         InheritField::MainMount => s.main_mount = Inheritable::Inherit,

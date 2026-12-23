@@ -154,6 +154,12 @@ pub enum ScriptEncoding {
     Utf16Be,
 }
 
+/// The built-in script that saves a switch's config (#161). It is not in
+/// anyone's library; runs of it are found again by this id.
+pub const SAVE_CONFIG_ID: ScriptId = ScriptId(uuid::Uuid::from_u128(
+    0x6f70_6e74_6572_6d00_8000_0000_0000_0161,
+));
+
 /// A script in the library.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Script {

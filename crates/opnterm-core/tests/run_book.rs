@@ -317,6 +317,17 @@ fn run_again_needs_what_the_run_used() {
         }))
     );
 
+    // Save config is in nobody's library, and still found (#161).
+    let mut c = s.clone();
+    c.script = Some(opnterm_core::scripts::SAVE_CONFIG_ID);
+    assert_eq!(
+        again_plan(&c, &known),
+        Some(Ok(AgainPlan::SaveConfigs {
+            workspace: ws,
+            hosts: vec![web1],
+        }))
+    );
+
     // A Docker action asks first, naming the host.
     let d = RunEntry::action(
         RunKind::Docker,

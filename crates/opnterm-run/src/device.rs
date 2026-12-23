@@ -24,6 +24,12 @@
 //!
 //! What a script has:
 //! - `send(command)`: the command's output (a string).
+//! - `enable()`: from the `>` prompt to `#`, on devices that have one. The
+//!   password is typed for the script, which never sees it; it is not in
+//!   the log either.
+//! - `config()`: the device's whole config, without the lines that change
+//!   on their own (#161). Unlike `send`, it is not in the log: configs hold
+//!   password hashes and communities.
 //! - `write_file(name, text)`: a file of the run (one per host, usually
 //!   named after `host.name`).
 //! - `print(...)`, `debug(...)`: a line in the log.
@@ -35,9 +41,12 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use opnterm_core::model::{DeviceProfile, Folder, Host};
 use opnterm_core::scripts::{Script, ScriptKind, parameters};
+use opnterm_core::secret::Secret;
 use opnterm_highlight::Profile;
-use opnterm_highlight::capture::{Capture, Ending, Lines, Step};
+use opnterm_highlight::capture::{Capture, Ending, Lines, SETTLE_MS, Step, same_device_prompt};
+use opnterm_highlight::{compile, config};
 use rhai::{AST, Dynamic, Engine, EvalAltResult, Map, Scope};
 
 /// Quiet for this long with a line showing: that line is the prompt.
@@ -59,6 +68,28 @@ pub struct DeviceHost {
     pub name: String,
     pub address: String,
     pub user: String,
+    /// The device type set on the host or its folder; without one the
+    /// device is recognised by its prompt.
+    pub device_type: Option<String>,
+    /// For `enable()` (the host's sudo password). Scripts never see it.
+    pub enable_password: Option<Secret>,
+}
+
+impl DeviceHost {
+    /// `host` among its workspace's `folders`, with its resolved
+    /// `device_type`; `user` as far as known.
+    pub fn of(host: &Host, folders: &[Folder], device_type: &DeviceProfile, user: String) -> Self {
+        DeviceHost {
+            name: host.name.clone(),
+            address: host.address.clone(),
+            user,
+            device_type: match device_type {
+                DeviceProfile::Named(id) => Some(id.clone()),
+                DeviceProfile::Auto => None,
+            },
+            enable_password: opnterm_core::inherit::sudo_password_in(host, folders),
+        }
+    }
 }
 
 /// A file a device script wrote.
@@ -84,17 +115,40 @@ pub enum DeviceStep {
 /// What the script did in one replay.
 #[derive(Default)]
 struct Replay {
-    /// Every command's output so far, in order.
-    answers: Vec<String>,
+    /// Every answer so far, in order: a command's output, or why it failed
+    /// (thrown in the script).
+    answers: Vec<Result<String, String>>,
     /// The next answer to hand out.
     next: usize,
-    /// The command the script waits for (this replay stops).
-    need: Option<String>,
+    /// What the script waits for (this replay stops).
+    need: Option<Need>,
     /// Lines printed in this replay.
     prints: Vec<String>,
     files: Vec<DeviceFile>,
     file_bytes: usize,
 }
+
+/// What a script asks of the device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Need {
+    Send(String),
+    Enable,
+    Config,
+}
+
+/// `enable()` was refused.
+pub const ENABLE_REFUSED: &str =
+    "The switch refused the enable password. Set it as the host's sudo password.";
+/// `config()` on a device whose profile does not say how.
+pub const NO_CONFIG: &str =
+    "OpnTerm can't save the config of this device yet (it saves Cisco IOS and UniFi EdgeSwitch).";
+/// The device stopped answering `enable()`.
+const ENABLE_SILENT: &str = "The switch did not answer the enable command.";
+/// A config that is not complete is never saved.
+const CONFIG_CUT: &str =
+    "The switch stopped before the end of its config, so nothing was saved. Try again.";
+/// `enable()` waits at most this long for each answer.
+const ENABLE_LIMIT_MS: u64 = 15_000;
 
 /// The message of the error that stops a replay at a new `send`. A script
 /// that catches it is stopped all the same (see [`DeviceRun::replay`]).
@@ -105,8 +159,17 @@ enum Phase {
     Prompt {
         nudged: bool,
     },
-    /// A command's output is being read.
-    Sending(Box<Capture>),
+    /// A command's output is being read; `config`: it is the config.
+    Sending {
+        capture: Box<Capture>,
+        config: bool,
+    },
+    /// After the enable command: the password prompt, then the new prompt.
+    Enabling {
+        lines: Lines,
+        /// The password was typed.
+        typed: bool,
+    },
     Over,
 }
 
@@ -122,6 +185,8 @@ pub struct DeviceRun {
     profiles: Vec<Profile>,
     profile: Option<Profile>,
     prompt: String,
+    device_type: Option<String>,
+    enable_password: Option<Secret>,
     started_ms: u64,
     last_byte_ms: u64,
     /// Prints already in the log (from earlier replays).
@@ -178,27 +243,39 @@ fn engine(replay: &Arc<Mutex<Replay>>) -> Engine {
         lock(&r).prints.push(line)
     });
 
+    /// The next answer, or the stop that gets it.
+    fn ask(r: &Arc<Mutex<Replay>>, need: Need) -> Result<String, Box<EvalAltResult>> {
+        let mut st = lock(r);
+        if st.need.is_some() {
+            return Err(runtime_error(NEED_SEND));
+        }
+        if let Some(a) = st.answers.get(st.next).cloned() {
+            st.next += 1;
+            return a.map_err(|why| runtime_error(&why));
+        }
+        if st.answers.len() >= MAX_SENDS {
+            return Err(runtime_error(&format!(
+                "A script may send at most {MAX_SENDS} commands to one host."
+            )));
+        }
+        st.need = Some(need);
+        Err(runtime_error(NEED_SEND))
+    }
     let r = replay.clone();
     e.register_fn(
         "send",
         move |command: &str| -> Result<String, Box<EvalAltResult>> {
-            let mut st = lock(&r);
-            if st.need.is_some() {
-                return Err(runtime_error(NEED_SEND));
-            }
-            if let Some(a) = st.answers.get(st.next).cloned() {
-                st.next += 1;
-                return Ok(a);
-            }
-            if st.answers.len() >= MAX_SENDS {
-                return Err(runtime_error(&format!(
-                    "A script may send at most {MAX_SENDS} commands to one host."
-                )));
-            }
-            st.need = Some(command.to_string());
-            Err(runtime_error(NEED_SEND))
+            ask(&r, Need::Send(command.to_string()))
         },
     );
+    let r = replay.clone();
+    e.register_fn("enable", move || -> Result<(), Box<EvalAltResult>> {
+        ask(&r, Need::Enable).map(|_| ())
+    });
+    let r = replay.clone();
+    e.register_fn("config", move || -> Result<String, Box<EvalAltResult>> {
+        ask(&r, Need::Config)
+    });
 
     fn write(r: &Arc<Mutex<Replay>>, name: &str, text: String) -> Result<(), Box<EvalAltResult>> {
         let mut st = lock(r);
@@ -295,6 +372,8 @@ impl DeviceRun {
             profiles,
             profile: None,
             prompt: String::new(),
+            device_type: host.device_type.clone(),
+            enable_password: host.enable_password.clone(),
             started_ms: now_ms,
             last_byte_ms: now_ms,
             printed: 0,
@@ -323,7 +402,11 @@ impl DeviceRun {
                 self.lines.feed(bytes);
                 Vec::new()
             }
-            Phase::Sending(c) => match c.feed(bytes, now_ms) {
+            Phase::Enabling { lines, .. } => {
+                lines.feed(bytes);
+                Vec::new()
+            }
+            Phase::Sending { capture: c, .. } => match c.feed(bytes, now_ms) {
                 Some(Step::Send(b)) => vec![DeviceStep::Send(b)],
                 Some(Step::Done(o)) => self.answered(o.text, o.ending, now_ms),
                 None => Vec::new(),
@@ -350,7 +433,8 @@ impl DeviceRun {
                 }
                 Vec::new()
             }
-            Phase::Sending(c) => match c.tick(now_ms) {
+            Phase::Enabling { .. } => self.tick_enable(now_ms),
+            Phase::Sending { capture: c, .. } => match c.tick(now_ms) {
                 Some(Step::Send(b)) => vec![DeviceStep::Send(b)],
                 Some(Step::Done(o)) => self.answered(o.text, o.ending, now_ms),
                 None => Vec::new(),
@@ -372,7 +456,15 @@ impl DeviceRun {
     fn found_prompt(&mut self, prompt: String, now_ms: u64) -> Vec<DeviceStep> {
         let all = self.lines.all();
         let refs: Vec<&str> = all.iter().map(String::as_str).collect();
-        self.profile = opnterm_highlight::detect(&self.profiles, &refs).cloned();
+        // The type set on the host wins: a renamed switch's prompt may not
+        // say what it is.
+        let set = self
+            .device_type
+            .as_deref()
+            .and_then(|id| self.profiles.iter().find(|p| p.id == id));
+        self.profile = set
+            .or_else(|| opnterm_highlight::detect(&self.profiles, &refs))
+            .cloned();
         let id = self
             .profile
             .as_ref()
@@ -394,11 +486,16 @@ impl DeviceRun {
     /// A command's output is in: the script runs again with it.
     fn answered(&mut self, text: String, ending: Ending, now_ms: u64) -> Vec<DeviceStep> {
         let mut out = Vec::new();
-        if let Phase::Sending(c) = &self.phase {
-            let line = c.current_line();
+        let mut is_config = false;
+        if let Phase::Sending { capture, config } = &self.phase {
+            is_config = *config;
+            let line = capture.current_line();
             if ending == Ending::Prompt && !line.trim().is_empty() {
                 self.prompt = line;
             }
+        }
+        if is_config {
+            return self.config_answered(&text, ending, now_ms);
         }
         out.push(DeviceStep::Log(text.clone()));
         match ending {
@@ -411,9 +508,110 @@ impl DeviceRun {
                 "(The output was too large: cut short.)\n".into(),
             )),
         }
-        lock(&self.replay).answers.push(text);
+        lock(&self.replay).answers.push(Ok(text));
         out.extend(self.replay(now_ms));
         out
+    }
+
+    /// The config is in: checked and cleaned, and only its size goes to the
+    /// log.
+    fn config_answered(&mut self, text: &str, ending: Ending, now_ms: u64) -> Vec<DeviceStep> {
+        let cleaned = match self.profile.as_ref().and_then(|p| p.config.as_ref()) {
+            Some(c) => config::clean(c, text),
+            None => String::new(),
+        };
+        let first = cleaned.lines().next().unwrap_or_default();
+        let answer = if ending != Ending::Prompt {
+            Err(CONFIG_CUT.to_string())
+        } else if cleaned.is_empty() {
+            Err("The switch printed no config.".to_string())
+        } else if first.starts_with('%') && cleaned.lines().count() <= 5 {
+            // "% Invalid input detected", "% Authorization failed".
+            Err(format!("The switch did not print its config: {first}"))
+        } else {
+            Ok(cleaned)
+        };
+        let mut out = Vec::new();
+        if let Ok(c) = &answer {
+            out.push(DeviceStep::Log(format!(
+                "(The config, {} lines, is not shown here.)\n",
+                c.lines().count()
+            )));
+        }
+        out.extend(self.answer(answer, now_ms));
+        out
+    }
+
+    /// An answer that is not a command's output: the script runs again.
+    fn answer(&mut self, answer: Result<String, String>, now_ms: u64) -> Vec<DeviceStep> {
+        lock(&self.replay).answers.push(answer);
+        self.replay(now_ms)
+    }
+
+    /// Starts `enable()`: nothing to do at a `#` prompt, or on a device
+    /// without an enable command.
+    fn start_enable(&mut self, now_ms: u64) -> Vec<DeviceStep> {
+        let enable = self.profile.as_ref().and_then(|p| p.enable.as_ref());
+        let (Some(enable), false) = (enable, self.prompt.trim_end().ends_with('#')) else {
+            return self.answer(Ok(String::new()), now_ms);
+        };
+        let command = enable.command.trim().to_string();
+        self.phase = Phase::Enabling {
+            lines: Lines::default(),
+            typed: false,
+        };
+        self.last_byte_ms = now_ms;
+        vec![
+            DeviceStep::Log(format!("{} {command}\n", self.prompt)),
+            DeviceStep::Send(format!("{command}\r").into_bytes()),
+        ]
+    }
+
+    fn tick_enable(&mut self, now_ms: u64) -> Vec<DeviceStep> {
+        let Phase::Enabling { lines, typed } = &mut self.phase else {
+            return Vec::new();
+        };
+        let quiet = now_ms.saturating_sub(self.last_byte_ms);
+        if quiet < SETTLE_MS {
+            return Vec::new();
+        }
+        let line = lines.current();
+        let asks = self
+            .profile
+            .as_ref()
+            .and_then(|p| p.enable.as_ref())
+            .and_then(|e| compile(&e.password_pattern).ok())
+            .is_some_and(|re| re.is_match(&line));
+        if asks {
+            if *typed {
+                // It asks again: refused.
+                return self.answer(Err(ENABLE_REFUSED.into()), now_ms);
+            }
+            *typed = true;
+            *lines = Lines::default();
+            self.last_byte_ms = now_ms;
+            let mut bytes = self
+                .enable_password
+                .as_ref()
+                .map(|p| p.expose().as_bytes().to_vec())
+                .unwrap_or_default();
+            bytes.push(b'\r');
+            return vec![DeviceStep::Send(bytes)];
+        }
+        // The prompt is back, below the command (or the password).
+        if lines.all().len() > 1 && same_device_prompt(&line, &self.prompt) {
+            self.prompt = line;
+            let answer = if self.prompt.trim_end().ends_with('#') {
+                Ok(String::new())
+            } else {
+                Err(ENABLE_REFUSED.to_string())
+            };
+            return self.answer(answer, now_ms);
+        }
+        if quiet >= ENABLE_LIMIT_MS {
+            return self.answer(Err(ENABLE_SILENT.into()), now_ms);
+        }
+        Vec::new()
     }
 
     /// Runs the script from the start with the answers so far.
@@ -446,7 +644,21 @@ impl DeviceRun {
         self.printed = self.printed.max(prints.len());
         // Waiting for a command, whatever the script did after (it may have
         // caught the stop).
-        if let Some(command) = need {
+        if let Some(need) = need {
+            let (command, is_config) = match need {
+                Need::Send(c) => (c, false),
+                Need::Enable => {
+                    out.extend(self.start_enable(now_ms));
+                    return out;
+                }
+                Need::Config => match self.profile.as_ref().and_then(|p| p.config.as_ref()) {
+                    Some(c) => (c.command.clone(), true),
+                    None => {
+                        out.extend(self.answer(Err(NO_CONFIG.into()), now_ms));
+                        return out;
+                    }
+                },
+            };
             out.push(DeviceStep::Log(format!(
                 "{} {}\n",
                 self.prompt,
@@ -456,12 +668,18 @@ impl DeviceRun {
                 .prompt_may_change();
             match c.start(now_ms) {
                 Some(bytes) => {
-                    self.phase = Phase::Sending(Box::new(c));
+                    self.phase = Phase::Sending {
+                        capture: Box::new(c),
+                        config: is_config,
+                    };
                     out.push(DeviceStep::Send(bytes));
                 }
                 // Nothing to send (an empty command): its output is empty.
                 None => {
-                    self.phase = Phase::Sending(Box::new(c));
+                    self.phase = Phase::Sending {
+                        capture: Box::new(c),
+                        config: is_config,
+                    };
                     out.extend(self.answered(String::new(), Ending::Prompt, now_ms));
                 }
             }

@@ -11,6 +11,7 @@ pub mod backup;
 pub mod backup_flow;
 pub mod bulk_edit;
 pub mod cmd_history;
+pub mod config_targets;
 pub mod credentials;
 pub mod destinations;
 #[cfg(feature = "sqlite")]

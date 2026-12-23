@@ -44,6 +44,7 @@ fn copy_row(id: RowId, from: &HostSettings, to: &mut HostSettings) -> bool {
         FontSize => copy!(font_size),
         Tmux => copy!(tmux),
         StartupSnippet => copy!(startup_snippet),
+        SaveConfigsTo => copy!(config_save),
         CommandHistory => copy!(command_history),
         LogSession => copy!(log_session),
         OnDrop => copy!(on_drop),

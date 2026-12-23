@@ -105,11 +105,14 @@ pub struct SharedInput {
     pub back: Vec<String>,
 }
 
+/// Edited on the desktop: the lists of ciphers, and where switch configs
+/// are saved (the phone does not save them).
+const NOT_ON_THE_PHONE: [RowId; 2] = [RowId::AlgorithmLists, RowId::SaveConfigsTo];
+
 fn target_rows(target: Target) -> Vec<EditorRow> {
     rows()
         .iter()
-        // The lists of ciphers are edited on the desktop.
-        .filter(|r| applies(target, r.id) && r.id != RowId::AlgorithmLists)
+        .filter(|r| applies(target, r.id) && !NOT_ON_THE_PHONE.contains(&r.id))
         .map(editor_row)
         .collect()
 }
@@ -400,7 +403,10 @@ impl Core {
         e.name = folder.name.clone();
         e.own_inside = rows()
             .iter()
-            .filter(|r| applies(Target::Folder, r.id) && r.id != RowId::ColourIcon)
+            .filter(|r| {
+                applies(Target::Folder, r.id)
+                    && !matches!(r.id, RowId::ColourIcon | RowId::SaveConfigsTo)
+            })
             .filter_map(|r| {
                 let n = hosts
                     .iter()

@@ -96,6 +96,7 @@ fn settings(c: ResolvedCredential) -> EffectiveSettings {
         on_drop: v(opnterm_core::model::OnDrop::ShowReconnect),
         on_exit: v(opnterm_core::model::OnExit::CloseTab),
         startup_snippet: v(None),
+        config_save: v(None),
         su_autofill: v(false),
         status_check_secs: v(None),
         main_mount: v(None),
@@ -358,6 +359,7 @@ async fn a_device_script_writes_one_file_per_host() {
                 name: format!("sw{n}"),
                 address: "127.0.0.1".into(),
                 user: "opnterm".into(),
+                ..DeviceHost::default()
             };
             let end = run_device_script(
                 &t,

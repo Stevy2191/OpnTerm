@@ -242,6 +242,7 @@ pub fn inherited_hint(
         InheritField::OnDrop => e.on_drop.source,
         InheritField::OnExit => e.on_exit.source,
         InheritField::StartupSnippet => e.startup_snippet.source,
+        InheritField::ConfigSave => e.config_save.source,
         InheritField::SuAutofill => e.su_autofill.source,
         InheritField::StatusCheckSecs => e.status_check_secs.source,
         InheritField::MainMount => e.main_mount.source,

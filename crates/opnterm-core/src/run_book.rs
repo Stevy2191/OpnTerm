@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::docker::ProjectAction;
 use crate::ids::{HostId, ScriptId, SnippetId, WorkspaceId};
 use crate::run_history::{Again, CUT_MARK, LocalHistory, Outcome, RunEntry, RunKind, trim_log};
+use crate::scripts::SAVE_CONFIG_ID;
 
 /// Entries kept on the device between runs of the app.
 pub const CACHE_RUNS: usize = 500;
@@ -479,6 +480,11 @@ pub enum AgainPlan {
         script: ScriptId,
         hosts: Vec<HostId>,
     },
+    /// Save config, again, for the hosts that still exist (#161).
+    SaveConfigs {
+        workspace: WorkspaceId,
+        hosts: Vec<HostId>,
+    },
     /// The snippet, sent again to the hosts that still exist (the app asks
     /// for its values, or asks first, before typing it).
     Snippet {
@@ -523,6 +529,17 @@ pub fn again_plan(run: &RunEntry, lookup: &dyn AgainLookup) -> Option<Result<Aga
         .collect();
     if run.kind == RunKind::Script {
         let script = run.script?;
+        if script == SAVE_CONFIG_ID {
+            // Built in: in nobody's library.
+            return Some(if hosts.is_empty() {
+                Err(gone_hosts())
+            } else {
+                Ok(AgainPlan::SaveConfigs {
+                    workspace: ws,
+                    hosts,
+                })
+            });
+        }
         if !lookup.has_script(ws, script) {
             return Some(Err("The script no longer exists.".into()));
         }

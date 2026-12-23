@@ -3,7 +3,7 @@ use opnterm_core::host_editor::*;
 use opnterm_core::inherit::{InheritField, Source, folder_chain, resolve};
 use opnterm_core::model::{Folder, Host, Workspace};
 
-const ALL_FIELDS: [InheritField; 27] = [
+const ALL_FIELDS: [InheritField; 28] = [
     InheritField::Credential,
     InheritField::DeviceProfile,
     InheritField::Route,
@@ -26,6 +26,7 @@ const ALL_FIELDS: [InheritField; 27] = [
     InheritField::OnDrop,
     InheritField::OnExit,
     InheritField::StartupSnippet,
+    InheritField::ConfigSave,
     InheritField::SuAutofill,
     InheritField::StatusCheckSecs,
     InheritField::MainMount,
@@ -71,6 +72,7 @@ fn every_inherit_field_has_a_row() {
             | InheritField::OnDrop
             | InheritField::OnExit
             | InheritField::StartupSnippet
+            | InheritField::ConfigSave
             | InheritField::SuAutofill
             | InheritField::StatusCheckSecs
             | InheritField::MainMount

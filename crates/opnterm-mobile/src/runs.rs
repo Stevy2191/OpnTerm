@@ -722,11 +722,11 @@ impl Core {
         } else {
             None
         };
-        let device = DeviceHost {
-            name: h.name.clone(),
-            address: h.address.clone(),
-            user: hint.unwrap_or_default(),
+        let kind = match (snap, data.workspace(live.workspace)) {
+            (Some(s), Some(ws)) => opnterm_state::effective(h, s, ws).device_profile.value,
+            _ => opnterm_core::model::DeviceProfile::Auto,
         };
+        let device = DeviceHost::of(h, &folders, &kind, hint.unwrap_or_default());
         Ok((target, device, sudo))
     }
 
