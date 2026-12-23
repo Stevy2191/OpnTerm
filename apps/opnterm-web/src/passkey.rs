@@ -441,19 +441,25 @@ fn server_allows_account_unlock(ctx: Ctx) -> bool {
 }
 
 /// Asks the server whether unlock with the account is on for the account
-/// (the lock screen's button, Settings' row).
+/// (the lock screen's button, Settings' row). Call it once the server's
+/// info is here.
 async fn load_account_unlock(ctx: Ctx) {
     if !server_allows_account_unlock(ctx) {
         ctx.account_unlock.set(Some(false));
         return;
     }
-    let Some(a) = ctx.take_when_free().await else {
-        return;
-    };
-    let res = a.account_unlock_status().await;
-    ctx.put_back(a);
-    if let Ok(s) = res {
-        ctx.account_unlock.set(Some(s.on));
+    // A request that fails is tried again: the lock screen asks only once.
+    for wait in [1_000, 3_000, 0] {
+        let Some(a) = ctx.take_when_free().await else {
+            return;
+        };
+        let res = a.account_unlock_status().await;
+        ctx.put_back(a);
+        if let Ok(s) = res {
+            ctx.account_unlock.set(Some(s.on));
+            return;
+        }
+        browser::sleep_ms(wait).await;
     }
 }
 
@@ -610,10 +616,22 @@ pub fn UnlockWithPasskey() -> impl IntoView {
             </button>
         })
     };
-    // Unlock with the account: asked once the lock screen shows.
-    if ctx.account_unlock.get_untracked().is_none() && js_available() {
-        leptos::task::spawn_local(load_account_unlock(ctx));
-    }
+    // Unlock with the account: asked once the lock screen shows and the
+    // server's info is here (after a refresh the session can come first).
+    let asked = StoredValue::new(false);
+    Effect::new(move |_| {
+        let ready = ctx
+            .server
+            .with(|s| matches!(s, crate::text::ServerState::Ready(_)));
+        if ready
+            && !asked.get_value()
+            && ctx.account_unlock.get_untracked().is_none()
+            && js_available()
+        {
+            asked.set_value(true);
+            leptos::task::spawn_local(load_account_unlock(ctx));
+        }
+    });
     let account = move || {
         if ctx.account_unlock.get() != Some(true) || !js_available() {
             return None;
@@ -633,7 +651,29 @@ pub fn UnlockWithPasskey() -> impl IntoView {
             </button>
         })
     };
-    view! { {prf} {dev} {account} }
+    // No passkey opens this vault yet: say where to turn it on, or a person
+    // with a sign-in passkey wonders where its button is.
+    let hint = move || {
+        let off = ctx.account_unlock.get() == Some(false);
+        if !off || !js_available() || prf().is_some() || dev().is_some() {
+            return None;
+        }
+        let offered = ctx.server.with(|s| match s {
+            crate::text::ServerState::Ready(i) => {
+                i.account_unlock == Some(true) || i.device_unlock == Some(true)
+            }
+            _ => false,
+        });
+        offered.then(|| {
+            view! {
+                <p class="caption passkey-hint">
+                    "Want to unlock with a passkey? Unlock with your master password once, then \
+                     turn it on in Settings, Account and security."
+                </p>
+            }
+        })
+    };
+    view! { {prf} {dev} {account} {hint} }
 }
 
 /// Setting the passkey up or turning it off: a row in Settings, Account
