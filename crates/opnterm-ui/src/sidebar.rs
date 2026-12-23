@@ -27,8 +27,8 @@ use opnterm_core::words::THIS_COMPUTER_TITLE;
 use opnterm_state::{
     AppData, DropError, DropPlace, DropTarget, ForwardMark, Record, Row, TabKind, TabStatus,
     Workbench, WorkspaceMenuItem, build_rows, drop_place, export_file_name, export_selection,
-    menu_pick, new_folder, plan_move, shown_workspace, sidebar_views, sort_label, subtree,
-    target_workspace, toggled_sort, workspace_groups, workspace_menu,
+    menu_pick, new_folder, plan_move, same_account_workspace, shown_workspace, sidebar_views,
+    sort_label, subtree, target_workspace, toggled_sort, workspace_groups, workspace_menu,
 };
 
 use crate::dialogs::{ConfirmDialog, NameDialog};
@@ -167,6 +167,8 @@ pub struct SidebarView {
     focus: FocusHandle,
     expanded: HashSet<FolderId>,
     known_folders: HashSet<FolderId>,
+    /// The account of the open workspace ([`Self::keep_shown`]).
+    shown_account: Option<AccountId>,
     selected: Option<(WorkspaceId, NodeRef)>,
     /// Hosts chosen together (Ctrl/Cmd-click, Shift-click or their tick
     /// boxes), all of one workspace; empty: just `selected`.
@@ -267,6 +269,7 @@ impl SidebarView {
             }),
             cx.observe(&data, |this: &mut Self, _, cx| {
                 this.learn_folders(cx);
+                this.keep_shown(cx);
                 cx.notify();
             }),
             cx.observe(&workbench, |_, _, cx| cx.notify()),
@@ -279,6 +282,7 @@ impl SidebarView {
             focus: cx.focus_handle(),
             expanded: HashSet::new(),
             known_folders: HashSet::new(),
+            shown_account: None,
             selected: None,
             chosen: None,
             menu: None,
@@ -290,6 +294,7 @@ impl SidebarView {
             _subs: subs,
         };
         this.learn_folders(cx);
+        this.keep_shown(cx);
         this
     }
 
@@ -325,6 +330,29 @@ impl SidebarView {
         )
     }
 
+    /// Remembers the account of the open workspace. When that workspace is
+    /// gone, the one that took its place is saved, so the dashboard shows it
+    /// too and it is still the open one after a restart.
+    fn keep_shown(&mut self, cx: &mut Context<Self>) {
+        let Some(saved) = AppSettings::get(cx).sidebar_workspace else {
+            return;
+        };
+        let data = self.data.read(cx);
+        if data.workspace(saved).is_some() {
+            self.shown_account = data.account_of(saved);
+            return;
+        }
+        let views = data.views();
+        let next = self
+            .shown_account
+            .and_then(|a| same_account_workspace(&views, a))
+            .or_else(|| shown_workspace(&views, Some(saved)))
+            .filter(|w| data.is_unlocked(*w));
+        if next.is_some() {
+            AppSettings::update(cx, |s| s.sidebar_workspace = next);
+        }
+    }
+
     /// Picks the workspace the sidebar shows (remembered across restarts).
     fn set_shown(&mut self, w: WorkspaceId, cx: &mut Context<Self>) {
         self.scope_menu = false;
@@ -333,6 +361,7 @@ impl SidebarView {
             self.chosen = None;
         }
         AppSettings::update(cx, |s| s.sidebar_workspace = Some(w));
+        self.keep_shown(cx);
         cx.notify();
     }
 
@@ -341,6 +370,7 @@ impl SidebarView {
     fn open_host(&mut self, w: WorkspaceId, h: HostId, cx: &mut Context<Self>) {
         if self.shown(cx) != Some(w) {
             AppSettings::update(cx, |s| s.sidebar_workspace = Some(w));
+            self.keep_shown(cx);
         }
         cx.emit(SidebarEvent::OpenHost(w, h));
     }

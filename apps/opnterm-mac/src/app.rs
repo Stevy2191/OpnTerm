@@ -1503,11 +1503,16 @@ impl Shell {
     }
 
     /// The workspace whose snippets the panel lists: the active host tab's,
-    /// else the first one.
+    /// else the open one.
     fn snippet_workspace(&self, cx: &App) -> Option<WorkspaceId> {
         let tab = self.workbench.read(cx).active_tab();
         tab.and_then(|t| self.host_tabs.get(&t).map(|h| h.workspace))
-            .or_else(|| self.data.read(cx).workspaces().first().map(|w| w.id))
+            .or_else(|| {
+                opnterm_state::shown_workspace(
+                    &self.data.read(cx).views(),
+                    AppSettings::get(cx).sidebar_workspace,
+                )
+            })
     }
 
     /// Updates what the Snippets panel shows for the active tab.

@@ -871,7 +871,17 @@ mod tests {
             "my-switch (made in the apps)"
         );
         let ids: Vec<String> = profile_choices().into_iter().map(|c| c.0).collect();
-        assert_eq!(ids, ["cisco-ios", "junos", "linux", "macos", "windows"]);
+        assert_eq!(
+            ids,
+            [
+                "cisco-ios",
+                "edgeswitch",
+                "junos",
+                "linux",
+                "macos",
+                "windows"
+            ]
+        );
         assert_eq!(profile_name("linux").as_deref(), Some("Linux"));
     }
 

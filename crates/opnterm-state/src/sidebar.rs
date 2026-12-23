@@ -148,16 +148,33 @@ pub fn workspace_groups(views: &[WorkspaceView]) -> Vec<WorkspaceGroup> {
 }
 
 /// The workspace that is open: the saved one while it is still here, else
-/// the first of the menu's workspaces (the local one when there is one).
+/// the first of the menu's workspaces (the local one when there is one). If
+/// the saved one is gone and that first one is locked, an unlocked account's
+/// workspace comes before it: nobody is asked for a password they don't need.
 pub fn shown_workspace(views: &[WorkspaceView], saved: Option<WorkspaceId>) -> Option<WorkspaceId> {
-    let groups = workspace_groups(views);
-    let mut all = groups
-        .iter()
-        .flat_map(|g| g.workspaces.iter().map(|(id, _)| *id));
-    match saved {
-        Some(w) if views.iter().any(|v| v.workspace.id == w) => Some(w),
-        _ => all.next(),
+    let find = |w: WorkspaceId| views.iter().find(|v| v.workspace.id == w);
+    if let Some(w) = saved.filter(|w| find(*w).is_some()) {
+        return Some(w);
     }
+    let first = workspace_groups(views)
+        .iter()
+        .flat_map(|g| g.workspaces.iter().map(|(id, _)| *id))
+        .next()?;
+    if saved.is_some() && find(first).is_some_and(|v| v.locked) {
+        let open = views.iter().find(|v| v.account.is_some() && !v.locked);
+        return Some(open.map_or(first, |v| v.workspace.id));
+    }
+    Some(first)
+}
+
+/// The workspace to open when the open one, of account `account`, is gone:
+/// the account's first. The one made at sign-in is replaced by the account's
+/// own at the first sync. `None` when the account is gone too, or locked.
+pub fn same_account_workspace(views: &[WorkspaceView], account: AccountId) -> Option<WorkspaceId> {
+    views
+        .iter()
+        .find(|v| !v.locked && v.account.as_ref().is_some_and(|a| a.id == account))
+        .map(|v| v.workspace.id)
 }
 
 /// One entry of the workspace switcher's dropdown.

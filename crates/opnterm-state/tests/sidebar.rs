@@ -502,6 +502,44 @@ fn the_shown_workspace_falls_back_to_the_first_when_gone() {
     assert_eq!(shown_workspace(&[], Some(lab)), None);
 }
 
+/// A locked local vault doesn't come up in place of a workspace that is
+/// gone while an account is unlocked.
+#[test]
+fn a_shown_workspace_that_is_gone_gives_way_to_an_unlocked_account() {
+    let mut views = mixed();
+    let gone = Some(WorkspaceId::new());
+    for v in &mut views {
+        v.locked = true;
+    }
+    let i = views.iter().position(|v| v.account.is_some()).unwrap();
+    views[i].locked = false;
+    assert_eq!(shown_workspace(&views, gone), Some(views[i].workspace.id));
+    // Nothing was picked yet, or the account is locked too: the first.
+    let first = shown_workspace(&views, None);
+    assert_ne!(first, Some(views[i].workspace.id));
+    views[i].locked = true;
+    assert_eq!(shown_workspace(&views, gone), first);
+}
+
+/// The workspace made at sign-in is replaced by the account's own at the
+/// first sync: the account stays open, also with an unlocked local vault.
+#[test]
+fn an_account_stays_open_when_its_workspace_is_replaced() {
+    let mut views = mixed();
+    let i = views.iter().position(|v| v.account.is_some()).unwrap();
+    let account = views[i].account.as_ref().unwrap().id;
+    assert_eq!(
+        same_account_workspace(&views, account),
+        Some(views[i].workspace.id)
+    );
+    let other = opnterm_core::ids::AccountId(uuid::Uuid::new_v4());
+    assert_eq!(same_account_workspace(&views, other), None);
+    for v in &mut views {
+        v.locked = true;
+    }
+    assert_eq!(same_account_workspace(&views, account), None);
+}
+
 #[test]
 fn one_workspace_shows_only_it_but_search_looks_everywhere() {
     let w1 = ws("Home", WorkspaceKind::Local);

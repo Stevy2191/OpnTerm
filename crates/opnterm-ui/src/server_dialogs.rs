@@ -29,6 +29,7 @@ use opnterm_sync::{
 use opnterm_vault::KdfParams;
 use zeroize::Zeroizing;
 
+use crate::AppSettings;
 use crate::dialogs::Dismissed;
 use crate::modal::ModalLayer;
 use crate::offload::spawn_async;
@@ -532,6 +533,9 @@ impl AddWorkspaceDialog {
         match saved {
             Ok(ws) => {
                 self.saved = true;
+                // It is unlocked: open it, not a workspace that may still
+                // ask for a password.
+                AppSettings::update(cx, |s| s.sidebar_workspace = Some(ws));
                 if let Some(a) = self.data.read(cx).account_of(ws) {
                     ServerSessions::insert(a, LiveSession::new(client, session), cx);
                 }
