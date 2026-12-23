@@ -130,6 +130,22 @@ fn pick<T: Clone>(
     unreachable!("app defaults set every inheritable field")
 }
 
+/// Whether the sudo password is offered: as set; where nobody set it, a
+/// saved sudo password (the host's or a folder's) is there to be offered.
+fn offer_sudo(layers: &[(&HostSettings, Source)]) -> Sourced<bool> {
+    let set = pick(layers, |s| &s.sudo_autofill);
+    if set.source != Source::App {
+        return set;
+    }
+    layers
+        .iter()
+        .find(|(s, _)| s.about.sudo_password.is_some())
+        .map_or(set, |(_, source)| Sourced {
+            value: true,
+            source: *source,
+        })
+}
+
 fn resolve_credential(
     layers: &[(&HostSettings, Source)],
     credentials: &[Credential],
@@ -186,7 +202,7 @@ pub fn resolve(
         font_size: pick(&layers, |s| &s.font_size),
         log_session: pick(&layers, |s| &s.log_session),
         tmux: pick(&layers, |s| &s.tmux),
-        sudo_autofill: pick(&layers, |s| &s.sudo_autofill),
+        sudo_autofill: offer_sudo(&layers),
         metrics: pick(&layers, |s| &s.metrics),
         jump_host: pick(&layers, |s| &s.jump_host),
         proxy_command: pick(&layers, |s| &s.proxy_command),

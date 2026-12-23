@@ -621,3 +621,24 @@ fn monitor_scope_resolves_host_folder_defaults_app() {
         "the app default is on, every 60 s"
     );
 }
+
+/// A saved sudo password is offered without a second switch: the host's
+/// own, else the nearest folder's. Turned off on purpose, it stays off.
+#[test]
+fn a_saved_sudo_password_is_offered() {
+    use opnterm_core::secret::Secret;
+    let w = ws();
+    let mut f = folder(&w, "Lab", None);
+    let mut h = host(&w, Some(f.id));
+    let on = |h: &Host, f: &Folder, w: &Workspace| {
+        let e = resolve(h, &[f], w, &[]).sudo_autofill;
+        (e.value, e.source)
+    };
+    assert_eq!(on(&h, &f, &w), (false, Source::App));
+    f.defaults.about.sudo_password = Some(Secret::from("folder-pw"));
+    assert_eq!(on(&h, &f, &w), (true, Source::Folder(f.id)));
+    h.settings.about.sudo_password = Some(Secret::from("own-pw"));
+    assert_eq!(on(&h, &f, &w), (true, Source::Host));
+    f.defaults.sudo_autofill = Inheritable::Value(false);
+    assert_eq!(on(&h, &f, &w), (false, Source::Folder(f.id)));
+}
