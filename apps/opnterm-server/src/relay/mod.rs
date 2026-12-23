@@ -258,7 +258,7 @@ pub(crate) async fn resolve(
     let mut first_refusal = None;
     let mut ok = Vec::new();
     for a in found {
-        match relay.policy.refuses(a.ip()) {
+        match relay.policy.refuses_at(a.ip(), port) {
             None => {
                 if !ok.contains(&a) {
                     ok.push(a);

@@ -587,7 +587,10 @@ finds their way in the other:
   stay signed in after the browser closes too, for as long as the admin allows (30
   days unless changed in **Settings → Users and invites**; 0 there turns it off, and
   a shorter period also applies to browsers already remembered). The vault still
-  opens only with the master password or the passkey.
+  opens only with the master password or the passkey. After unlocking, the page offers
+  the tabs and splits you had (**Open again**): sessions kept on the server and tmux
+  sessions go on, others connect anew. Before a reload or closing the page ends a
+  terminal, the browser asks.
 
 - **Encryption still happens in the browser.** The master password, the vault and the
   SSH keys exist only in the browser tab, and SSH sessions are encrypted from the tab
@@ -737,17 +740,25 @@ release's tag gives the same files.
 Any signed-in user can ask the server to connect somewhere, so by default it refuses
 addresses only the server itself can reach: loopback, link-local (which holds the
 cloud metadata service at 169.254.169.254), multicast and reserved ranges, the
-server's own addresses and, in Docker, the container's networks (and with them the
-Docker host's gateway address). An IPv6 address that carries an IPv4 one (NAT64,
+server's own addresses (except over SSH, below) and, in Docker, the container's
+networks (and with them the Docker host's gateway address). An IPv6 address that carries an IPv4 one (NAT64,
 6to4) is checked as that IPv4 address too. Everything else, your LAN included, is
-allowed: users can reach any machine the server can. **On a cloud server or a shared
+allowed: users can reach any machine the server can.
+
+The machine the server runs on can be a host like any other: its own address is
+reached on port 22, so you can add it, open a terminal on it and see its metrics. It
+still asks for a login. Its other ports stay refused, because a service that listens
+only for the machine itself may trust whoever reaches it. If its SSH is on another
+port, list its address in `OPNTERM_RELAY_ALLOW`.
+
+**On a cloud server or a shared
 network, set `OPNTERM_RELAY_ALLOW`** to the networks your hosts are on, so nobody can
 reach the provider's or your other internal services through it. Change these with
 lines in `/opt/opnterm/.env`, then `docker compose up -d` in `/opt/opnterm`:
 
 | Setting | Default | What it does |
 |---|---|---|
-| `OPNTERM_RELAY_ALLOW` | empty | Networks to allow, such as `192.168.1.0/24, 10.0.5.0/24`. When set, only these, and the built-in rules no longer apply (list a host on the server's own machine here to reach it). |
+| `OPNTERM_RELAY_ALLOW` | empty | Networks to allow, such as `192.168.1.0/24, 10.0.5.0/24`. When set, only these, and the built-in rules no longer apply (the server's own machine is then reached only if its address is listed). |
 | `OPNTERM_RELAY_DENY` | empty | Networks never to connect to; wins over the allow list. |
 | `OPNTERM_RELAY_PORTS` | any | Ports to allow, such as `22, 23, 2200-2299`. |
 | `OPNTERM_RELAY_TELNET` | `true` | `false` turns Telnet off in the browser. |
@@ -1024,8 +1035,8 @@ port it is plugged into. Drawn in the page, in the skin's colours.
   mark remembered devices as heard. The server then listens on `OPNTERM_PORT` of
   the machine itself (on 127.0.0.1 behind the bundled Caddy, which runs with host
   networking too), tunnels on the server listen on 127.0.0.1 only, and tunnels
-  can't be published. The relay then refuses only the machine's own addresses,
-  not the networks they are on.
+  can't be published. The relay then refuses only the machine's own addresses
+  (except its SSH, port 22), not the networks they are on.
 - **Passive capture** (`install.sh --capture yes`, host networking only): a small
   helper, `opnterm-capture`, hears ARP and DHCP requests (not in promiscuous
   mode), so devices are noticed between scans, with the hostname and vendor a DHCP
