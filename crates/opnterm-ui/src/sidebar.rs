@@ -19,7 +19,7 @@ use opnterm_core::bulk_edit::BulkEdit;
 use opnterm_core::files::{ClickMode, click_selection};
 use opnterm_core::ids::{AccountId, FolderId, HostId, WorkspaceId};
 use opnterm_core::main_layout::{
-    CardHas, DRAWER, HostAction, LOCAL_LABEL, MORE_MENU, card_actions, fit_actions,
+    CardHas, DRAWER, HostAction, LOCAL_LABEL, card_actions, fit_actions,
 };
 use opnterm_core::model::{Folder, Protocol};
 use opnterm_core::order::NodeRef;
@@ -155,7 +155,7 @@ enum MenuTarget {
 struct ContextMenu {
     position: Point<Pixels>,
     target: MenuTarget,
-    /// A host card's More button: only the [`MORE_MENU`] items.
+    /// A host card's More button: only the [`opnterm_core::main_layout::MORE_MENU`] items.
     more: bool,
 }
 
@@ -1256,7 +1256,7 @@ impl SidebarView {
     }
 
     /// A host card's More button: Edit, Duplicate, Move to workspace, New
-    /// host, Rename, Delete, Export ([`MORE_MENU`]).
+    /// host, Rename, Delete, Export ([`opnterm_core::main_layout::MORE_MENU`]).
     fn open_more_menu(
         &mut self,
         w: WorkspaceId,
@@ -2172,7 +2172,11 @@ impl SidebarView {
         let items: Vec<(MenuItem, String)> = match menu.target {
             MenuTarget::Node(_, NodeRef::Host(_)) if menu.more => {
                 let mut items = host_menu_rest(s);
-                debug_assert_eq!(items.len(), MORE_MENU.len());
+                if let MenuTarget::Node(w, NodeRef::Host(h)) = menu.target
+                    && crate::save_config::offered(self.data.read(cx), w, h)
+                {
+                    items.push((MenuItem::SaveConfig, "Save config".into()));
+                }
                 // Only the desktop has the page, so it is not in the
                 // shared list.
                 if self.menu_address(menu.target, cx).is_some() {
@@ -2824,5 +2828,22 @@ mod tests {
         assert_eq!(deep.first(), Some(&HostAction::Terminal));
         assert_eq!(deep.last(), Some(&HostAction::More));
         assert!(deep.len() <= button_room(9).max(2));
+    }
+
+    /// The menu has what the shared list says, in its order, besides
+    /// Select, which only this list has.
+    #[test]
+    fn a_cards_more_menu_follows_the_shared_list() {
+        let theme = opnterm_skin::Strings::default();
+        let names: Vec<String> = host_menu_rest(&theme)
+            .into_iter()
+            .filter(|(i, _)| *i != MenuItem::Select)
+            .map(|(_, t)| t)
+            .collect();
+        let shared = opnterm_core::main_layout::MORE_MENU;
+        assert_eq!(names.len(), shared.len(), "{names:?}");
+        for (name, shared) in names.iter().zip(shared) {
+            assert!(name.starts_with(shared), "{name} is not {shared}");
+        }
     }
 }

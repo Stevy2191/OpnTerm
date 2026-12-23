@@ -645,10 +645,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 - A config that is the same as the last one saved is not saved again: the run says
   "Unchanged since" and when. Times and counters that change on every read are left
   out of the file.
-- Works for the switch and router kinds under **Device type** that OpnTerm knows how to
-  read. A host counts as a switch by its device type: set it on the host or its folder,
-  or let the first terminal recognise it. A config that comes back incomplete, or as an
-  error, is never saved.
+- Works for **Cisco IOS** and **UniFi EdgeSwitch**. A folder saves the hosts whose
+  **Device type** is set to one of those, on the host or on a folder; on a single host
+  it works with Auto-detect too. A config that comes back incomplete, or as an error,
+  is never saved.
 - The config and the passwords are not shown in the run and not kept in its history.
   The files themselves are plain text and hold password hashes and community names, so
   keep them somewhere private.

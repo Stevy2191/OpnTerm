@@ -89,6 +89,8 @@ thread_local! {
     static PICKED: ArcRwSignal<Option<ScriptId>> = ArcRwSignal::new(None);
     /// The hosts Run again checks in the new run form (#108).
     static PICKED_HOSTS: ArcRwSignal<Option<Vec<HostId>>> = ArcRwSignal::new(None);
+    /// The run the page is to show, one started elsewhere (#161).
+    static SHOW: ArcRwSignal<Option<Uuid>> = ArcRwSignal::new(None);
 }
 
 fn history() -> ArcRwSignal<LocalHistory> {
@@ -305,8 +307,17 @@ pub(crate) fn start_built_in(
         stop: Stop::default(),
         save,
     };
-    start(ctx, live);
-    open(ctx, None);
+    leptos::task::spawn_local(async move {
+        // The history first: loading it later would drop this run. It needs
+        // the account, which the sync of a changed setting may have.
+        if crate::server_page::net_when_free(ctx).await.is_none() {
+            return ctx.note.set(Some(crate::server_page::BUSY.into()));
+        }
+        load(ctx);
+        let id = start(ctx, live);
+        SHOW.with(|s| s.set(Some(id)));
+        open(ctx, None);
+    });
 }
 
 fn cancel(ctx: Ctx, id: Uuid) {
@@ -1119,6 +1130,15 @@ pub(crate) fn RunsPage() -> impl IntoView {
     let new_run = RwSignal::new(
         hist.with_untracked(|h| h.runs.is_empty()) || PICKED.with(|p| p.get_untracked().is_some()),
     );
+    let show = SHOW.with(Clone::clone);
+    Effect::new(move || {
+        if let Some(id) = show.get() {
+            show.set(None);
+            picked.set(Some(id));
+            shown_host.set(0);
+            new_run.set(false);
+        }
+    });
     let filter = RwSignal::new(RunFilter::default());
     // This browser's runs, the account's (#108) and the scheduled ones.
     let all = Memo::new(move |_| {

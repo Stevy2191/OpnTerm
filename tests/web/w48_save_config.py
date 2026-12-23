@@ -17,6 +17,7 @@ from fake_switch import ENABLE, FakeSwitch  # noqa: E402
 
 FOLDER = "w48-%d" % os.getpid()
 SWITCHES = [FakeSwitch("core-sw-01"), FakeSwitch("edge-sw-02")]
+BOTH = "Save the configs of 2 switches?"
 SECRETS = [ENABLE, "$1$made", "hostname ", "switchport"]
 
 
@@ -74,10 +75,19 @@ def logs(b):
     return out
 
 
-def save_configs(b, question):
+def answer(b, question, button, shot=None):
+    """Answers the page's own question `question` with `button`."""
+    b.wait("(document.querySelector('.modal.confirm .modal-title')?.innerText || '') == %s" % json.dumps(question),
+           question)
+    if shot:
+        b.shot(shot)
+    assert b.js("document.querySelector('.modal.confirm .confirm-yes').innerText.trim()") == button
+    b.js("document.querySelector('.modal.confirm .confirm-yes').click()")
+
+
+def save_configs(b):
     b.row_menu("ATS", "Save configs…")
-    b.wait("(document.querySelector('.dialog')?.innerText || '').includes(%s)" % json.dumps(question), "the question")
-    b.click(".dialog button", "Save config" if "1 switch" in question else "Save configs")
+    answer(b, BOTH, "Save configs")
 
 
 with Browser(1300, 900) as b:
@@ -104,19 +114,16 @@ with Browser(1300, 900) as b:
         closed(b, "the switch saved")
     print("1 two switches in a folder, and two destinations")
 
+    b.js("window.__autoconfirm = false")
     # Nowhere to save to yet: the message leads to the setting.
     b.row_menu("core-sw-01", "Save config")
-    b.wait("(document.querySelector('.dialog')?.innerText || '').includes('Choose where configs are saved first.')",
-           "what is missing")
-    b.shot("w48-1-not-set.png")
-    b.click(".dialog button", "Choose now")
+    answer(b, "Choose where configs are saved first.", "Choose now", "w48-1-not-set.png")
     b.wait("!!window.__top()?.querySelector('.save-configs')", "the editor at the setting")
     b.cancel()
     closed(b, "the editor closed")
     # No switch is known in the folder: its device type says so.
     b.row_menu("ATS", "Save configs…")
-    b.wait("(document.querySelector('.dialog')?.innerText || '').includes('No switches to save')", "no switches")
-    b.click(".dialog button", "Choose now")
+    answer(b, "No switches to save in this folder.", "Choose now")
     b.wait("!!window.__top()?.querySelector('.save-configs')", "the folder's editor at the setting")
     b.js("window.__pick('Device type', 'Cisco IOS')")
     b.js("window.__pick('Save configs to', 'Lab SFTP')")
@@ -133,7 +140,7 @@ with Browser(1300, 900) as b:
     closed(b, "the folder's settings saved")
     print("2 the messages lead to the setting, which checks what is typed")
 
-    save_configs(b, "Save the configs of 2 switches?")
+    save_configs(b)
     o = outcome(b, 1)
     got = logs(b)
     assert all("The switch refused the enable password. Set it as the host's sudo password." in x for x in got), got
@@ -145,7 +152,7 @@ with Browser(1300, 900) as b:
     b.js("window.__set('Sudo password', %s)" % json.dumps(ENABLE))
     b.save()
     closed(b, "the password saved")
-    save_configs(b, "Save the configs of 2 switches?")
+    save_configs(b)
     assert outcome(b, 2) == "Done", logs(b)
     got = logs(b)
     assert all("Saved Switch Configs/ATS/" in x for x in got), got
@@ -159,7 +166,7 @@ with Browser(1300, 900) as b:
 
     time.sleep(1.1)  # another {time}
     SWITCHES[1].vlan = 20
-    save_configs(b, "Save the configs of 2 switches?")
+    save_configs(b)
     assert outcome(b, 3) == "Done", logs(b)
     got = logs(b)
     assert "Unchanged since " in got[0] and "Saved " in got[1], got
@@ -169,9 +176,7 @@ with Browser(1300, 900) as b:
 
     # Run again asks the same question.
     b.js("document.querySelector('#run-again').click()")
-    b.wait("(document.querySelector('.dialog')?.innerText || '').includes('Save the configs of 2 switches?')",
-           "Run again's question")
-    b.click(".dialog button", "Save configs")
+    answer(b, BOTH, "Save configs")
     outcome(b, 4)
     assert all("Unchanged since " in x for x in logs(b))
     print("6 Run again saves them again")

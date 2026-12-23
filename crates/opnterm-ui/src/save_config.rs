@@ -206,5 +206,6 @@ fn start(data: &Entity<AppData>, w: WorkspaceId, hosts: Vec<HostId>, cx: &mut Ap
         runs::start(&run_on, req, cx);
         true
     });
-    cx.dispatch_action(&crate::OpenRuns);
+    // After this click: while the window handles it, the action is lost.
+    cx.defer(|cx| cx.dispatch_action(&crate::OpenRuns));
 }
