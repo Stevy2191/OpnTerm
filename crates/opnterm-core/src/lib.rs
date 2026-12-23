@@ -73,6 +73,7 @@ pub mod wake;
 pub mod words;
 pub mod workspace_key;
 pub mod workspace_names;
+pub mod zip_stream;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

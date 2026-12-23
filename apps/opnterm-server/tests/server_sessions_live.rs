@@ -593,7 +593,7 @@ fn port_forwards_keep_a_tab_on_the_device_that_runs_them() {
 }
 
 #[test]
-fn the_admins_switches_hold_sessions_by_host_id() {
+fn an_old_apps_off_switch_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (s, a, me) = server(dir.path(), &[]);
     let m = moved::Moved::new(&s, &a, me);
@@ -610,18 +610,13 @@ fn the_admins_switches_hold_sessions_by_host_id() {
     let count = || running(&s, &a)["sessions"].as_array().unwrap().len();
     let (st, v) = start_host(&s, &a, host, json!({}));
     assert_eq!((st, v["status"].as_str()), (200, Some("started")), "{v}");
-    // Saving the settings with it still on ends none of these.
-    switch(true);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(count(), 1, "still on");
+    // Everyone may use everything (0.7.2): an older app can still send the
+    // switch, and it does nothing.
     switch(false);
-    wait_for("the session to end", || count() == 0);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(count(), 1, "still running");
     let (st, v) = start_host(&s, &a, host, json!({}));
-    assert_eq!(
-        (st, v["code"].as_str()),
-        (403, Some("server_sessions_off")),
-        "{v}"
-    );
+    assert_eq!((st, v["status"].as_str()), (200, Some("started")), "{v}");
 }
 
 #[test]

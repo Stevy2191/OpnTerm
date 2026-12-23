@@ -5444,6 +5444,7 @@ version = "0.7.2"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "crc32fast",
  "fractional_index",
  "ipnet",
  "opnterm-proto",
@@ -5455,6 +5456,7 @@ dependencies = [
  "tokio",
  "uuid",
  "zeroize",
+ "zip",
 ]
 
 [[package]]

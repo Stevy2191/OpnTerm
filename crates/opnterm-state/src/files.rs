@@ -11,9 +11,10 @@ use opnterm_core::files::{FileEntry, FileKind};
 
 // The parts the web client shares live in opnterm-core.
 pub use opnterm_core::files::{
-    Direction, History, SortBy, TransferRow, TransferState, ancestors, breadcrumbs, bytes_text,
-    delete_question, items_text, mode_text, remote_join, remote_parent, remote_resolve,
-    shown_entries, size_text, sort_entries, tile_subtitle, transfers_summary, visible_entries,
+    ClickMode, Direction, History, SortBy, TransferRow, TransferState, all_chosen, ancestors,
+    breadcrumbs, bytes_text, click_selection, delete_question, items_text, mode_text, remote_join,
+    remote_parent, remote_resolve, selection_summary, shown_entries, size_text, sort_entries,
+    tile_subtitle, toggle_all, transfers_summary, visible_entries,
 };
 
 /// "Today 09:12", "Yesterday", "Nov 27", or "Nov 27, 2024" for other years,
@@ -240,69 +241,4 @@ pub fn remote_changed(opened: FileStamp, now: FileStamp) -> bool {
 pub fn clock_text(t: SystemTime) -> String {
     let t: DateTime<Local> = t.into();
     t.format("%H:%M").to_string()
-}
-
-/// How a click changes a multi-selection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClickMode {
-    /// A plain click: just this item.
-    Single,
-    /// ⌘-click (Ctrl-click on Linux): add or remove this item.
-    Toggle,
-    /// Shift-click: everything from the anchor to this item, in view order.
-    Range,
-}
-
-/// The items chosen after clicking `clicked` (names in `order`, the order
-/// shown), given the current choice and its anchor. Returns the new choice
-/// (in view order) and the new anchor.
-pub fn click_selection(
-    chosen: &[String],
-    anchor: Option<&str>,
-    order: &[String],
-    clicked: &str,
-    mode: ClickMode,
-) -> (Vec<String>, Option<String>) {
-    let pos = |n: &str| order.iter().position(|o| o == n);
-    let in_order = |set: &[String]| -> Vec<String> {
-        order.iter().filter(|o| set.contains(o)).cloned().collect()
-    };
-    match mode {
-        ClickMode::Single => (vec![clicked.to_string()], Some(clicked.to_string())),
-        ClickMode::Toggle => {
-            let mut set = chosen.to_vec();
-            if let Some(i) = set.iter().position(|n| n == clicked) {
-                set.remove(i);
-                let anchor = set.last().cloned();
-                (in_order(&set), anchor)
-            } else {
-                set.push(clicked.to_string());
-                (in_order(&set), Some(clicked.to_string()))
-            }
-        }
-        ClickMode::Range => match (anchor.and_then(pos), pos(clicked)) {
-            (Some(a), Some(b)) => {
-                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-                (order[lo..=hi].to_vec(), anchor.map(str::to_string))
-            }
-            _ => (vec![clicked.to_string()], Some(clicked.to_string())),
-        },
-    }
-}
-
-/// "3 items selected · 12 MB".
-pub fn selection_summary(entries: &[FileEntry], chosen: &[String]) -> Option<String> {
-    if chosen.len() < 2 {
-        return None;
-    }
-    let bytes: u64 = entries
-        .iter()
-        .filter(|e| chosen.contains(&e.name) && !e.is_folder())
-        .filter_map(|e| e.size)
-        .sum();
-    let mut s = format!("{} items selected", chosen.len());
-    if bytes > 0 {
-        s.push_str(&format!(" \u{b7} {}", bytes_text(bytes)));
-    }
-    Some(s)
 }

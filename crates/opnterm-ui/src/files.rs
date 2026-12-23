@@ -22,10 +22,10 @@ use opnterm_core::files::{FileEntry, FileKind};
 use opnterm_core::words::{FILE_MANAGER, THIS_COMPUTER, THIS_COMPUTER_TITLE};
 use opnterm_state::{
     ClickMode, Direction, EDIT_MAX_BYTES, FileStamp, History, SortBy, TransferRow, TransferState,
-    ancestors, breadcrumbs, click_selection, delete_question, edit_copy_path, items_text,
-    local_display, local_resolve, mode_text, modified_text, read_local_dir, remote_changed,
-    remote_join, remote_parent, remote_resolve, selection_summary, shown_entries, size_text,
-    stamp_of, tile_subtitle, transfers_summary, visible_entries,
+    all_chosen, ancestors, breadcrumbs, click_selection, delete_question, edit_copy_path,
+    items_text, local_display, local_resolve, mode_text, modified_text, read_local_dir,
+    remote_changed, remote_join, remote_parent, remote_resolve, selection_summary, shown_entries,
+    size_text, stamp_of, tile_subtitle, toggle_all, transfers_summary, visible_entries,
 };
 
 use crate::dialogs::{ConfirmDialog, NameDialog};
@@ -172,6 +172,13 @@ impl<P> Pane<P> {
         } else {
             self.chosen.iter().any(|c| c == name)
         }
+    }
+
+    /// Chooses every one of `order`, or nothing when all are chosen.
+    fn choose_all(&mut self, order: &[String]) {
+        let all = toggle_all(&self.chosen_names(), order);
+        self.selected = all.first().cloned();
+        self.chosen = if all.len() > 1 { all } else { Vec::new() };
     }
 
     /// Chooses just `name` (or nothing).
@@ -924,13 +931,57 @@ impl FilesView {
         } else {
             ClickMode::Single
         };
-        let order: Vec<String> = match side {
+        self.choose(side, name, mode, cx);
+    }
+
+    /// The names a side shows, in order.
+    fn shown_names(&self, side: Side, cx: &Context<Self>) -> Vec<String> {
+        match side {
             Side::Local => visible_entries(&self.local.entries, self.show_hidden),
             Side::Remote => self.server_shown(cx),
         }
         .into_iter()
         .map(|e| e.name)
-        .collect();
+        .collect()
+    }
+
+    /// The tick box above the list: everything shown, or nothing.
+    fn choose_all(&mut self, side: Side, cx: &mut Context<Self>) {
+        let order = self.shown_names(side, cx);
+        self.active = side;
+        match side {
+            Side::Local => self.local.choose_all(&order),
+            Side::Remote => self.server.choose_all(&order),
+        }
+        cx.notify();
+    }
+
+    /// The tick box of an item: adds or removes it, with Shift everything
+    /// from the last one.
+    fn tick_box(
+        &self,
+        side: Side,
+        id: (&'static str, usize),
+        name: String,
+        chosen: bool,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        checkbox(id, chosen, true, gpui::Empty, theme)
+            .flex_shrink_0()
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                let mode = if ev.modifiers().shift {
+                    ClickMode::Range
+                } else {
+                    ClickMode::Toggle
+                };
+                this.choose(side, name.clone(), mode, cx);
+            }))
+    }
+
+    fn choose(&mut self, side: Side, name: String, mode: ClickMode, cx: &mut Context<Self>) {
+        let order = self.shown_names(side, cx);
         self.active = side;
         let (current, anchor_now) = match side {
             Side::Local => (self.local.chosen_names(), self.local.selected.clone()),
@@ -1551,6 +1602,7 @@ impl FilesView {
             Side::Local => selection_summary(&self.local.entries, &selected),
             Side::Remote => selection_summary(&self.server.entries, &selected),
         };
+        let chosen_count = selected.len();
         let active = self.active == side;
         let id_base = match side {
             Side::Local => "local",
@@ -1667,6 +1719,8 @@ impl FilesView {
             };
             // Row 0 is "..", then the entries.
             let count = entries.len() + 1;
+            let order: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+            let all = all_chosen(&selected, &order);
             let rows = Rc::new(entries);
             let theme_c = theme.clone();
             let list = uniform_list(
@@ -1710,6 +1764,18 @@ impl FilesView {
                         .text_color(theme.text_muted)
                         .border_b_1()
                         .border_color(theme.border)
+                        .child(
+                            checkbox(
+                                SharedString::from(format!("{id_base}-tick-all")),
+                                all,
+                                !order.is_empty(),
+                                gpui::Empty,
+                                theme,
+                            )
+                            .flex_shrink_0()
+                            .tooltip(tooltip("Select everything"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose_all(side, cx))),
+                        )
                         .child(col_head("Name", None))
                         .child(col_head("Size", Some(72.0)))
                         .child(col_head("Modified", Some(110.0)))
@@ -1732,6 +1798,14 @@ impl FilesView {
                 .child(body);
         }
         let searching = !self.search.read(cx).text().trim().is_empty();
+        let link = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .text_color(theme.accent)
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme.text))
+                .child(label)
+        };
         div()
             .flex()
             .flex_col()
@@ -1769,7 +1843,22 @@ impl FilesView {
                     .border_color(theme.border)
                     .text_size(px(11.5))
                     .text_color(theme.text_muted)
-                    .child(summary.unwrap_or_else(|| items_text(shown_count, total, searching))),
+                    .flex()
+                    .flex_row()
+                    .gap(px(10.0))
+                    .child(summary.unwrap_or_else(|| items_text(shown_count, total, searching)))
+                    .when(shown_count > chosen_count, |d| {
+                        d.child(
+                            link("files-all", "Select all").on_click(
+                                cx.listener(move |this, _, _, cx| this.choose_all(side, cx)),
+                            ),
+                        )
+                    })
+                    .when(chosen_count > 0, |d| {
+                        d.child(link("files-clear", "Clear").on_click(
+                            cx.listener(move |this, _, _, cx| this.select(side, None, cx)),
+                        ))
+                    }),
             )
     }
 
@@ -2053,6 +2142,21 @@ impl FilesView {
             grid = grid.child(
                 div()
                     .id(("tile", i))
+                    .relative()
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(6.0))
+                            .left(px(6.0))
+                            .child(self.tick_box(
+                                Side::Remote,
+                                ("gtick", i),
+                                e.name.clone(),
+                                is_sel,
+                                theme,
+                                cx,
+                            )),
+                    )
                     .flex()
                     .flex_col()
                     .items_center()
@@ -2310,6 +2414,7 @@ impl FilesView {
             // "..": up one folder.
             return row
                 .text_color(theme.text_muted)
+                .child(div().w(px(15.0)).flex_shrink_0())
                 .child("..")
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                     this.active = side;
@@ -2343,67 +2448,72 @@ impl FilesView {
         };
         let clicked = e.clone();
         let menu_entry = e.clone();
+        let tick_id = match side {
+            Side::Local => "ltick",
+            Side::Remote => "rtick",
+        };
         let drop_folder = e.is_folder().then(|| e.name.clone());
-        row.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(6.0))
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .w(px(10.0))
-                        .flex_shrink_0()
-                        .text_color(theme.text_muted)
-                        .child(icon),
+        row.child(self.tick_box(side, (tick_id, index), e.name.clone(), selected, theme, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .w(px(10.0))
+                            .flex_shrink_0()
+                            .text_color(theme.text_muted)
+                            .child(icon),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .when(e.is_hidden(), |d| d.text_color(theme.text_muted))
+                            .child(name),
+                    ),
+            )
+            .child(cell(size_text(&e), 72.0))
+            .child(cell(modified_text(e.modified, now), 110.0))
+            .when(side == Side::Remote, |d| {
+                d.child(
+                    cell(mode_text(&e), 92.0)
+                        .font_family(theme.mono_font.clone())
+                        .text_size(px(11.5)),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .when(e.is_hidden(), |d| d.text_color(theme.text_muted))
-                        .child(name),
-                ),
-        )
-        .child(cell(size_text(&e), 72.0))
-        .child(cell(modified_text(e.modified, now), 110.0))
-        .when(side == Side::Remote, |d| {
-            d.child(
-                cell(mode_text(&e), 92.0)
-                    .font_family(theme.mono_font.clone())
-                    .text_size(px(11.5)),
-            )
-        })
-        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-            this.focus.focus(window, cx);
-            this.click(side, clicked.name.clone(), &ev.modifiers(), cx);
-            if ev.click_count() >= 2 {
-                this.activate(side, &clicked, cx);
-            }
-        }))
-        .when(side == Side::Remote, |d| {
-            d.on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.open_item_menu(ev.position, menu_entry.clone(), cx)
-                }),
-            )
-        })
-        .when(side == Side::Remote && drop_folder.is_some(), |d| {
-            let soft = theme.accent;
-            let folder = drop_folder.clone().unwrap_or_default();
-            d.drag_over::<ExternalPaths>(move |st, _, _, _| st.border_1().border_color(soft))
-                .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
-                    cx.stop_propagation();
-                    let dest = remote_join(&this.server.path, &folder);
-                    this.upload_paths(paths.paths().to_vec(), dest, cx);
-                }))
-        })
-        .into_any_element()
+            })
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                this.focus.focus(window, cx);
+                this.click(side, clicked.name.clone(), &ev.modifiers(), cx);
+                if ev.click_count() >= 2 {
+                    this.activate(side, &clicked, cx);
+                }
+            }))
+            .when(side == Side::Remote, |d| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.open_item_menu(ev.position, menu_entry.clone(), cx)
+                    }),
+                )
+            })
+            .when(side == Side::Remote && drop_folder.is_some(), |d| {
+                let soft = theme.accent;
+                let folder = drop_folder.clone().unwrap_or_default();
+                d.drag_over::<ExternalPaths>(move |st, _, _, _| st.border_1().border_color(soft))
+                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                        cx.stop_propagation();
+                        let dest = remote_join(&this.server.path, &folder);
+                        this.upload_paths(paths.paths().to_vec(), dest, cx);
+                    }))
+            })
+            .into_any_element()
     }
 
     /// Files open in Mac apps: each saves back to the server.

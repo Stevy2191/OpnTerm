@@ -188,8 +188,8 @@ fn delete_questions() {
     let (t, b) = delete_question(&["old.log".into()], 0);
     assert_eq!(t, "Delete \u{201c}old.log\u{201d}?");
     assert_eq!(b, "This cannot be undone.");
-    let (t, b) = delete_question(&["a".into(), "b".into()], 1);
-    assert_eq!(t, "Delete 2 items?");
+    let (t, b) = delete_question(&["a".into(), "b".into(), "c".into()], 1);
+    assert_eq!(t, "Delete 2 files and 1 folder?");
     assert!(b.starts_with("Folders are deleted"));
 }
 
@@ -363,4 +363,29 @@ fn click_selection_modes() {
     // No anchor: acts like a plain click.
     let (c, _) = click_selection(&[], None, &order, "c", ClickMode::Range);
     assert_eq!(c, names(&["c"]));
+}
+
+#[test]
+fn the_delete_question_counts_files_and_folders() {
+    let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(delete_question(&n(&["a", "b"]), 0).0, "Delete 2 files?");
+    assert_eq!(delete_question(&n(&["a", "b"]), 2).0, "Delete 2 folders?");
+    assert_eq!(
+        delete_question(&n(&["a", "b", "c"]), 2).0,
+        "Delete 1 file and 2 folders?"
+    );
+}
+
+#[test]
+fn the_header_box_chooses_all_or_none() {
+    use opnterm_core::files::{download_name, toggle_all};
+    let n = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let shown = n(&["a", "b"]);
+    assert_eq!(toggle_all(&[], &shown), shown);
+    assert_eq!(toggle_all(&n(&["b"]), &shown), shown);
+    assert_eq!(toggle_all(&shown, &shown), n(&[]));
+    assert_eq!(toggle_all(&[], &[]), n(&[]));
+    assert_eq!(download_name("/var/log/", &shown), "log.zip");
+    assert_eq!(download_name("/", &shown), "Files.zip");
+    assert_eq!(download_name("/var/log", &n(&["nginx"])), "nginx.zip");
 }

@@ -465,6 +465,19 @@ async fn sftp_lists_transfers_renames_and_deletes() {
     assert_eq!(sftp.stat(&empty).await.unwrap().size, Some(0));
     assert!(sftp.create_file(&empty).await.is_err());
 
+    // Deleting a link to a folder deletes the link, not what is in the
+    // folder (listings show such a link as a folder).
+    let link = format!("{dir}/link");
+    sftp.exec_output(&format!("ln -s '{dir}/sub' '{link}'"))
+        .await
+        .unwrap();
+    let shown = sftp.list(&dir).await.unwrap();
+    let shown = shown.iter().find(|e| e.name == "link").unwrap();
+    assert_eq!(shown.kind, FileKind::Folder);
+    sftp.remove(&link, true).await.unwrap();
+    assert!(sftp.stat(&link).await.is_err());
+    assert!(sftp.stat(&empty).await.is_ok(), "the linked folder kept");
+
     // Delete the whole tree.
     sftp.remove(&dir, true).await.unwrap();
     assert!(sftp.stat(&dir).await.is_err());
