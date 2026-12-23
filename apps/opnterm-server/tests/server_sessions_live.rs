@@ -618,7 +618,7 @@ fn an_old_apps_off_switch_changes_nothing() {
     let count = || running(&s, &a)["sessions"].as_array().unwrap().len();
     let (st, v) = start_host(&s, &a, host, json!({}));
     assert_eq!((st, v["status"].as_str()), (200, Some("started")), "{v}");
-    // Everyone may use everything (0.7.2): an older app can still send the
+    // Everyone may use everything (0.7.3): an older app can still send the
     // switch, and it does nothing.
     switch(false);
     std::thread::sleep(Duration::from_millis(300));
