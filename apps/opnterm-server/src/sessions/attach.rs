@@ -100,6 +100,7 @@ pub async fn ticket(
     let r = state
         .live
         .get(&user.uid, id)
+        .filter(|r| !r.ending())
         .ok_or(AppError::code(ErrorCode::NotFound))?;
     match req.purpose {
         Purpose::Terminal if r.terminal.is_none() => {

@@ -349,7 +349,12 @@ pub async fn attach(
         };
         events(Event::Closed(why, reason));
     });
-    let session = Session::new(input_tx).on_server(net.clone(), running.id);
+    let mut session = Session::new(input_tx);
+    // Commands (the status bar's figures, tmux) need SSH: a Telnet host's
+    // session has nothing to run them on.
+    if running.protocol == opnterm_proto::server_sessions::Protocol::Ssh {
+        session = session.on_server(net.clone(), running.id);
+    }
     Ok((session, running))
 }
 

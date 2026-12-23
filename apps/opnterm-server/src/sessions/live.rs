@@ -187,6 +187,12 @@ impl Running {
         });
     }
 
+    /// Whether it was asked to end: the host may take a few seconds to
+    /// close it, and nobody attaches to it meanwhile.
+    pub fn ending(&self) -> bool {
+        self.stop.borrow().is_some()
+    }
+
     /// Follows whether the session has ended.
     pub fn ended(&self) -> watch::Receiver<Option<String>> {
         self.ended.subscribe()
@@ -331,12 +337,12 @@ impl Live {
         lock(&self.inner).running.values().cloned().collect()
     }
 
-    /// The account's sessions, oldest first.
+    /// The account's sessions, oldest first, without those being ended.
     pub fn of(&self, user: &str) -> Vec<Arc<Running>> {
         let mut v: Vec<_> = lock(&self.inner)
             .running
             .values()
-            .filter(|r| r.user == user)
+            .filter(|r| r.user == user && !r.ending())
             .cloned()
             .collect();
         v.sort_by_key(|r| (r.started, r.id));
@@ -902,7 +908,8 @@ mod tests {
         assert!(a.stop.borrow().is_some() && b.stop.borrow().is_none());
         live.end_every("off");
         assert_eq!(b.stop.borrow().as_deref(), Some("off"));
-        assert_eq!(live.of("a").len(), 1);
         assert!(live.get("b", a.id).is_none(), "only the owner sees it");
+        // Asked to end: not one to attach to while the host closes it.
+        assert!(live.of("a").is_empty() && live.get("a", a.id).is_some());
     }
 }
