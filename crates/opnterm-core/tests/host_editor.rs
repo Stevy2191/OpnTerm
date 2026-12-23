@@ -261,3 +261,10 @@ fn nothing_asks_where_a_host_runs() {
         }
     }
 }
+
+#[test]
+fn a_telnet_switch_can_have_its_enable_password() {
+    // Save config on a switch uses the sudo password as its enable password.
+    assert!(!opnterm_core::host_editor::ssh_only(RowId::SudoPassword));
+    assert!(row(RowId::SudoPassword).help.contains("enable password"));
+}

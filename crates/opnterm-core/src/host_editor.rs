@@ -95,8 +95,7 @@ pub fn ssh_only(id: RowId) -> bool {
     use RowId::*;
     matches!(
         id,
-        SudoPassword
-            | FillSu
+        FillSu
             | UseAgent
             | Keepalive
             | KeepaliveMaxMisses
@@ -220,7 +219,7 @@ static ROWS: &[Row] = &[
         id: RowId::SudoPassword,
         section: Section::Basics,
         label: "Sudo password",
-        help: "Offered when sudo asks: Enter fills it in, Esc lets you type.",
+        help: "Offered when sudo asks: Enter fills it in, Esc lets you type. On a switch, its enable password.",
         field: Some(InheritField::SudoAutofill),
     },
     Row {

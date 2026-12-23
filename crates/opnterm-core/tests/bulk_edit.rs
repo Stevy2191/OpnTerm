@@ -99,12 +99,18 @@ fn a_host_that_is_not_ssh_gets_no_ssh_settings() {
     let mut t = host("old switch");
     t.protocol = Protocol::Telnet;
     let mut e = BulkEdit::default();
-    e.settings.about.sudo_password = Some(Secret::from("pw"));
+    e.settings.agent_forwarding = Inheritable::Value(true);
     assert_eq!(e.apply(std::slice::from_ref(&t)).unwrap(), vec![]);
     e.settings.scrollback = Inheritable::Value(500);
+    // A switch's enable password.
+    e.settings.about.sudo_password = Some(Secret::from("pw"));
     let out = e.apply(&[t]).unwrap();
     assert_eq!(out[0].settings.scrollback, Inheritable::Value(500));
-    assert_eq!(out[0].settings.about.sudo_password, None);
+    assert_eq!(out[0].settings.agent_forwarding, Inheritable::Inherit);
+    assert_eq!(
+        out[0].settings.about.sudo_password,
+        Some(Secret::from("pw"))
+    );
 }
 
 #[test]

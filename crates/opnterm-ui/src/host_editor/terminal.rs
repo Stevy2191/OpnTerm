@@ -217,7 +217,7 @@ impl HostEditor {
         );
         if known.is_empty() {
             col = col.child(caption(
-                "Add a backup destination first, in Settings > Destinations.",
+                "Add a backup destination first, in Settings > Backups.",
                 theme,
             ));
         }
