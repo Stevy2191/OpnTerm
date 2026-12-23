@@ -321,7 +321,22 @@ with Browser(1300, 900) as b:
          "s.dispatchEvent(new Event('change', {bubbles: true})) })()" % form.format("Runs on"))
     assert b.js(form.format("Snippet") + ".selectedOptions[0].text") == "said"
     b.shot("w17-7-schedule.png")
+    # Saved while a sync runs (one that waits for the server here): it is
+    # done after the sync, not dropped.
+    b.js("""(() => { const real = window.fetch; let go; const gate = new Promise(r => go = r);
+        window.__held = 0; window.__go = () => { window.fetch = real; go(); };
+        window.fetch = (r, ...x) => String(r.url || r).includes('/v1/sync')
+            ? (window.__held++, gate.then(() => real(r, ...x))) : real(r, ...x); })()""")
+    b.js("document.querySelector('aside.snippets .new-snippet').click()")
+    b.dialog("New snippet", "the snippet editor")
+    b.js("window.__set('Name', 'later')")
+    b.js("window.__set('Commands', 'true')")
+    b.save()
+    closed(b, "the snippet saved")
+    b.wait("window.__held > 0", "a sync that waits")
     b.click(".schedule-form button", "Save")
+    b.wait("!document.querySelector('.schedule-form')", "the form closed")
+    b.js("window.__go()")
     b.wait(f"document.querySelector('{scheduled} ul')?.innerText.includes('on cred-gone')", "the schedule", 30)
     b.click(scheduled.replace('"', "'") + " button", "Run now")
     b.wait(f"document.querySelector('{scheduled} ul')?.innerText.includes('last: exit 0')", "the run", 45)

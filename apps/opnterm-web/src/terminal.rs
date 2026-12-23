@@ -1897,13 +1897,14 @@ fn closed_on_server(sid: uuid::Uuid, tmux: bool, name: String, end: Option<bool>
     };
     let look = use_context::<Look>();
     let end_it = move || {
-        let Some(net) = crate::server_page::net(ctx) else {
-            return;
-        };
         // Opening the host again must not offer the session as it ends.
         crate::ending::closing(sid, true);
         leptos::task::spawn_local(async move {
-            if let Err(e) = server::end(&net, sid).await {
+            let done = match crate::server_page::net_when_free(ctx).await {
+                Some(net) => server::end(&net, sid).await,
+                None => Err(crate::server_page::BUSY.to_string()),
+            };
+            if let Err(e) = done {
                 crate::ending::closing(sid, false);
                 crate::toast::show(format!("The session couldn’t be ended: {e}"), None);
             }
@@ -2140,15 +2141,16 @@ fn reconnect(ctx: Ctx, terms: Terms, id: u32) {
 /// The limit banner's End: ends `ids` on the server, then connects the
 /// tab again (which shows the banner again if still at the limit).
 fn end_then_reconnect(ctx: Ctx, terms: Terms, id: u32, ids: Vec<uuid::Uuid>) {
-    let Some(net) = crate::server_page::net(ctx) else {
-        return;
-    };
     terms.limits.update(|l| {
         if let Some(l) = l.get_mut(&id) {
             l.busy = true;
         }
     });
     leptos::task::spawn_local(async move {
+        let Some(net) = crate::server_page::net_when_free(ctx).await else {
+            crate::toast::show(crate::server_page::BUSY.to_string(), None);
+            return reconnect(ctx, terms, id);
+        };
         for sid in ids {
             if let Err(e) =
                 opnterm_web_core::sync::end_server_session(&net.client, &net.shared, sid).await

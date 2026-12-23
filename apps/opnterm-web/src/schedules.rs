@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::app::Ctx;
 use crate::modal::{Ask, ask_then};
-use crate::server_page::{load_work, net};
+use crate::server_page::{BUSY, load_work, net_when_free};
 use crate::tunnels::{Call, ago, host_name};
 
 fn run_text(r: &RunSummary) -> String {
@@ -99,9 +99,12 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
     let runs = RwSignal::new(None::<(Uuid, Result<Vec<Run>, String>)>);
     // Runs `f` on the server, then reloads; an error is shown.
     let act = move |f: Call| {
-        let Some(net) = net(ctx) else { return };
         leptos::task::spawn_local(async move {
-            let _ = error.try_set(f(net).await.err());
+            let done = match net_when_free(ctx).await {
+                Some(net) => f(net).await,
+                None => Err(BUSY.to_string()),
+            };
+            let _ = error.try_set(done.err());
             load_work(ctx);
         });
     };
@@ -110,9 +113,11 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
             runs.set(None);
             return;
         }
-        let Some(net) = net(ctx) else { return };
         leptos::task::spawn_local(async move {
-            let r = server::schedule_runs(&net, id).await.map(|l| l.runs);
+            let r = match net_when_free(ctx).await {
+                Some(net) => server::schedule_runs(&net, id).await.map(|l| l.runs),
+                None => Err(BUSY.to_string()),
+            };
             let _ = runs.try_set(Some((id, r)));
         });
     };

@@ -12,8 +12,8 @@ use opnterm_web_core::topology::{self as topo, SwitchForm};
 use std::rc::Rc;
 
 use crate::app::Ctx;
-use crate::discovery::net_when_free;
 use crate::modal::{Ask, Dialog, Parts, ask_then, modal, segments};
+use crate::server_page::net_when_free;
 
 /// Loads the switches and the map.
 pub(crate) fn load(ctx: Ctx) {

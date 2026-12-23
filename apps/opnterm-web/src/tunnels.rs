@@ -13,7 +13,7 @@ use opnterm_web_core::session::Net;
 use uuid::Uuid;
 
 use crate::app::Ctx;
-use crate::server_page::{load_work, net};
+use crate::server_page::{BUSY, load_work, net_when_free};
 use opnterm_web_core::sync::server_page::{
     TUNNELS_EMPTY, TUNNELS_NOTE, TunnelRow, filter_tunnels, tunnel_label, tunnel_rows, tunnels_text,
 };
@@ -69,9 +69,12 @@ pub(crate) fn TunnelsOnServer() -> impl IntoView {
     let load = move || load_work(ctx);
     // Runs `f` on the server, then reloads; an error is shown.
     let act = move |f: Call| {
-        let Some(net) = net(ctx) else { return };
         leptos::task::spawn_local(async move {
-            let _ = error.try_set(f(net).await.err());
+            let done = match net_when_free(ctx).await {
+                Some(net) => f(net).await,
+                None => Err(BUSY.to_string()),
+            };
+            let _ = error.try_set(done.err());
             load();
             // Once more a moment later: a tunnel starts and stops on the
             // server's own time (#117).
@@ -293,8 +296,10 @@ pub fn HostTunnels(host: HostId) -> impl IntoView {
     let input = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
     let load = move || {
-        let Some(net) = net(ctx) else { return };
         leptos::task::spawn_local(async move {
+            let Some(net) = net_when_free(ctx).await else {
+                return;
+            };
             let _ = state.try_set(Some(server::host_tunnels(&net, host.0).await));
         });
     };
@@ -315,10 +320,12 @@ pub fn HostTunnels(host: HostId) -> impl IntoView {
         })
     };
     let set = move |f: Vec<TunnelForward>| {
-        let Some(net) = net(ctx) else { return };
         busy.set(true);
         leptos::task::spawn_local(async move {
-            let r = crate::run_book::set_server_tunnels(ctx, &net, host.0, f).await;
+            let r = match net_when_free(ctx).await {
+                Some(net) => crate::run_book::set_server_tunnels(ctx, &net, host.0, f).await,
+                None => Err(BUSY.to_string()),
+            };
             let _ = busy.try_set(false);
             let _ = error.try_set(r.err());
             load();

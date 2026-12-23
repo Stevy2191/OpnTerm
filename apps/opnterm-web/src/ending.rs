@@ -13,7 +13,7 @@ use leptos::prelude::*;
 use uuid::Uuid;
 
 use crate::app::Ctx;
-use crate::server_page::net;
+use crate::server_page::{BUSY, net, net_when_free};
 
 /// How long End waits for Undo.
 const UNDO_FOR: Duration = Duration::from_secs(5);
@@ -80,11 +80,13 @@ pub(crate) fn is_ending(id: Uuid) -> bool {
 
 /// Asks the server to end `ids`; one it refuses comes back with the error.
 fn end_now(ctx: Ctx, ids: Vec<Uuid>) {
-    let Some(net) = net(ctx) else { return };
     for id in ids {
-        let net = net.clone();
         leptos::task::spawn_local(async move {
-            if let Err(e) = opnterm_web_core::server::end(&net, id).await {
+            let done = match net_when_free(ctx).await {
+                Some(net) => opnterm_web_core::server::end(&net, id).await,
+                None => Err(BUSY.to_string()),
+            };
+            if let Err(e) = done {
                 ctx.on_server.unhide(ctx, id);
                 crate::toast::show(format!("The session wasn\u{2019}t ended: {e}"), None);
             }

@@ -43,6 +43,7 @@ use wasm_bindgen::JsCast;
 
 use crate::app::{Ctx, Pane};
 use crate::modal::{Ask, Dialog, Parts, ask_then, modal, segments};
+use crate::server_page::net_when_free;
 use crate::terminal::Place;
 
 /// The columns shown and their order, in this browser's storage.
@@ -254,17 +255,6 @@ fn net(ctx: Ctx) -> Option<Net> {
         client: Rc::new(crate::app::client()),
         shared,
     })
-}
-
-/// The account, once a sync has given it back.
-pub(crate) async fn net_when_free(ctx: Ctx) -> Option<Net> {
-    for _ in 0..100 {
-        if let Some(n) = net(ctx) {
-            return Some(n);
-        }
-        browser::sleep_ms(100).await;
-    }
-    None
 }
 
 /// Asks the server what this account may do, once the vault shows (the
