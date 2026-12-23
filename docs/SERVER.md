@@ -86,7 +86,7 @@ Options, for scripts or a second run:
 | `--port N` | Port on this machine (asked on a first install; default 8740, or the next free one) |
 | `--discovery-network host\|bridge` | Asked on a first install: "Let discovery see this network fully?" `host` runs the server (and the bundled Caddy) with host networking (Linux), so [network discovery](#network-discovery) finds MAC addresses, manufacturers and Bonjour names; `bridge` (the default) keeps Docker's own network. Kept on a re-run |
 | `--admin-user NAME`, `--admin-email ADDRESS` | The admin account, made once the server runs (asked on a first install). The user name is 1 to 32 letters, digits, `.`, `_` or `-`, starting with a letter or a digit. Without them and with `--yes`, the installer prints the setup link |
-| `--capture yes\|no` | With host networking, asked next: "Listen for devices passively?" `yes` lets the capture helper hear ARP and DHCP between scans; it needs the `NET_RAW` right (default `no`) |
+| `--capture yes\|no` | Never asked. With host networking, `yes` lets the capture helper hear ARP and DHCP between scans; it only adds to devices a scan already found, needs the `NET_RAW` right and gives up `no-new-privileges` for the container (default `no`; kept on a re-run) |
 | `--trusted-proxies LIST\|docker\|private` | Your own proxy's IPs or CIDRs, comma-separated (`OPNTERM_TRUSTED_PROXIES`); `docker`: the gateway of the server's Docker network; `private`: any private address (the server's default) |
 | `--advanced` | Also ask which proxy addresses to trust (and the port on an upgrade or with Caddy) |
 | `--reconfigure` | On an existing install, ask the questions again |

@@ -42,6 +42,9 @@ stub() {
     chmod +x "$STUBS/$1"
 }
 
+# absent CMD...: CMD fails. (A bare "! cmd" does not fail a bats test.)
+absent() { if "$@"; then return 1; fi; }
+
 # A fake `ss` listing these ports (ss -ltn) and owner processes (ss -ltnp).
 fake_ss() {
     local body='cat <<OUT
@@ -642,7 +645,7 @@ exit 0'
     grep -qx 'COMPOSE_PROFILES=' "$dir/.env"
     grep -qx 'OPNTERM_HTTP_BIND=0.0.0.0' "$dir/.env"
     [ ! -e "$dir/Caddyfile" ]
-    [[ $output == *"Set up the rest in the OpnTerm app"* ]]
+    [[ $output == *"Set up the rest as the admin, on its web page or in the OpnTerm app"* ]]
     [ "$(stat -c %a "$dir/.env")" = 600 ]
 }
 
@@ -958,33 +961,37 @@ exit 0'
     grep -qx 'term.example.net {' "$dir/Caddyfile"
 }
 
-@test "interactive: discovery's questions, host networking and then passive capture" {
+@test "interactive: discovery's question; listening passively is only an option" {
     stub_docker_ok
     as_root() { :; }
     DEFAULT_DIR=$BATS_TEST_TMPDIR/opt
     local dir=$BATS_TEST_TMPDIR/inst
-    answers "$dir" 3 "" 1 y ""
+    answers "$dir" 3 "" 1 ""
     run run_main
     echo "$output"
     cat "$ASKED"
     [ "$status" -eq 0 ]
     [[ $output == *"Let discovery see this network fully?"* ]]
-    [[ $output == *"Listen for devices passively (needs extra network rights)?"* ]]
+    [[ $output == *"tunnels can then not be published"* ]]
+    [[ $output != *"passively"* ]]
     grep -qx 'OPNTERM_DISCOVERY_NETWORK=host' "$dir/.env"
-    grep -qx 'OPNTERM_DISCOVERY_CAPTURE=true' "$dir/.env"
+    grep -qx 'OPNTERM_DISCOVERY_CAPTURE=false' "$dir/.env"
+    diff "$dir/compose.yml" <(compose_yml "" host no)
+    # Turned on with --capture yes, it stays on, also with --reconfigure.
+    run main --yes --dir "$dir" --no-pull --capture yes
+    [ "$status" -eq 0 ]
     diff "$dir/compose.yml" <(compose_yml "" host yes)
-    # --reconfigure: the answers are the defaults.
-    answers "" "" "" "" ""
+    answers "" "" "" ""
     run run_main --dir "$dir" --no-pull --reconfigure
     echo "$output"
     [ "$status" -eq 0 ]
     grep -qx 'OPNTERM_DISCOVERY_CAPTURE=true' "$dir/.env"
-    # Docker's network asks nothing about capture.
+    [[ $output == *"--capture no turns it off"* ]]
+    # Docker's network turns it off.
     answers "" "" 2 ""
     run run_main --dir "$dir" --no-pull --reconfigure
     [ "$status" -eq 0 ]
-    run grep -c 'Listen passively' "$ASKED"
-    [ "$output" = 0 ]
+    grep -qx 'OPNTERM_DISCOVERY_CAPTURE=false' "$dir/.env"
     cmp "$dir/compose.yml" "$REPO/deploy/compose.yml"
 }
 
@@ -1434,6 +1441,136 @@ exit 0'
     [[ $output == *"Back on 0.3.4"* ]]
 }
 
+# updated_to_035: apply-update moved the server from 0.3.4 to 0.3.5.
+updated_to_035() {
+    install_for_update
+    echo 0.3.5 >"$BATS_TEST_TMPDIR/next"
+    printf '{"version":"0.3.5"}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    echo "$output"
+    [ "$status" -eq 0 ]
+    echo "changed by 0.3.5" >"$DIR/data/opnterm.db"
+}
+
+@test "an update that does not start goes back by itself" {
+    install_for_update
+    # "compose up" leaves the server without an answer.
+    echo "" >"$BATS_TEST_TMPDIR/next"
+    export OPNTERM_WAIT_UP=0
+    printf '{"version":"0.3.5"}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [ "$(cat "$DIR/data/opnterm.db")" = "the database" ]
+    grep -qx 'OPNTERM_VERSION=0.3.4' "$DIR/.env"
+    grep -q '"state":"failed","version":"0.3.5".*went back to 0.3.4' "$DIR/data/update/status"
+    grep -q '"id":"[0-9a-f]\{32\}"' "$DIR/data/rolled-back"
+}
+
+@test "an update makes a sessions key when there is none, after the backup" {
+    install_for_update
+    sed -i '/^OPNTERM_SESSIONS_KEY=/d' "$DIR/.env"
+    echo 0.3.5 >"$BATS_TEST_TMPDIR/next"
+    printf '{"version":"0.3.5"}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    [ "$status" -eq 0 ]
+    grep -qE '^OPNTERM_SESSIONS_KEY=[A-Za-z0-9+/]{43}=$' "$DIR/.env"
+    tar -xzOf "$DIR"/backups/*.tar.gz .env >"$BATS_TEST_TMPDIR/env.old"
+    absent grep -q '^OPNTERM_SESSIONS_KEY=' "$BATS_TEST_TMPDIR/env.old"
+    # One that is there stays.
+    local key
+    key=$(grep '^OPNTERM_SESSIONS_KEY=' "$DIR/.env")
+    echo 0.3.6 >"$BATS_TEST_TMPDIR/next"
+    printf '{"version":"0.3.6"}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    [ "$status" -eq 0 ]
+    [ "$(grep '^OPNTERM_SESSIONS_KEY=' "$DIR/.env")" = "$key" ]
+}
+
+@test "the web page can ask to go back to before the last update" {
+    updated_to_035
+    grep -q '"version":"0.3.4","at":[0-9]' "$DIR/data/update/rollback"
+    [ ! -e "$DIR/data/rolled-back" ]
+    printf '{"rollback":"0.3.4","at":1}' >"$DIR/data/update/request"
+    echo 0.3.4 >"$BATS_TEST_TMPDIR/next"
+    run "$DIR/opnterm-server" apply-update
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ ! -e "$DIR/data/update/request" ]
+    [ "$(cat "$DIR/data/opnterm.db")" = "the database" ]
+    grep -qx 'OPNTERM_VERSION=0.3.4' "$DIR/.env"
+    grep -q '"state":"rolled_back","version":"0.3.4"' "$DIR/data/update/status"
+    grep -q '"id":"[0-9a-f]\{32\}","at":[0-9]' "$DIR/data/rolled-back"
+    [ "$(cat "$DIR"/data.before-rollback-*/opnterm.db)" = "changed by 0.3.5" ]
+}
+
+@test "going back takes only the version of the newest backup from before an update" {
+    updated_to_035
+    local req
+    for req in '{"rollback":"0.3.3"}' '{"rollback":"../../x"}' '{"rollback":"0.3.4; rm -rf /"}'; do
+        printf '%s' "$req" >"$DIR/data/update/request"
+        run "$DIR/opnterm-server" apply-update
+        echo "$req: $output"
+        [ "$status" -ne 0 ]
+        [ "$(cat "$DIR/data/opnterm.db")" = "changed by 0.3.5" ]
+        grep -q '"state":"failed"' "$DIR/data/update/status"
+    done
+}
+
+@test "going back takes only a backup the host itself made" {
+    # The server's container can write to the backups folder: a file planted
+    # there, or the real one changed, must not be put back.
+    updated_to_035
+    local real evil=$BATS_TEST_TMPDIR/evil
+    real=$(ls "$DIR"/backups/opnterm-pre-update-0.3.4-*.tar.gz)
+    mkdir -p "$evil/data"
+    echo planted >"$evil/data/opnterm.db"
+    cp "$DIR/.env" "$evil/.env"
+    echo "privileged: true" >"$evil/compose.yml"
+    tar -czf "$DIR/backups/opnterm-pre-update-0.3.4-to-0.3.5-29990101-000000Z.tar.gz" -C "$evil" data .env compose.yml
+    touch -d '2099-01-01' "$DIR"/backups/*2999*
+    printf '{"rollback":"0.3.4"}' >"$DIR/data/update/request"
+    echo 0.3.4 >"$BATS_TEST_TMPDIR/next"
+    run "$DIR/opnterm-server" apply-update
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$DIR/data/opnterm.db")" = "the database" ]
+    absent grep -q privileged "$DIR/compose.yml"
+
+    echo "still here" >"$DIR/data/opnterm.db"
+    cp "$DIR"/backups/*2999* "$real"
+    printf '{"rollback":"0.3.4"}' >"$DIR/data/update/request"
+    run "$DIR/opnterm-server" apply-update
+    [ "$status" -ne 0 ]
+    [ "$(cat "$DIR/data/opnterm.db")" = "still here" ]
+    absent grep -q privileged "$DIR/compose.yml"
+    run "$DIR/opnterm-server" rollback --yes
+    [ "$status" -ne 0 ]
+    [[ $output == *"changed since it was made"* ]]
+    [ "$(cat "$DIR/data/opnterm.db")" = "still here" ]
+}
+
+@test "going back keeps the web page's updater" {
+    updated_to_035
+    echo 1 >"$DIR/data/update/updater"
+    printf '{"rollback":"0.3.4"}' >"$DIR/data/update/request"
+    echo 0.3.4 >"$BATS_TEST_TMPDIR/next"
+    run "$DIR/opnterm-server" apply-update
+    [ "$status" -eq 0 ]
+    [ -e "$DIR/data/update/updater" ]
+}
+
+@test "a damaged backup is found before the server stops" {
+    updated_to_035
+    echo junk >"$(ls "$DIR"/backups/opnterm-pre-update-*.tar.gz)"
+    : >"$STUB_LOG"
+    run "$DIR/opnterm-server" rollback --yes
+    [ "$status" -ne 0 ]
+    [[ $output == *"changed since it was made"* ]]
+    absent grep -q ' stop ' "$STUB_LOG"
+    [ "$(cat "$DIR/data/opnterm.db")" = "changed by 0.3.5" ]
+}
+
 @test "the helper passes shellcheck" {
     command -v shellcheck >/dev/null 2>&1 || skip "shellcheck is not installed"
     PATH=$ORIG_PATH
@@ -1521,7 +1658,8 @@ esac'
     [ "$(stat -c %a "$backup")" = 600 ]
     [ "$(tar -xzOf "$backup" data/opnterm.db)" = "the database" ]
     tar -xzOf "$backup" .env | grep -qx 'OPNTERM_VERSION=0.6.1'
-    ! tar -xzOf "$backup" .env | grep -q '^OPNTERM_SESSIONS_KEY='
+    tar -xzOf "$backup" .env >"$BATS_TEST_TMPDIR/env.old"
+    absent grep -q '^OPNTERM_SESSIONS_KEY=' "$BATS_TEST_TMPDIR/env.old"
     tar -tzf "$backup" | grep -qx 'compose.yml'
     # The server only stops once the new image is there.
     pull=$(grep -n ' pull opnterm-server' "$STUB_LOG" | cut -d: -f1)
@@ -1530,6 +1668,9 @@ esac'
     ((pull < stop && stop < up))
     # No copy of the secrets is left behind.
     [ ! -e "$DIR/.before-upgrade" ]
+    # The web page offers to go back to it, and the host knows it again.
+    grep -q "^$(sha256sum "$backup" | cut -d' ' -f1)  $backup\$" "$DIR/.before-update"
+    grep -q '"version":"0.6.1","at":[0-9]' "$DIR/data/update/rollback"
 
     echo "changed by 0.6.2" >"$DIR/data/opnterm.db"
     run "$DIR/opnterm-server" rollback --yes
@@ -1562,7 +1703,7 @@ esac'
     [[ $output == *"could not write the backup"*"--no-backup"* ]]
     cmp "$DIR/.env" "$BATS_TEST_TMPDIR/env.before"
     grep -q ' start opnterm-server' "$STUB_LOG"
-    ! grep -q ' up -d' "$STUB_LOG"
+    absent grep -q ' up -d' "$STUB_LOG"
     [ ! -e "$DIR/.before-upgrade" ]
     [ -z "$(ls "$DIR/backups" | grep pre-update || true)" ]
 }

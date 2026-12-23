@@ -89,13 +89,15 @@ Asked on a first install unless given (nothing is written before you confirm):
   --discovery-network host|bridge
                 host = let network discovery see this network fully: the
                 server runs with host networking (Linux), so scans find MAC
-                addresses, manufacturers and Bonjour names, and it hears
-                devices announce themselves; bridge = Docker's own network
-                (the default): scans find addresses, ports and some names
+                addresses, manufacturers and Bonjour names, but server
+                tunnels can not be published on this machine; bridge =
+                Docker's own network (the default): scans find addresses,
+                ports and some names
   --capture yes|no
-                with host networking: also listen for ARP and DHCP to notice
-                devices between scans. Its small capture helper needs the
-                NET_RAW right (the server itself never gets it). Default no
+                (never asked, default no) with host networking: also listen
+                for ARP and DHCP between scans. It only adds to devices a
+                scan already found. Its small capture helper needs the
+                NET_RAW right, and the container loses no-new-privileges
   --admin-user NAME, --admin-email ADDRESS
                 the admin account, made once the server runs: you sign in on
                 its web page with the user name (letters, digits, . _ -) or
@@ -150,7 +152,7 @@ Re-running upgrades in place: data/, .env (with the secret keys) and the
 published tunnel ports are kept, and settings not given on the command line
 keep their values. Publishing a tunnel on a port of this machine:
 "opnterm-server publish PORT" (run "opnterm-server help"). Everything else is
-set up in the OpnTerm app as the admin (Settings > Workspaces).
+set up as the admin on its web page or in the OpnTerm app (Settings).
 USAGE
 }
 
@@ -515,7 +517,7 @@ ask_discovery() {
     say ""
     say "Let discovery see this network fully?"
     say "  1) Yes: run the server with host networking (Linux), so scans find MAC addresses,"
-    say "     manufacturers and Bonjour names, and devices that announce themselves are heard"
+    say "     manufacturers and Bonjour names (server tunnels can then not be published)"
     say "  2) No: keep it on Docker's own network (scans find addresses, ports and some names)"
     while true; do
         answer=$(ask "Choice" "$default") || return 1
@@ -524,23 +526,6 @@ ask_discovery() {
             2) echo bridge && return 0 ;;
         esac
         say "Enter 1 or 2."
-    done
-}
-
-# ask_capture DEFAULT(yes|no) -> yes or no
-ask_capture() {
-    local answer default=${1:-no}
-    say ""
-    say "Listen for devices passively (needs extra network rights)?"
-    say "  The server's small capture helper hears ARP and DHCP, so devices are noticed between"
-    say "  scans. It needs the NET_RAW right; the server itself never gets it."
-    while true; do
-        answer=$(ask "Listen passively? [y/n]" "${default:0:1}") || return 1
-        case ${answer,,} in
-            y | yes) echo yes && return 0 ;;
-            n | no) echo no && return 0 ;;
-        esac
-        say "Enter y or n."
     done
 }
 
@@ -1027,7 +1012,7 @@ compose_base() {
 # OpnTerm server. install.sh writes this file and .env next to it; re-run
 # install.sh to upgrade (edits here are lost then). Settings live in .env (keep
 # it private: it holds OPNTERM_SECRET_KEY, which must never change once the
-# server has users); most are set in the app instead (Settings > Workspaces).
+# server has users); most are set in its Settings instead.
 services:
   opnterm-server:
     image: ${OPNTERM_IMAGE:-${OPNTERM_PINNED:-ghcr.io/stevy2191/opnterm-server:${OPNTERM_VERSION:-latest}}}
@@ -1160,8 +1145,9 @@ Usage: opnterm-server COMMAND
                      (run by the opnterm-update systemd unit): backup, pull,
                      restart
   rollback [FILE] [--yes]
-                     go back to the state before the last update (or FILE,
-                     an opnterm-pre-update-*.tar.gz in the backups folder)
+                     go back to before the last update: its version and its
+                     data (or FILE, an opnterm-pre-update-*.tar.gz in the
+                     backups folder)
   help               show this help
 
 The server takes one range of published ports, so publishing a port away from
@@ -1440,6 +1426,7 @@ cmd_status() {
 # ----- updates asked for on the web page -----
 
 UPDATE_DIR=$DIR/data/update
+RECORD=$DIR/.before-update
 KEEP_PRE_UPDATE=5
 
 # Where backups from before an update go: DIR/backups on this machine, even
@@ -1463,6 +1450,102 @@ update_status() {
     fi
     chmod 644 "$tmp"
     mv -f "$tmp" "$UPDATE_DIR/status"
+}
+
+# newest_backup: the newest backup from before an update, or nothing.
+newest_backup() {
+    # shellcheck disable=SC2012 # our own file names: no spaces or newlines
+    ls -1t "$(backups_dir)"/opnterm-pre-update-*.tar.gz 2>/dev/null | head -n 1
+}
+
+# backup_version FILE: the version it goes back to, from its name.
+backup_version() {
+    basename "$1" | sed -n 's/^opnterm-pre-update-\([0-9.]*\)-to-.*/\1/p'
+}
+
+# The server's container can write to data/ and backups/, so a backup there
+# could be planted or changed. RECORD, which it cannot reach, holds the
+# checksum and path of the last one made before an update.
+sha256_of() {
+    { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | cut -d' ' -f1
+}
+record_backup() {
+    printf '%s  %s\n' "$(sha256_of "$1")" "$1" >"$RECORD.new"
+    mv -f "$RECORD.new" "$RECORD"
+}
+# recorded_backup: the path of that backup, or nothing.
+recorded_backup() {
+    [[ ! -f $RECORD ]] || sed -n '1s/^[0-9a-f]\{64\}  //p' "$RECORD"
+}
+# as_made FILE: FILE is that backup, as it was made.
+as_made() {
+    [[ -f $1 && ! -L $1 && $(cat "$RECORD" 2>/dev/null) == "$(sha256_of "$1")  $1" ]]
+}
+
+# note_rollback: tell the server's web page what "Go back" goes back to.
+note_rollback() {
+    local file v tmp
+    file=$(recorded_backup)
+    v=""
+    [[ -z $file ]] || v=$(backup_version "$file")
+    if [[ -z $v ]]; then
+        rm -f "$UPDATE_DIR/rollback"
+        return 0
+    fi
+    mkdir -p "$UPDATE_DIR"
+    tmp=$(mktemp "$UPDATE_DIR/.rollback.XXXXXX")
+    printf '{"version":"%s","at":%s}\n' "$v" "$(stat -c %Y "$file" 2>/dev/null || stat -f %m "$file")" >"$tmp"
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$UPDATE_DIR/rollback"
+}
+
+# go_back FILE: put back what FILE holds (data/, .env, compose.yml) and start
+# the version it was made with. The data there is now is set aside in ASIDE.
+# Fails, with nothing changed, when FILE cannot be read.
+go_back() {
+    local file=$1 from stamp tmp
+    from=$(backup_version "$file")
+    tar -tzf "$file" data .env compose.yml >/dev/null 2>&1 || return 1
+    compose stop "$SERVICE" >/dev/null 2>&1 || true
+    # Again now that the container, which could change it, is stopped.
+    if [[ $file == "$(recorded_backup)" ]] && ! as_made "$file"; then
+        compose up -d >/dev/null 2>&1 || true
+        return 1
+    fi
+    stamp=$(date -u +%Y%m%d-%H%M%SZ)
+    ASIDE=$DIR/data.before-rollback-$stamp
+    mv "$DIR/data" "$ASIDE"
+    cp -p "$ENV" "$ENV.before-rollback-$stamp"
+    cp -p "$YML" "$YML.before-rollback-$stamp"
+    if ! tar -xzf "$file" -C "$DIR" data .env compose.yml; then
+        rm -rf "$DIR/data"
+        mv "$ASIDE" "$DIR/data"
+        cp -p "$ENV.before-rollback-$stamp" "$ENV"
+        cp -p "$YML.before-rollback-$stamp" "$YML"
+        compose up -d >/dev/null 2>&1 || true
+        return 1
+    fi
+    [[ -z $from ]] || env_set "$ENV" OPNTERM_VERSION "$from"
+    # Whether this machine has the updater is not part of the backup.
+    if [[ -f $ASIDE/update/updater && ! -L $ASIDE/update/updater && -d $DIR/data/update ]]; then
+        cp -p "$ASIDE/update/updater" "$DIR/data/update/updater"
+    fi
+    # The apps learn from this that the server went back (its data is older
+    # than what they have), and ask before they follow it.
+    tmp=$(mktemp "$DIR/data/.rolled-back.XXXXXX")
+    printf '{"id":"%s","at":%s}\n' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" "$(date +%s)" >"$tmp"
+    chmod 644 "$tmp"
+    mv -f "$tmp" "$DIR/data/rolled-back"
+    note_rollback
+    compose pull "$SERVICE" >/dev/null 2>&1 || true
+    compose up -d --remove-orphans
+}
+
+# ensure_sessions_key: the server does not start without one (from 0.7.0).
+ensure_sessions_key() {
+    [[ -z $(env_get "$ENV" OPNTERM_SESSIONS_KEY)$(env_get "$ENV" OPNTERM_SESSIONS_KEY_FILE) ]] || return 0
+    env_set "$ENV" OPNTERM_SESSIONS_KEY "$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+    say "Generated a server sessions key (OPNTERM_SESSIONS_KEY in $ENV). Keep a copy apart from your backups."
 }
 
 # The version the running server reports, or nothing.
@@ -1547,7 +1630,7 @@ version_newer() {
 
 # wait_up PORT VERSION: the server answers with VERSION within 2 minutes.
 wait_up() {
-    local deadline=$((SECONDS + 120))
+    local deadline=$((SECONDS + ${OPNTERM_WAIT_UP:-120}))
     while ((SECONDS < deadline)); do
         [[ $(running_version) == "$2" ]] && return 0
         sleep 3
@@ -1555,8 +1638,31 @@ wait_up() {
     return 1
 }
 
+# asked_rollback VERSION: "Go back" on the web page. Only ever to the last
+# backup this machine made before an update, which the page showed as VERSION.
+asked_rollback() {
+    local file
+    file=$(recorded_backup)
+    if [[ -z $file || $(backup_version "$file") != "$1" ]]; then
+        update_status failed "$1" "the last backup from before an update is not from $1; nothing was changed"
+        die "the last backup from before an update is not from $1"
+    fi
+    if ! as_made "$file"; then
+        update_status failed "$1" "the backup from before the update is gone or was changed since it was made; nothing was changed"
+        die "$file is gone or was changed since it was made"
+    fi
+    setup_docker
+    update_status going_back "$1"
+    if ! go_back "$file"; then
+        update_status failed "$1" "the backup from before the update could not be read; nothing was changed"
+        die "could not read $file; nothing changed"
+    fi
+    update_status rolled_back "$1"
+    say "Back on $1. The data from before that is in $ASIDE."
+}
+
 cmd_apply_update() {
-    local req=$UPDATE_DIR/request want cur backups file image digest pin old_pin
+    local req=$UPDATE_DIR/request want back cur backups file image digest pin old_pin
     if [[ ! -f $req ]]; then
         say "No update was asked for."
         return 0
@@ -1564,7 +1670,12 @@ cmd_apply_update() {
     # Only an X.Y.Z, whatever else the file holds (the server's container
     # wrote it: nothing in it is trusted).
     want=$(sed -n 's/.*"version" *: *"\([0-9]\{1,4\}\.[0-9]\{1,4\}\.[0-9]\{1,4\}\)".*/\1/p' "$req" | head -n 1)
+    back=$(sed -n 's/.*"rollback" *: *"\([0-9]\{1,4\}\.[0-9]\{1,4\}\.[0-9]\{1,4\}\)".*/\1/p' "$req" | head -n 1)
     rm -f "$req"
+    if [[ -n $back ]]; then
+        asked_rollback "$back"
+        return 0
+    fi
     if [[ -z $want ]]; then
         update_status failed "?" "the request did not name a release"
         die "the update request did not name a release"
@@ -1614,6 +1725,9 @@ cmd_apply_update() {
     fi
     chmod 600 "$file"
     say "Backup: $file"
+    record_backup "$file"
+    note_rollback
+    ensure_sessions_key
 
     old_pin=$(env_get "$ENV" OPNTERM_PINNED)
     env_set "$ENV" OPNTERM_VERSION "$want"
@@ -1625,10 +1739,16 @@ cmd_apply_update() {
         update_status failed "$want" "the release image could not be downloaded; the server runs $cur again"
         die "could not pull the $want image; back on $cur"
     fi
-    compose up -d --remove-orphans
+    # A failed start shows in wait_up.
+    compose up -d --remove-orphans || true
     if ! wait_up "$(env_get "$ENV" OPNTERM_PORT)" "$want"; then
-        update_status failed "$want" "the new server did not come up; go back with: opnterm-server rollback"
-        die "the server did not come up on $want; go back with: opnterm-server rollback"
+        say "The server did not come up on $want: going back to $cur."
+        if go_back "$file"; then
+            update_status failed "$want" "the new server did not start, so it went back to $cur"
+            die "the server did not come up on $want; it is back on $cur"
+        fi
+        update_status failed "$want" "the new server did not start, and going back failed: see opnterm-server rollback"
+        die "the server did not come up on $want, and going back to $cur failed; try: opnterm-server rollback"
     fi
     # Keep the newest pre-update backups only.
     # shellcheck disable=SC2012 # our own file names: no spaces or newlines
@@ -1641,7 +1761,7 @@ cmd_apply_update() {
 }
 
 cmd_rollback() {
-    local file="" yes=0 a backups from base stamp aside
+    local file="" yes=0 a from
     for a in "$@"; do
         case $a in
             --yes | -y) yes=1 ;;
@@ -1649,15 +1769,16 @@ cmd_rollback() {
             *) file=$a ;;
         esac
     done
-    backups=$(backups_dir)
     if [[ -z $file ]]; then
-        # shellcheck disable=SC2012 # our own file names: no spaces or newlines
-        file=$(ls -1t "$backups"/opnterm-pre-update-*.tar.gz 2>/dev/null | head -n 1)
-        [[ -n $file ]] || die "no backup from before an update in $backups"
+        file=$(recorded_backup)
+        [[ -n $file ]] || file=$(newest_backup) || file=""
+        [[ -n $file ]] || die "no backup from before an update in $(backups_dir)"
     fi
     [[ -f $file ]] || die "no such file: $file"
-    base=$(basename "$file")
-    from=$(printf '%s' "$base" | sed -n 's/^opnterm-pre-update-\([0-9.]*\)-to-.*/\1/p')
+    if [[ $file == "$(recorded_backup)" ]] && ! as_made "$file"; then
+        die "$file was changed since it was made: not going back to it"
+    fi
+    from=$(backup_version "$file")
     say "This puts back the server as it was before an update:"
     say "  $file"
     say "  version ${from:-as in the backup}; changes made since (accounts, synced items) are undone."
@@ -1667,21 +1788,9 @@ cmd_rollback() {
         [[ $ans == [yY]* ]] || die "nothing changed"
     fi
     setup_docker
-    compose stop "$SERVICE" >/dev/null 2>&1 || true
-    stamp=$(date -u +%Y%m%d-%H%M%SZ)
-    aside=$DIR/data.before-rollback-$stamp
-    mv "$DIR/data" "$aside"
-    cp -p "$ENV" "$ENV.before-rollback-$stamp"
-    if ! tar -xzf "$file" -C "$DIR" data .env compose.yml; then
-        rm -rf "$DIR/data"
-        mv "$aside" "$DIR/data"
-        compose up -d >/dev/null 2>&1 || true
-        die "could not read $file; nothing changed"
-    fi
-    [[ -n $from ]] && env_set "$ENV" OPNTERM_VERSION "$from"
-    compose pull "$SERVICE" >/dev/null 2>&1 || true
-    compose up -d --remove-orphans
-    say "Back on ${from:-the version in the backup}. The data from before the rollback is in $aside (delete it once all is well)."
+    go_back "$file" || die "could not read $file; nothing changed"
+    update_status rolled_back "${from:-?}"
+    say "Back on ${from:-the version in the backup}. The data from before the rollback is in $ASIDE (delete it once all is well)."
 }
 
 cmd_upgrade() {
@@ -1811,7 +1920,7 @@ install_updater() {
     if as_root systemctl enable --now opnterm-update.path >/dev/null 2>&1; then
         printf 'systemd\n' | as_root tee "$dir/data/update/updater" >/dev/null
         as_root chmod 644 "$dir/data/update/updater"
-        say "Admins can update the server from the web page (Admin > Server); a backup is made first."
+        say "Admins can update the server from the web page (Settings > Server & updates), and go back to before the update there."
     else
         warn "could not start the updater (systemctl enable --now opnterm-update.path); update with: opnterm-server upgrade"
     fi
@@ -1952,7 +2061,7 @@ hold_config() {
 # .env and compose.yml held aside in one archive that "opnterm-server
 # rollback" reads. When that fails, all is put back and the server started.
 backup_before_upgrade() {
-    local dir=$1 from=$2 to=$3 held=$1/.before-upgrade backups=$1/backups file
+    local dir=$1 from=$2 to=$3 held=$1/.before-upgrade backups=$1/backups file sum
     file=$backups/opnterm-pre-update-$from-to-$to-$(date -u +%Y%m%d-%H%M%SZ).tar.gz
     say "Backing up to $file (the server stops for a moment)..."
     compose "$dir" stop "$SERVICE" >/dev/null 2>&1 || true
@@ -1970,6 +2079,17 @@ backup_before_upgrade() {
         die "could not write the backup to $backups, so nothing was upgraded. Free some space there, or upgrade without it: --no-backup"
     fi
     rm -rf "$held"
+    # Its checksum, out of the container's reach (see RECORD in the helper).
+    # shellcheck disable=SC2016 # expanded by that shell
+    sum=$(as_owner "$backups" bash -c '{ sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | cut -d" " -f1' _ "$file")
+    printf '%s  %s\n' "$sum" "$file" >"$dir/.before-update"
+    # What the web page's "Go back" goes back to.
+    if [[ -n $from ]]; then
+        # shellcheck disable=SC2016 # expanded by that shell
+        as_owner "$dir/data" bash -c 'mkdir -p "$1/data/update" && chown --reference="$1/data" "$1/data/update"
+            printf "{\"version\":\"%s\",\"at\":%s}\n" "$2" "$(date +%s)" >"$1/data/update/rollback"
+            chmod 644 "$1/data/update/rollback"' _ "$dir" "$from" || true
+    fi
     # shellcheck disable=SC2016 # expanded by that shell
     as_owner "$backups" bash -c 'ls -1t "$1"/opnterm-pre-update-*.tar.gz 2>/dev/null |
         tail -n +"$2" | while read -r old; do rm -f -- "$old"; done' _ "$backups" "$((KEEP_PRE_UPDATE_BACKUPS + 1))"
@@ -2380,13 +2500,7 @@ main() {
         fi
     fi
     if [[ $network == host ]]; then
-        if [[ -z $capture ]]; then
-            if ((ask_all)); then
-                capture=$(ask_capture "$cur_capture")
-            else
-                capture=$cur_capture
-            fi
-        fi
+        capture=${capture:-$cur_capture}
     else
         capture=no
     fi
@@ -2480,7 +2594,7 @@ main() {
     if [[ $network == host ]]; then
         say "  - run it with host networking, so network discovery sees this network fully"
         if [[ $capture == yes ]]; then
-            say "  - let its capture helper listen for ARP and DHCP (the NET_RAW right)"
+            say "  - let its capture helper listen for ARP and DHCP (the NET_RAW right; --capture no turns it off)"
         fi
     fi
     if ((!upgrade)); then
@@ -2648,7 +2762,7 @@ main() {
         echo "  Published tunnel ports: $publish."
     fi
     echo
-    echo "Set up the rest in the OpnTerm app, signed in as the admin (Settings > Workspaces);"
+    echo "Set up the rest as the admin, on its web page or in the OpnTerm app (Settings);"
     echo "backups go to $backups or a share."
     echo "Publish a tunnel on a port of this machine with: $helper publish PORT"
     echo "Upgrade any time with: $helper upgrade (backs up first; keeps data/, .env and published ports)."
