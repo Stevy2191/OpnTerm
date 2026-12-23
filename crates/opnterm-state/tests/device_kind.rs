@@ -904,3 +904,56 @@ fn a_linux_router_that_forwards_is_still_a_router() {
     });
     assert_eq!(d.guess.kind, DeviceKind::Router, "{:?}", d.guess);
 }
+
+#[test]
+fn a_virtual_machine_is_not_a_hypervisor() {
+    // Its network card tells a virtual machine; what it runs is its OS.
+    let linux = device(Rec {
+        vendor: Some("VMware, Inc."),
+        ports: &[22, 80],
+        ssh: Some("SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13"),
+        web: Some((80, None, Some("Apache2 Ubuntu Default Page: It works"))),
+        ttl: Some(64),
+        ..Rec::default()
+    });
+    check(&linux, DeviceKind::VirtualMachine, Some("Linux (Ubuntu)"));
+    assert!(linux.guess.confidence >= 50, "{:?}", linux.guess);
+    let windows = device(Rec {
+        vendor: Some("Proxmox Server Solutions GmbH"),
+        ports: &[135, 139, 445, 3389],
+        ttl: Some(128),
+        ..Rec::default()
+    });
+    check(&windows, DeviceKind::VirtualMachine, Some("Windows"));
+    // One that is a firewall says so.
+    let firewall = device(Rec {
+        vendor: Some("Proxmox Server Solutions GmbH"),
+        ports: &[53, 80, 443],
+        names: &[("dns", "opnsense")],
+        web: Some((443, None, Some("Login | OPNsense"))),
+        ..Rec::default()
+    });
+    check(&firewall, DeviceKind::Firewall, Some("OPNsense"));
+}
+
+#[test]
+fn what_runs_virtual_machines_is_a_hypervisor() {
+    let proxmox = device(Rec {
+        vendor: Some("Dell Inc."),
+        ports: &[22, 8006],
+        ssh: Some("SSH-2.0-OpenSSH_9.2p1 Debian-2+deb12u3"),
+        ttl: Some(64),
+        ..Rec::default()
+    });
+    check(&proxmox, DeviceKind::Hypervisor, Some("Linux (Proxmox VE)"));
+    // ESXi's own address can have VMware's virtual card too.
+    let esxi = device(Rec {
+        vendor: Some("VMware, Inc."),
+        ports: &[80, 443, 902],
+        ttl: Some(64),
+        ..Rec::default()
+    });
+    check(&esxi, DeviceKind::Hypervisor, Some("VMware ESXi"));
+    assert_eq!(DeviceKind::Hypervisor.label(), "Hypervisor");
+    assert_eq!(DeviceKind::VirtualMachine.label(), "Virtual machine");
+}

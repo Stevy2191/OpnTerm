@@ -152,6 +152,11 @@ fn strokes(kind: DeviceKind) -> Vec<Stroke> {
             circle(12.0, 4.5, 0.6),
             circle(12.0, 11.5, 0.6),
         ],
+        DeviceKind::VirtualMachine => vec![
+            rect(1.5, 2.0, 14.5, 14.0),
+            rect(4.0, 4.5, 12.0, 11.5),
+            line(&[(4.0, 8.0), (12.0, 8.0)]),
+        ],
         DeviceKind::MediaPlayer => vec![
             rect(1.0, 2.5, 15.0, 11.5),
             line(&[(5.0, 14.0), (11.0, 14.0)]),
@@ -220,11 +225,7 @@ fn host_strokes(icon: Icon) -> Vec<Stroke> {
         Icon::Nas => strokes(DeviceKind::Nas),
         Icon::Desktop => strokes(DeviceKind::WindowsPc),
         Icon::Laptop => strokes(DeviceKind::Mac),
-        Icon::Vm => vec![
-            rect(1.5, 2.0, 14.5, 14.0),
-            rect(4.0, 4.5, 12.0, 11.5),
-            line(&[(4.0, 8.0), (12.0, 8.0)]),
-        ],
+        Icon::Vm => strokes(DeviceKind::VirtualMachine),
         Icon::Pi => vec![
             rect(1.5, 3.0, 14.5, 13.0),
             rect(5.5, 6.0, 10.5, 10.5),

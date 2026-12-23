@@ -10,8 +10,8 @@
 # thresholds the device is "Unknown device".
 #
 # Types: router switch access_point firewall printer nas camera phone tablet
-#        mac windows_pc linux_server media_player smart_home game_console
-#        hypervisor ups
+#        mac windows_pc linux_server virtual_machine media_player smart_home
+#        game_console hypervisor ups
 #
 # Matchers (text ones are regular expressions, Rust `regex` syntax; use
 # (?i) for any case; the matched text is shown in the "why"):
@@ -174,9 +174,11 @@ rule = [
   { vendor = '(?i)eaton|riello|vertiv|liebert|tripp lite', type = 'ups', weight = 35 },
 
   # --- Manufacturers: virtual machines -------------------------------------
-  { vendor = '(?i)vmware', type = 'hypervisor', weight = 50 },
-  { vendor = '(?i)proxmox', type = 'hypervisor', weight = 45 },
-  { vendor = '(?i)xensource|parallels|pcs systemtechnik|nutanix|red hat', type = 'hypervisor', weight = 45 },
+  # The card is a virtual one: a virtual machine, whatever it runs (that is
+  # its OS), and not what runs it.
+  { vendor = '(?i)vmware|proxmox|xensource|parallels|pcs systemtechnik|nutanix|red hat', type = 'virtual_machine', weight = 70 },
+  { vendor = '(?i)vmware|proxmox|xensource|parallels|pcs systemtechnik|nutanix|red hat', type = 'linux_server', weight = -60 },
+  { vendor = '(?i)vmware|proxmox|xensource|parallels|pcs systemtechnik|nutanix|red hat', type = 'windows_pc', weight = -60 },
 
   # --- Private (randomised) MAC addresses: mostly phones and tablets -------
   { private_mac = true, type = 'phone', weight = 20 },
@@ -208,6 +210,9 @@ rule = [
   { port = 2049, type = 'linux_server', weight = 10 },
   { port = 8006, type = 'hypervisor', weight = 60, os = 'Linux', os_detail = 'Proxmox VE', os_weight = 70 },
   { port = 902, type = 'hypervisor', weight = 50, os = 'VMware ESXi', os_weight = 60 },
+  # Proxmox is a Debian, and can be a virtual machine itself: what it does wins.
+  { any_port = [902, 8006], type = 'virtual_machine', weight = -50 },
+  { any_port = [902, 8006], type = 'linux_server', weight = -50 },
   { port = 8123, type = 'smart_home', weight = 50 },
   { any_port = [1883, 8883], type = 'smart_home', weight = 20 },
   { any_port = [3493, 3551], type = 'ups', weight = 15 },

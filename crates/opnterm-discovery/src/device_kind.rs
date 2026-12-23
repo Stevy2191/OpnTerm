@@ -52,9 +52,12 @@ pub enum DeviceKind {
     Mac,
     WindowsPc,
     LinuxServer,
+    VirtualMachine,
     MediaPlayer,
     SmartHome,
     GameConsole,
+    /// Runs virtual machines (Proxmox, ESXi); one of those is a
+    /// [`DeviceKind::VirtualMachine`], whatever it runs.
     Hypervisor,
     Ups,
     #[default]
@@ -63,7 +66,7 @@ pub enum DeviceKind {
 
 impl DeviceKind {
     /// Every type, in menu order (Unknown last).
-    pub const ALL: [DeviceKind; 18] = [
+    pub const ALL: [DeviceKind; 19] = [
         DeviceKind::Router,
         DeviceKind::Switch,
         DeviceKind::AccessPoint,
@@ -76,6 +79,7 @@ impl DeviceKind {
         DeviceKind::Mac,
         DeviceKind::WindowsPc,
         DeviceKind::LinuxServer,
+        DeviceKind::VirtualMachine,
         DeviceKind::MediaPlayer,
         DeviceKind::SmartHome,
         DeviceKind::GameConsole,
@@ -99,6 +103,7 @@ impl DeviceKind {
             DeviceKind::Mac => "mac",
             DeviceKind::WindowsPc => "windows_pc",
             DeviceKind::LinuxServer => "linux_server",
+            DeviceKind::VirtualMachine => "virtual_machine",
             DeviceKind::MediaPlayer => "media_player",
             DeviceKind::SmartHome => "smart_home",
             DeviceKind::GameConsole => "game_console",
@@ -127,10 +132,11 @@ impl DeviceKind {
             DeviceKind::Mac => "Mac",
             DeviceKind::WindowsPc => "Windows PC",
             DeviceKind::LinuxServer => "Linux server",
+            DeviceKind::VirtualMachine => "Virtual machine",
             DeviceKind::MediaPlayer => "TV / media player",
             DeviceKind::SmartHome => "Smart-home device",
             DeviceKind::GameConsole => "Game console",
-            DeviceKind::Hypervisor => "VM / hypervisor",
+            DeviceKind::Hypervisor => "Hypervisor",
             DeviceKind::Ups => "UPS",
             DeviceKind::Unknown => "Unknown device",
         }
