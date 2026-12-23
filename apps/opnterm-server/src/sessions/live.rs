@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::Json;
@@ -25,8 +25,10 @@ use axum::extract::{Path, State as S};
 use bytes::Bytes;
 use opnterm_core::hub_target::TargetUse;
 use opnterm_core::session::{CloseReason, SessionEvent, SessionInput, TermSize};
+use opnterm_core::terminal_behaviour::connection_lost;
 use opnterm_proto::server_sessions::{
-    Kind, Protocol, Running as RunningInfo, RunningList, Size, StartRequest, StartResponse, Target,
+    Kind, Notice, Protocol, Running as RunningInfo, RunningList, Size, StartRequest, StartResponse,
+    Target,
 };
 use opnterm_proto::{Empty, ErrorCode};
 use opnterm_ssh::client::SshClient;
@@ -136,6 +138,9 @@ pub struct Running {
     stop: watch::Sender<Option<String>>,
     /// Has ended, and why.
     ended: watch::Sender<Option<String>>,
+    /// The shell's exit status, and whether the host's connection was lost;
+    /// set before `ended` says it.
+    how: OnceLock<(Option<i32>, bool)>,
 }
 
 impl Running {
@@ -151,6 +156,16 @@ impl Running {
             active: self.active.load(Ordering::Relaxed),
             viewers: self.viewers.load(Ordering::Relaxed),
             title: self.terminal.as_ref().and_then(|t| lock(&t.screen).title()),
+        }
+    }
+
+    /// The notice a viewer gets when the session ended for `reason`.
+    pub fn ended_notice(&self, reason: String) -> Notice {
+        let (status, lost) = self.how.get().copied().unwrap_or_default();
+        Notice::Ended {
+            reason,
+            status,
+            lost,
         }
     }
 
@@ -444,7 +459,16 @@ async fn run_terminal(state: State, r: Arc<Running>, mut events: mpsc::Receiver<
                     s.advance(&d);
                     let _ = term.output.send(d);
                 }
-                Some(SessionEvent::Closed { reason }) => break close_text(&reason),
+                Some(SessionEvent::Closed { reason }) => {
+                    let _ = r.how.set((
+                        match reason {
+                            CloseReason::Exited(status) => status,
+                            _ => None,
+                        },
+                        connection_lost(&reason),
+                    ));
+                    break close_text(&reason);
+                }
                 None => break "the session ended".into(),
             },
             _ = stop.changed() => {
@@ -721,6 +745,7 @@ pub async fn start(
         _hops: opened.hops,
         stop,
         ended,
+        how: OnceLock::new(),
     });
     state.live.insert(r.clone());
     drop(reserved);
@@ -797,6 +822,7 @@ mod tests {
             _hops: vec![],
             stop,
             ended,
+            how: OnceLock::new(),
         })
     }
 

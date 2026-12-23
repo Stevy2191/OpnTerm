@@ -366,8 +366,17 @@ pub enum Control {
 pub enum Notice {
     /// First, before the screen: the session as it is now.
     Attached { session: Running },
-    /// The session ended, why in plain words. Last.
-    Ended { reason: String },
+    /// The session ended, why in plain words. Last. Servers before 0.7.3
+    /// send only the reason.
+    Ended {
+        reason: String,
+        /// What the shell exited with, when it did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<i32>,
+        /// The server lost the connection to the host.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lost: bool,
+    },
 }
 
 /// One line of the server-sessions log (metadata only).

@@ -445,11 +445,19 @@ fn an_ssh_session_runs_on_the_server() {
     // Reattached: the earlier output is still there.
     let (mut ws, _, screen) = attach(&s, &a, id);
     assert!(screen.contains("server-42"), "{screen:?}");
-    // The shell exiting ends the session.
-    ws.send(Message::Binary(b"exit\r".to_vec().into())).unwrap();
-    let (ended, (code, _)) = until_closed(&mut ws);
+    // The shell exiting ends the session, and says with what status: "When
+    // the shell exits" goes by it.
+    ws.send(Message::Binary(b"exit 3\r".to_vec().into()))
+        .unwrap();
+    let how = loop {
+        if let Message::Text(t) = next(&mut ws) {
+            break serde_json::from_str::<Value>(&t).unwrap();
+        }
+    };
+    assert_eq!((&how["type"], &how["status"]), (&json!("ended"), &json!(3)));
+    assert!(how["reason"].as_str().unwrap().contains("exited"));
+    let (_, (code, _)) = until_closed(&mut ws);
     assert_eq!(code, ss::close::ENDED);
-    assert!(ended.unwrap().contains("exited"));
     // The password was never written to disk.
     s.stop();
     for entry in std::fs::read_dir(dir.path()).unwrap() {
