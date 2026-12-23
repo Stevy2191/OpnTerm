@@ -20,9 +20,9 @@ pub use opnterm_discovery::device_kind::{DeviceKind, confidence_label};
 pub use opnterm_discovery::discovery::PRIVATE_ADDRESS;
 pub use opnterm_discovery::discovery::device_profile_hint;
 pub use opnterm_discovery::discovery::{
-    Column, ConnectKind, DiscoveredDevice, browser_urls, can_wake, cell_text, export_csv,
-    export_json, host_from_device, kind_text, port_list_text, ports_text, rtt_text, service_name,
-    suggested_protocol, view_rows,
+    Column, ConnectKind, DiscoveredDevice, DiscoveryPrefs, browser_urls, can_wake, cell_text,
+    export_csv, export_json, host_from_device, kind_text, port_list_text, ports_text, rtt_text,
+    service_name, suggested_protocol, view_rows,
 };
 pub use opnterm_discovery::discovery::{
     DEFAULT_PARALLEL, PortPreset, all_ports_confirm_text, all_ports_limit, is_all_ports,
@@ -49,21 +49,40 @@ pub const BRIDGE_NOTE: &str = "This server is on Docker's bridge network, so sca
     addresses, ports and some names, but no MAC addresses, manufacturers or Bonjour names. \
     It also cannot tell when a network is its own.";
 
+/// The columns the Columns list offers, in order: the app's, without the
+/// response time, which the server does not send.
+pub fn menu_columns(p: &DiscoveryPrefs) -> Vec<Column> {
+    let mut c = p.columns.clone();
+    c.retain(|c| *c != Column::Rtt);
+    c
+}
+
 /// The columns the table shows, in order.
-pub const COLUMNS: [Column; 12] = [
-    Column::Type,
-    Column::Name,
-    Column::System,
-    Column::Vendor,
-    Column::Ip,
-    Column::Group,
-    Column::Uptime,
-    Column::Ports,
-    Column::Status,
-    Column::Mac,
-    Column::FirstSeen,
-    Column::LastSeen,
-];
+pub fn visible_columns(p: &DiscoveryPrefs) -> Vec<Column> {
+    let mut c = menu_columns(p);
+    c.retain(|c| p.is_shown(*c));
+    c
+}
+
+/// Moves `c` one place among the columns the list offers.
+pub fn move_column(p: &mut DiscoveryPrefs, c: Column, by: i32) {
+    let before = menu_columns(p);
+    p.move_column(c, by);
+    // It only passed the one that is not offered: once more.
+    if menu_columns(p) == before {
+        p.move_column(c, by);
+    }
+}
+
+/// The columns kept in the browser; anything missing or unreadable gives
+/// the app's defaults.
+pub fn columns_from_text(text: Option<&str>) -> DiscoveryPrefs {
+    DiscoveryPrefs::from_json(text.and_then(|t| serde_json::from_str(t).ok()).as_ref())
+}
+
+pub fn columns_to_text(p: &DiscoveryPrefs) -> String {
+    p.to_json().to_string()
+}
 
 /// A device as the page shows it: as the server sent it, and in the
 /// app's form (for the table, actions and export).
@@ -665,6 +684,22 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn columns_as_in_the_app_kept_as_text() {
+        let mut p = columns_from_text(None);
+        assert!(!visible_columns(&p).contains(&Column::Mac));
+        assert!(!menu_columns(&p).contains(&Column::Rtt));
+        assert_eq!(columns_from_text(Some("not json")), p);
+        p.toggle(Column::Mac);
+        assert!(visible_columns(&p).contains(&Column::Mac));
+        // One place a click, also past the column that is not offered.
+        let at = |p: &DiscoveryPrefs, c| menu_columns(p).iter().position(|x| *x == c).unwrap();
+        let was = at(&p, Column::FirstSeen);
+        move_column(&mut p, Column::FirstSeen, -1);
+        assert_eq!(at(&p, Column::FirstSeen), was - 1);
+        assert_eq!(columns_from_text(Some(&columns_to_text(&p))), p);
     }
 
     #[test]

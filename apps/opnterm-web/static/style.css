@@ -1417,20 +1417,28 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .discovery-page { display: flex; flex-direction: column; gap: 14px; }
 .discovery-page h1 { margin: 0; }
 .discovery-page > .card { margin: 0; }
-.disc-scan, .disc-inventory, .disc-schedules { display: flex; flex-direction: column; gap: 10px; }
+.disc-scan, .disc-schedules { display: flex; flex-direction: column; gap: 10px; }
 .disc-scan .bridge-note { margin: 0; }
-.disc-scan-form {
-  display: grid; gap: 10px; align-items: end;
-  grid-template-columns: minmax(220px, 1fr) auto;
-}
+/* One line, as in the app: the network box, Scan, Options and how it goes;
+   then the filter, Columns and Export. */
+.disc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.disc-bar > .spacer { flex: 1; }
+.disc-scan-form { display: flex; flex-flow: row nowrap; align-items: center; gap: 10px; }
+.disc-scan-form .disc-targets { width: 280px; }
+.disc-scan-form .disc-targets input { font-family: var(--mono); }
 .disc-go { flex-wrap: nowrap; }
 .disc-progress { display: flex; align-items: center; gap: 8px; }
 .disc-progress .meter { width: 160px; }
 .disc-lines { margin: 0; padding-left: 18px; }
-.disc-inventory { flex-direction: row; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
-.disc-inventory .spacer { flex: 1; }
-.disc-inventory .field { min-width: 220px; }
-.disc-inventory .disc-filter { min-width: 200px; }
+.disc-inventory { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.disc-inventory select { width: auto; max-width: 220px; }
+.disc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.disc-tools #disc-filter { width: 220px; }
+/* The squares, and the chips to their right. */
+.disc-overview { display: flex; align-items: flex-start; gap: 18px; }
+.disc-overview:empty { display: none; }
+.disc-overview .disc-squares { flex: 0 1 auto; min-width: 0; }
+.disc-overview .disc-chips { flex: 1 1 240px; }
 .disc-main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
 .disc-table-card { padding: 0; overflow: hidden; }
 .disc-empty { padding: 16px; margin: 0; }
@@ -1460,7 +1468,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .disc-table .col-status .dot { margin-right: 6px; }
 .dot.off { --c: var(--border); }
 .disc-table .col-name .known { display: block; }
-.disc-badge { font-size: calc(11px * var(--z)); padding: 0 6px; }
+.disc-badge { font-size: calc(11px * var(--z)); padding: 0 6px; margin-left: 6px; }
 .disc-badge.new { color: var(--ok); }
 .disc-badge.changed { color: var(--warn); }
 .disc-badge.gone { color: var(--muted); }
@@ -1489,7 +1497,9 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
   .disc-details { position: static; }
 }
 @media (max-width: 720px) {
-  .disc-scan-form { grid-template-columns: 1fr; }
+  .disc-scan-form { flex-wrap: wrap; width: 100%; }
+  .disc-scan-form .disc-targets { width: 100%; }
+  .disc-overview { flex-direction: column; gap: 10px; }
   .disc-table .col-mac, .disc-table .col-vendor, .disc-table .col-first_seen,
   .disc-table .col-last_seen { display: none; }
 }
@@ -1499,6 +1509,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .disc-head { display: flex; align-items: flex-end; gap: 12px; }
 .disc-head .grow { flex: 1; }
 .disc-views .field { margin: 0; }
+.disc-views .caption { display: none; }
 .disc-switches { display: flex; flex-direction: column; gap: 10px; }
 .disc-card-head { display: flex; align-items: center; gap: 8px; }
 .disc-card-head h2 { margin: 0; }
@@ -2392,10 +2403,10 @@ table th.col-add, table td.col-add { width: 96px; text-align: right; white-space
 
 /* The Discovery tab's new top: options, the address squares, the type chips
    and the export menu. Colours are the skin's. */
-.disc-net-hint, .disc-away { margin: 0; }
+.disc-away { margin: 0; }
 .disc-options {
   display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px;
-  padding-top: 10px; border-top: 1px solid var(--border);
+  margin: 0;
 }
 .disc-options .check { display: flex; align-items: center; gap: 6px; min-height: 32px; }
 .disc-options .disc-ports { min-width: 200px; }
@@ -2446,6 +2457,10 @@ table th.col-add, table td.col-add { width: 96px; text-align: right; white-space
   display: flex; flex-direction: column; padding: 4px;
   background: var(--card); border: 1px solid var(--border); border-radius: 8px;
 }
+.disc-columns-menu { min-width: 230px; }
+.disc-column { display: flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; }
+.disc-column:hover { background: var(--hover); }
+.disc-column .check { display: flex; align-items: center; gap: 6px; flex: 1; min-height: 26px; }
 .disc-warn {
   display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; font-size: calc(12px * var(--z));
   border: 1px solid var(--warn); border-radius: 6px;

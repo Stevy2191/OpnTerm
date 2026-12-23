@@ -160,6 +160,36 @@ with Browser(1400, 950) as b:
     assert "First scan of this network" in lines, lines
     group = b.js("document.querySelector('.disc-group')?.innerText")
     assert "127.0.0.0/24" in group, group
+    # Laid out as in the app: the network box, Scan, Options, the filter,
+    # Columns and Export on one line; the squares beside the chips; then the
+    # table, which shows without scrolling.
+    box = lambda sel: b.js("(() => { const r = document.querySelector(%s).getBoundingClientRect();"
+                           " return [r.left, r.top, r.right, r.bottom]; })()" % json.dumps(sel))
+    b.js("document.querySelector('#disc-options').click()")
+    b.wait("!document.querySelector('#disc-options-panel')", "the options closed")
+    bar = [box(s) for s in ("#disc-targets", "#disc-scan", "#disc-options", "#disc-filter",
+                            "#disc-columns", "#disc-export")]
+    middles = [(r[1] + r[3]) / 2 for r in bar]
+    assert max(middles) - min(middles) < 4, middles
+    assert all(x[2] <= y[0] for x, y in zip(bar, bar[1:])), bar
+    squares, chips_at, row_at = box("#disc-squares"), box("#disc-chips"), box(".disc-row")
+    assert squares[2] <= chips_at[0] and abs(squares[1] - chips_at[1]) < 30, (squares, chips_at)
+    assert row_at[3] < b.js("innerHeight"), row_at
+    # The app's columns: the MAC address and when it was seen are under
+    # Columns; the choice stays after a reload of the page.
+    heads = lambda: b.js("[...document.querySelectorAll('.disc-table thead th')].map(x => x.className)")
+    assert "col-type" in heads() and "col-ports" in heads() and "col-mac" not in heads(), heads()
+    b.js("document.querySelector('#disc-columns').click()")
+    b.wait("!!document.querySelector('.disc-columns-menu input[data-column=mac]')", "the list of columns")
+    assert b.js("document.querySelector('.disc-columns-menu input[data-column=name]').disabled")
+    b.js("document.querySelector('.disc-columns-menu input[data-column=mac]').click()")
+    b.wait("!!document.querySelector('.disc-table th.col-mac')", "the MAC address column")
+    assert "mac" not in b.js("JSON.parse(localStorage.getItem('opnterm.discovery-columns')).hidden")
+    b.js("document.querySelector('.disc-columns-menu input[data-column=mac]').click()")
+    b.wait("!document.querySelector('.disc-table th.col-mac')", "the MAC address column gone")
+    b.js("document.querySelector('#disc-columns').click()")
+    b.wait("!document.querySelector('.disc-columns-menu')", "the list of columns closed")
+    print("2b laid out as in the app, with its Columns")
     b.shot("w18-1-scan.png")
     print("2 a scan of this machine: its ports, its network, and that it is a saved host")
 
