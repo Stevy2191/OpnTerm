@@ -85,7 +85,7 @@ with Browser(1500, 950) as b:
     b.row_menu("modern-key", "Edit\u2026")
     b.js("window.__tab('Terminal')")
     b.wait("!!window.__label('Device type')?.offsetParent", "the device type field")
-    assert b.js("window.__options('Device type')") == ["Auto-detect", "Cisco IOS", "Junos", "Linux", "macOS", "Windows", "Use the app default"]
+    assert b.js("window.__options('Device type')") == ["Auto-detect", "Cisco IOS", "Junos", "Linux", "macOS", "UniFi EdgeSwitch", "Windows", "Use the app default"]
     b.js("window.__pick('Device type', 'Linux')")
     b.save()
     b.wait("!document.querySelector('.modal')", "the host saved")

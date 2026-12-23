@@ -168,7 +168,8 @@ with Browser(1300, 900) as b:
     SWITCHES[1].vlan = 20
     save_configs(b)
     assert outcome(b, 3) == "Done", logs(b)
-    got = logs(b)
+    # Whichever finished first is listed first.
+    got = sorted(logs(b), key=lambda x: "edge-sw-02>" in x)
     assert "Unchanged since " in got[0] and "Saved " in got[1], got
     assert len(on_host("find '%s' -type f" % FOLDER).splitlines()) == 3
     b.shot("w48-4-unchanged.png")
