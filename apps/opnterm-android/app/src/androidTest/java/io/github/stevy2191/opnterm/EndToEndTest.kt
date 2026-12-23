@@ -148,6 +148,24 @@ class EndToEndTest {
      * scanner just closing), the app has no Compose screen yet and the
      * lookup throws: that counts as not there yet.
      */
+    /**
+     * Opens the session menu. The tap can miss: the keyboard slides up when
+     * the panel closes and moves the bar the button is on. It is tapped again
+     * only while the menu is not there.
+     */
+    private fun openSessionMenu() {
+        repeat(3) {
+            rule.onNodeWithContentDescription("Session menu").performClick()
+            try {
+                waitForText("Files", 5_000)
+                return
+            } catch (_: androidx.compose.ui.test.ComposeTimeoutException) {
+                rule.waitForIdle()
+            }
+        }
+        waitForText("Files")
+    }
+
     private fun waitForText(text: String, timeoutMs: Long = 30_000, substring: Boolean = false) =
         waitFor(timeoutMs) {
             try {
@@ -269,7 +287,7 @@ class EndToEndTest {
 
         // Files, from the session menu, lists the home folder.
         session.sendText("mkdir -p ~/phone-files-test\n")
-        rule.onNodeWithContentDescription("Session menu").performClick()
+        openSessionMenu()
         rule.onNodeWithText("Files").performClick()
         waitForText("phone-files-test")
         shot("3b-files")
