@@ -1505,7 +1505,8 @@ updated_to_035() {
     [ "$(cat "$DIR/data/opnterm.db")" = "the database" ]
     grep -qx 'OPNTERM_VERSION=0.3.4' "$DIR/.env"
     grep -q '"state":"failed","version":"0.3.5".*went back to 0.3.4' "$DIR/data/update/status"
-    grep -q '"id":"[0-9a-f]\{32\}"' "$DIR/data/rolled-back"
+    # No device has anything from a version that never ran: none is asked.
+    [ ! -e "$DIR/data/rolled-back" ]
 }
 
 @test "an update that does not start says so when the old version does not answer either" {

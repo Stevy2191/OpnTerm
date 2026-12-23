@@ -1537,11 +1537,14 @@ go_back() {
         cp -p "$ASIDE/update/updater" "$DIR/data/update/updater"
     fi
     # The apps learn from this that the server went back (its data is older
-    # than what they have), and ask before they follow it.
-    tmp=$(mktemp "$DIR/data/.rolled-back.XXXXXX")
-    printf '{"id":"%s","at":%s}\n' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" "$(date +%s)" >"$tmp"
-    chmod 644 "$tmp"
-    mv -f "$tmp" "$DIR/data/rolled-back"
+    # than what they have), and ask before they follow it. A version that never
+    # answered gave them nothing (and they see it if the data is older).
+    if [[ ${2:-} != never-ran ]]; then
+        tmp=$(mktemp "$DIR/data/.rolled-back.XXXXXX")
+        printf '{"id":"%s","at":%s}\n' "$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')" "$(date +%s)" >"$tmp"
+        chmod 644 "$tmp"
+        mv -f "$tmp" "$DIR/data/rolled-back"
+    fi
     note_rollback
     compose pull "$SERVICE" >/dev/null 2>&1 || true
     compose up -d --remove-orphans
@@ -1749,7 +1752,7 @@ cmd_apply_update() {
     compose up -d --remove-orphans || true
     if ! wait_up "$(env_get "$ENV" OPNTERM_PORT)" "$want"; then
         say "The server did not come up on $want: going back to $cur."
-        if go_back "$file"; then
+        if go_back "$file" never-ran; then
             if ! wait_up "$(env_get "$ENV" OPNTERM_PORT)" "$cur" "${OPNTERM_WAIT_BACK:-120}"; then
                 update_status failed "$want" "the new server did not start, and after going back $cur does not answer either: see its log on the host"
                 die "the server did not come up on $want, and after going back $cur does not answer either; see: opnterm-server status"

@@ -2349,7 +2349,7 @@ fn ServerInfo() -> impl IntoView {
                     "failed" => view! {
                         <p class="err" id="update-run">
                             {format!(
-                                "{} did not work ({at}): {}. See \"opnterm-server status\" on \
+                                "Moving to {} did not work ({at}): {}. See \"opnterm-server status\" on \
                                  the host.",
                                 u.version,
                                 u.message.unwrap_or_else(|| "no reason given".into())
