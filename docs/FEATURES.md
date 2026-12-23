@@ -117,22 +117,18 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   whatever is shown, and a new host or snippet goes to the shown server.
 - **Hosts on Android** (#103): the top bar has the bell (the servers' alerts), Search,
   **Quick connect** (host, port, user, password or key; **Save to my hosts** keeps it,
-  otherwise nothing is saved), **+** and **⋮**: **Select hosts** (connect, move to a
-  folder or workspace, pin, tag or delete several), **Reorder hosts** (arrows on each
+  otherwise nothing is saved), **+** and **⋮**: **Select hosts** (connect, edit
+  several together, move to a folder or workspace, pin or delete them), **Reorder hosts** (arrows on each
   row, in your own order), **Customize list** (address, username, port, tags, feature
   pills, status dot), **Credentials** (saved passwords and keys, with the hosts that use
   them) and **Refresh**. Under it, a filter field with **Filter** (tags, protocol,
-  status, pinned, runs on the server) and **Sort** (name, address, last connected, my
+  status, pinned) and **Sort** (name, address, last connected, my
   order). Folders show as a tree with their colour and icon and, when the server
   monitors their hosts, online/total (`2/3`); a host's row shows its feature pills and
-  the server's status dot. The host editor is full screen: Host (folder or a host to
-  put it under, tags, pin, colour and icon, notes), Connect from (Automatic, This
-  phone, Server), Sign in with (Password, Key, a saved credential, or None), Sudo
-  password, Jump hosts, **Test connection** (connects and signs in, asking nothing: a
-  host key not trusted yet says so), Features, Terminal and keepalive (keepalive,
-  scrollback, font size, session logging, device profile, Start in tmux, Fill sudo
-  password, each inherited until set), Files, Tunnels (port forwards, start as a tunnel),
-  Metrics, Snippets and Network.
+  the server's status dot. The host editor is full screen: the basics first (name,
+  address, sign in, sudo password), then **More settings**, and **Test connection**
+  (connects and signs in, asking nothing: a host key not trusted yet says so). The
+  pencil on a folder's row opens the same editor for the folder.
 - **Search** (the magnifier on Home) finds open sessions, hosts (by name, address, user
   or folder) and snippets (by name or commands) in what the switcher shows: a session
   shows, a host connects, a snippet opens Snippets on it.
@@ -188,10 +184,17 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   on that host, e.g. `/var/log` or `~/logs`. Empty: the home folder.
 - **Jump hosts:** after the first (Connect through), more can follow in order (up to
   three in all), each connecting through the one before.
-- **Connect from: Automatic** (hosts of a server workspace): the app checks for 1.5
-  seconds whether it reaches the host (or its first jump host) itself and then
-  connects directly; only otherwise does the server run the session. A browser can't
-  check that, so on the web page such a host connects from the tab.
+- **One editor for hosts and folders** (desktop, web page and Android): the basics come
+  first (name, address, sign in, sudo password); everything else is under **More
+  settings**, with a search. A setting shows the value in force and where it comes from
+  ("From folder Lab"), and one button puts back the folder's.
+- **A folder's settings reach its hosts.** Save a sudo password, a login, a jump host or
+  any other setting on the folder and every host in it uses it, unless the host has its
+  own. The editor says how many hosts inside have their own, and **Use the folder's there
+  too** makes them follow.
+- **Several hosts at once:** pick hosts with Ctrl-click (⌘-click on a Mac), Shift-click or
+  the tick boxes (Android: **⋮** > **Select hosts**) and choose **Edit**. The editor opens
+  empty, and only what you change is saved, to every one of them.
 - Five built-in skins: Default Dark and Default Light (or follow macOS) in the logo's
   iron, copper and patina, Classic (the original cyan look), Copper Circuit (gold
   traces, solder-pad lights and connector tabs on copper brown, an ammeter for traffic)
@@ -518,8 +521,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   `today`) and a search. When the user may not read the whole system journal, the log
   is read through sudo with the host's sudo password. **Unit file** shows `systemctl
   cat`, read only.
-- It runs over SSH with nothing installed on the host, from the device or from the
-  server as the host's **Connect from** says (the sudo password then passes through the
+- It runs over SSH with nothing installed on the host, from the device, or from the
+  server for a host of a server workspace (the sudo password then passes through the
   server, which does not keep it). A host without systemd says so.
 
 **Docker** (#106)
@@ -543,8 +546,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 - **Images**, **Volumes** and **Networks**: each with its size (images and volumes)
   and the containers that use it; unused ones are marked, and **Prune unused** removes
   them (asks first).
-- It runs over SSH with the `docker` command, from the device or from the server as
-  the host's **Connect from** says. A user who may not use Docker is told so; with the
+- It runs over SSH with the `docker` command, from the device, or from the server
+  for a host of a server workspace. A user who may not use Docker is told so; with the
   host's **Sudo password** saved, it runs `docker` through sudo instead (the password
   is given to sudo on its input; in Shell, sudo asks for it in the terminal). A host
   without Docker says so.
@@ -758,11 +761,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   with **Import file** or **Paste** (OpenSSH, PEM or PKCS#8, with its passphrase). The
   key is kept in your vault with the host, and syncs like its password. Editing the host
   keeps its key (one made on the desktop or the web too) unless you choose Password.
-- **Hosts of a server workspace** run on the server unless **Connect from** says
-  otherwise (desktop, web page and Android): the session runs on the server, which keeps it
+- **Hosts of a server workspace** go through the server (desktop, web page and
+  Android): the session runs on the server, which keeps it
   going while the phone sleeps or changes network, and connecting again (Reconnect)
-  attaches to it. The terminal's title says **On the server**. When the server can't
-  run it (sessions off there, a password asked every time), the phone connects itself
+  attaches to it. **When the shell exits** and **When the connection drops** work as for
+  any other host. When the server can't
+  run it (it is out of reach, or a password is asked every time), the phone connects itself
   and says why.
 - **Closing a tab that runs on the server** (desktop, web page and Android): Settings >
   Terminal > **When I close a server tab** is **End the session** (the default),
@@ -789,7 +793,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   (files). The Files tab is a file manager for the server: a folder tree, Back /
   Forward / Up, a clickable path (or type one), search, sort by name, size or date,
   a grid of icons or a list (links show where they point), and a right-click menu.
-  Select several items with ⌘-click or Shift-click (Ctrl-click on Linux), and drag
+  Select several items by dragging a box around them, with ⌘-click or Shift-click
+  (Ctrl-click on Linux and Windows), or with Ctrl+A, then right-click to act on all of
+  them. Drag
   files or folders from Finder onto the server pane, or onto a folder in it, to upload
   them. Upload and download files or whole folders with progress, new folder or file,
   rename, delete (with a confirmation), hidden files. Upload picks files with the
@@ -797,7 +803,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   side-by-side view with your Mac's folders (remembered).
 - **Compress and Extract** on the server side, on the desktop, the web page and the
   phone (right-click, or long-press on the phone): **Compress...** packs the selected
-  items into a .zip or .tar.gz (one item at a time on the web page); on an archive,
+  items into a .zip or .tar.gz; on an archive,
   **Extract here** or **Extract to "<name>"** unpacks .zip, .tar, .tar.gz, .tar.bz2,
   .tar.xz, .gz, and .7z or .rar when the host has 7z or unrar. They use the host's own
   tools (tar, gzip, zip, unzip, 7z, unrar) and never overwrite: an existing archive or

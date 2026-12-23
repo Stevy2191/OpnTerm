@@ -223,7 +223,7 @@ apps, with the limits of a page served by the server:
   nothing in the vault: the browser ends signed in and locked, and the master
   password (or an unlock passkey) still opens the vault, so a stolen passkey without
   the password gets a session, its encrypted items and what the server would do for
-  the account (server sessions, if the admin allowed them: a terminal on the hosts of
+  the account (server sessions: a terminal on the hosts of
   its server workspaces), not the vault. Adding one asks for the master password, so a browser left signed in
   can't add a lasting way in. They use their own WebAuthn user id, so a passkey
   manager doesn't replace the browser's unlock passkey with one. They need the
@@ -338,8 +338,7 @@ credentials, also with all your devices off. Before 0.7.0 you chose this per hos
   again from any of your devices. Only your account can see, attach to or end your
   sessions. They end when the program in them exits, when you end them, when nobody
   attached for the time the admin set (8 hours by default, 24 with tmux), on a
-  restart, and at once when the admin takes the permission away or disables your
-  account.
+  restart, and at once when the admin disables your account.
 - **Tunnels the server runs** listen on the server's container network only,
   unless the admin publishes one on a port of the server's host. A published
   tunnel has no sign-in of its own: anyone who reaches that port reaches the
@@ -349,15 +348,14 @@ credentials, also with all your devices off. Before 0.7.0 you chose this per hos
   your workspace already trusts. For a session you open, a new key is shown to you in
   the app first. Tunnels, checks and scheduled snippets never trust a new key: they
   stop and send you a notice. A changed key is refused.
-- **The admin's switch.** An admin turns **Server sessions** on or off for the whole
-  server and allows them per account. Off means the server connects to nothing for
-  those accounts. It does not take the workspace keys away: the server could still read
-  what it was handed.
-- **You can still connect from your device.** Set **Connect from** to **This
-  device** on a host or a folder. A login asked for when connecting,
-  an SSH agent, a proxy command and port forwards always run from your device, and so
-  does every host while the server can't be reached. With the server down the apps
-  unlock, edit and connect from their own copy.
+- **Accounts are separate, not limited.** Every account may use what the server does, for
+  its own workspaces only. Nobody, an admin included, sees another account's hosts, scans
+  or switches in the apps. An admin can disable an account.
+- **Hosts of a server workspace go through the server.** Keep a host in a Local workspace
+  if the server should not connect to it. A login asked for when connecting, an SSH
+  agent, a proxy command and port forwards always run from your device, and so does
+  every host while the server can't be reached. With the server down the apps unlock,
+  edit and connect from their own copy.
 - **The web client.** The browser pins the key too, but a page sent by a hacked
   server could skip that check (see [The web client](#the-web-client)).
 - **Not yet reviewed by an outside party.** This needs an external security review
@@ -408,14 +406,12 @@ Approvals (#110) are rules on the server that hold actions until people say yes.
 
 ## Network discovery
 
-Discovery runs in the server, on the server's own network, while the admin leaves it
-on, for admins and the members an admin allows.
+Discovery runs in the server, on the server's own network, for every account.
 
 - **What the server keeps.** Scan results are kept in its database, not end to end
   encrypted: addresses, MAC addresses, manufacturers, names, open ports, the guessed
-  type, your own names and notes for devices, and when each was seen. Members see
-  their own networks and admins everyone's (everyone allowed sees all of them with
-  Shared inventory on). The admin's log says who scanned which range, and when.
+  type, your own names and notes for devices, and when each was seen. Each
+  account sees only what its own scans found. The admin's log says who scanned which range, and when.
 - **Only what the relay may reach.** Scans, Wake-on-LAN packets and switch polls go
   only to addresses the relay's rules allow.
 - **Your hosts stay in your vault.** Which devices are already hosts in your

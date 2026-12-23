@@ -161,7 +161,7 @@ published ports.
 Only what Docker or the server needs before anyone can sign in is set in the
 terminal (by `install.sh`, recorded in `.env`). Everything else is set on the
 server's web page, signed in as the admin, under **Settings** (Users and invites,
-Features, Sessions, Backups, Recovery, Server and updates), and takes effect at once
+Push notifications, Activity & limits, Server & updates), and takes effect at once
 with no restart. In the desktop app, **Settings > Workspaces > your server workspace >
 Manage server…** opens that page. A server older than 0.3.1 has no admin area on its
 web page; the app keeps its own admin controls for it.
@@ -170,11 +170,11 @@ web page; the app keeps its own admin controls for it.
 |---|---|
 | Registration open or by invite, invite links | Install directory, public URL, port |
 | Requiring two-factor | How the server is reached (your own proxy, Caddy, local network), Caddy's domain, trusted proxies |
-| The web client on or off | Secret key and sessions key (generated once; never shown in the app) |
-| Server sessions and monitoring, on or off | Ports for published tunnels (`opnterm-server publish`, a Docker port mapping) |
-| Which accounts may use server sessions | Backup folder on this machine (`--backup-dir`) |
+| | Secret key and sessions key (generated once; never shown in the app) |
+| How many sessions each person may have open, and when an unused one ends | Ports for published tunnels (`opnterm-server publish`, a Docker port mapping) |
+| How long run history is kept | Backup folder on this machine (`--backup-dir`) |
 | Disabling and enabling accounts | Relay rules and limits, server sessions limits, tunnel port range (`.env` only, see below) |
-| Network discovery on or off, Shared inventory, Scheduled scans, who may scan | Host networking and passive capture for discovery (`install.sh`), discovery limits (`.env`) |
+| Push notifications (ntfy) | Host networking and passive capture for discovery (`install.sh`), discovery limits (`.env`) |
 | Backups: on or off, when, where (this machine's folder or an SFTP server), the backup key | Restoring a backup (`--restore`) |
 | Publishing and unpublishing tunnels | Changing the sessions key (`OPNTERM_SESSIONS_KEY_PREVIOUS`) |
 
@@ -539,10 +539,7 @@ by the server so the phone, the desktop app and the web page show the same list.
 ## Web client
 
 People can use OpnTerm in a browser at `https://<your server>/app/`. Connecting to
-hosts from it (**Browser terminals**, in the web page's Settings > Features or the
-app's Settings > Workspaces > your server workspace > **Web client**) is on for
-servers set up with 0.3.5 or later; a server set up before keeps what it had (off
-unless an admin turned it on). It is a preview: it can sign in, open SSH and Telnet
+hosts from it works for every account. It can sign in, open SSH and Telnet
 terminals side by side, send snippets, highlight terminal output, browse and copy
 files over SFTP, and add, change and delete hosts, folders, saved credentials,
 snippets and workspace defaults. From 0.4.2 a team can start and run OpnTerm from the
@@ -567,7 +564,7 @@ finds their way in the other:
   right-click (a long press on a touch screen) opens the app's menus: Open terminal,
   Open files, Open metrics, Edit, Copy (the address, username, password or private
   key), Rename and Delete, and New host and New folder on a folder or a workspace.
-- **Dialogs** are the app's: the host editor with its tabs, folder settings, saved
+- **Dialogs** are the app's: the editor of hosts and folders, saved
   credentials, snippets, and confirmations.
 - **Settings** (the gear, or Ctrl+Shift+comma) has the app's sections: **General**
   (lock after inactivity, Sync now, passkey, Plain wording, Backup), **Appearance** (skin,
@@ -763,27 +760,21 @@ A host name is looked up by the server and every address it resolves to is check
 Each connection, and each refused attempt, goes into a log of metadata only (account,
 address, port, start and end, bytes), kept for 90 days and included in backups; an
 admin can read it through the server's API (`/v1/admin/relay-log`). A connection
-ends when its account is signed out, disabled or deleted, or when the web client is
-turned off.
+ends when its account is signed out, disabled or deleted.
 
 ### Server sessions
 
-One admin switch, **Server sessions** (the web page's Settings > Features), decides
-whether the server runs anything on hosts: sessions, tunnels, Dashboard checks and
-scheduled snippets. It is on for a new server. A server set up before keeps what it
-had. **New accounts may use server sessions** lets everyone who joins use them, and an
-admin can change it per account (Settings > Users: **Allow server sessions**). Turning
-it off, for the server or for an account, ends its sessions and tunnels at once and
-stops its checks and schedules. Nothing is deleted: turned on again, the tunnels and
-schedules go on.
+Every account has everything the server offers: sessions, tunnels, Dashboard checks,
+scheduled snippets and network discovery. There is nothing to turn on or allow. Each
+account sees only its own hosts, sessions, scans and switches; people share a workspace
+when they choose to. An admin sets how much may run at once and disables an account.
 
 An account's hosts run on the server once its workspaces are handed over. The first app
 to unlock after the update asks: "Hand your server workspaces to this server?" with the
 server's key. Until then the apps, the web page and the admin's user list say "Unlock
 once in the app to switch over.", and sync works as before.
 
-From then on the hosts of a server workspace **connect from the server** unless their
-**Connect from** says otherwise, so a session keeps running when the app or tab closes
+From then on the hosts of a server workspace **go through the server**, so a session keeps running when the app or tab closes
 and can be picked up from another device. The apps never depend on the server to
 connect: when it can't be reached, they connect directly.
 Read [The server and its workspaces](SECURITY-MODEL.md#the-server-and-its-workspaces)
@@ -839,8 +830,7 @@ project's own.
   | `OPNTERM_SESSIONS_IDLE_TMUX_HOURS` | `24` | the same for a terminal that runs tmux (Start in tmux) |
   | `OPNTERM_SESSIONS_SCROLLBACK` | `2000` | lines of scrollback kept per terminal |
 
-  An admin can change the first four on the web page, **Settings** > server features (under
-  **Server sessions**), without a restart; what is saved there wins over `.env` from
+  An admin can change the first four on the web page, **Settings** > **Activity & limits**, without a restart; what is saved there wins over `.env` from
   then on. Each person sees their own count ("4 of 20 running"). At the limit, a
   tab lists that person's sessions to end one (it doesn't connect from the device
   instead).
@@ -875,10 +865,8 @@ project's own.
   checked the host themselves in the last 3 minutes. A host's Metrics page fills
   the holes in its own history (time the app was closed) with the server's
   samples, for CPU, memory and disk. What needs attention is
-  shown in the apps as before. An admin can turn monitoring off on its own
-  (Settings, Features, **Monitoring**; on by default) and keep sessions,
-  tunnels and scheduled snippets. The Dashboard says why for each host the server does
-  not check: the account did not switch over, server sessions or monitoring off,
+  shown in the apps as before. The Dashboard says why for each host the server does
+  not check: the account did not switch over,
   refused by the relay's rules, a login the server can't use by itself (asked for when
   connecting, an SSH agent, a proxy command), or waiting for the first check.
 - **Scheduled snippets.** Up to 20 per account, each on an SSH host, every so
@@ -921,13 +909,8 @@ and **Unlock with the account**, which each person turns on again.
 ## Network discovery
 
 The web page's Discovery tab scans from the server, with the same scanner, device
-types and inventory as the apps' Discovery. It is on by default for admins; an admin
-allows it for others (**Allow discovery** on an account) and has three switches:
-**Network discovery** (off: nobody scans), **Shared inventory** (off: each account
-sees the networks its own scans found, admins see everyone's; on: everyone allowed
-sees and adds to all of them) and **Scheduled scans** (off: no schedule runs). The
-switches are in Settings > Features, and **Allow discovery** in Settings > Users and
-invites.
+types and inventory as the apps' Discovery. Every account can use it, and sees only
+what its own scans found and the switches it added; an admin too.
 
 **The Discovery tab** opens with **Scan network…** in a workspace's or a folder's
 menu (hosts added from it go there), for people allowed to scan:
@@ -963,8 +946,7 @@ menu (hosts added from it go there), for people allowed to scan:
   browser** for web ports, **Copy IP** and **Copy MAC**, **Wake** (a Wake-on-LAN
   packet sent by the server, to an address the relay may reach), and **Export CSV**
   or **Export JSON** of the network, made in the tab.
-- **Scheduled scans** are made, paused and removed in the tab, when an admin turned
-  them on.
+- **Scheduled scans** are made, paused and removed in the tab.
 - On Docker's network the tab says what scans can't find there (see below).
 
 **How a scan works.** It has two steps. First, **find**: every address is pinged and
@@ -992,8 +974,7 @@ keeps it until OpnTerm locks or the tab closes; it is never saved. The button ca
 
 `POST /v1/discovery/scans/{id}/snmp` with `{ "snmp_community": "…" }`
 
-- Only the scan's owner may call it; anyone else gets 404, an admin or a member who
-  sees the scan through Shared inventory included.
+- Only the scan's owner may call it; anyone else gets 404, an admin included.
 - It gets 400 while the scan is still running, and when the community is empty or
   over 64 characters.
 - It asks the server's own gateways, but only those the relay's address rules
@@ -1006,12 +987,12 @@ keeps it until OpnTerm locks or the tab closes; it is never saved. The button ca
 boxes, the links between them labelled with their ports, and each device under the
 port it is plugged into. Drawn in the page, in the skin's colours.
 
-- **An admin adds the switches** (**Add switch…** on the map): a name, the IP
+- **You add your switches** (**Add switch…** on the map): a name, the IP
   address and SNMP port, and SNMPv2c with a community or SNMPv3 with a user, SHA-1
   or SHA-256 authentication and AES-128 privacy (MD5 and DES are not offered). The
   address must be one the relay may reach.
 - **The server polls each switch** when it is saved, on **Poll now**, and every 15
-  minutes while Network discovery is on. It reads the LLDP and CDP neighbours and
+  minutes. It reads the LLDP and CDP neighbours and
   the forwarding table (Q-BRIDGE-MIB, else BRIDGE-MIB), and puts each address on a
   port that is not a link to another switch or router.
 - **Members see** the devices of the inventory they see, and only a count of the
@@ -1053,9 +1034,7 @@ port it is plugged into. Drawn in the page, in the skin's colours.
   container and lifts `no-new-privileges` for the server's container (Caddy keeps
   it). The server itself runs without any capability. Without them the helper
   can't open its socket, the server logs why, and capture shows as off.
-- **Scheduled scans**, when an admin turned them on: up to 20 per account, every
-  15 minutes to once a day. A schedule whose account may no longer scan waits, and
-  runs again once it may.
+- **Scheduled scans**: up to 20 per account, every 15 minutes to once a day.
 - **The log.** Each scan (who, which range, when, how many devices found, how it
   ended, and whether a schedule ran it) is logged; never names, banners or what a
   device said. An admin reads it through the API (`/v1/admin/discovery/log`); it
@@ -1067,7 +1046,7 @@ port it is plugged into. Drawn in the page, in the skin's colours.
   | `OPNTERM_DISCOVERY_NETWORK` | `bridge` | `host` when the container has host networking |
   | `OPNTERM_DISCOVERY_CAPTURE` | `false` | run the passive ARP and DHCP capture (needs `host` and `NET_RAW`) |
   | `OPNTERM_DISCOVERY_MAX_ADDRESSES` | `1024` | the most addresses one scan covers (1 to 1024) |
-  | `OPNTERM_DISCOVERY` | `true` | `false` turns discovery off whatever the admin settings say |
+  | `OPNTERM_DISCOVERY` | `true` | `false` turns discovery off for everyone |
   | `OPNTERM_BIND` | all addresses | the address the server listens on (host networking: `OPNTERM_HTTP_BIND`) |
 
 ## Good to know
