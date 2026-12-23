@@ -52,6 +52,13 @@ pub enum SyncError {
     TwoFactorCodeNeeded,
     /// The server's answer did not make sense.
     Protocol(String),
+    /// The server was put back to older data than this device has (its
+    /// update was undone, or a backup restored). Nothing was changed: the
+    /// person decides whether this device follows. `at`: when, in Unix
+    /// seconds, if the server tells.
+    ServerWentBack {
+        at: Option<i64>,
+    },
     /// A rule holds the action, but nobody who may approve it has set up
     /// approvals yet (#110): nothing was sent.
     NobodyCanApprove,
@@ -131,6 +138,9 @@ impl SyncError {
     /// What the app shows. Never includes keys, tokens or the password.
     pub fn user_message(&self) -> String {
         match self {
+            Self::ServerWentBack { .. } => "This server was put back to how it was before an \
+                 update, so it holds older data than this device. Sync waits until you choose."
+                .into(),
             Self::Network(detail) => {
                 format!(
                     "Could not reach the server. Check the address and your connection. ({detail})"

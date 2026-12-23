@@ -85,10 +85,12 @@ pub async fn pull(
                 items,
                 server_revision: server_revision as u64,
                 has_more,
+                rolled_back: None,
             })
         })
         .await?;
-    Ok(Json(res))
+    let rolled_back = state.updates.rolled_back().await;
+    Ok(Json(PullResponse { rolled_back, ..res }))
 }
 
 /// Store items of the bearer's user, all in one transaction. Each item gets

@@ -22,6 +22,7 @@ use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_core::settings_nav::SettingsPage;
+use opnterm_state::before_update::{self, Kept, undo_confirm_text};
 use opnterm_state::login_unlock::{self, ComputerEvent, LoginAction};
 use opnterm_state::networks::{UpNetwork, networks_line};
 use opnterm_state::server_route::RouteError;
@@ -48,7 +49,8 @@ use opnterm_ui::{
     Quit, ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView, SetupDialog,
     ShowForwards, ShowNetworks, ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent,
     SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar,
-    ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance, moves_to_page, skinned_status_bar,
+    ToggleSnippets, UnlockDialog, UpdateCheck, WentBackDialog, apply_appearance, moves_to_page,
+    skinned_status_bar,
 };
 use opnterm_ui::{Rail, RailEvent};
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
@@ -155,6 +157,9 @@ fn open_data(cx: &mut App) -> Result<AppData, String> {
     ensure_private_dir(&dir)
         .map_err(|e| format!("OpnTerm could not create {}: {e}", dir.display()))?;
     let settings = settings_path(&dir);
+    // Before anything is opened: another version keeps a copy first.
+    let version = env!("CARGO_PKG_VERSION");
+    let started = before_update::at_start(&dir, version);
     // The removed network watch's file (best effort).
     let _ = std::fs::remove_file(dir.join("network-watch.json"));
     crate::prompter::init_approvals(&dir);
@@ -162,6 +167,18 @@ fn open_data(cx: &mut App) -> Result<AppData, String> {
         SettingsFile::load(&settings),
         Some(settings),
     ));
+    let note = started.went_back_from.map(|from| {
+        // Else it would update again by itself.
+        AppSettings::update(cx, |s| s.auto_update = false);
+        format!(
+            "Went back from {from} to {version}. The data from {from} is kept in {}.",
+            dir.join(before_update::ASIDE).display()
+        )
+    });
+    cx.set_global(opnterm_ui::GoingBack {
+        to: before_update::going_back_to(&dir, version),
+        note: note.or(started.problem),
+    });
     cx.set_global(opnterm_ui::UserSkins::load(dir.join("skins")));
     opnterm_ui::load_user_fonts(cx);
     apply_appearance(cx);
@@ -1086,7 +1103,7 @@ impl Shell {
             _install_on_quit: cx.on_app_quit(|shell: &mut Shell, cx| {
                 opnterm_ui::cmd_history::flush(&shell.data, true, cx);
                 if let Some(p) = shell.prepared.take().filter(|p| p.applies_on_quit())
-                    && let Err(e) = install::apply(p)
+                    && let Err(e) = install::apply(p, false)
                 {
                     update::log_failure(&e);
                 }
@@ -2368,7 +2385,7 @@ impl Shell {
             return;
         }
         if let Some(prepared) = self.prepared.take() {
-            self.apply_update(prepared, cx);
+            self.apply_update(prepared, None, cx);
             return;
         }
         let target = match self.install_target.clone() {
@@ -2403,19 +2420,111 @@ impl Shell {
                     shell.prepared = Some(prepared);
                     shell.set_update_phase(UpdatePhase::Ready { on_quit }, cx);
                 }
-                Ok(prepared) => shell.apply_update(prepared, cx),
+                Ok(prepared) => shell.apply_update(prepared, None, cx),
                 Err(e) => shell.set_update_phase(UpdatePhase::Failed(e), cx),
             });
         })
         .detach();
     }
 
+    /// Settings > "Go back to X": asks, then installs that release again;
+    /// at its start it puts the data from before the update back.
+    fn undo_update(&mut self, cx: &mut Context<Self>) {
+        let Some(k) = cx
+            .try_global::<opnterm_ui::GoingBack>()
+            .and_then(|g| g.to.clone())
+        else {
+            return;
+        };
+        let body = undo_confirm_text(&k, self.host_tabs.len());
+        let title = format!("Go back to OpnTerm {}?", k.version);
+        let this = cx.weak_entity();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                title.clone(),
+                body,
+                "Go back",
+                move |cx| {
+                    this.update(cx, |shell, cx| shell.go_back(k.clone(), cx))
+                        .map_err(|_| "The window is gone.".to_string())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn go_back(&mut self, k: Kept, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_phase,
+            UpdatePhase::Downloading(_) | UpdatePhase::Installing | UpdatePhase::Restarting
+        ) {
+            return;
+        }
+        // A downloaded update must not be installed when OpnTerm quits.
+        self.prepared = None;
+        self.update = Some(opnterm_state::UpdateInfo {
+            version: k.version.clone(),
+            ..Default::default()
+        });
+        self.set_update_phase(UpdatePhase::Downloading(None), cx);
+        let (tx, progress) = async_channel::bounded(8);
+        let version = k.version.clone();
+        let done = cx.global::<Runtime>().spawn_channel(async move {
+            let info = update::fetch_version(&version).await?;
+            let target = tokio::task::spawn_blocking(install::current_target)
+                .await
+                .map_err(|e| e.to_string())??;
+            install::prepare(info, target, tx).await
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(p) = progress.recv().await {
+                let phase = match p {
+                    install::Progress::Downloading(f) => UpdatePhase::Downloading(f),
+                    install::Progress::Installing => UpdatePhase::Installing,
+                };
+                let _ = this.update(cx, |shell, cx| shell.set_update_phase(phase, cx));
+            }
+            let result = done
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("it stopped unexpectedly".into()));
+            let _ = this.update(cx, |shell, cx| match result {
+                Ok(prepared) => shell.apply_update(prepared, Some(k), cx),
+                Err(e) => shell.going_back_failed(&e, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Nothing changed; Settings says why, and "Go back" stays.
+    fn going_back_failed(&mut self, why: &str, cx: &mut Context<Self>) {
+        self.update = None;
+        self.set_update_phase(UpdatePhase::Available, cx);
+        let g = cx.default_global::<opnterm_ui::GoingBack>();
+        g.note = Some(format!("Could not go back: {why}. Nothing was changed."));
+    }
+
     /// Puts a prepared update in place (on Linux the system asks for the
-    /// administrator password), then restarts.
-    fn apply_update(&mut self, prepared: install::Prepared, cx: &mut Context<Self>) {
+    /// administrator password), then restarts. `back`: the copy to go back
+    /// to with it.
+    fn apply_update(
+        &mut self,
+        prepared: install::Prepared,
+        back: Option<Kept>,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = data_dir();
+        let going_back = back.is_some();
+        // Before it is installed: the installed version looks for it.
+        if let (Some(k), Some(dir)) = (&back, &dir)
+            && let Err(e) = before_update::ask(dir, env!("CARGO_PKG_VERSION"), k)
+        {
+            return self.going_back_failed(&format!("cannot write in {}: {e}", dir.display()), cx);
+        }
         self.set_update_phase(UpdatePhase::Installing, cx);
         let done = cx.global::<Runtime>().spawn_channel(async move {
-            tokio::task::spawn_blocking(move || install::apply(prepared))
+            tokio::task::spawn_blocking(move || install::apply(prepared, going_back))
                 .await
                 .map_err(|e| e.to_string())?
         });
@@ -2429,6 +2538,12 @@ impl Shell {
                     Ok(()) => {
                         shell.set_update_phase(UpdatePhase::Restarting, cx);
                         cx.quit();
+                    }
+                    Err(e) if going_back => {
+                        if let Some(dir) = &dir {
+                            before_update::cancel(dir);
+                        }
+                        shell.going_back_failed(&e, cx);
                     }
                     Err(e) => shell.set_update_phase(UpdatePhase::Failed(e), cx),
                 }
@@ -4924,7 +5039,7 @@ impl Shell {
     }
 
     /// Asks whether to hand an account's workspaces to its server (#131),
-    /// once no other dialog is open.
+    /// or to follow a server that went back, once no other dialog is open.
     fn ask_hand_over(&mut self, cx: &mut Context<Self>) {
         if self.modals.read(cx).is_open() {
             return;
@@ -4932,6 +5047,10 @@ impl Shell {
         if let Some((a, fp)) = opnterm_ui::sync_runner::SyncRunner::hand_over_question(cx) {
             let data = self.data.clone();
             let view = cx.new(|cx| HandOverDialog::new(data, a, fp, cx));
+            self.modals.update(cx, |m, cx| m.show(view, cx));
+        } else if let Some((a, at)) = opnterm_ui::sync_runner::SyncRunner::went_back_question(cx) {
+            let data = self.data.clone();
+            let view = cx.new(|cx| WentBackDialog::new(data, a, at, cx));
             self.modals.update(cx, |m, cx| m.show(view, cx));
         }
     }
@@ -5044,6 +5163,7 @@ impl Render for Shell {
             )
             // Settings > Update now (the banner calls start_update itself).
             .on_action(cx.listener(|this, _: &InstallUpdate, _, cx| this.start_update(cx)))
+            .on_action(cx.listener(|this, _: &opnterm_ui::UndoUpdate, _, cx| this.undo_update(cx)))
             .on_action(cx.listener(|this, _: &ImportHosts, _, cx| {
                 this.sidebar.update(cx, |s, cx| s.import_current(cx));
             }))

@@ -47,6 +47,22 @@ pub fn check_page_command(origin: &str) -> String {
     format!("deploy/check-web.sh {origin}")
 }
 
+/// Whether the host is updating the server or going back.
+pub fn update_busy(state: &str) -> bool {
+    matches!(state, "requested" | "running" | "going_back")
+}
+
+/// Asked before the server goes back to before its last update, made `at`.
+pub fn go_back_question(version: &str, at: &str) -> String {
+    format!(
+        "Go back to {version}, as it was before the update?\n\nThe version and all data on the \
+         server go back to how they were on {at}. Anything changed since then, by anyone on \
+         this server, is undone: accounts, hosts, passwords and settings. The host keeps a copy \
+         of the data from before going back.\n\nThe server stops for a minute and open sessions \
+         on it end. Apps on other devices ask before they follow; some may need to sign in again."
+    )
+}
+
 pub const TERMINALS_OFF: &str = "Browser terminals are turned off on this server, so this page \
      can't open sessions or files. You can still see and edit your hosts. An admin can turn \
      them on.";
@@ -344,6 +360,14 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn going_back_says_what_is_undone() {
+        let q = go_back_question("0.7.0", "23 Dec, 14:05");
+        assert!(q.starts_with("Go back to 0.7.0, "));
+        assert!(q.contains("on 23 Dec, 14:05. Anything changed since then, by anyone"));
+        assert!(update_busy("going_back") && !update_busy("rolled_back"));
+    }
 
     #[test]
     fn connect_wording() {

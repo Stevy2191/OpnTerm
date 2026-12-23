@@ -1478,3 +1478,86 @@ impl Render for HandOverDialog {
         )
     }
 }
+
+/// "The server was put back": whether this device takes its data. Escape
+/// means "Not now".
+pub struct WentBackDialog {
+    data: Entity<AppData>,
+    account: AccountId,
+    text: String,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<Dismissed> for WentBackDialog {}
+
+impl Focusable for WentBackDialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl WentBackDialog {
+    pub fn new(
+        data: Entity<AppData>,
+        account: AccountId,
+        at: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let server = data
+            .read(cx)
+            .account(account)
+            .map(|r| opnterm_state::server_host(&r.url))
+            .unwrap_or_default();
+        let when = at.map(opnterm_state::day_and_clock);
+        Self {
+            data,
+            account,
+            text: opnterm_sync::went_back::question(&server, when.as_deref(), true),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    fn answer(&mut self, yes: bool, cx: &mut Context<Self>) {
+        crate::sync_runner::answer_went_back(&self.data.clone(), self.account, yes, cx);
+        cx.emit(Dismissed);
+    }
+}
+
+impl Render for WentBackDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use opnterm_sync::went_back::{NO, TITLE, YES};
+        let theme = Theme::get(cx).clone();
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .p(px(20.0))
+            .child(title(TITLE));
+        for p in self.text.split("\n\n") {
+            body = body.child(div().text_size(px(13.0)).child(p.to_string()));
+        }
+        backdrop().child(
+            modal_panel(480.0, &theme)
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                    // Enter does nothing: undoing changes takes a click.
+                    if e.keystroke.key == "escape" {
+                        this.answer(false, cx);
+                    }
+                }))
+                .child(body)
+                .child(
+                    modal_footer(&theme)
+                        .child(div().flex_1())
+                        .child(
+                            button("went-back-no", NO, ButtonKind::Secondary, &theme)
+                                .on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))),
+                        )
+                        .child(
+                            button("went-back-yes", YES, ButtonKind::Primary, &theme)
+                                .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
+                        ),
+                ),
+        )
+    }
+}

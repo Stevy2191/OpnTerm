@@ -753,3 +753,85 @@ fn the_phone_asks_before_handing_over() {
     other.sync_servers();
     assert_eq!(names(&other), [(EMAIL.to_string(), "router".to_string())]);
 }
+
+/// The server is put back to before an update: the phone asks once, sends
+/// nothing meanwhile, and after a yes has what the server has. What is only
+/// on the phone stays, and a copy of its data is kept.
+#[test]
+fn the_phone_asks_before_it_follows_a_server_that_went_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let older = tempfile::tempdir().unwrap();
+    let secret = random_secret();
+    let server = Server::start(dir.path(), &secret);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let addr = ServerAddress::parse(&server.base).unwrap();
+        let c = ServerClient::new(HttpTransport::new(&addr, false).unwrap());
+        let tok = JoinToken::Setup(server.setup_token.clone().unwrap());
+        create_account(&c, EMAIL, PW, "Mac", Some(tok))
+            .await
+            .unwrap();
+    });
+    let (phone_dir, phone) = phone();
+    let ws = link(&phone, &server.base, "Phone");
+    let id = phone.linked_servers()[0].id.clone();
+    phone.save_host(host("router", Some(ws.clone()))).unwrap();
+    phone.save_host(host("only here", None)).unwrap();
+    phone.sync_servers();
+    phone.answer_hand_over(id.clone(), true);
+    phone.sync_servers();
+    let before = names(&phone);
+    assert_eq!(phone.pending_went_back(id.clone()), None);
+
+    let server = server.restart(dir.path(), &secret, || {
+        replace_data(dir.path(), older.path());
+    });
+    phone.save_host(host("made since", Some(ws))).unwrap();
+    phone.sync_servers();
+    let newer = names(&phone);
+    assert_eq!((before.len(), newer.len()), (2, 3));
+
+    let server = server.restart(dir.path(), &secret, || put_back(older.path(), dir.path()));
+    phone.sync_servers();
+    let text = phone.pending_went_back(id.clone()).expect("a question");
+    assert!(
+        text.contains("was put back to how it was before an update on "),
+        "{text}"
+    );
+    assert_eq!(names(&phone), newer, "nothing changes before the answer");
+    let (_d2, other) = self::phone();
+    link(&other, &server.base, "Phone B");
+    other.sync_servers();
+    assert_eq!(names(&other).len(), 1, "and nothing was sent");
+
+    // "Not now": quiet, and the card offers the choice again.
+    phone.answer_went_back(id.clone(), false);
+    phone.sync_servers();
+    assert_eq!(phone.pending_went_back(id.clone()), None);
+    assert!(phone.linked_servers()[0].can_follow);
+    phone.ask_went_back_again(id.clone());
+    assert!(phone.pending_went_back(id.clone()).is_some());
+
+    phone.answer_went_back(id.clone(), true);
+    assert!(phone.sync_servers(), "the host list is to be reloaded");
+    assert_eq!(names(&phone), before);
+    let s = phone.linked_servers().remove(0);
+    assert_eq!((s.error, s.can_follow), (None, false));
+    assert_eq!(phone.pending_went_back(id), None);
+    let copies = std::fs::read_dir(phone_dir.path().join("before-rollback")).unwrap();
+    assert_eq!(copies.count(), 1);
+
+    // Both ways work again.
+    phone
+        .save_host(host(
+            "after",
+            Some(phone.linked_servers()[0].workspaces[0].id.clone()),
+        ))
+        .unwrap();
+    phone.sync_servers();
+    other.sync_servers();
+    assert_eq!(names(&other).len(), 2);
+}

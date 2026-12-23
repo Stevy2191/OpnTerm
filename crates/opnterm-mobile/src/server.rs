@@ -16,10 +16,12 @@ use opnterm_state::account::{apply_sign_in_again, workspace_of_account};
 use opnterm_state::server_flow::{ServerStatus, server_workspace_name};
 use opnterm_sync::hand_over::HandOver;
 use opnterm_sync::hub_move::{HubNet, Move, MoveNet, MoveReport, MoveState, delete_workspace};
+use opnterm_sync::went_back::WentBack;
 use opnterm_sync::{
     HttpTransport, NetRequest, NetResponse, PendingSignIn, Round, RoundReport, ServerAddress,
-    ServerClient, SharedSession, SignInOutcome, SignedIn, SyncError, UrlSecurity, check_server,
-    complete_totp, logout, pull_items, push_items, resume_session, sign_in, sign_out,
+    ServerClient, SharedSession, SignInOutcome, SignedIn, SyncError, SyncStore, UrlSecurity,
+    check_rollback, check_server, complete_totp, logout, pull_items, push_items, resume_session,
+    sign_in, sign_out,
 };
 use uuid::Uuid;
 
@@ -58,6 +60,8 @@ pub(crate) struct Servers {
     last: HashMap<AccountId, Last>,
     /// Handing the workspaces to their server (#131).
     hand_over: HandOver,
+    /// Servers that went back to before an update.
+    went_back: WentBack,
 }
 
 impl Servers {
@@ -114,6 +118,9 @@ pub struct ServerInfo {
     pub hand_over_note: Option<String>,
     /// The person said "Not now": offer [`Core::ask_hand_over_again`].
     pub can_hand_over: bool,
+    /// The server went back to older data and the person said "Not now":
+    /// offer [`Core::ask_went_back_again`]. It does not sync meanwhile.
+    pub can_follow: bool,
 }
 
 /// A workspace hosts can be saved to.
@@ -561,6 +568,20 @@ impl Core {
         if !self.servers().hand_over.due(a, unregistered) {
             return Ok(());
         }
+        // A server that went back gets nothing before the person chose.
+        let since = {
+            let data = self.data();
+            let (store, _) = data.account_store(a).ok_or(SyncError::SignedOut)?;
+            store.server_revision().map_err(|e| local(e.into()))?
+        };
+        if since > 0 {
+            let page = self.runtime.block_on(pull_items(client, shared, since));
+            self.settle(a, shared);
+            let page = page?;
+            let data = self.data();
+            let (mut store, _) = data.account_store(a).ok_or(SyncError::SignedOut)?;
+            check_rollback(&mut store, &page)?;
+        }
         match self.run_move(a, client, shared) {
             Ok(None) => Ok(()),
             Ok(Some(report)) => {
@@ -579,14 +600,23 @@ impl Core {
             let l = s.live.get(&a).ok_or(SyncError::SignedOut)?;
             (l.client.clone(), l.shared.clone())
         };
-        self.move_first(a, &client, &shared)?;
-        let mut round = Round::new();
+        let follow = self.servers().went_back.take_agreed(a);
+        let mut round = if follow {
+            // Without the copy nothing is taken over.
+            self.data().copy_before_following().map_err(local)?;
+            Round::following()
+        } else {
+            self.move_first(a, &client, &shared)?;
+            Round::new()
+        };
         let mut hooked = false;
         loop {
             let req = {
                 let mut data = self.data();
                 if !hooked && round.pull_done() {
                     hooked = true;
+                    let vanished = round.report().vanished.clone();
+                    data.drop_vanished(a, &vanished).map_err(local)?;
                     let infos = round.report().workspace_infos.clone();
                     data.sync_pull_done(a, &infos).map_err(local)?;
                 }
@@ -860,6 +890,7 @@ impl Core {
                     error: last.error,
                     hand_over_note: servers.hand_over.note(a).map(str::to_string),
                     can_hand_over: servers.hand_over.declined(a),
+                    can_follow: servers.went_back.declined(a),
                 }
             })
             .collect()
@@ -972,6 +1003,35 @@ impl Core {
         }
     }
 
+    /// What to ask when the account's server was put back to older data
+    /// (`opnterm_sync::went_back`), then call [`Self::answer_went_back`].
+    pub fn pending_went_back(&self, id: String) -> Option<String> {
+        let a = account_id(&id).ok()?;
+        let url = self.data().account(a)?.url.clone();
+        let (_, at) = self.servers().went_back.questions().find(|q| q.0 == a)?;
+        let when = at.map(opnterm_state::day_and_clock);
+        let server = opnterm_state::server_host(&url);
+        Some(opnterm_sync::went_back::question(
+            &server,
+            when.as_deref(),
+            true,
+        ))
+    }
+
+    /// The answer; after a yes the next sync takes the server's data.
+    pub fn answer_went_back(&self, id: String, yes: bool) {
+        if let Ok(a) = account_id(&id) {
+            self.servers().went_back.answer(a, yes);
+        }
+    }
+
+    /// Takes that "Not now" back.
+    pub fn ask_went_back_again(&self, id: String) {
+        if let Ok(a) = account_id(&id) {
+            self.servers().went_back.ask_again(a);
+        }
+    }
+
     /// Takes "Not now" back: the next sync asks again.
     pub fn ask_hand_over_again(&self, id: String) {
         if let Ok(a) = account_id(&id) {
@@ -1020,8 +1080,11 @@ impl Core {
                     self.history_round(a);
                     self.notices_round(a);
                     self.approvals_round(a);
-                    changed |= !report.changed.is_empty() || report.pulled > 0;
+                    changed |= !report.changed.is_empty()
+                        || report.pulled > 0
+                        || !report.vanished.is_empty();
                     let mut s = self.servers();
+                    s.went_back.clear(a);
                     let last = s.last.entry(a).or_default();
                     last.ok = Some(now());
                     last.error = None;
@@ -1031,6 +1094,9 @@ impl Core {
                     changed = true;
                 }
                 Err(e) => {
+                    if let SyncError::ServerWentBack { at } = &e {
+                        self.servers().went_back.noticed(a, *at);
+                    }
                     if matches!(e, SyncError::Network(_)) {
                         self.set_status(a, ServerStatus::Offline);
                         // Reached again by the next resume.
@@ -1271,6 +1337,17 @@ mod tests {
         for (name, text) in [
             ("HAND_OVER_QUESTION", opnterm_proto::hub::HAND_OVER_QUESTION),
             ("HAND_OVER_MEANS", opnterm_proto::hub::HAND_OVER_MEANS),
+        ] {
+            let want = format!("{name} = \"{text}\"");
+            assert!(kt.contains(&want), "{want}");
+        }
+        let kt = include_str!(
+            "../../../apps/opnterm-android/app/src/main/java/io/github/stevy2191/opnterm/WentBackPrompt.kt"
+        );
+        for (name, text) in [
+            ("WENT_BACK_TITLE", opnterm_sync::went_back::TITLE),
+            ("WENT_BACK_YES", opnterm_sync::went_back::YES),
+            ("WENT_BACK_NO", opnterm_sync::went_back::NO),
         ] {
             let want = format!("{name} = \"{text}\"");
             assert!(kt.contains(&want), "{want}");

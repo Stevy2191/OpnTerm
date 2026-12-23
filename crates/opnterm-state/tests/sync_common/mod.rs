@@ -16,6 +16,7 @@ use opnterm_proto::{
     B64, ErrorCode, PullResponse, PushRequest, PushResponse, PushResult, SyncItem,
 };
 use opnterm_state::AppData;
+use opnterm_state::RemovedWorkspace;
 use opnterm_sync::{NetRequest, NetResponse, Round, RoundReport};
 use opnterm_vault::{KdfParams, VaultHeader};
 use uuid::Uuid;
@@ -62,6 +63,7 @@ impl Server {
                     items,
                     server_revision: *self.revision.borrow(),
                     has_more: false,
+                    rolled_back: None,
                 })
             }
             NetRequest::Push(PushRequest { items }) => {
@@ -97,11 +99,27 @@ impl Server {
 
 /// What the app's round task does, without the threads.
 pub fn round(d: &mut AppData, a: AccountId, server: &Server) -> RoundReport {
-    let mut round = Round::new();
+    drive(Round::new(), d, a, server).0
+}
+
+/// The round after the person agreed to follow a server that went back.
+pub fn follow(d: &mut AppData, a: AccountId, server: &Server) -> Vec<RemovedWorkspace> {
+    drive(Round::following(), d, a, server).1
+}
+
+fn drive(
+    mut round: Round,
+    d: &mut AppData,
+    a: AccountId,
+    server: &Server,
+) -> (RoundReport, Vec<RemovedWorkspace>) {
     let mut hooked = false;
+    let mut gone = Vec::new();
     loop {
         if !hooked && round.pull_done() {
             hooked = true;
+            let vanished = round.report().vanished.clone();
+            gone = d.drop_vanished(a, &vanished).unwrap();
             let infos = round.report().workspace_infos.clone();
             d.sync_pull_done(a, &infos).unwrap();
         }
@@ -116,11 +134,20 @@ pub fn round(d: &mut AppData, a: AccountId, server: &Server) -> RoundReport {
     }
     let report = round.into_report();
     d.sync_round_done(a, &report.changed, &[]).unwrap();
-    report
+    (report, gone)
 }
 
 pub fn device(header: &VaultHeader, user: Uuid, name: &str) -> (AppData, WorkspaceId) {
-    let mut d = AppData::new(Store::open_in_memory().unwrap()).unwrap();
+    device_on(Store::open_in_memory().unwrap(), header, user, name)
+}
+
+pub fn device_on(
+    store: Store,
+    header: &VaultHeader,
+    user: Uuid,
+    name: &str,
+) -> (AppData, WorkspaceId) {
+    let mut d = AppData::new(store).unwrap();
     let ws = d
         .add_server_workspace(
             name,

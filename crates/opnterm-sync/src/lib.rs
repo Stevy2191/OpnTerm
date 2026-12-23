@@ -36,16 +36,18 @@ pub mod snapshot;
 #[cfg(feature = "test-util")]
 pub mod testing;
 mod transport;
+pub mod went_back;
 
 pub use account::{
     Busy, SharedSession, account_preferences, admin_backup_probe, admin_backup_run,
     admin_backup_status, admin_create_invite, admin_new_backup_key, admin_relay_log,
     admin_reset_two_factor, admin_server_sessions_log, admin_set_backup, admin_set_disabled,
-    admin_set_server_sessions, admin_set_settings, admin_settings, admin_update_run,
-    admin_update_status, admin_users, change_password, confirm_two_factor, disable_two_factor,
-    end_server_session, enroll_recovery_key, fresh_access, pull_items, push_items, relay_ticket,
-    remember, running_server_sessions, server_session_exec, server_session_ticket, server_sessions,
-    set_account_preferences, set_username, sign_out, start_server_session, start_two_factor,
+    admin_set_server_sessions, admin_set_settings, admin_settings, admin_update_rollback,
+    admin_update_run, admin_update_status, admin_users, change_password, confirm_two_factor,
+    disable_two_factor, end_server_session, enroll_recovery_key, fresh_access, pull_items,
+    push_items, relay_ticket, remember, running_server_sessions, server_session_exec,
+    server_session_ticket, server_sessions, set_account_preferences, set_username, sign_out,
+    start_server_session, start_two_factor,
 };
 pub use address::{JoinToken, ServerAddress, UrlSecurity, parse_join_token, url_security};
 pub use admin_recovery::{
@@ -57,8 +59,8 @@ pub use client::ServerClient;
 #[cfg(feature = "store")]
 pub use engine::AccountStore;
 pub use engine::{
-    NetRequest, NetResponse, Round, RoundReport, SessionNet, SyncNet, SyncStore, item_key,
-    open_kept, run_round, sync_round,
+    NetRequest, NetResponse, Round, RoundReport, SessionNet, SyncNet, SyncStore, check_rollback,
+    drive, follow_round, item_key, open_kept, run_round, sync_round,
 };
 pub use envelope::Envelope;
 pub use error::{SyncError, server_text};

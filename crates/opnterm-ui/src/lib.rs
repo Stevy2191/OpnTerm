@@ -100,10 +100,10 @@ pub use panes::{KeyboardAt, PaneContent, PaneView, moves_to_page};
 pub use profiles::Profiles;
 pub use rail::{Rail, RailEvent};
 pub use scan::{NetworkScanner, ScanEvents, ScanHandle, ScannerHandle};
-pub use server_dialogs::{AddWorkspaceDialog, HandOverDialog};
+pub use server_dialogs::{AddWorkspaceDialog, HandOverDialog, WentBackDialog};
 pub use server_sessions::{ServerSessions, resume_sessions};
 pub use settings::{
-    AppSettings, PendingUpdate, SettingsView, UpdateCheck, UpdateOffer, UserSkins,
+    AppSettings, GoingBack, PendingUpdate, SettingsView, UpdateCheck, UpdateOffer, UserSkins,
     apply_appearance, load_user_fonts, open_link,
 };
 pub use sidebar::{SidebarEvent, SidebarView, TunnelMark};
@@ -145,6 +145,7 @@ gpui::actions!(
         CheckForUpdates,
         /// Download and install the release a check found ("Update now").
         InstallUpdate,
+        UndoUpdate,
         /// Focus the sidebar's host search field.
         FocusHostSearch,
         /// Quit OpnTerm.

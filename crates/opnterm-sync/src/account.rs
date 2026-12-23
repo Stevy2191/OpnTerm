@@ -681,6 +681,17 @@ pub async fn admin_update_run<T: Transport>(
     shared.note(client.admin_update_run(access.expose(), version).await)
 }
 
+/// Asks the host to go back to before the last update, to the `version`
+/// it offered (admins only).
+pub async fn admin_update_rollback<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    version: &str,
+) -> Result<(), SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_update_rollback(access.expose(), version).await)
+}
+
 /// Server backups: status, last run and the backups kept (admins only).
 pub async fn admin_backup_status<T: Transport>(
     client: &ServerClient<T>,

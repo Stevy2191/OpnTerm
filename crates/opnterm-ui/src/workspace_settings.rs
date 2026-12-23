@@ -44,7 +44,7 @@ use crate::modal::ModalLayer;
 use crate::offload::spawn_async;
 use crate::server_dialogs::AddWorkspaceDialog;
 use crate::server_sessions::{ServerSessions, client_for, retry, session_call};
-use crate::sync_runner::{SyncRunner, ask_hand_over_again, sync_now};
+use crate::sync_runner::{SyncRunner, ask_hand_over_again, ask_went_back_again, sync_now};
 use crate::theme::Theme;
 use crate::vault_dialogs::UnlockDialog;
 use crate::widgets::{ButtonKind, button, caption, disabled, error_text, pill, switch};
@@ -1477,6 +1477,23 @@ impl WorkspacesPane {
             button,
             theme,
         ));
+        if SyncRunner::went_back_declined(a, cx) {
+            let again = small("went-back", "Choose\u{2026}", ButtonKind::Secondary, theme)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    ask_went_back_again(&this.data.clone(), a, cx);
+                    cx.notify();
+                }));
+            let note = "This device has newer data, so it does not sync until you choose.";
+            out = out.child(
+                row(
+                    opnterm_sync::went_back::TITLE,
+                    Some(note.into()),
+                    again,
+                    theme,
+                )
+                .text_color(theme.warning),
+            );
+        }
         if let Some((note, declined)) = SyncRunner::hand_over_note(a, cx) {
             let control = div().when(declined, |d| {
                 d.child(

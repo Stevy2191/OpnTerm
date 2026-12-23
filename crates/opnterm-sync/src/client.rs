@@ -782,6 +782,27 @@ impl<T: Transport> ServerClient<T> {
         Ok(())
     }
 
+    /// Asks the host to go back to before the last update; `version` is the
+    /// one offered in [`UpdateStatus::rollback`].
+    pub async fn admin_update_rollback(
+        &self,
+        access: &str,
+        version: &str,
+    ) -> Result<(), SyncError> {
+        let body = to_value(&opnterm_proto::UpdateRequest {
+            version: version.to_string(),
+        })?;
+        let _: Empty = self
+            .call(
+                Method::Post,
+                paths::ADMIN_UPDATE_ROLLBACK,
+                Some(body),
+                Some(access),
+            )
+            .await?;
+        Ok(())
+    }
+
     pub async fn admin_backup_status(&self, access: &str) -> Result<BackupStatus, SyncError> {
         self.call(Method::Get, paths::ADMIN_BACKUP, None, Some(access))
             .await

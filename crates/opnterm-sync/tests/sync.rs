@@ -19,7 +19,7 @@ use opnterm_proto::{
 use opnterm_sync::testing::{Recorded, assert_nothing_secret};
 use opnterm_sync::{
     AccountStore, Method, NetRequest, NetResponse, Round, RoundReport, ServerClient, Session,
-    SharedSession, SyncError, sync_round,
+    SharedSession, SyncError, follow_round, sync_round,
 };
 use opnterm_vault::{KdfParams, UnlockedVault, VaultHeader, WorkspaceKey, create_server_vault};
 use serde_json::json;
@@ -432,6 +432,186 @@ async fn rejects_rollback() {
     assert_eq!(b.snap(ws).hosts[0].address, "10.0.0.2");
 }
 
+// ----- a server that went back to before an update -----
+
+const LATER: i64 = 4_000_000_000;
+
+/// Both devices know "web" at 10.0.0.1; then the server is backed up; then
+/// A changes it, adds "new" and deletes "old", and B pulls that.
+async fn changed_since_backup() -> (SyncServer, Device, Device, WorkspaceId, fake_hub::Backup) {
+    let (server, a, b, ws, _) = setup();
+    let mut h = host(ws, "web", "10.0.0.1");
+    let old = host(ws, "old", "10.0.0.9");
+    a.repo(ws).save_host(&h).unwrap();
+    a.repo(ws).save_host(&old).unwrap();
+    a.round(&server).await.unwrap();
+    let backup = server.backup();
+    h.address = "10.0.0.2".into();
+    a.repo(ws).save_host(&h).unwrap();
+    a.repo(ws).save_host(&host(ws, "new", "10.0.0.3")).unwrap();
+    a.repo(ws).delete(old.id.0).unwrap();
+    a.round(&server).await.unwrap();
+    b.round(&server).await.unwrap();
+    (server, a, b, ws, backup)
+}
+
+fn addresses(d: &Device, ws: WorkspaceId) -> Vec<(String, String)> {
+    let mut v: Vec<_> = d
+        .snap(ws)
+        .hosts
+        .iter()
+        .map(|h| (h.name.clone(), h.address.clone()))
+        .collect();
+    v.sort();
+    v
+}
+
+async fn follow(d: &Device, server: &SyncServer) -> Result<RoundReport, SyncError> {
+    let client = ServerClient::new(server);
+    follow_round(&client, &session(), &d.vault, &mut d.adapter()).await
+}
+
+#[tokio::test]
+async fn a_server_that_went_back_is_noticed_and_nothing_changes() {
+    for id in [None, Some("r1")] {
+        let (server, a, b, ws, backup) = changed_since_backup().await;
+        let before = addresses(&a, ws);
+        server.go_back(&backup, id, LATER);
+        for d in [&a, &b] {
+            let err = d.round(&server).await.unwrap_err();
+            assert!(matches!(err, SyncError::ServerWentBack { .. }), "{err:?}");
+            // Asked again until the person chose.
+            let err = d.round(&server).await.unwrap_err();
+            assert!(matches!(err, SyncError::ServerWentBack { .. }), "{err:?}");
+            assert_eq!(addresses(d, ws), before);
+        }
+        assert_eq!(server.state().revision, backup_revision(&backup));
+    }
+}
+
+fn backup_revision(b: &fake_hub::Backup) -> u64 {
+    b.revision()
+}
+
+#[tokio::test]
+async fn a_server_that_went_back_is_noticed_once_it_has_new_items_too() {
+    // Its revision may have passed the device's: only the id tells then.
+    let (server, a, _b, ws, backup) = changed_since_backup().await;
+    server.go_back(&backup, Some("r1"), LATER);
+    server.state().revision += 50;
+    let err = a.round(&server).await.unwrap_err();
+    assert!(
+        matches!(err, SyncError::ServerWentBack { at: Some(LATER) }),
+        "{err:?}"
+    );
+    assert_eq!(addresses(&a, ws).len(), 2);
+}
+
+#[tokio::test]
+async fn following_the_server_undoes_everything_since() {
+    let (server, a, b, ws, backup) = changed_since_backup().await;
+    // Not even uploaded yet: undone as well.
+    a.repo(ws)
+        .save_host(&host(ws, "offline", "10.0.0.4"))
+        .unwrap();
+    server.go_back(&backup, Some("r1"), LATER);
+    server.state().page_size = 1;
+    let was = [
+        ("old".to_string(), "10.0.0.9".to_string()),
+        ("web".to_string(), "10.0.0.1".to_string()),
+    ];
+    for d in [&a, &b] {
+        assert!(d.round(&server).await.is_err());
+        let r = follow(d, &server).await.unwrap();
+        assert!(r.vanished.is_empty(), "{r:?}");
+        assert_eq!(addresses(d, ws), was);
+        // Settled: it syncs as ever, and pushes nothing back by itself.
+        d.round(&server).await.unwrap();
+        assert_eq!(addresses(d, ws), was);
+    }
+    assert_eq!(server.state().revision, backup_revision(&backup));
+    // And a change after that reaches the other device.
+    a.repo(ws)
+        .save_host(&host(ws, "after", "10.0.0.5"))
+        .unwrap();
+    a.round(&server).await.unwrap();
+    b.round(&server).await.unwrap();
+    assert_eq!(addresses(&b, ws), addresses(&a, ws));
+    assert_eq!(addresses(&b, ws).len(), 3);
+}
+
+#[tokio::test]
+async fn a_follow_that_breaks_off_changes_nothing() {
+    let (server, a, _b, ws, backup) = changed_since_backup().await;
+    let before = addresses(&a, ws);
+    server.go_back(&backup, Some("r1"), LATER);
+    server.state().page_size = 1;
+    server.state().revoke_after = Some(1);
+    assert!(follow(&a, &server).await.is_err());
+    assert_eq!(addresses(&a, ws), before);
+    server.state().revoke_after = None;
+    // Still asked for.
+    let err = a.round(&server).await.unwrap_err();
+    assert!(matches!(err, SyncError::ServerWentBack { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn a_workspace_made_since_vanishes_and_a_local_one_is_not_touched() {
+    let (server, mut a, _b, ws, backup) = changed_since_backup().await;
+    let header = a.store.workspaces().unwrap()[0].1.clone();
+    let (made, local) = (WorkspaceId::new(), WorkspaceId::new());
+    add_workspace(&a.store, &header, a.account, made);
+    add_workspace(&a.store, &header, a.account, local);
+    a.store.set_workspace_account(local, None).unwrap();
+    a.workspaces.push(made);
+    a.repo(made)
+        .save_host(&host(made, "m", "10.0.1.1"))
+        .unwrap();
+    a.repo(local)
+        .save_host(&host(local, "l", "10.0.2.1"))
+        .unwrap();
+    a.round(&server).await.unwrap();
+    server.go_back(&backup, Some("r1"), LATER);
+    let r = follow(&a, &server).await.unwrap();
+    assert_eq!(r.vanished, [made]);
+    assert_eq!(addresses(&a, ws).len(), 2);
+    assert_eq!(addresses(&a, made), []);
+    assert_eq!(addresses(&a, local).len(), 1);
+}
+
+#[tokio::test]
+async fn a_new_device_and_a_known_rollback_are_not_asked_about() {
+    let (server, _a, _b, ws, backup) = changed_since_backup().await;
+    server.go_back(&backup, Some("r1"), 1_000);
+    let header = _a.store.workspaces().unwrap()[0].1.clone();
+    let c = Device::new(&header, _a.account, &[ws]);
+    c.round(&server).await.unwrap();
+    c.round(&server).await.unwrap();
+    assert_eq!(addresses(&c, ws).len(), 2);
+    // The next one is asked about again.
+    server.state().rolled_back = Some(opnterm_proto::RolledBack {
+        id: "r2".into(),
+        at: LATER,
+    });
+    let err = c.round(&server).await.unwrap_err();
+    assert!(matches!(err, SyncError::ServerWentBack { .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn followed_while_the_server_did_not_tell_is_not_asked_again() {
+    // Back to a version before 0.7.1 (no id), followed, then the server is
+    // updated and tells of that same rollback.
+    let (server, a, _b, ws, backup) = changed_since_backup().await;
+    server.go_back(&backup, None, 0);
+    follow(&a, &server).await.unwrap();
+    server.state().rolled_back = Some(opnterm_proto::RolledBack {
+        id: "r1".into(),
+        at: 1_000,
+    });
+    a.round(&server).await.unwrap();
+    assert_eq!(addresses(&a, ws).len(), 2);
+}
+
 #[tokio::test]
 async fn rejects_swapped_item() {
     let (server, a, b, ws, _) = setup();
@@ -658,6 +838,7 @@ fn a_full_page_fits_the_response_cap() {
         items: vec![item; opnterm_proto::sync_limits::PAGE_MAX_BYTES / MAX_ITEM_BYTES],
         server_revision: 1,
         has_more: true,
+        rolled_back: None,
     };
     let len = serde_json::to_vec(&page).unwrap().len();
     assert!(len < 8 * 1024 * 1024, "{len}");

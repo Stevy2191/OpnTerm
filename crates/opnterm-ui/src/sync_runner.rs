@@ -18,8 +18,10 @@ use opnterm_state::{
 use opnterm_sync::hub_move::{
     HubNet, Move, MoveNet, MoveReport, MoveRequest, MoveState, delete_workspace,
 };
+use opnterm_sync::went_back::WentBack;
 use opnterm_sync::{
-    NetRequest, NetResponse, Round, RoundReport, SharedSession, SyncError, pull_items, push_items,
+    NetRequest, NetResponse, Round, RoundReport, SharedSession, SyncError, SyncStore,
+    check_rollback, pull_items, push_items,
 };
 
 use crate::offload::spawn_async;
@@ -33,6 +35,8 @@ pub struct SyncRunner {
     removed: Vec<RemovedWorkspace>,
     /// Handing the accounts' workspaces to their server (#131).
     hand_over: HandOver,
+    /// Servers that went back to before an update.
+    went_back: WentBack,
 }
 
 impl Global for SyncRunner {}
@@ -82,6 +86,18 @@ impl SyncRunner {
         h.questions().next().map(|(a, fp)| (a, fp.to_string()))
     }
 
+    /// The next account to ask "Use the server's data here too?" about, and
+    /// when its server went back; [`answer_went_back`] settles it.
+    pub fn went_back_question(cx: &App) -> Option<(AccountId, Option<i64>)> {
+        cx.try_global::<SyncRunner>()?.went_back.questions().next()
+    }
+
+    /// Whether the person said "Not now" to that (Settings can ask again).
+    pub fn went_back_declined(a: AccountId, cx: &App) -> bool {
+        cx.try_global::<SyncRunner>()
+            .is_some_and(|r| r.went_back.declined(a))
+    }
+
     fn driver(cx: &mut App) -> &mut SyncDriver {
         &mut cx.default_global::<SyncRunner>().driver
     }
@@ -96,6 +112,21 @@ pub fn answer_hand_over(data: &Entity<AppData>, a: AccountId, yes: bool, cx: &mu
     } else {
         r.hand_over.decline(a);
     }
+    data.update(cx, |_, cx| cx.notify());
+}
+
+/// The answer to the question of [`SyncRunner::went_back_question`].
+pub fn answer_went_back(data: &Entity<AppData>, a: AccountId, yes: bool, cx: &mut App) {
+    cx.default_global::<SyncRunner>().went_back.answer(a, yes);
+    if yes {
+        sync_now(data, a, cx);
+    }
+    data.update(cx, |_, cx| cx.notify());
+}
+
+/// Asks that again after "Not now".
+pub fn ask_went_back_again(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
+    cx.default_global::<SyncRunner>().went_back.ask_again(a);
     data.update(cx, |_, cx| cx.notify());
 }
 
@@ -181,6 +212,7 @@ pub fn sync_tick(data: &Entity<AppData>, cx: &mut App) {
         } else if driver.knows(*a) {
             driver.on_lock(*a);
             runner.hand_over.on_lock(*a);
+            runner.went_back.clear(*a);
             locked.push(*a);
         }
     }
@@ -226,6 +258,12 @@ fn finish(
             Err(e) => r = Err(local(e)),
         }
     }
+    let went_back = &mut cx.default_global::<SyncRunner>().went_back;
+    match &r {
+        Ok(_) => went_back.clear(a),
+        Err(SyncError::ServerWentBack { at }) => went_back.noticed(a, *at),
+        Err(_) => {}
+    }
     SyncRunner::driver(cx).on_round_done(a, r.as_ref(), now_ms());
     data.update(cx, |_, cx| cx.notify());
 }
@@ -238,6 +276,11 @@ fn step_next(
     hooked: &mut bool,
     cx: &mut App,
 ) -> Result<Option<NetRequest>, SyncError> {
+    let vanished = (!*hooked && round.pull_done()).then(|| round.report().vanished.clone());
+    if let Some(vanished) = vanished.filter(|v| !v.is_empty()) {
+        let gone = data.update(cx, |d, _| d.drop_vanished(a, &vanished).map_err(local))?;
+        cx.default_global::<SyncRunner>().removed.extend(gone);
+    }
     data.update(cx, |d, _| {
         if !*hooked && round.pull_done() {
             *hooked = true;
@@ -358,6 +401,21 @@ async fn move_first(
     if !due {
         return Ok(());
     }
+    // A server that went back gets nothing before the person chose.
+    let since = cx.update(|cx| {
+        let d = data.read(cx);
+        let (store, _) = d.account_store(a).ok_or(SyncError::SignedOut)?;
+        store.server_revision().map_err(|e| local(e.into()))
+    })?;
+    if since > 0 {
+        let (c, s) = (client.clone(), shared.clone());
+        let page = call(data, a, cx, async move { pull_items(&c, &s, since).await }).await?;
+        cx.update(|cx| {
+            let d = data.read(cx);
+            let (mut store, _) = d.account_store(a).ok_or(SyncError::SignedOut)?;
+            check_rollback(&mut store, &page)
+        })?;
+    }
     let r = run_move(data, a, client, shared, cx).await;
     cx.update(|cx| {
         let r = match r {
@@ -385,12 +443,22 @@ fn run_round(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
     data.update(cx, |_, cx| cx.notify());
     let data = data.clone();
     cx.spawn(async move |cx| {
-        let mut round = Round::new();
+        let follow = cx.update(|cx| cx.default_global::<SyncRunner>().went_back.take_agreed(a));
+        let mut round = if follow {
+            Round::following()
+        } else {
+            Round::new()
+        };
         let mut hooked = false;
         let mut kept = Vec::new();
         let before = cx.update(|cx| has_unregistered(&data, a, cx));
         let result: Result<RoundReport, SyncError> = async {
-            move_first(&data, a, &client, &shared, cx).await?;
+            if follow {
+                // Without the copy nothing is taken over.
+                cx.update(|cx| data.read(cx).copy_before_following().map_err(local))?;
+            } else {
+                move_first(&data, a, &client, &shared, cx).await?;
+            }
             loop {
                 let req = cx.update(|cx| step_next(&data, a, &mut round, &mut hooked, cx))?;
                 let Some(req) = req else {

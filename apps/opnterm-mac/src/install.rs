@@ -212,9 +212,24 @@ async fn prepare_checked(
     .map_err(|e| e.to_string())?
 }
 
-/// Puts a prepared update in place (blocking: on Linux it waits for the
-/// package manager and the password prompt). Returns what to restart.
-pub fn apply(prepared: Prepared) -> Result<PathBuf, String> {
+/// How the package manager installs a package file; `older`: going back,
+/// which apt and dnf do only when told so.
+fn package_command(kind: InstallKind, older: bool) -> (&'static str, &'static [&'static str]) {
+    match (kind, older) {
+        (InstallKind::Rpm, false) => ("/usr/bin/dnf", &["install", "-y"]),
+        (InstallKind::Rpm, true) => ("/usr/bin/dnf", &["downgrade", "-y"]),
+        (InstallKind::Pacman | InstallKind::AurBin, _) => {
+            ("/usr/bin/pacman", &["-U", "--noconfirm"])
+        }
+        (_, false) => ("/usr/bin/apt-get", &["install", "-y"]),
+        (_, true) => ("/usr/bin/apt-get", &["install", "-y", "--allow-downgrades"]),
+    }
+}
+
+/// Puts a prepared release in place (blocking: on Linux it waits for the
+/// package manager and the password prompt); `older` when it is the one to
+/// go back to. Returns what to restart.
+pub fn apply(prepared: Prepared, older: bool) -> Result<PathBuf, String> {
     let Prepared {
         target,
         staging,
@@ -222,10 +237,9 @@ pub fn apply(prepared: Prepared) -> Result<PathBuf, String> {
     } = prepared;
     match target.kind {
         InstallKind::MacApp => swap_app(&staged, staging.path(), &target.path)?,
-        InstallKind::Deb => as_admin("/usr/bin/apt-get", &["install", "-y"], &staged)?,
-        InstallKind::Rpm => as_admin("/usr/bin/dnf", &["install", "-y"], &staged)?,
-        InstallKind::Pacman | InstallKind::AurBin => {
-            as_admin("/usr/bin/pacman", &["-U", "--noconfirm"], &staged)?
+        InstallKind::Deb | InstallKind::Rpm | InstallKind::Pacman | InstallKind::AurBin => {
+            let (program, args) = package_command(target.kind, older);
+            as_admin(program, args, &staged)?
         }
         InstallKind::Tarball => replace_binary(&staged, staging.path(), &target.path)?,
         InstallKind::WindowsSetup => install_after_exit(&staged, staging.path(), &target.path)?,
@@ -802,7 +816,7 @@ mod tests {
         assert!(prepared.applies_on_quit());
         // Nothing changes before it is applied.
         assert!(bundle.join("Contents/old-marker").exists());
-        let installed = apply(prepared).unwrap();
+        let installed = apply(prepared, false).unwrap();
         assert_eq!(installed, bundle);
         let plist = std::fs::read_to_string(bundle.join("Contents/Info.plist")).unwrap();
         assert!(plist.contains("<string>0.1.1</string>"));
@@ -962,11 +976,14 @@ mod tests {
         let staging = Staging::for_target(&target).unwrap();
         assert_eq!(staging.path().parent(), Some(bin_dir.as_path()));
         let staged = binary_from_tarball(&tarball, staging.path()).unwrap();
-        let restart = apply(Prepared {
-            target,
-            staging,
-            staged,
-        })
+        let restart = apply(
+            Prepared {
+                target,
+                staging,
+                staged,
+            },
+            false,
+        )
         .unwrap();
         assert_eq!(restart, exe);
         assert_eq!(std::fs::read(&exe).unwrap(), b"#!/bin/sh\necho new\n");
@@ -1066,6 +1083,19 @@ mod tests {
         // Not applied: the old file is still there.
         drop(prepared);
         assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+    }
+
+    #[test]
+    fn going_back_tells_the_package_manager() {
+        for (kind, back) in [
+            (InstallKind::Deb, "--allow-downgrades"),
+            (InstallKind::Rpm, "downgrade"),
+        ] {
+            assert!(package_command(kind, true).1.contains(&back));
+            assert!(!package_command(kind, false).1.contains(&back));
+        }
+        let pacman = package_command(InstallKind::Pacman, true);
+        assert_eq!(pacman, package_command(InstallKind::AurBin, false));
     }
 
     #[test]

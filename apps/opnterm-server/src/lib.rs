@@ -18,6 +18,7 @@ mod notify;
 mod pages;
 mod relay;
 pub mod release;
+mod rolled_back;
 mod sessions;
 mod totp;
 mod web;

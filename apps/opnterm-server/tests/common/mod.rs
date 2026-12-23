@@ -246,6 +246,15 @@ impl Server {
         }
     }
 
+    /// Stops it, runs `between` on its data, and starts it again at the same
+    /// address.
+    pub fn restart(self, dir: &Path, secret: &str, between: impl FnOnce()) -> Server {
+        let port = self.base.rsplit(':').next().unwrap().to_string();
+        self.stop();
+        between();
+        Self::start_with(dir, secret, &[("OPNTERM_PORT", &port)])
+    }
+
     pub fn output(&self) -> Vec<String> {
         self.lines.lock().unwrap().clone()
     }
@@ -479,4 +488,31 @@ pub fn wrong_code(a: &Authenticator) -> String {
         .map(|n| format!("{n:06}"))
         .find(|c| !valid.contains(c))
         .unwrap()
+}
+
+/// Replaces the files in `to` by the ones in `from`.
+pub fn replace_data(from: &Path, to: &Path) {
+    for e in std::fs::read_dir(to).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_file() {
+            std::fs::remove_file(p).unwrap();
+        }
+    }
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        if e.path().is_file() {
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// What `opnterm-server rollback` does to the data: the older files, and
+/// the note that they are older.
+pub fn put_back(older: &Path, data: &Path) {
+    replace_data(older, data);
+    std::fs::write(
+        data.join("rolled-back"),
+        format!(r#"{{"id":"{}","at":{}}}"#, "ab".repeat(16), now()),
+    )
+    .unwrap();
 }

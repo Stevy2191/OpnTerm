@@ -22,7 +22,7 @@ use opnterm_web_core::proto::server_sessions::{Limits, LogEntry, Policy};
 use opnterm_web_core::proto::{
     AdminSettings, AdminUser, BackupSchedule, BackupSettings, BackupStatus, BackupTarget,
     CreateInviteResponse, DEFAULT_SIGNIN_ANIMATION, REMEMBER_DAYS_DEFAULT, REMEMBER_DAYS_MAX,
-    RelayLogEntry, RelayProtocol, SftpTarget, UpdateStatus,
+    RelayLogEntry, RelayProtocol, RollbackPoint, SftpTarget, UpdateStatus,
 };
 use opnterm_web_core::settings_page::SettingsPage;
 use opnterm_web_core::sync::{self, SharedSession, SyncError};
@@ -2220,7 +2220,10 @@ fn ServerInfo() -> impl IntoView {
                 if let Some(sh) = ad.shared()
                     && let Ok(s) = sync::admin_update_status(&client(), &sh, false).await
                 {
-                    let failed = s.update.as_ref().is_some_and(|u| u.state == "failed");
+                    let failed = s
+                        .update
+                        .as_ref()
+                        .is_some_and(|u| matches!(u.state.as_str(), "failed" | "rolled_back"));
                     let _ = status.try_set(Some(s));
                     if failed {
                         break;
@@ -2251,10 +2254,27 @@ fn ServerInfo() -> impl IntoView {
             )
         });
     };
+    let go_back = move |p: RollbackPoint| {
+        let q = Ask::text(
+            &crate::text::go_back_question(&p.version, &when(p.at)),
+            "Go back",
+            true,
+        );
+        ask_then(q, move || {
+            let v = p.version.clone();
+            ad.act(
+                move |sh| async move { sync::admin_update_rollback(&client(), &sh, &v).await },
+                move |()| {
+                    load(false);
+                    watch(p.version);
+                },
+            )
+        });
+    };
     // An update already under way when the page opens: watch it too.
     Effect::new(move || {
         if let Some(u) = status.get().and_then(|s| s.update)
-            && matches!(u.state.as_str(), "requested" | "running")
+            && crate::text::update_busy(&u.state)
         {
             watch(u.version);
         }
@@ -2294,6 +2314,27 @@ fn ServerInfo() -> impl IntoView {
             {move || status.get().and_then(|s| s.update).map(|u| {
                 let at = when(u.at);
                 match u.state.as_str() {
+                    "going_back" => view! {
+                        <div class="banner warn" id="update-run">
+                            {format!(
+                                "Going back to {}\u{2026} (asked {at}). The host puts the \
+                                 version and the data from before the update back and restarts \
+                                 the server; this page reloads when it is back.",
+                                u.version
+                            )}
+                        </div>
+                    }
+                    .into_any(),
+                    "rolled_back" => view! {
+                        <p class="muted" id="update-run">
+                            {format!(
+                                "Went back to {} ({at}), with the data from before the update. \
+                                 The data from after it is kept on the host.",
+                                u.version
+                            )}
+                        </p>
+                    }
+                    .into_any(),
                     "requested" | "running" => view! {
                         <div class="banner warn" id="update-run">
                             {format!(
@@ -2308,8 +2349,8 @@ fn ServerInfo() -> impl IntoView {
                     "failed" => view! {
                         <p class="err" id="update-run">
                             {format!(
-                                "The update to {} failed ({at}): {}. The server kept running its \
-                                 version; see \"opnterm-server status\" on the host.",
+                                "{} did not work ({at}): {}. See \"opnterm-server status\" on \
+                                 the host.",
                                 u.version,
                                 u.message.unwrap_or_else(|| "no reason given".into())
                             )}
@@ -2319,9 +2360,8 @@ fn ServerInfo() -> impl IntoView {
                     _ => view! {
                         <p class="muted" id="update-run">
                             {format!(
-                                "Updated to {} ({at}). The backup from before it is in the \
-                                 server's backups folder; \"opnterm-server rollback\" on the \
-                                 host goes back to it.",
+                                "Updated to {} ({at}). A backup from before it is in the \
+                                 server's backups folder.",
                                 u.version
                             )}
                         </p>
@@ -2329,8 +2369,29 @@ fn ServerInfo() -> impl IntoView {
                     .into_any(),
                 }
             })}
+            {move || status.get().and_then(|s| Some((s.rollback?, s.update))).map(|(p, u)| {
+                let busy = u.is_some_and(|u| crate::text::update_busy(&u.state));
+                let label = format!("Go back to {}\u{2026}", p.version);
+                view! {
+                    <div class="actions" id="update-back">
+                        <button
+                            type="button"
+                            class="secondary"
+                            id="go-back"
+                            disabled=move || busy || ad.working.get()
+                            on:click=move |_| go_back(p.clone())
+                        >
+                            {label}
+                        </button>
+                        <span class="muted small">
+                            "If the update broke something: undoes it, with everything changed \
+                             since."
+                        </span>
+                    </div>
+                }
+            })}
             {move || status.get().filter(|s| s.check).map(|s| {
-                let busy = s.update.as_ref().is_some_and(|u| matches!(u.state.as_str(), "requested" | "running"));
+                let busy = s.update.as_ref().is_some_and(|u| crate::text::update_busy(&u.state));
                 let found = if let Some(p) = s.problem {
                     view! { <p class="err" id="update-status">{format!("Could not check: {p}.")}</p> }.into_any()
                 } else if s.newer {

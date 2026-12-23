@@ -740,6 +740,74 @@ impl AppData {
         Ok(())
     }
 
+    /// Before this device takes the data of a server that went back: a copy
+    /// of its whole database next to it (`before-rollback/`; the newest
+    /// three stay). `None` for a database in memory.
+    pub fn copy_before_following(&self) -> Result<Option<std::path::PathBuf>, DataError> {
+        let Some(dir) = (self.store.path()).and_then(|p| Some(p.parent()?.join("before-rollback")))
+        else {
+            return Ok(None);
+        };
+        let io = |e: std::io::Error| {
+            DataError::Store(StoreError::Corrupt(format!(
+                "cannot write {}: {e}",
+                dir.display()
+            )))
+        };
+        std::fs::create_dir_all(&dir).map_err(io)?;
+        let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S%.3fZ");
+        let to = dir.join(format!("opnterm-{stamp}.db"));
+        self.store.copy_to(&to)?;
+        let mut all: Vec<_> = std::fs::read_dir(&dir)
+            .map_err(io)?
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "db"))
+            .collect();
+        // Named by time.
+        all.sort();
+        for old in all.iter().rev().skip(3) {
+            let _ = std::fs::remove_file(old);
+        }
+        Ok(Some(to))
+    }
+
+    /// The workspaces a server that went back knows nothing of
+    /// (`RoundReport::vanished`): gone from this device, before
+    /// [`Self::sync_pull_done`] could name them again. Returns what the
+    /// caller has tabs of.
+    pub fn drop_vanished(
+        &mut self,
+        a: AccountId,
+        vanished: &[WorkspaceId],
+    ) -> Result<Vec<RemovedWorkspace>, DataError> {
+        let mut removed = Vec::new();
+        for ws in vanished {
+            if self.ws_account.get(ws) != Some(&a) {
+                continue;
+            }
+            if let Some(w) = self.workspace(*ws) {
+                removed.push(RemovedWorkspace {
+                    id: *ws,
+                    name: w.name.clone(),
+                    hosts: self
+                        .snapshot(*ws)
+                        .map(|s| s.hosts.iter().map(|h| h.id).collect())
+                        .unwrap_or_default(),
+                });
+            }
+            self.store.remove_workspace(*ws)?;
+            opnterm_vault::biometric::forget(ws.0);
+            self.pending_delete.remove(ws);
+            self.workspaces.retain(|w| w.id != *ws);
+            self.headers.remove(ws);
+            self.ws_account.remove(ws);
+            self.snapshots.remove(ws);
+            self.unlock_gen.remove(ws);
+            self.revision += 1;
+        }
+        Ok(removed)
+    }
+
     /// The account's workspaces whose deletion (made here or on another
     /// device) the server has: it can be told to remove what is left of
     /// them. Whatever else of them was not pushed yet no longer matters.

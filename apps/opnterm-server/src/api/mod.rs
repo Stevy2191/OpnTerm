@@ -126,6 +126,7 @@ pub fn router(state: State) -> Router {
         )
         .route(paths::ADMIN_UPDATE, get(update::status))
         .route(paths::ADMIN_UPDATE_RUN, post(update::run))
+        .route(paths::ADMIN_UPDATE_ROLLBACK, post(update::rollback))
         .route(
             paths::ADMIN_BACKUP,
             get(backup::status).put(backup::set_settings),

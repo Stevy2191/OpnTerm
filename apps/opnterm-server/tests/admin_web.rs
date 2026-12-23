@@ -265,6 +265,66 @@ fn update_from_the_web_page() {
     assert_eq!(run(&a, "999.0.0").0, 200);
 }
 
+/// "Go back": offered only when the host says it can, and only to the
+/// version it names; the server only writes the request.
+#[test]
+fn going_back_from_the_web_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _admin, reg) = with_admin_env(dir.path(), &[]);
+    let a = access(&reg);
+    let (_, breg) = user(&s, dir.path(), "user@example.com");
+    let back =
+        |t: &str, v: &str| s.post_auth("/v1/admin/update/rollback", t, &json!({"version": v}));
+    let upd = dir.path().join("update");
+    std::fs::create_dir_all(&upd).unwrap();
+    std::fs::write(
+        upd.join("rollback"),
+        r#"{"version":"0.6.5","at":1766450000}"#,
+    )
+    .unwrap();
+    // No updater on the host: not offered.
+    let (_, v) = s.get_auth("/v1/admin/update", &a);
+    assert!(v.get("rollback").is_none(), "{v}");
+    assert_eq!(back(&a, "0.6.5").0, 400);
+    std::fs::write(upd.join("updater"), "systemd\n").unwrap();
+    // Offered whether or not the update check is on.
+    let (_, v) = s.get_auth("/v1/admin/update", &a);
+    assert_eq!(
+        v["rollback"],
+        json!({"version": "0.6.5", "at": 1766450000}),
+        "{v}"
+    );
+
+    assert_eq!(back(&access(&breg), "0.6.5").0, 403);
+    for wrong in ["0.6.4", "", "../0.6.5"] {
+        assert_eq!(back(&a, wrong).0, 400, "{wrong}");
+    }
+    assert!(!upd.join("request").exists());
+    assert_eq!(back(&a, "0.6.5").0, 200);
+    let req: Value = serde_json::from_slice(&std::fs::read(upd.join("request")).unwrap()).unwrap();
+    assert_eq!(req["rollback"], json!("0.6.5"));
+    assert!(
+        req.get("version").is_none(),
+        "an update must not be read into it: {req}"
+    );
+    let (_, v) = s.get_auth("/v1/admin/update", &a);
+    assert_eq!(v["update"]["state"], json!("going_back"), "{v}");
+    assert_eq!(v["update"]["version"], json!("0.6.5"));
+    // One thing at a time.
+    assert_eq!(back(&a, "0.6.5").0, 429);
+
+    // Back on the version it names already: nothing to offer.
+    std::fs::remove_file(upd.join("request")).unwrap();
+    let now = env!("CARGO_PKG_VERSION");
+    std::fs::write(
+        upd.join("rollback"),
+        format!(r#"{{"version":"{now}","at":1}}"#),
+    )
+    .unwrap();
+    let (_, v) = s.get_auth("/v1/admin/update", &a);
+    assert!(v.get("rollback").is_none(), "{v}");
+}
+
 #[test]
 fn update_check_failure_is_reported_plainly() {
     let dir = tempfile::tempdir().unwrap();

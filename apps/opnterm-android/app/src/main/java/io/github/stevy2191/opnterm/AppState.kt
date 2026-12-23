@@ -824,6 +824,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun lock() {
         core.lock()
         handOver.ask(null, null)
+        wentBack.ask(null, null)
         _hosts.value = emptyList()
         _servers.value = core.linkedServers()
         go(Screen.Unlock)
@@ -834,6 +835,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         if (core.isUnlocked()) {
             core.lock()
             handOver.ask(null, null)
+            wentBack.ask(null, null)
             _hosts.value = emptyList()
             if (_screen.value !is Screen.Terminal) go(Screen.Unlock)
         }
@@ -933,6 +935,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Default) {
                     _servers.value = core.linkedServers()
                     reloadHandOver()
+                    reloadWentBack()
                     if (core.isUnlocked()) followAccountLook()
                     if (changed && core.isUnlocked()) {
                         _hosts.value = core.hosts()
@@ -959,6 +962,34 @@ class AppState(app: Application) : AndroidViewModel(app) {
             core.pendingHandOver(s.id)?.let { s.id to it }
         }
         handOver.ask(asked?.first, asked?.second)
+    }
+
+    /** Whether to take the data of a server that was put back to before an update. */
+    val wentBack = WentBackPrompt { id, yes -> core.answerWentBack(id, yes) }
+
+    private fun reloadWentBack() {
+        val asked = if (!core.isUnlocked()) null else _servers.value.firstNotNullOfOrNull { s ->
+            core.pendingWentBack(s.id)?.let { s.id to it }
+        }
+        wentBack.ask(asked?.first, asked?.second)
+    }
+
+    fun answerWentBack(yes: Boolean) = run {
+        withContext(Dispatchers.Default) {
+            wentBack.answer(yes)
+            _servers.value = core.linkedServers()
+            reloadWentBack()
+        }
+        if (yes) syncNow()
+    }
+
+    /** "Choose…" after a "Not now". */
+    fun askWentBackAgain(id: String) = run {
+        withContext(Dispatchers.Default) {
+            core.askWentBackAgain(id)
+            _servers.value = core.linkedServers()
+            reloadWentBack()
+        }
     }
 
     fun answerHandOver(yes: Boolean) = run {

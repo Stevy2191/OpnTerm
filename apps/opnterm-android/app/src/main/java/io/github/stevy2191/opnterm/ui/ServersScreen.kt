@@ -142,6 +142,7 @@ fun ServersScreen(state: AppState) {
                     onSignOut = { state.signOutServer(s.id) },
                     onRemove = { removing = s },
                     onHandOver = { state.askHandOverAgain(s.id) },
+                    onFollow = { state.askWentBackAgain(s.id) },
                 )
             }
         }
@@ -196,6 +197,7 @@ private fun ServerCard(
     onSignOut: () -> Unit,
     onRemove: () -> Unit,
     onHandOver: () -> Unit,
+    onFollow: () -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -232,6 +234,7 @@ private fun ServerCard(
                 )
             }
             s.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            if (s.canFollow) TextButton(onClick = onFollow) { Text("Choose\u2026") }
             s.handOverNote?.let {
                 Text(
                     it,

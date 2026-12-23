@@ -245,6 +245,17 @@ pub fn clock(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+/// "23 December at 14:05" in local time, from Unix seconds.
+pub fn day_and_clock(secs: i64) -> String {
+    chrono::DateTime::from_timestamp(secs, 0)
+        .map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%-d %B at %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 /// Milliseconds since the epoch.
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now()

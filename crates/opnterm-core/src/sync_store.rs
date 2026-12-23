@@ -117,6 +117,31 @@ impl SkippedKinds {
     }
 }
 
+/// Which rollback of the server this device has settled: a server put back
+/// to older data (`opnterm_proto::RolledBack`) is only followed after the
+/// person agreed, once per rollback.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RollbackNote {
+    /// The last one settled that the server told of.
+    #[serde(default)]
+    pub id: Option<String>,
+    /// When this device last took the server's data as it was (Unix
+    /// seconds): a rollback from before that is settled too.
+    #[serde(default)]
+    pub settled_at: Option<i64>,
+    /// The highest revision the server ever answered an upload with: a
+    /// device that only uploaded has not pulled up to it yet.
+    #[serde(default)]
+    pub seen: u64,
+}
+
+impl RollbackNote {
+    /// Whether the rollback `id`, made at `at`, is one to ask about.
+    pub fn is_new(&self, id: &str, at: i64) -> bool {
+        self.id.as_deref() != Some(id) && self.settled_at.is_none_or(|t| at > t)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ConflictReason {
     /// Both devices changed the same field; this copy lost.
@@ -192,6 +217,118 @@ fn synced_kinds_sql() -> String {
         .map(|k| format!("'{}'", k.as_str()))
         .collect::<Vec<_>>()
         .join(",")
+}
+
+/// The records of a batch and their sync state.
+#[cfg(feature = "sqlite")]
+fn write_batch(
+    tx: &rusqlite::Connection,
+    vault: &UnlockedVault,
+    batch: &[Applied],
+) -> Result<(), StoreError> {
+    for a in batch {
+        let r = &a.record;
+        if !r.kind.is_synced() {
+            return Err(StoreError::Corrupt(format!(
+                "record kind {} does not sync",
+                r.kind.as_str()
+            )));
+        }
+        if a.synced_version > r.version {
+            return Err(StoreError::Corrupt(
+                "synced version above the record's".into(),
+            ));
+        }
+        let ws = r.workspace.0.as_bytes().as_slice();
+        let current: Option<(i64, Vec<u8>)> = tx
+            .query_row(
+                "SELECT version, workspace FROM records WHERE id = ?1",
+                params![r.id.as_bytes().as_slice()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((_, w)) = &current
+            && w.as_slice() != ws
+        {
+            return Err(StoreError::Corrupt(format!(
+                "record id {} belongs to another workspace",
+                r.id
+            )));
+        }
+        let write = match (a.only_if_version, &current) {
+            (Some(v), Some((cur, _))) => *cur as u64 == v,
+            _ => true,
+        };
+        let plain: &[u8] = if r.deleted { b"" } else { &r.payload };
+        let ct = vault.encrypt_item(r.id, r.version, plain);
+        let changed = if !write {
+            1
+        } else {
+            tx.execute(
+            "INSERT INTO records(id, workspace, kind, version, format, ciphertext, updated_at, deleted)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, version = excluded.version,
+               format = excluded.format, ciphertext = excluded.ciphertext,
+               updated_at = excluded.updated_at, deleted = excluded.deleted
+             WHERE records.workspace = excluded.workspace",
+            params![
+                r.id.as_bytes().as_slice(),
+                ws,
+                r.kind.as_str(),
+                r.version as i64,
+                RECORD_FORMAT,
+                ct,
+                r.updated_at_ms,
+                r.deleted
+            ],
+            )?
+        };
+        if changed == 0 {
+            return Err(StoreError::Corrupt(format!(
+                "record id {} belongs to another workspace",
+                r.id
+            )));
+        }
+        tx.execute(
+            "INSERT INTO sync_state(workspace, record_id, synced_version, base)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(workspace, record_id) DO UPDATE SET
+               synced_version = excluded.synced_version, base = excluded.base",
+            params![
+                ws,
+                r.id.as_bytes().as_slice(),
+                a.synced_version as i64,
+                a.base_ciphertext
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+fn write_revision(tx: &rusqlite::Connection, account: Uuid, rev: u64) -> Result<(), StoreError> {
+    tx.execute(
+        "INSERT INTO sync_meta(account, server_revision, last_sync) VALUES (?1, ?2, ?3)
+         ON CONFLICT(account) DO UPDATE SET
+           server_revision = excluded.server_revision, last_sync = excluded.last_sync",
+        params![account.as_bytes().as_slice(), rev as i64, now_ms()],
+    )?;
+    Ok(())
+}
+
+#[cfg(feature = "sqlite")]
+fn write_rollback_note(
+    tx: &rusqlite::Connection,
+    account: Uuid,
+    note: &RollbackNote,
+) -> Result<(), StoreError> {
+    let text = serde_json::to_string(note).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    tx.execute(
+        "INSERT INTO sync_meta(account, server_revision, rollback) VALUES (?1, 0, ?2)
+         ON CONFLICT(account) DO UPDATE SET rollback = excluded.rollback",
+        params![account.as_bytes().as_slice(), text],
+    )?;
+    Ok(())
 }
 
 #[cfg(feature = "sqlite")]
@@ -287,92 +424,68 @@ impl Store {
         server_revision: Option<(Uuid, u64)>,
     ) -> Result<(), StoreError> {
         let tx = self.tx()?;
-        for a in batch {
-            let r = &a.record;
-            if !r.kind.is_synced() {
-                return Err(StoreError::Corrupt(format!(
-                    "record kind {} does not sync",
-                    r.kind.as_str()
-                )));
-            }
-            if a.synced_version > r.version {
-                return Err(StoreError::Corrupt(
-                    "synced version above the record's".into(),
-                ));
-            }
-            let ws = r.workspace.0.as_bytes().as_slice();
-            let current: Option<(i64, Vec<u8>)> = tx
-                .query_row(
-                    "SELECT version, workspace FROM records WHERE id = ?1",
-                    params![r.id.as_bytes().as_slice()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            if let Some((_, w)) = &current
-                && w.as_slice() != ws
-            {
-                return Err(StoreError::Corrupt(format!(
-                    "record id {} belongs to another workspace",
-                    r.id
-                )));
-            }
-            let write = match (a.only_if_version, &current) {
-                (Some(v), Some((cur, _))) => *cur as u64 == v,
-                _ => true,
-            };
-            let plain: &[u8] = if r.deleted { b"" } else { &r.payload };
-            let ct = vault.encrypt_item(r.id, r.version, plain);
-            let changed = if !write {
-                1
-            } else {
-                tx.execute(
-                "INSERT INTO records(id, workspace, kind, version, format, ciphertext, updated_at, deleted)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-                 ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, version = excluded.version,
-                   format = excluded.format, ciphertext = excluded.ciphertext,
-                   updated_at = excluded.updated_at, deleted = excluded.deleted
-                 WHERE records.workspace = excluded.workspace",
-                params![
-                    r.id.as_bytes().as_slice(),
-                    ws,
-                    r.kind.as_str(),
-                    r.version as i64,
-                    RECORD_FORMAT,
-                    ct,
-                    r.updated_at_ms,
-                    r.deleted
-                ],
-                )?
-            };
-            if changed == 0 {
-                return Err(StoreError::Corrupt(format!(
-                    "record id {} belongs to another workspace",
-                    r.id
-                )));
-            }
-            tx.execute(
-                "INSERT INTO sync_state(workspace, record_id, synced_version, base)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(workspace, record_id) DO UPDATE SET
-                   synced_version = excluded.synced_version, base = excluded.base",
-                params![
-                    ws,
-                    r.id.as_bytes().as_slice(),
-                    a.synced_version as i64,
-                    a.base_ciphertext
-                ],
-            )?;
-        }
+        write_batch(&tx, vault, batch)?;
         if let Some((account, rev)) = server_revision {
-            tx.execute(
-                "INSERT INTO sync_meta(account, server_revision, last_sync) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(account) DO UPDATE SET
-                   server_revision = excluded.server_revision, last_sync = excluded.last_sync",
-                params![account.as_bytes().as_slice(), rev as i64, now_ms()],
-            )?;
+            write_revision(&tx, account, rev)?;
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Takes the server's data as it is, in ONE transaction: every synced
+    /// record of the account's `workspaces` is forgotten (changes not
+    /// uploaded too), `batch` is written, and `note` says this rollback is
+    /// settled. Returns the workspaces the server knows nothing of.
+    pub fn follow_server(
+        &self,
+        vault: &UnlockedVault,
+        account: Uuid,
+        workspaces: &[WorkspaceId],
+        batch: &[Applied],
+        server_revision: u64,
+        note: &RollbackNote,
+    ) -> Result<Vec<WorkspaceId>, StoreError> {
+        let tx = self.tx()?;
+        for ws in workspaces {
+            let b = ws.0.as_bytes().as_slice();
+            tx.execute(
+                &format!(
+                    "DELETE FROM records WHERE workspace = ?1 AND kind IN ({})",
+                    synced_kinds_sql()
+                ),
+                params![b],
+            )?;
+            tx.execute("DELETE FROM sync_state WHERE workspace = ?1", params![b])?;
+        }
+        write_batch(&tx, vault, batch)?;
+        write_revision(&tx, account, server_revision)?;
+        write_rollback_note(&tx, account, note)?;
+        tx.commit()?;
+        Ok(workspaces
+            .iter()
+            .filter(|ws| !batch.iter().any(|a| a.record.workspace == **ws))
+            .copied()
+            .collect())
+    }
+
+    /// Which rollback of the server this device has settled.
+    pub fn rollback_note(&self, account: Uuid) -> Result<RollbackNote, StoreError> {
+        let text: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT rollback FROM sync_meta WHERE account = ?1",
+                params![account.as_bytes().as_slice()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(text
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn set_rollback_note(&self, account: Uuid, note: &RollbackNote) -> Result<(), StoreError> {
+        write_rollback_note(&self.conn, account, note)
     }
 
     /// How far this device has pulled the account (0 = never).

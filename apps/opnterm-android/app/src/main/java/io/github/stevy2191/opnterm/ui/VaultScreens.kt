@@ -71,6 +71,9 @@ import io.github.stevy2191.opnterm.AppState
 import io.github.stevy2191.opnterm.HAND_OVER_MEANS
 import io.github.stevy2191.opnterm.Screen
 import io.github.stevy2191.opnterm.security.BiometricVault
+import io.github.stevy2191.opnterm.WENT_BACK_NO
+import io.github.stevy2191.opnterm.WENT_BACK_TITLE
+import io.github.stevy2191.opnterm.WENT_BACK_YES
 import uniffi.opnterm_mobile.WorkspaceInfo
 
 @Composable
@@ -358,6 +361,26 @@ private fun unlockWithPassword(state: AppState, password: String, activity: Frag
             state.biometric.enable(activity, password) {}
         }
     }
+}
+
+/** A server was put back to before an update: take its data here too? */
+@Composable
+fun WentBackDialog(state: AppState) {
+    val prompt by state.wentBack.text.collectAsStateWithLifecycle()
+    val text = prompt ?: return
+    AlertDialog(
+        // Only the buttons answer: a stray tap or Back must not.
+        onDismissRequest = {},
+        title = { Text(WENT_BACK_TITLE) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = { state.answerWentBack(true) }, modifier = Modifier.testTag("went-back-yes")) { Text(WENT_BACK_YES) }
+        },
+        dismissButton = {
+            TextButton(onClick = { state.answerWentBack(false) }, modifier = Modifier.testTag("went-back-no")) { Text(WENT_BACK_NO) }
+        },
+        modifier = Modifier.testTag("went-back"),
+    )
 }
 
 /** Hand the account's workspaces to its server (#131)? The app works meanwhile. */
