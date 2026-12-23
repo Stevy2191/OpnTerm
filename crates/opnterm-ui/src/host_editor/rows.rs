@@ -131,19 +131,9 @@ impl HostEditor {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let ssh = self.form.protocol == Protocol::Ssh;
-        let ssh_only = matches!(
-            row.id,
-            RowId::SudoPassword
-                | RowId::UseAgent
-                | RowId::Keepalive
-                | RowId::KeepaliveMaxMisses
-                | RowId::AgentForwarding
-                | RowId::AgentForwardingMirror
-                | RowId::Environment
-                | RowId::LegacyAlgorithms
-        );
-        if ssh_only && !ssh {
+        // Host defaults have the line for every serial host.
+        let line_default = self.defaults && row.id == RowId::SerialLine;
+        if !line_default && !opnterm_core::host_editor::row_applies(row.id, self.form.protocol) {
             return None;
         }
         Some(match row.id {
@@ -153,6 +143,12 @@ impl HostEditor {
             RowId::Protocol => self.protocol_ctl(theme, cx),
             RowId::NameFolder => self.name_folder_ctl(ctx, theme, cx),
             RowId::Address => self.address_ctl(theme),
+            RowId::SerialDevice => self.serial_device_ctl(theme, cx),
+            RowId::SerialLine => {
+                let line = self.form.settings.serial_line.clone();
+                crate::serial::line_ctl(&line, &self.serial_speed, ctx, theme, cx)
+            }
+            RowId::SerialAutoOpen => self.serial_auto_ctl(theme, cx),
             RowId::SignInAs => self.sign_in_ctl(ctx, theme, cx),
             RowId::UseAgent => self.use_agent_ctl(ctx, theme, cx),
             RowId::SudoPassword => self.sudo_ctl(ctx, theme, cx),

@@ -1925,6 +1925,24 @@ impl SettingsView {
                 .on_click(cx.listener(move |this, _, _, cx| this.set(cx, |s| s.scroll_bar = mode))),
             );
         }
+        let mut serial_plugged = segments(theme);
+        for (i, choice) in opnterm_core::serial::PluggedSetting::ALL
+            .into_iter()
+            .enumerate()
+        {
+            serial_plugged = serial_plugged.child(
+                segment(
+                    ("serial-plugged", i),
+                    choice.label(),
+                    s.serial_plugged == choice,
+                    true,
+                    theme,
+                )
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.set(cx, |s| s.serial_plugged = choice)),
+                ),
+            );
+        }
         let mut close_server = segments(theme);
         for (i, choice) in opnterm_state::CloseServerTab::ALL.into_iter().enumerate() {
             close_server =
@@ -2018,6 +2036,24 @@ impl SettingsView {
                 )),
                 theme,
             ))
+            .child(Self::section("Serial consoles", theme))
+            .child(Self::row_w(
+                "When a serial adapter is plugged in",
+                Some("A USB console cable for a switch or router. A host set to open by itself, or an adapter set to always open, does so whatever is chosen here."),
+                serial_plugged,
+                300.0,
+                theme,
+            ))
+            .children((!s.serial_always.is_empty()).then(|| {
+                Self::row(
+                    "Adapters that always open",
+                    Some("Chosen with \u{201c}Always open this adapter automatically\u{201d}."),
+                    button("serial-forget", "Forget them", ButtonKind::Secondary, theme).on_click(
+                        cx.listener(|this, _, _, cx| this.set(cx, |s| s.serial_always.clear())),
+                    ),
+                    theme,
+                )
+            }))
             .child(Self::section("Server tabs", theme))
             .child(Self::row_w(
                 opnterm_sync::server_tabs::CLOSE_SETTING_TITLE,

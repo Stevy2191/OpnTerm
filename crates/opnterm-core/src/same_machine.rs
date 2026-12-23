@@ -66,7 +66,9 @@ impl MachineKey {
     /// The way to the machine is known (no jump loop or missing jump
     /// host): only then does it match another host.
     pub fn is_known(&self) -> bool {
-        self.jumps.is_some()
+        // A serial console has no address: which machine it is depends on
+        // where the cable goes.
+        self.jumps.is_some() && self.protocol != Protocol::Serial
     }
 }
 

@@ -122,6 +122,7 @@ fn target(protocol: Protocol, address: &str, port: u16, command: &str) -> Target
             sudo_autofill: v(false),
             metrics: v(true),
             jump_host: v(None),
+            serial_line: v(Default::default()),
             proxy_command: v(Some(command.to_string())),
             network: v(None),
             ignore_mounts: v(Vec::new()),

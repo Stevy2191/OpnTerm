@@ -28,7 +28,7 @@ impl Protocol {
     }
 
     pub fn available_in_this_release(self) -> bool {
-        matches!(self, Self::Ssh | Self::Telnet)
+        matches!(self, Self::Ssh | Self::Telnet | Self::Serial)
     }
 }
 

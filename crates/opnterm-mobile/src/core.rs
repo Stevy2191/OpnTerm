@@ -537,6 +537,16 @@ impl Core {
             }
             None => None,
         };
+        // The editor here offers SSH and Telnet only: saving would make any
+        // other kind one of those.
+        if existing
+            .as_ref()
+            .is_some_and(|h| !matches!(h.protocol, Protocol::Ssh | Protocol::Telnet))
+        {
+            return Err(MobileError::Invalid(
+                "This kind of host is changed in the desktop app.".into(),
+            ));
+        }
         let mut host = existing.clone().unwrap_or_else(|| Host {
             id: HostId::new(),
             workspace: ws,
@@ -1107,6 +1117,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
         (dir, core)
+    }
+
+    #[test]
+    fn a_serial_host_is_not_turned_into_another_kind() {
+        let (_dir, core) = core();
+        core.create_vault("correct horse".into()).unwrap();
+        let id = core.save_host(input("console")).unwrap();
+        {
+            let mut data = core.data();
+            let uuid = parse_id(&id).unwrap();
+            let ws = Core::host_workspace(&data, uuid).unwrap();
+            let hosts = &data.snapshot(ws).unwrap().hosts;
+            let mut h = hosts.iter().find(|h| h.id.0 == uuid).unwrap().clone();
+            h.protocol = Protocol::Serial;
+            h.address = String::new();
+            data.save_host(&h).unwrap();
+        }
+        // What the editor sends for a protocol it does not have.
+        let edit = HostInput {
+            id: Some(id),
+            ..input("console")
+        };
+        let err = core.save_host(edit).unwrap_err();
+        assert!(err.to_string().contains("desktop app"), "{err}");
+        assert_eq!(core.hosts().unwrap()[0].protocol, "serial");
     }
 
     fn input(name: &str) -> HostInput {

@@ -16,6 +16,7 @@ opnterm-term = { path = "../opnterm-term" }
 opnterm-highlight = { path = "../opnterm-highlight" }
 opnterm-ssh = { path = "../opnterm-ssh" }
 opnterm-connect = { path = "../opnterm-connect" }
+opnterm-serial = { path = "../opnterm-serial" }
 # Running scripts on hosts (#19).
 opnterm-run = { path = "../opnterm-run" }
 # Settings > Networks: reading .conf files, making keys, the router's [Peer] block.

@@ -382,6 +382,9 @@ fn terminal_on_server(h: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> boo
 /// workspace like a connection would; the port only when it is not the
 /// protocol's default.
 pub fn host_address_line(h: &Host, snap: &WorkspaceSnapshot, workspace: &Workspace) -> String {
+    if h.protocol == opnterm_core::model::Protocol::Serial {
+        return h.settings.serial_device.text();
+    }
     let chain = folder_chain(&snap.folders, h.folder);
     let layers = std::iter::once(&h.settings)
         .chain(chain.iter().map(|f| &f.defaults))

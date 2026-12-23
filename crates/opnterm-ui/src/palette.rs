@@ -39,6 +39,8 @@ pub enum PaletteTarget {
     Settings,
     NewHost,
     ImportSshConfig,
+    /// Pick a serial port and open a console on it.
+    Serial,
     Lock,
     /// Quick connect to an address (typed, or a recent one).
     Quick(QuickTarget),

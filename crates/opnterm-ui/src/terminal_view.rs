@@ -233,6 +233,8 @@ pub struct TerminalView {
     overlay_click: bool,
     /// The tab can open a Files tab here (an SSH host).
     files_here: bool,
+    /// The tab is a serial port, which is closed, not exited.
+    is_port: bool,
     /// Where the right-click menu is open.
     menu: Option<Point<Pixels>>,
     /// The pointer during a drag selection, for scrolling at the edges.
@@ -452,6 +454,7 @@ impl TerminalView {
             wheel: ScrollAccumulator::default(),
             overlay_click: false,
             files_here: false,
+            is_port: false,
             menu: None,
             drag_pos: None,
             autoscroll: None,
@@ -670,6 +673,11 @@ impl TerminalView {
         self.files_here = on;
     }
 
+    /// The tab is a serial console.
+    pub fn set_is_port(&mut self, on: bool) {
+        self.is_port = on;
+    }
+
     /// The folder the shell is in, for "Open files here": from the working
     /// directory it reported, the window title, or the prompt on the
     /// cursor's line. May start with `~`.
@@ -785,6 +793,11 @@ impl TerminalView {
             self.ended = Some(Ended::Stopped);
         }
         cx.emit(TerminalEvent::ReconnectRequested { auto: false });
+    }
+
+    /// Ends the session and keeps the tab ("Close port").
+    pub fn end_session(&self) {
+        self.send(SessionInput::Close);
     }
 
     /// Whether output is being logged.
@@ -1557,7 +1570,12 @@ impl TerminalView {
                     outcome,
                 });
             }
-            let text = close_reason_text(&reason);
+            let text = if self.is_port && reason == opnterm_core::session::CloseReason::Exited(None)
+            {
+                "Port closed".to_string()
+            } else {
+                close_reason_text(&reason)
+            };
             self.closed_at = Some((text.clone(), chrono::Local::now()));
             self.closed = Some(text.clone());
             self.outbox = None;

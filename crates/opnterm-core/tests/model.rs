@@ -14,6 +14,7 @@ fn protocol_default_ports() {
     assert_eq!(Protocol::Vnc.default_port(), Some(5900));
     assert!(Protocol::Ssh.available_in_this_release());
     assert!(Protocol::Telnet.available_in_this_release());
+    assert!(Protocol::Serial.available_in_this_release());
     assert!(!Protocol::Rdp.available_in_this_release());
 }
 

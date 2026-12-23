@@ -32,6 +32,9 @@ impl HostEditor {
                 seg.on_click(cx.listener(move |this, _, _, cx| {
                     this.sync_form(cx);
                     this.form.set_protocol(p);
+                    if !opnterm_core::host_editor::sections_for(p).contains(&this.section) {
+                        this.section = Section::Connection;
+                    }
                     let port = this.form.port.clone();
                     this.port.update(cx, |f, cx| f.set_text(&port, cx));
                     cx.notify();
@@ -94,6 +97,88 @@ impl HostEditor {
             .flex_nowrap()
             .child(div().flex_1().min_w(px(120.0)).child(self.name.clone()))
             .child(div().w(px(190.0)).child(folder_dd))
+            .into_any_element()
+    }
+
+    /// Which port a serial host means: any adapter, one of those plugged in
+    /// now, or the one it was saved with.
+    pub(super) fn serial_device_ctl(
+        &mut self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use opnterm_core::serial::SerialDevice;
+        let now = self.form.settings.serial_device.clone();
+        let mut choices = vec![(
+            "Any USB serial adapter (the first one plugged in)".to_string(),
+            SerialDevice::AnyUsb,
+        )];
+        for p in &self.ports {
+            choices.push(match &p.usb {
+                Some(u) => (
+                    format!(
+                        "{} \u{b7} this adapter",
+                        SerialDevice::Adapter(u.clone()).text()
+                    ),
+                    SerialDevice::Adapter(u.clone()),
+                ),
+                None => (p.path.clone(), SerialDevice::Path(p.path.clone())),
+            });
+        }
+        if !choices.iter().any(|(_, d)| *d == now) {
+            choices.push((format!("{} \u{b7} not plugged in", now.text()), now.clone()));
+        }
+        let shown = choices
+            .iter()
+            .find(|(_, d)| *d == now)
+            .map(|(t, _)| t.clone())
+            .unwrap_or_default();
+        let items = choices
+            .into_iter()
+            .map(|(label, d)| {
+                DropdownItem::new(
+                    label,
+                    d == now,
+                    cx.listener(move |this, _, _, cx| {
+                        this.form.settings.serial_device = d.clone();
+                        this.set_dropdown(None, cx);
+                    }),
+                )
+            })
+            .collect();
+        let weak = cx.weak_entity();
+        let dd = dropdown(
+            "serial-device",
+            shown,
+            self.open_dropdown == Some("serial-device"),
+            true,
+            items,
+            cx.listener(|this, _, _, cx| {
+                // What was plugged in since the editor opened.
+                this.ports = opnterm_serial::list();
+                this.set_dropdown(Some("serial-device"), cx);
+            }),
+            move |_, cx| {
+                let _ = weak.update(cx, |this, cx| this.set_dropdown(None, cx));
+            },
+            theme,
+        );
+        let mut col = div().flex().flex_col().gap(px(8.0)).child(dd);
+        if self.ports.is_empty() {
+            col = col.child(caption(crate::serial::NO_ADAPTERS, theme));
+        }
+        col.into_any_element()
+    }
+
+    pub(super) fn serial_auto_ctl(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.form.settings.serial_auto_open;
+        line()
+            .child(switch("serial-auto", on, true, theme).on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.form.settings.serial_auto_open = !on;
+                    cx.notify();
+                },
+            )))
             .into_any_element()
     }
 

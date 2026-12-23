@@ -219,6 +219,8 @@ pub(crate) fn control(id: RowId, p: Props) -> AnyView {
         PortForwards | AgentForwardingMirror => forwarding::control(id, p),
         OpenSshFrom | JumpHosts | Network | ProxyCommand => routing::control(id, p),
         HostKey | LegacyAlgorithms | AlgorithmLists => security::control(id, p),
+        // The desktop app's: never shown here.
+        SerialDevice | SerialLine | SerialAutoOpen => ().into_any(),
     }
 }
 

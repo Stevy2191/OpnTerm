@@ -226,6 +226,140 @@ impl UsbId {
     }
 }
 
+/// Settings > Terminal > "When a serial adapter is plugged in".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PluggedSetting {
+    #[default]
+    Ask,
+    Open,
+    Off,
+}
+
+impl PluggedSetting {
+    pub const ALL: [PluggedSetting; 3] = [Self::Ask, Self::Open, Self::Off];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Open => "open",
+            Self::Off => "off",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.key() == key)
+            .unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "Ask",
+            Self::Open => "Open it",
+            Self::Off => "Do nothing",
+        }
+    }
+}
+
+impl UsbId {
+    /// How the settings file names this adapter ("0403:6001:A10K").
+    pub fn key(&self) -> String {
+        format!(
+            "{:04x}:{:04x}:{}",
+            self.vid,
+            self.pid,
+            self.serial.as_deref().unwrap_or_default()
+        )
+    }
+}
+
+/// A saved serial host, as [`on_plugged`] needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedConsole<H> {
+    pub host: H,
+    pub device: SerialDevice,
+    pub auto_open: bool,
+}
+
+/// What to do about an adapter that was just plugged in; the host is the
+/// saved one to use, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OnPlugged<H> {
+    Nothing,
+    Ask(Option<H>),
+    Open(Option<H>),
+}
+
+/// `always`: the adapters set to open by themselves ([`UsbId::key`]). A host
+/// or adapter that says so opens whatever `setting` is.
+pub fn on_plugged<H: Clone>(
+    port: &PortInfo,
+    saved: &[SavedConsole<H>],
+    setting: PluggedSetting,
+    always: &[String],
+) -> OnPlugged<H> {
+    let Some(usb) = &port.usb else {
+        return OnPlugged::Nothing;
+    };
+    // The host that names this adapter best.
+    let best = |only_auto: bool| {
+        saved
+            .iter()
+            .filter(|s| s.auto_open || !only_auto)
+            .filter(|s| s.device.find(std::slice::from_ref(port)).is_some())
+            .min_by_key(|s| match s.device {
+                SerialDevice::Adapter(_) => 0,
+                SerialDevice::Path(_) => 1,
+                SerialDevice::AnyUsb => 2,
+            })
+            .map(|s| s.host.clone())
+    };
+    if let Some(host) = best(true) {
+        return OnPlugged::Open(Some(host));
+    }
+    if always.contains(&usb.key()) {
+        return OnPlugged::Open(best(false));
+    }
+    match setting {
+        PluggedSetting::Ask => OnPlugged::Ask(best(false)),
+        PluggedSetting::Open => OnPlugged::Open(best(false)),
+        PluggedSetting::Off => OnPlugged::Nothing,
+    }
+}
+
+/// Follows the ports of this computer from one look to the next.
+#[derive(Clone, Debug, Default)]
+pub struct PortWatch {
+    known: Option<Vec<PortInfo>>,
+}
+
+impl PortWatch {
+    /// Whether it looked before.
+    pub fn started(&self) -> bool {
+        self.known.is_some()
+    }
+
+    pub fn ports(&self) -> &[PortInfo] {
+        self.known.as_deref().unwrap_or_default()
+    }
+
+    /// The USB adapters that are new since the last look. The first look
+    /// finds none: those were there before.
+    pub fn look(&mut self, now: Vec<PortInfo>) -> Vec<PortInfo> {
+        let new = match &self.known {
+            Some(before) => now
+                .iter()
+                .filter(|p| p.usb.is_some() && !before.contains(p))
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
+        self.known = Some(now);
+        new
+    }
+}
+
 /// What the tab's bar asks of a running serial session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SerialControl {
@@ -336,5 +470,64 @@ mod tests {
                 ..SerialLine::default()
             }
         );
+    }
+
+    fn saved(host: u8, device: SerialDevice, auto_open: bool) -> SavedConsole<u8> {
+        SavedConsole {
+            host,
+            device,
+            auto_open,
+        }
+    }
+
+    #[test]
+    fn plugging_in_asks_opens_or_stays_quiet() {
+        use PluggedSetting::*;
+        let port = usb("/dev/ttyUSB0", Some("A1"));
+        let this = SerialDevice::Adapter(port.usb.clone().unwrap());
+        let any = saved(1, SerialDevice::AnyUsb, false);
+        let exact = saved(2, this.clone(), false);
+        let none: [SavedConsole<u8>; 0] = [];
+        assert_eq!(on_plugged(&port, &none, Ask, &[]), OnPlugged::Ask(None));
+        assert_eq!(on_plugged(&port, &none, Open, &[]), OnPlugged::Open(None));
+        assert_eq!(on_plugged(&port, &none, Off, &[]), OnPlugged::Nothing);
+        // The host for this very adapter wins over "any adapter".
+        let both = [any.clone(), exact.clone()];
+        assert_eq!(on_plugged(&port, &both, Ask, &[]), OnPlugged::Ask(Some(2)));
+        // One that opens by itself does, also when the setting is Off.
+        let auto = [exact, saved(3, SerialDevice::AnyUsb, true)];
+        assert_eq!(on_plugged(&port, &auto, Off, &[]), OnPlugged::Open(Some(3)));
+        let always = [port.usb.as_ref().unwrap().key()];
+        assert_eq!(
+            on_plugged(&port, &[any], Off, &always),
+            OnPlugged::Open(Some(1))
+        );
+        let other = usb("/dev/ttyUSB1", Some("B2"));
+        assert_eq!(on_plugged(&other, &none, Off, &always), OnPlugged::Nothing);
+    }
+
+    #[test]
+    fn only_adapters_plugged_in_later_are_new() {
+        let (a, b) = (
+            usb("/dev/ttyUSB0", Some("A")),
+            usb("/dev/ttyUSB1", Some("B")),
+        );
+        let built_in = PortInfo {
+            path: "/dev/ttyS0".into(),
+            usb: None,
+        };
+        let mut w = PortWatch::default();
+        assert!(w.look(vec![a.clone()]).is_empty());
+        assert_eq!(w.look(vec![a.clone(), b.clone(), built_in]), [b]);
+        assert!(w.look(vec![]).is_empty());
+        assert_eq!(w.look(vec![a.clone()]), [a]);
+    }
+
+    #[test]
+    fn a_plugged_setting_reads_back_and_a_strange_one_asks() {
+        for s in PluggedSetting::ALL {
+            assert_eq!(PluggedSetting::from_key(s.key()), s);
+        }
+        assert_eq!(PluggedSetting::from_key("?"), PluggedSetting::Ask);
     }
 }

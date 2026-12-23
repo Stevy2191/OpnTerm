@@ -23,6 +23,8 @@ use crate::theme::Theme;
 #[derive(Clone, Default)]
 pub struct PaneContent {
     pub terminals: HashMap<TabId, Entity<TerminalView>>,
+    /// The bars over serial tabs.
+    pub serial: HashMap<TabId, Entity<crate::serial::SerialBar>>,
     pub files: HashMap<TabId, Entity<FilesView>>,
     pub tmux: HashMap<TabId, Entity<crate::tmux_view::TmuxView>>,
     /// Services tabs (#107).
@@ -709,13 +711,23 @@ fn pane_body(pane: PaneId, active: Option<TabId>, cx: &Ctx) -> AnyElement {
             .into_any_element();
     }
     match (terminal, files) {
-        (Some(view), _) => pane_div
-            .min_w_0()
-            .min_h_0()
-            .child(crate::chrome::terminal_frame(
-                view.into_any_element(),
-                theme,
-            )),
+        (Some(view), _) => {
+            let bar = active.and_then(|t| cx.content.serial.get(&t)).cloned();
+            let terminal = crate::chrome::terminal_frame(view.into_any_element(), theme);
+            let pane_div = pane_div.min_w_0().min_h_0();
+            match bar {
+                Some(bar) => pane_div.flex_col().child(bar).child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .w_full()
+                        .min_w_0()
+                        .min_h_0()
+                        .child(terminal),
+                ),
+                None => pane_div.child(terminal),
+            }
+        }
         (None, Some(view)) => pane_div
             .min_w_0()
             .min_h_0()

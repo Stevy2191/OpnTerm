@@ -50,6 +50,7 @@ pub mod runs_view;
 pub mod scan;
 pub mod schedules_dialog;
 pub mod scripts_view;
+pub mod serial;
 pub mod server_close;
 pub mod server_dialogs;
 pub mod server_notices;
@@ -214,6 +215,8 @@ gpui::actions!(
         OpenDiscovery,
         /// Show the Nmap tab (opens it if closed).
         OpenNmap,
+        /// Pick a serial port and open a console on it.
+        OpenSerialConsole,
         /// Show the Scripts tab (opens it if closed): the script library
         /// (#18).
         OpenScripts,

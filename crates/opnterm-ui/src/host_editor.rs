@@ -110,6 +110,10 @@ pub struct HostEditor {
     port: Entity<TextField>,
     scrollback: Entity<TextField>,
     font_size: Entity<TextField>,
+    /// A serial speed the buttons do not have.
+    serial_speed: Entity<TextField>,
+    /// The serial ports of this computer, for a serial host.
+    ports: Vec<opnterm_core::serial::PortInfo>,
     keepalive: Entity<TextField>,
     keepalive_misses: Entity<TextField>,
     /// Main disk (empty: inherit).
@@ -249,6 +253,7 @@ impl HostEditor {
         let keepalive_misses = cx.new(|cx| {
             TextField::new(&inheritable_text(&form.settings.keepalive_max_misses), cx).mono()
         });
+        let serial_speed = crate::serial::speed_field(&form.settings.serial_line, cx);
         let main_mount = cx.new(|cx| {
             let text = match &form.settings.main_mount {
                 Inheritable::Value(Some(m)) => m.clone(),
@@ -357,6 +362,7 @@ impl HostEditor {
             &keepalive,
             &keepalive_misses,
             &main_mount,
+            &serial_speed,
             &own_user,
             &own_password,
             &proxy_command,
@@ -396,6 +402,8 @@ impl HostEditor {
             port,
             scrollback,
             font_size,
+            serial_speed,
+            ports: opnterm_serial::list(),
             keepalive,
             keepalive_misses,
             main_mount,
@@ -564,6 +572,23 @@ impl HostEditor {
         match parse_scrollback(self.scrollback.read(cx).text()) {
             Ok(v) => self.form.settings.scrollback = v,
             Err(_) => errs.push("Scrollback must be a whole number of lines.".into()),
+        }
+        let line = self
+            .ctx(cx)
+            .map(|c| {
+                use controls::Inherited as _;
+                c.inherited(opnterm_core::inherit::InheritField::SerialLine)
+                    .serial_line
+                    .value
+            })
+            .unwrap_or_default();
+        match crate::serial::with_typed_speed(
+            &self.form.settings.serial_line,
+            self.serial_speed.read(cx).text(),
+            &line,
+        ) {
+            Ok(v) => self.form.settings.serial_line = v,
+            Err(e) => errs.push(e),
         }
         match parse_font_size(self.font_size.read(cx).text()) {
             Ok(v) => self.form.settings.font_size = v,
@@ -1066,7 +1091,8 @@ impl Render for HostEditor {
             .border_r_1()
             .border_color(theme.border)
             .child(div().pb(px(8.0)).child(self.search.clone()));
-        for sec in Section::ALL {
+        let sections = opnterm_core::host_editor::sections_for(self.form.protocol);
+        for sec in sections {
             let active = self.section == sec && !searching;
             nav = nav.child(
                 div()
@@ -1197,7 +1223,7 @@ impl Render for HostEditor {
                 })
                 .child(
                     modal_footer(&theme)
-                        .child(
+                        .children((self.form.protocol != Protocol::Serial).then(|| {
                             button(
                                 "test",
                                 s.get("test_connection", false).to_string(),
@@ -1208,8 +1234,8 @@ impl Render for HostEditor {
                                 if this.test != TestState::Running {
                                     this.test_connection(cx);
                                 }
-                            })),
-                        )
+                            }))
+                        }))
                         .children(test_result)
                         .child(div().flex_1())
                         .child(

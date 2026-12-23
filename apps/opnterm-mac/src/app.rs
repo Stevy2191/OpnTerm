@@ -62,6 +62,7 @@ use crate::menus;
 
 mod nmap;
 mod run_again;
+mod serial;
 mod server_tabs;
 mod tunnels;
 use crate::prompter::GpuiPrompter;
@@ -795,6 +796,8 @@ struct Shell {
     /// A short note at the bottom of the window ("… keeps running on the
     /// server: it runs tmux. End it").
     toast: Entity<opnterm_ui::server_close::Toast>,
+    /// Serial consoles and the watch for console cables.
+    serial: serial::Serial,
     /// The approvals' revision last shown (#110): the Server button's count.
     approvals_rev: u64,
     /// Closing tabs that run on the server (#116).
@@ -1109,6 +1112,7 @@ impl Shell {
                 t
             },
             server_tabs: Default::default(),
+            serial: Default::default(),
             snippets,
             _gauges: cx.spawn(async move |this, cx| {
                 loop {
@@ -1126,6 +1130,7 @@ impl Shell {
             }),
         };
         shell.sync_terminals(cx);
+        shell.watch_serial(cx);
         shell
     }
 
@@ -1579,6 +1584,11 @@ impl Shell {
             "Into the selected workspace",
             T::ImportSshConfig,
         ));
+        v.push(action(
+            "Open serial console\u{2026}",
+            "A USB console cable on this computer",
+            T::Serial,
+        ));
         v.push(action("Lock", "Lock the vaults", T::Lock));
         // Recent connections, below the saved hosts so those rank first.
         for text in &self.recents.0 {
@@ -1648,6 +1658,7 @@ impl Shell {
             T::ImportSshConfig => self
                 .sidebar
                 .update(cx, |s, cx| s.import_ssh_config_current(cx)),
+            T::Serial => self.show_serial_ports(cx),
             T::Lock => self.lock(false, cx),
             T::Quick(t) => {
                 let ws = self.sidebar.read(cx).current_workspace(cx);
@@ -2908,6 +2919,7 @@ impl Shell {
             .map(|(t, h)| (*t, h.clone()))
             .collect();
         self.host_tabs.retain(|t, _| open.contains(t));
+        self.forget_closed_serial(&open);
         self.pending_quick.retain(|t, _| open.contains(t));
         self.pending_nmap.retain(|t, _| open.contains(t));
         self.type_later.retain(|t, _| open.contains(t));
@@ -3036,6 +3048,7 @@ impl Shell {
                 // into a later reconnect.
                 self.pending_quick.remove(&tab);
                 self.pending_nmap.remove(&tab);
+                self.serial_closed(tab, reason, cx);
                 self.set_status(tab, TabStatus::Disconnected(reason.clone()), cx)
             }
             // Local tabs reconnect by starting a fresh shell; host tabs by
@@ -4361,6 +4374,10 @@ impl Shell {
         if let Some(ht) = self.host_tabs.get_mut(&tab) {
             ht.connection = Some(connection_line(&plan, &plan.via()));
         }
+        if plan.host.protocol == Protocol::Serial {
+            self.start_serial(tab, plan, cx);
+            return;
+        }
         let session = self.tmux_session(tab, &plan);
         let prompter = Arc::new(GpuiPrompter::new(
             self.prompts.clone(),
@@ -4702,6 +4719,7 @@ impl Shell {
                 v.set_base_font(plan.font_size, cx);
                 v.set_terminal_theme(plan.host.settings.about.terminal_theme.clone(), cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
+                v.set_is_port(plan.host.protocol == Protocol::Serial);
                 v.set_device(plan.settings.device_profile.value.clone(), cx);
                 v.set_in_tmux(in_tmux, cx);
                 v.set_sudo_password(opened.sudo_password, cx);
@@ -4725,6 +4743,7 @@ impl Shell {
                 v.set_base_font(plan.font_size, cx);
                 v.set_terminal_theme(plan.host.settings.about.terminal_theme.clone(), cx);
                 v.set_files_here(plan.host.protocol == Protocol::Ssh);
+                v.set_is_port(plan.host.protocol == Protocol::Serial);
                 v.set_device(plan.settings.device_profile.value.clone(), cx);
                 v.set_in_tmux(in_tmux, cx);
                 v.set_remote_exec(exec);
@@ -5137,6 +5156,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &opnterm_ui::OpenNmap, _, cx| {
                 this.open_nmap(None, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &opnterm_ui::OpenSerialConsole, _, cx| {
+                    this.show_serial_ports(cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &opnterm_ui::OpenServer, _, cx| {
                 this.open_server(cx);
             }))
@@ -5282,6 +5306,7 @@ impl Render for Shell {
             )
             .children(opnterm_ui::chrome::frame_overlay(&theme))
             .child(self.toast.clone())
+            .children(self.serial_card())
             .child(self.modals.clone())
             .children(self.unlock_overlay.clone());
         opnterm_ui::chrome::window_frame(root, &theme)

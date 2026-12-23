@@ -3,7 +3,7 @@ use opnterm_core::host_editor::*;
 use opnterm_core::inherit::{InheritField, Source, folder_chain, resolve};
 use opnterm_core::model::{Folder, Host, Workspace};
 
-const ALL_FIELDS: [InheritField; 27] = [
+const ALL_FIELDS: [InheritField; 28] = [
     InheritField::Credential,
     InheritField::DeviceProfile,
     InheritField::Route,
@@ -186,4 +186,34 @@ fn nothing_offers_server_sessions_per_host() {
             .iter()
             .any(|r| r.field == Some(InheritField::Route) && r.label == "Connect from")
     );
+}
+
+#[test]
+fn a_serial_host_has_a_device_and_a_line_and_nothing_of_a_network() {
+    use opnterm_core::model::Protocol;
+    let serial = |id| row_applies(id, Protocol::Serial);
+    for id in [
+        RowId::SerialDevice,
+        RowId::SerialLine,
+        RowId::SerialAutoOpen,
+    ] {
+        assert!(
+            serial(id) && !row_applies(id, Protocol::Ssh) && !row_applies(id, Protocol::Telnet)
+        );
+    }
+    for id in [
+        RowId::Address,
+        RowId::SignInAs,
+        RowId::Tmux,
+        RowId::Metrics,
+        RowId::HostKey,
+    ] {
+        assert!(!serial(id) && row_applies(id, Protocol::Ssh), "{id:?}");
+    }
+    assert_eq!(
+        sections_for(Protocol::Serial),
+        [Section::Connection, Section::Look, Section::Terminal]
+    );
+    assert_eq!(sections_for(Protocol::Ssh), Section::ALL);
+    assert!(!row_applies(RowId::Keepalive, Protocol::Telnet));
 }

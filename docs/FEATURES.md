@@ -854,7 +854,37 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   forwards (never started by importing); ones OpnTerm cannot run, such as Unix sockets
   or a remote SOCKS forward, are listed in a note.
 
-RDP, VNC and Serial show up in the host editor as "Coming in a later release".
+RDP and VNC show up in the host editor as "Coming in a later release".
+
+## Serial consoles
+
+For the console port of a switch, router or firewall, with a USB console cable, in the
+desktop app on Mac, Windows and Linux. The web page and the phone list a serial host but
+do not open it: the port is on your computer.
+
+- **Plug in the cable** and a card asks what to do: open a console at 9600, change the
+  settings and save it as a host, or ignore it. **Always open this adapter
+  automatically** skips the card for that cable from then on. Settings > Terminal chooses
+  between asking, opening and doing nothing for the others. A cable that was already
+  plugged in when OpnTerm started gets no card.
+- **Without the card:** Shell > **Open Serial Console…** (also in the command palette)
+  lists the ports of this computer and lets you pick the speed.
+- **Save it as a host** with the protocol **Serial**: any USB adapter, one exact adapter
+  (it is found again on another USB port when the cable has a serial number of its own),
+  or a port by name. Speed (9600 to 115200, or any other), data bits, parity, stop bits,
+  flow control, what Enter sends and "Show what I type" are set there. A folder or Host
+  defaults can set them for all hosts inside.
+- **While it is open**, the bar over the terminal shows the port and the line, with **Send
+  Break** (password recovery on Cisco devices), a speed to change without closing, and
+  **Close port** to let another program use it. Unplug the cable and the tab stays; plug
+  it back in and it opens again.
+- **Pasting** goes out in small pieces with a short pause after each line, so a switch
+  does not lose characters.
+- **Not found?** Most cables (FTDI, Silicon Labs, WCH) work without anything to install.
+  If the list stays empty, the cable may need its maker's driver; some Prolific PL2303
+  cables do. **"This account may not use serial ports" on Linux:** add yourself to the group that owns the port,
+  then sign out and in: `sudo usermod -aG dialout $USER` (Debian, Ubuntu, Fedora) or
+  `sudo usermod -aG uucp $USER` (Arch).
 
 ## Networks
 

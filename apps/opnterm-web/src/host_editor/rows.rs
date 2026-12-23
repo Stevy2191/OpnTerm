@@ -6,7 +6,7 @@
 use super::{Kind, Props};
 use leptos::prelude::*;
 use opnterm_web_core::core::model::Protocol;
-use opnterm_web_core::host_editor::{Row, RowId, Section, rows, search};
+use opnterm_web_core::host_editor::{Row, RowId, Section, row_applies, rows, search};
 
 /// Rows only a host has (a folder and the workspace's Host defaults do
 /// not).
@@ -33,6 +33,13 @@ fn host_only(id: RowId) -> bool {
 
 /// Whether `id` is a row of this kind of editor.
 pub(super) fn applies(kind: Kind, id: RowId) -> bool {
+    // A serial port is on the computer the desktop app runs on.
+    if matches!(
+        id,
+        RowId::SerialDevice | RowId::SerialLine | RowId::SerialAutoOpen
+    ) {
+        return false;
+    }
     match kind {
         Kind::Host { .. } => true,
         // A folder is named and placed, and has a colour and icon of its own.
@@ -103,6 +110,7 @@ pub(crate) fn content(
         move || {
             applies(kind, row.id)
                 && (!ssh_only(row.id) || proto.get() == Protocol::Ssh)
+                && (proto.get() != Protocol::Serial || row_applies(row.id, Protocol::Serial))
                 && if searching() {
                     hits.with(|h| h.contains(&row.id))
                 } else {

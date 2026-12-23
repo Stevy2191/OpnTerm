@@ -20,6 +20,7 @@ opnterm-vault = { path = "../../crates/opnterm-vault" }
 opnterm-core = { path = "../../crates/opnterm-core" }
 opnterm-term = { path = "../../crates/opnterm-term" }
 opnterm-connect = { path = "../../crates/opnterm-connect" }
+opnterm-serial = { path = "../../crates/opnterm-serial" }
 opnterm-ssh = { path = "../../crates/opnterm-ssh" }
 opnterm-proto = { path = "../../crates/opnterm-proto" }
 opnterm-sync = { path = "../../crates/opnterm-sync" }

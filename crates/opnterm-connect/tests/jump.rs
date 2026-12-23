@@ -118,6 +118,7 @@ fn settings(credential: ResolvedCredential) -> EffectiveSettings {
         sudo_autofill: v(false),
         metrics: v(true),
         jump_host: v(None),
+        serial_line: v(Default::default()),
         proxy_command: v(None),
         network: v(None),
         ignore_mounts: v(Vec::new()),

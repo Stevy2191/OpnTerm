@@ -6,7 +6,7 @@
 //! copy and the order stay the same on every client.
 
 use crate::inherit::{EffectiveSettings, InheritField, ResolvedCredential, Source};
-use crate::model::{CredentialKind, Folder, Host, OnDrop};
+use crate::model::{CredentialKind, Folder, Host, OnDrop, Protocol};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
@@ -145,14 +145,14 @@ static ROWS: &[Row] = &[
     Row {
         id: RowId::SerialDevice,
         section: Section::Connection,
-        label: "Device",
+        label: "Serial port",
         help: "An adapter picked here is found again under any port name.",
         field: None,
     },
     Row {
         id: RowId::SerialLine,
         section: Section::Connection,
-        label: "Line",
+        label: "Serial line",
         help: "Most switches use 9600, 8 data bits, no parity, 1 stop bit.",
         field: Some(InheritField::SerialLine),
     },
@@ -462,6 +462,57 @@ static ROWS: &[Row] = &[
 /// Every row of every section, in the order the editor shows them.
 pub fn rows() -> &'static [Row] {
     ROWS
+}
+
+/// Whether `id` means something for a host with `protocol`: a serial
+/// console has a device and a line in place of an address, a sign-in and
+/// everything that needs a network or SSH.
+pub fn row_applies(id: RowId, protocol: Protocol) -> bool {
+    use RowId as R;
+    let serial_only = matches!(id, R::SerialDevice | R::SerialLine | R::SerialAutoOpen);
+    let ssh_only = matches!(
+        id,
+        R::SudoPassword
+            | R::UseAgent
+            | R::Keepalive
+            | R::KeepaliveMaxMisses
+            | R::AgentForwarding
+            | R::AgentForwardingMirror
+            | R::Environment
+            | R::LegacyAlgorithms
+    );
+    match protocol {
+        Protocol::Ssh => !serial_only,
+        Protocol::Serial => {
+            serial_only
+                || matches!(
+                    id,
+                    R::Protocol
+                        | R::NameFolder
+                        | R::DeviceType
+                        | R::ColourIcon
+                        | R::Tags
+                        | R::TerminalTheme
+                        | R::Notes
+                        | R::Scrollback
+                        | R::FontSize
+                        | R::LogSession
+                        | R::CommandHistory
+                        | R::OnDrop
+                        | R::StartupSnippet
+                        | R::QuickActions
+                )
+        }
+        _ => !serial_only && !ssh_only,
+    }
+}
+
+/// The sections that have a row for `protocol`.
+pub fn sections_for(protocol: Protocol) -> Vec<Section> {
+    Section::ALL
+        .into_iter()
+        .filter(|s| section_rows(*s).any(|r| row_applies(r.id, protocol)))
+        .collect()
 }
 
 /// The rows of one section, in order.

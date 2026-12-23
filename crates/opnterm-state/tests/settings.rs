@@ -639,3 +639,13 @@ fn nmap_scans_survive_a_restart() {
     f.save(&path).unwrap();
     assert_eq!(SettingsFile::load(&path).settings.nmap, want);
 }
+
+#[test]
+fn serial_settings_round_trip_and_ask_by_default() {
+    use opnterm_core::serial::PluggedSetting;
+    let mut f = SettingsFile::parse("{}");
+    assert_eq!(f.settings.serial_plugged, PluggedSetting::Ask);
+    f.settings.serial_plugged = PluggedSetting::Off;
+    f.settings.serial_always = vec!["0403:6001:A10K".into()];
+    assert_eq!(SettingsFile::parse(&f.to_json()).settings, f.settings);
+}

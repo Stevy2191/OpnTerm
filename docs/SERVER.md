@@ -310,6 +310,11 @@ Account → User name**.
   `docker compose pull && docker compose up -d` in `/opt/opnterm`.
   To stay on one version, set `OPNTERM_VERSION=X.Y.Z` in `.env` (the default is
   `latest`).
+- **From any older version:** go straight to the newest one; no steps in between. The
+  server brings its data up to date when it starts. Back up first
+  (`opnterm-server upgrade` makes no backup itself): an older version refuses data a
+  newer one has opened. From before 0.7.0 use `opnterm-server upgrade`, which adds the
+  sessions key the server now needs, and update every app at the same time.
 - **Update from the web page:** with **Tell me when a newer server is out** on
   (the web page's Settings > Server and updates), the server asks GitHub at most once an hour, or at once with
   **Check now**. The server's version shows beside the OpnTerm name at the top of

@@ -211,6 +211,10 @@ pub struct Settings {
     /// SSH tabs show the host's CPU, memory and `/` in the status bar
     /// (Settings > Terminal).
     pub host_stats: bool,
+    /// Settings > Terminal > "When a serial adapter is plugged in".
+    pub serial_plugged: opnterm_core::serial::PluggedSetting,
+    /// Adapters that open by themselves ("Always open this adapter").
+    pub serial_always: Vec<String>,
     /// Settings > Terminal > "When I close a server tab" (#116): closing a
     /// tab that runs on the server ends its session there, keeps it, or
     /// asks. Quitting follows it too.
@@ -288,6 +292,8 @@ impl Default for Settings {
             log_timestamps: false,
             scroll_bar: TerminalPrefs::DEFAULT.scroll_bar,
             host_stats: TerminalPrefs::DEFAULT.host_stats,
+            serial_plugged: Default::default(),
+            serial_always: Vec::new(),
             close_server_tab: CloseServerTab::End,
             server_page_list: ServerPageList::Running,
             sidebar_width: None,
@@ -410,6 +416,8 @@ const KNOWN: &[&str] = &[
     "log_timestamps",
     "scroll_bar",
     "host_stats",
+    "serial_plugged",
+    "serial_always",
     "close_server_tab",
     "server_page_list",
     "sidebar_width",
@@ -533,6 +541,20 @@ impl SettingsFile {
                 .and_then(Value::as_str)
                 .map_or(d.scroll_bar, ScrollBarMode::from_key),
             host_stats: flag("host_stats", d.host_stats),
+            serial_plugged: get("serial_plugged")
+                .and_then(Value::as_str)
+                .map_or(d.serial_plugged, |k| {
+                    opnterm_core::serial::PluggedSetting::from_key(k)
+                }),
+            serial_always: get("serial_always")
+                .and_then(Value::as_array)
+                .map(|l| {
+                    l.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
             close_server_tab: get("close_server_tab")
                 .and_then(Value::as_str)
                 .map_or(d.close_server_tab, CloseServerTab::from_key),
@@ -646,6 +668,8 @@ impl SettingsFile {
         }
         // Outside `json!`, which has a recursion limit.
         obj.insert("keep_history".into(), json!(s.keep_history));
+        obj.insert("serial_plugged".into(), json!(s.serial_plugged.key()));
+        obj.insert("serial_always".into(), json!(s.serial_always));
         obj.insert("login_unlock".into(), json!(s.login_unlock));
         obj.insert(
             "login_unlock_skip".into(),

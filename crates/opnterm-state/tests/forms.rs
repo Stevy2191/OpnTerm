@@ -55,10 +55,14 @@ fn validation_errors() {
 fn rdp_not_available_in_1a() {
     let mut f = HostForm::new_in(None);
     filled(&mut f);
-    for p in [Protocol::Rdp, Protocol::Vnc, Protocol::Serial] {
+    for p in [Protocol::Rdp, Protocol::Vnc] {
         f.protocol = p;
         assert!(f.validate().contains(&FieldError::ProtocolNotAvailable));
     }
+    // A serial console is available, and has no address.
+    f.protocol = Protocol::Serial;
+    f.address = "".into();
+    assert!(f.validate().is_empty());
 }
 
 #[test]

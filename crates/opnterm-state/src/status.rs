@@ -110,6 +110,11 @@ pub fn status_line(source: StatusSource<'_>, cols: u16, rows: u16) -> StatusLine
     };
     let connection = match source {
         StatusSource::Local => "Local shell".to_string(),
+        // The bar over the terminal says how the line is set.
+        StatusSource::Remote {
+            protocol: Protocol::Serial,
+            ..
+        } => "Serial console".to_string(),
         // Telnet signs in inside the session; there is no credential.
         StatusSource::Remote {
             protocol: Protocol::Telnet,

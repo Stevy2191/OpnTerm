@@ -8,7 +8,7 @@
 use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::forms::{parse_font_size, parse_inheritable, parse_scrollback};
 use opnterm_core::forward::{ForwardKind, PortForward, validate_forwards};
-use opnterm_core::host_editor::{Section, from_text, rows, search, section_summary};
+use opnterm_core::host_editor::{RowId, Section, from_text, rows, search, section_summary};
 use opnterm_core::ids::SnippetId;
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::{Source, Sourced, folder_chain, resolve};
@@ -704,7 +704,11 @@ impl Core {
 
     /// The ids of the rows whose label or help match `term` (empty: all).
     pub fn host_editor_search(&self, term: String) -> Vec<String> {
-        search(&term).iter().map(|r| format!("{r:?}")).collect()
+        search(&term)
+            .iter()
+            .filter(|r| on_phone(**r))
+            .map(|r| format!("{r:?}"))
+            .collect()
     }
 }
 
@@ -731,9 +735,18 @@ pub struct EditorRow {
     pub field: String,
 }
 
+/// A phone has no serial port: those rows are the desktop app's.
+fn on_phone(id: RowId) -> bool {
+    !matches!(
+        id,
+        RowId::SerialDevice | RowId::SerialLine | RowId::SerialAutoOpen
+    )
+}
+
 pub(crate) fn editor_rows() -> Vec<EditorRow> {
     rows()
         .iter()
+        .filter(|r| on_phone(r.id))
         .map(|r| EditorRow {
             id: format!("{:?}", r.id),
             section: format!("{:?}", r.section),
@@ -911,7 +924,9 @@ mod tests {
     #[test]
     fn editor_rows_follow_the_shared_model() {
         let r = editor_rows();
-        assert_eq!(r.len(), opnterm_core::host_editor::rows().len());
+        // All but the three of a serial console, which a phone cannot open.
+        assert_eq!(r.len(), opnterm_core::host_editor::rows().len() - 3);
+        assert!(!r.iter().any(|r| r.id.starts_with("Serial")));
         let keep = r.iter().find(|r| r.id == "Keepalive").unwrap();
         assert_eq!(keep.section, "Connection");
         assert_eq!(keep.field, "Keepalive");

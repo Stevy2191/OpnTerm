@@ -10,6 +10,7 @@ use crate::editors::{NewCredentialInline, NewFolderInline, choice, folder_option
 use crate::modal::{Dialog, segments};
 use leptos::prelude::*;
 use opnterm_web_core::core::ids::CredentialId;
+use opnterm_web_core::core::model::Protocol;
 use opnterm_web_core::editing::{credential_choices, parse_env};
 use opnterm_web_core::host_editor::{AGENT_FORWARDING_NEEDS_AGENT, RowId};
 use opnterm_web_core::look;
@@ -112,9 +113,12 @@ fn protocol(p: Props) -> impl IntoView {
             p.protocol,
             options,
             p.unavailable,
-            Some("Coming in a later release"),
+            Some("Not in the browser"),
             None,
         )}
+        <span class="caption" class:hidden=move || p.proto.get() != Protocol::Serial>
+            "Its port and line are set in the desktop app, which also opens it."
+        </span>
     }
 }
 

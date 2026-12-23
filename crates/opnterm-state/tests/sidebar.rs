@@ -374,6 +374,14 @@ fn host_rows_show_user_at_address() {
             "web.example.net",
         ]
     );
+    // A serial console has no address and nobody to sign in as.
+    let mut console = snap.hosts[0].clone();
+    console.protocol = opnterm_core::model::Protocol::Serial;
+    console.address = String::new();
+    assert_eq!(
+        host_address_line(&console, &snap, &w),
+        "Any USB serial adapter"
+    );
     // The rows carry it, and searching part of an IP finds the host.
     let rows = build_rows(&[view(&w, snap)], "1.70", &HashSet::new());
     let found: Vec<String> = rows

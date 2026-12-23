@@ -89,6 +89,8 @@ pub struct FolderPanel {
     proxy_command: Entity<TextField>,
     /// A new sudo password for the hosts inside (empty keeps the saved one).
     sudo_password: Entity<TextField>,
+    /// A serial speed the buttons do not have.
+    serial_speed: Entity<TextField>,
     focus: FocusHandle,
     _subs: Vec<gpui::Subscription>,
 }
@@ -134,7 +136,13 @@ impl FolderPanel {
                     f.placeholder("Sudo password")
                 }
             });
+            let serial_speed = crate::serial::speed_field(&folder.defaults.serial_line, cx);
             let subs = vec![
+                cx.subscribe(&serial_speed, |this: &mut Self, _, ev, cx| match ev {
+                    TextFieldEvent::Submit => this.save(cx),
+                    TextFieldEvent::Cancel => cx.emit(Dismissed),
+                    TextFieldEvent::Changed => cx.notify(),
+                }),
                 cx.subscribe(&sudo_password, |this: &mut Self, _, ev, cx| match ev {
                     TextFieldEvent::Submit => this.save(cx),
                     TextFieldEvent::Cancel => cx.emit(Dismissed),
@@ -156,6 +164,7 @@ impl FolderPanel {
                 error: None,
                 proxy_command,
                 sudo_password,
+                serial_speed,
                 focus: cx.focus_handle(),
                 _subs: subs,
             }
@@ -168,9 +177,33 @@ impl FolderPanel {
         cx.notify();
     }
 
+    /// The serial line this folder gets from above it.
+    fn inherited_line(&self, cx: &App) -> Option<opnterm_core::serial::SerialLine> {
+        let data = self.data.read(cx);
+        let ctx = FolderCtx {
+            ws: data.workspace(self.workspace)?.clone(),
+            snap: data.snapshot(self.workspace)?.clone(),
+            parent: self.folder.parent,
+        };
+        Some(ctx.inherited(InheritField::SerialLine).serial_line.value)
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
         match parse_proxy_command(self.proxy_mode, self.proxy_command.read(cx).text()) {
             Ok(v) => self.folder.defaults.proxy_command = v,
+            Err(e) => {
+                self.error = Some(e);
+                cx.notify();
+                return;
+            }
+        }
+        let line = self.inherited_line(cx).unwrap_or_default();
+        match crate::serial::with_typed_speed(
+            &self.folder.defaults.serial_line,
+            self.serial_speed.read(cx).text(),
+            &line,
+        ) {
+            Ok(v) => self.folder.defaults.serial_line = v,
             Err(e) => {
                 self.error = Some(e);
                 cx.notify();
@@ -454,6 +487,8 @@ impl Render for FolderPanel {
             &theme,
             cx,
         );
+        let serial_line =
+            crate::serial::line_ctl(&d.serial_line, &self.serial_speed, &ictx, &theme, cx);
         let on_exit = seg_ctl(
             acc!(OnExit, on_exit),
             &d.on_exit,
@@ -693,6 +728,7 @@ impl Render for FolderPanel {
             .child(Self::row("When the connection drops", on_drop, &theme))
             .child(Self::row("When the shell exits", on_exit, &theme))
             .child(Self::row("Startup snippet", startup, &theme))
+            .child(Self::row("Serial consoles", serial_line, &theme))
             .child(
                 Self::row("Sudo password", sudo_field, &theme).child(caption(
                     "Offered at sudo prompts on the hosts inside, unless a host or a folder \

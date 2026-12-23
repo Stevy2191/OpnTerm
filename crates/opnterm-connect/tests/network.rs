@@ -122,6 +122,7 @@ fn settings(proxy_command: Option<&str>) -> EffectiveSettings {
         sudo_autofill: v(false),
         metrics: v(true),
         jump_host: v(None),
+        serial_line: v(Default::default()),
         proxy_command: v(proxy_command.map(str::to_string)),
         network: v(None),
         ignore_mounts: v(Vec::new()),
