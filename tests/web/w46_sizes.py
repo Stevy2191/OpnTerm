@@ -3,6 +3,7 @@
 (#149), and Files in half a window, where the names stay (#148)."""
 import json
 import os
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -16,6 +17,13 @@ COLS = ("Object.fromEntries([...(%s)[0].querySelectorAll('.ftable th')].map("
 SIDE = "(" + FILES + ")[0].querySelector('.local-pane')?.offsetWidth > 0"
 TREE = "(" + FILES + ")[0].querySelector('.tree')?.offsetWidth > 0"
 LINE = "((" + VISIBLE + ")[0]?.querySelector('.xterm-rows > div')?.getBoundingClientRect().height ?? 0)"
+
+
+
+def on_host(cmd):
+    subprocess.run(["docker", "exec", "-u", "opnterm", "opnterm-sshd-modern", "sh", "-c",
+                    "cd /home/opnterm; " + cmd], check=True)
+
 
 with Browser(1280, 800) as b:
     b.open()
@@ -45,6 +53,8 @@ with Browser(1280, 800) as b:
     b.close_settings()
     print("1 terminal lines as high as the desktop's:", seen)
 
+    # The host's home folder is empty on a fresh fixture: one file to list.
+    on_host("echo listed > w46-listed.txt")
     # Files in the whole window: both sides, the tree, every column.
     b.row_menu("modern", "Open files")
     b.wait("(%s).length == 1 && !!(%s)[0].querySelector('.ftable tbody tr')" % (FILES, FILES), "the listing", 45)
@@ -78,4 +88,5 @@ with Browser(1280, 800) as b:
     cols = b.js(COLS)
     assert set(cols) >= {"Name", "Size", "Modified"}, cols
     print("3 the whole window again:", cols)
+    on_host("rm -f w46-listed.txt")
     b.assert_clean("4")
