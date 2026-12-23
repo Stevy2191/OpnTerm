@@ -286,7 +286,12 @@ fn following_keeps_a_copy_and_drops_what_was_made_since() {
     *server.items.borrow_mut() = backup.0;
     *server.revision.borrow_mut() = backup.1;
     let copy = d.copy_before_following().unwrap().unwrap();
-    assert!(copy.starts_with(dir.path().join("before-rollback")));
+    // Without links: a Mac's temporary folder is one, and SQLite names the
+    // file behind it.
+    assert_eq!(
+        copy.parent().unwrap().canonicalize().unwrap(),
+        dir.path().join("before-rollback").canonicalize().unwrap()
+    );
     let removed = follow(&mut d, acct, &server);
     assert_eq!(removed.len(), 1);
     assert_eq!(removed[0].name, "Work");
