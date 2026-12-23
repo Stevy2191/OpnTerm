@@ -37,6 +37,7 @@ OPT_VERSION=""
 OPT_YES=0
 OPT_PULL=1
 OPT_BACKUP_DIR=""
+OPT_BACKUP=1
 OPT_RESTORE=""
 OPT_PROXY=""
 OPT_DOMAIN=""
@@ -126,6 +127,9 @@ Other options:
                 newest release, and an upgrade moves to the newest release
                 (never back to an older one)
   --no-pull     do not pull the image (use one that is already local)
+  --no-backup   upgrade without the backup made first (data/, .env and
+                compose.yml in <install dir>/backups; "opnterm-server
+                rollback" goes back to it)
   --backup-dir PATH
                 folder on this host for the server's local backups (default
                 <install dir>/backups). For a NAS, mount its SMB or NFS share
@@ -201,6 +205,10 @@ parse_args() {
                 ;;
             --no-pull)
                 OPT_PULL=0
+                shift
+                ;;
+            --no-backup)
+                OPT_BACKUP=0
                 shift
                 ;;
             --advanced)
@@ -1145,7 +1153,8 @@ Usage: opnterm-server COMMAND
   reset-admin-password
                      a new temporary password for the admin account the
                      installer made, while it waits for its first sign-in
-  upgrade [OPTIONS]  upgrade the server: runs the installer again with --yes
+  upgrade [OPTIONS]  back up, then upgrade the server: runs the installer again
+                     with --yes
                      (OPTIONS go to it, e.g. --reconfigure without --yes)
   apply-update       carry out an update an admin asked for on the web page
                      (run by the opnterm-update systemd unit): backup, pull,
@@ -1897,6 +1906,75 @@ http_get() {
     fi
 }
 
+# ---------------------------------------------- the backup before an upgrade
+
+# The pre-update backups kept, by an upgrade here and by the helper's
+# apply-update alike.
+readonly KEEP_PRE_UPDATE_BACKUPS=5
+
+# as_owner PATH CMD...: run CMD, as root when PATH is not ours to use (data/
+# and backups/ belong to the server's uid).
+as_owner() {
+    local path=$1
+    shift
+    if [[ -r $path && -w $path && -x $path ]]; then
+        "$@"
+    else
+        as_root "$@"
+    fi
+}
+
+# The version an install runs, as X.Y.Z: what its server says, else what its
+# .env names. Nothing when neither tells.
+installed_version() {
+    local dir=$1 port v=""
+    port=$(env_get "$dir/.env" OPNTERM_PORT)
+    v=$(http_get "http://127.0.0.1:${port:-$DEFAULT_PORT}/v1/info" |
+        sed -n 's/.*"server_version" *: *"v\{0,1\}\([0-9][0-9.]*\)".*/\1/p') || v=""
+    [[ -n $v ]] || v=$(env_get "$dir/.env" OPNTERM_VERSION)
+    [[ ! $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || printf '%s' "$v"
+}
+
+# hold_config DIR: put .env and compose.yml as they are now aside, before the
+# upgrade changes them.
+hold_config() {
+    local held=$1/.before-upgrade
+    rm -rf "$held"
+    (
+        umask 077
+        mkdir "$held"
+        cp -p "$1/.env" "$held/.env"
+        [[ ! -f $1/compose.yml ]] || cp -p "$1/compose.yml" "$held/compose.yml"
+    )
+}
+
+# backup_before_upgrade DIR FROM TO: stop the server and put data/ with the
+# .env and compose.yml held aside in one archive that "opnterm-server
+# rollback" reads. When that fails, all is put back and the server started.
+backup_before_upgrade() {
+    local dir=$1 from=$2 to=$3 held=$1/.before-upgrade backups=$1/backups file
+    file=$backups/opnterm-pre-update-$from-to-$to-$(date -u +%Y%m%d-%H%M%SZ).tar.gz
+    say "Backing up to $file (the server stops for a moment)..."
+    compose "$dir" stop "$SERVICE" >/dev/null 2>&1 || true
+    [[ -d $backups ]] || mkdir -p "$backups"
+    # Not encrypted, and it holds the server's keys: for its owner only.
+    # shellcheck disable=SC2016 # expanded by that shell
+    if ! as_owner "$dir/data" bash -c 'umask 077
+        tar -czf "$1.part" -C "$2" .env compose.yml -C "$3" data && mv -f "$1.part" "$1" && chmod 600 "$1"' \
+        _ "$file" "$held" "$dir"; then
+        as_owner "$backups" rm -f "$file.part"
+        cp -p "$held/.env" "$dir/.env"
+        [[ ! -f $held/compose.yml ]] || cp -p "$held/compose.yml" "$dir/compose.yml"
+        rm -rf "$held"
+        compose "$dir" start "$SERVICE" >/dev/null 2>&1 || true
+        die "could not write the backup to $backups, so nothing was upgraded. Free some space there, or upgrade without it: --no-backup"
+    fi
+    rm -rf "$held"
+    # shellcheck disable=SC2016 # expanded by that shell
+    as_owner "$backups" bash -c 'ls -1t "$1"/opnterm-pre-update-*.tar.gz 2>/dev/null |
+        tail -n +"$2" | while read -r old; do rm -f -- "$old"; done' _ "$backups" "$((KEEP_PRE_UPDATE_BACKUPS + 1))"
+}
+
 wait_healthy() {
     local dir=$1 port=$2 cid health state restarts deadline=$((SECONDS + HEALTH_TIMEOUT))
     say "Waiting for the server to become healthy (up to ${HEALTH_TIMEOUT}s)..."
@@ -2364,6 +2442,15 @@ main() {
         fi
     fi
 
+    # A backup first, unless the server stays on the version it runs.
+    local from="" backup=0
+    if ((upgrade && OPT_BACKUP)) && [[ -d $dir/data ]]; then
+        from=$(installed_version "$dir")
+        if [[ -n $image || $version != "$from" ]]; then
+            backup=1
+        fi
+    fi
+
     # What will happen, before anything is written.
     local reach
     case $proxy in
@@ -2374,6 +2461,9 @@ main() {
     say ""
     if ((upgrade)); then
         say "This will upgrade the OpnTerm server in $dir:"
+        if ((backup)); then
+            say "  - back up data/, .env and compose.yml first, to $dir/backups"
+        fi
         say "  - keep data/, .env with the secret and sessions keys, and the backups"
         if [[ -n $publish ]]; then
             say "  - keep the published tunnel ports $publish"
@@ -2408,6 +2498,7 @@ main() {
         secret=$(new_secret)
     fi
     prepare_dir "$dir"
+    ((!backup)) || hold_config "$dir"
     (
         umask 077
         write_env "$env" "$url" "$secret" "$port" "$version" "$image" "$OPT_BACKUP_DIR"
@@ -2484,8 +2575,14 @@ main() {
             warn "could not find the server's Docker network gateway; any private address stays trusted. Set OPNTERM_TRUSTED_PROXIES in $env later (see docs/SERVER.md)."
         fi
     fi
+    if ((backup)); then
+        backup_before_upgrade "$dir" "$from" "$([[ -n $image ]] && echo image || echo "$version")"
+    fi
     compose "$dir" up -d --remove-orphans
-    wait_healthy "$dir" "$port"
+    if ! (wait_healthy "$dir" "$port"); then
+        ((!backup)) || say "Go back to ${from:-the version before} with: $helper rollback"
+        exit 1
+    fi
     if [[ $proxy == caddy ]]; then
         # Caddy reads its Caddyfile only when it starts.
         compose "$dir" restart caddy >/dev/null 2>&1 || true
@@ -2554,7 +2651,10 @@ main() {
     echo "Set up the rest in the OpnTerm app, signed in as the admin (Settings > Workspaces);"
     echo "backups go to $backups or a share."
     echo "Publish a tunnel on a port of this machine with: $helper publish PORT"
-    echo "Upgrade any time with: $helper upgrade (keeps data/, .env and published ports)."
+    echo "Upgrade any time with: $helper upgrade (backs up first; keeps data/, .env and published ports)."
+    if ((backup)); then
+        echo "Go back to ${from:-the version before} with: $helper rollback"
+    fi
 }
 
 if [[ ${OPNTERM_INSTALL_SOURCE_ONLY:-} == 1 ]]; then

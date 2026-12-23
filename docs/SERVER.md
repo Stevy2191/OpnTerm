@@ -116,7 +116,7 @@ The installer puts a small command next to `compose.yml`
 | `opnterm-server ports` | Lists the published ports |
 | `opnterm-server status` | The server's address, ports and container state |
 | `opnterm-server reset-admin-password` | A new temporary password for the admin account the installer made, while it still waits for its first sign-in (good for 24 hours again). Printed here only, never logged |
-| `opnterm-server upgrade` | Runs the installer again with `--yes` (other options are passed on; with `--reconfigure` it asks) |
+| `opnterm-server upgrade` | Backs up, then runs the installer again with `--yes` (other options are passed on; with `--reconfigure` it asks) |
 | `opnterm-server apply-update` | Carries out an update an admin asked for on the web page (the `opnterm-update` systemd unit runs it; see [Upgrade](#upgrade-back-up-and-restore)) |
 | `opnterm-server rollback [FILE] [--yes]` | Goes back to the state before the last update (or `FILE`, an `opnterm-pre-update-*.tar.gz`) |
 
@@ -304,8 +304,13 @@ Account → User name**.
 - **Upgrade:** `opnterm-server upgrade`, or run the same one-liner again (it asks
   only to confirm; `--yes` for no questions). It keeps `data/`, `.env` (including the
   secret key) and the published tunnel ports, moves to the newest release (never
-  back to an older one), pulls its image and restarts the server. `--version X.Y.Z`
-  runs that release instead. With `minisign` installed on the host
+  back to an older one), pulls its image and restarts the server. You can go straight
+  to the newest release from any older one. `--version X.Y.Z` runs that release instead.
+  When the version changes, it first stops the server for a moment and backs up
+  `data/`, `.env` and `compose.yml` to `backups/opnterm-pre-update-…tar.gz` in the
+  install folder, as an update from the web page does: `opnterm-server rollback` goes
+  back to it. If that backup cannot be written, nothing is upgraded (`--no-backup`
+  upgrades without one). With `minisign` installed on the host
   (`apt install minisign`), the image is pinned to its signed digest. By hand:
   `docker compose pull && docker compose up -d` in `/opt/opnterm`.
   To stay on one version, set `OPNTERM_VERSION=X.Y.Z` in `.env` (the default is

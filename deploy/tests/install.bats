@@ -1490,6 +1490,95 @@ exit 0'
     [ "$status" -eq 2 ]
 }
 
+# install_to_upgrade: DIR runs 0.6.1, and GitHub's newest release is 0.6.2.
+install_to_upgrade() {
+    stub_docker_ok
+    as_root() { :; }
+    DIR=$BATS_TEST_TMPDIR/srv/opnterm
+    run main --yes --proxy local --dir "$DIR" --version 0.6.1 --no-pull
+    [ "$status" -eq 0 ]
+    echo "the database" >"$DIR/data/opnterm.db"
+    cp "$DIR/.env" "$BATS_TEST_TMPDIR/env.before"
+    export SETUP_NEEDED=false
+    stub curl 'case "$*" in
+  *releases/latest*) echo "https://github.com/stevy2191/opnterm/releases/tag/v0.6.2" ;;
+  *) echo ok ;;
+esac'
+    : >"$STUB_LOG"
+}
+
+@test "an upgrade backs up first, and rollback goes back to it" {
+    install_to_upgrade
+    # An upgrade that adds a line to .env: the backup has it as it was.
+    sed -i '/^OPNTERM_SESSIONS_KEY=/d' "$DIR/.env"
+    run main --yes --dir "$DIR"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output == *"back up data/, .env and compose.yml first"* ]]
+    [[ $output == *"Go back to 0.6.1 with: "*"rollback"* ]]
+    local backup stop pull up
+    backup=$(ls "$DIR"/backups/opnterm-pre-update-0.6.1-to-0.6.2-*Z.tar.gz)
+    [ "$(stat -c %a "$backup")" = 600 ]
+    [ "$(tar -xzOf "$backup" data/opnterm.db)" = "the database" ]
+    tar -xzOf "$backup" .env | grep -qx 'OPNTERM_VERSION=0.6.1'
+    ! tar -xzOf "$backup" .env | grep -q '^OPNTERM_SESSIONS_KEY='
+    tar -tzf "$backup" | grep -qx 'compose.yml'
+    # The server only stops once the new image is there.
+    pull=$(grep -n ' pull opnterm-server' "$STUB_LOG" | cut -d: -f1)
+    stop=$(grep -n ' stop opnterm-server' "$STUB_LOG" | cut -d: -f1)
+    up=$(grep -n ' up -d' "$STUB_LOG" | cut -d: -f1)
+    ((pull < stop && stop < up))
+    # No copy of the secrets is left behind.
+    [ ! -e "$DIR/.before-upgrade" ]
+
+    echo "changed by 0.6.2" >"$DIR/data/opnterm.db"
+    run "$DIR/opnterm-server" rollback --yes
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$DIR/data/opnterm.db")" = "the database" ]
+    grep -qx 'OPNTERM_VERSION=0.6.1' "$DIR/.env"
+}
+
+@test "no backup when the version stays, on a first install or with --no-backup" {
+    install_to_upgrade
+    [ -z "$(ls "$DIR/backups" | grep pre-update || true)" ]
+    run main --yes --dir "$DIR" --no-pull --version 0.6.1
+    [ "$status" -eq 0 ]
+    [ -z "$(ls "$DIR/backups" | grep pre-update || true)" ]
+    run main --yes --dir "$DIR" --no-pull --no-backup
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ $output != *"back up data/"* ]]
+    [ -z "$(ls "$DIR/backups" | grep pre-update || true)" ]
+    grep -qx 'OPNTERM_VERSION=0.6.2' "$DIR/.env"
+}
+
+@test "an upgrade whose backup fails changes nothing and starts the server again" {
+    install_to_upgrade
+    stub tar 'exit 1'
+    run main --yes --dir "$DIR" --no-pull
+    echo "$output"
+    [ "$status" -ne 0 ]
+    [[ $output == *"could not write the backup"*"--no-backup"* ]]
+    cmp "$DIR/.env" "$BATS_TEST_TMPDIR/env.before"
+    grep -q ' start opnterm-server' "$STUB_LOG"
+    ! grep -q ' up -d' "$STUB_LOG"
+    [ ! -e "$DIR/.before-upgrade" ]
+    [ -z "$(ls "$DIR/backups" | grep pre-update || true)" ]
+}
+
+@test "an upgrade keeps the five newest backups from before updates" {
+    install_to_upgrade
+    local i
+    for i in 1 2 3 4 5 6; do
+        touch -d "2026-01-0$i" "$DIR/backups/opnterm-pre-update-0.5.$i-to-0.6.1-2026010${i}-000000Z.tar.gz"
+    done
+    run main --yes --dir "$DIR" --no-pull
+    [ "$status" -eq 0 ]
+    [ "$(ls "$DIR"/backups/opnterm-pre-update-* | wc -l)" -eq 5 ]
+    ls "$DIR"/backups/opnterm-pre-update-0.6.1-to-0.6.2-*
+}
+
 @test "an upgrade moves to the newest release, never back; --version picks one" {
     stub_docker_ok
     as_root() { :; }
