@@ -4,6 +4,15 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 
 **Terminal**
 - Local shell tab (your login shell), tabs and split panes
+- **Panes** (desktop): drag the gap between two panes to resize them, and double-click it to
+  make them equal; a layout button puts every size back. A pane has a smallest size, and Split
+  only shows where there is room. The button in a pane's header makes it **fill the window**
+  and puts the split back. Settings, the Dashboard and the other pages fill the window over a
+  split; close the page or go back to a terminal and the split is as it was. To keep a page
+  beside a terminal, drag its tab onto a pane.
+- **Shared keyboard**: a pane split off a shared one shares too. The line over the panes says
+  so when the pane you are in is left out, with **Share this pane**. Files or another tool in
+  a shared pane does not end it: sharing waits until its terminal shows again.
 - **Splitting asks what goes in the new pane** (desktop): the same host again (press
   Enter), a shell on this computer, an open tab, or any host or `user@host` you type. Esc
   closes the pane. Skip the question with **Open in split: right / below** in a host's
@@ -986,6 +995,10 @@ side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side
 | New local tab / close tab | ⌘T / ⌘W |
 | Previous / next tab | ⇧⌘[ / ⇧⌘] |
 | Split right / split down | ⌘D / ⇧⌘D |
+| Go to the pane on that side | ⌥⌘ + arrows |
+| Pane fills the window, and back | ⇧⌘↩ |
+| Shared keyboard on / off | ⌥⌘K |
+| Go to tab 1 to 9 | ⌘1 to ⌘9 |
 | Go to: hosts, tabs, snippets, pages (command palette) | ⌘K |
 | Find in terminal | ⌘F |
 | Open files here (SSH tab) | ⇧⌘O |
@@ -1001,6 +1014,9 @@ side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side
 
 On Linux, app shortcuts use Ctrl+Shift (Ctrl+Shift+T new tab, Ctrl+Shift+K go to,
 Ctrl+Shift+0 Dashboard, Ctrl+Shift+, settings) so plain Ctrl keys reach the terminal.
+On Linux and Windows: Ctrl+Shift+arrows go to the pane on that side, Ctrl+Shift+Enter
+makes a pane fill the window, Ctrl+Alt+K turns the shared keyboard on or off, and
+Ctrl+Alt+1 to 9 goes to that tab.
 
 ## Bitwarden SSH agent
 

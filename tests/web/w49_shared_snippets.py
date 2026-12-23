@@ -11,6 +11,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import VISIBLE, Browser  # noqa: E402
 
 SHARED = ".shared-toggle"
+STRIP = "(document.querySelector('.shared-strip')?.innerText || '')"
 OFFERS = VISIBLE + ".filter(v => v.querySelector('.term-sudo-offer')).length"
 # Asks as sudo does, then says what it was given.
 ASK = ("printf '[sudo] password for opnterm: '; read -rs x; echo; "
@@ -138,3 +139,26 @@ with Browser(1500, 950) as b:
     b.wait("document.querySelector('aside.snippets .send-to .segment.current')?.innerText == 'This pane'",
            "back to this pane with sharing off", 5)
     print("6 This pane can still be picked; sharing off goes back to it")
+
+    # Files in one of the panes, and back: sharing waits for it (#139).
+    b.js("document.querySelector(%r).click()" % SHARED)
+    b.wait(STRIP + ".includes('typing goes to 2 panes')", "sharing on again")
+    tool = lambda name: b.js("[...document.querySelectorAll('button')].filter(e => e.offsetParent"
+                             " && e.innerText.trim() == %s).pop().click()" % json.dumps(name))
+    tool("Files")
+    b.wait(STRIP + ".includes('waiting')", "the strip saying sharing waits", 15)
+    b.shot("w49-2-waiting.png")
+    tool("Terminal")
+    b.wait(STRIP + ".includes('typing goes to 2 panes')", "sharing back with the terminal", 15)
+    print("7 sharing waits while a pane shows Files, and comes back")
+
+    # A pane split off a shared one shares too; one left out says so.
+    b.menu(".tabstrip .tab:not(.page-tab)", "Split down")
+    b.wait(VISIBLE + ".length == 3 && " + STRIP + ".includes('typing goes to 3 panes')", "the new pane sharing", 60)
+    b.wait("window.__screen(2).includes('$')", "its prompt", 30)
+    b.js("[...document.querySelectorAll('.pane-card.focused .pane-kbd')].pop().click()")
+    b.wait(STRIP + ".includes('This pane is not shared')", "the strip saying it is left out")
+    b.shot("w49-3-left-out.png")
+    b.js("document.querySelector('.shared-strip .include').click()")
+    b.wait(STRIP + ".includes('typing goes to 3 panes')", "shared again")
+    print("8 a pane split off joins; one left out says so and is taken back")

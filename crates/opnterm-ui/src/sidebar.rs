@@ -2283,8 +2283,11 @@ impl SidebarView {
                         )
                     });
                 let mut items = vec![(MenuItem::Connect, "Open terminal".to_string())];
-                if self.workbench.read(cx).can_split() {
+                let wb = self.workbench.read(cx);
+                if wb.has_room(wb.focused(), opnterm_state::SplitDir::Horizontal) {
                     items.push((MenuItem::SplitRight, "Open in split: right".to_string()));
+                }
+                if wb.has_room(wb.focused(), opnterm_state::SplitDir::Vertical) {
                     items.push((MenuItem::SplitDown, "Open in split: below".to_string()));
                 }
                 if ssh {

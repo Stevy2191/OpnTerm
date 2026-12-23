@@ -570,6 +570,104 @@ fn sharing_leaves_out_panes_without_a_terminal() {
     assert!(!wb.shared_on());
 }
 
+/// Two shared shells side by side: the workbench, their panes and tabs.
+fn two_shared() -> (Workbench, [PaneId; 2], [TabId; 2]) {
+    let mut wb = Workbench::new();
+    let t1 = wb.open(TabKind::Local, "1".into());
+    let p1 = wb.pane_of(t1).unwrap();
+    let p2 = wb.split(p1, SplitDir::Horizontal);
+    let t2 = wb.active_tab().unwrap();
+    wb.set_shared(true, &is_term);
+    (wb, [p1, p2], [t1, t2])
+}
+
+#[test]
+fn a_pane_split_off_a_shared_pane_joins_the_group() {
+    let (mut wb, [p1, p2], [t1, t2]) = two_shared();
+    // Through the picker, as the Split buttons do.
+    let choose = wb.split_choose(p2, SplitDir::Vertical, false).unwrap();
+    assert_eq!(wb.shared_live_count(), 2, "nothing to type into yet");
+    let t3 = wb.open_in_place(choose, TabKind::Local, "3".into());
+    let p3 = wb.pane_of(t3).unwrap();
+    assert_eq!(wb.shared_panes(), [p1, p2, p3]);
+    assert_eq!(wb.input_targets(t1), [t1, t2, t3]);
+    // And with the tab named at once, as the web does.
+    let kind = TabKind::Host(HostId::new());
+    let (p4, _) = wb
+        .split_with(p1, SplitDir::Vertical, kind, "4".into())
+        .unwrap();
+    assert!(wb.shared_panes().contains(&p4));
+}
+
+#[test]
+fn a_tab_moved_out_of_a_shared_pane_stays_in_the_group() {
+    let (mut wb, [_, p2], _) = two_shared();
+    let t3 = wb.open(TabKind::Local, "3".into());
+    let p3 = wb.split_moving(t3, p2, SplitDir::Vertical, false).unwrap();
+    assert!(wb.shared_panes().contains(&p3));
+}
+
+#[test]
+fn a_pane_split_off_one_left_out_is_left_out_too() {
+    let (mut wb, [_, p2], _) = two_shared();
+    let p3 = wb.split(p2, SplitDir::Vertical);
+    wb.toggle_shared_pane(p3);
+    let p4 = wb.split(p3, SplitDir::Horizontal);
+    assert!(!wb.shared_panes().contains(&p4));
+}
+
+#[test]
+fn a_split_while_sharing_is_off_shares_nothing() {
+    let (mut wb, [_, p2], _) = two_shared();
+    wb.set_shared(false, &is_term);
+    wb.split(p2, SplitDir::Vertical);
+    assert!(!wb.shared_on());
+    assert!(wb.shared_panes().is_empty());
+}
+
+/// A look at Files in one of two shared panes does not end sharing.
+#[test]
+fn sharing_waits_while_a_pane_shows_another_tool() {
+    let host = HostId::new();
+    let mut wb = Workbench::new();
+    let t1 = wb.open(TabKind::Local, "1".into());
+    let p1 = wb.pane_of(t1).unwrap();
+    let kind = TabKind::Host(host);
+    let (_, t2) = wb
+        .split_with(p1, SplitDir::Horizontal, kind, "2".into())
+        .unwrap();
+    wb.set_shared(true, &is_term);
+    assert_eq!(wb.shared_note(), Some(SharedNote::On(2)));
+    let files = wb.open(TabKind::Files(host), "2".into());
+    assert!(!wb.end_sharing_if_alone());
+    assert!(wb.shared_on());
+    wb.activate(t1);
+    assert_eq!(wb.shared_note(), Some(SharedNote::Waiting));
+    wb.activate(t2);
+    assert_eq!(wb.shared_note(), Some(SharedNote::On(2)));
+    assert_eq!(wb.input_targets(t1), [t1, t2]);
+    // Its session ends while Files shows: nothing to come back to.
+    wb.activate(files);
+    wb.set_status(t2, TabStatus::Disconnected("gone".into()));
+    assert!(wb.end_sharing_if_alone());
+    assert_eq!(wb.shared_note(), None);
+}
+
+#[test]
+fn the_strip_says_when_the_current_pane_is_left_out() {
+    let (mut wb, [p1, p2], _) = two_shared();
+    let p3 = wb.split(p2, SplitDir::Vertical);
+    assert_eq!(wb.shared_note(), Some(SharedNote::On(3)));
+    wb.toggle_shared_pane(p3);
+    assert_eq!(wb.shared_note(), Some(SharedNote::NotThisPane));
+    wb.focus(p1);
+    assert_eq!(wb.shared_note(), Some(SharedNote::On(2)));
+    assert_eq!(
+        SharedNote::On(2).text(),
+        "Shared keyboard is on \u{b7} typing goes to 2 panes"
+    );
+}
+
 #[test]
 fn current_preset_follows_apply_preset() {
     let mut wb = Workbench::new();

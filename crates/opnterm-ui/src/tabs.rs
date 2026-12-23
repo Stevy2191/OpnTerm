@@ -11,7 +11,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
 };
 use opnterm_skin::TabShape;
-use opnterm_state::{ForwardMark, LayoutPreset, Tab, TabKind, TabStatus, Workbench};
+use opnterm_state::{ForwardMark, LayoutPreset, SplitDir, Tab, TabKind, TabStatus, Workbench};
 
 use crate::NewLocalTab;
 use crate::theme::{Theme, metrics as m};
@@ -94,9 +94,13 @@ fn tab_menu(
     // Moving the tab into a new pane needs another tab left behind and
     // room for a pane.
     let wb = workbench.read(cx);
-    if wb.can_split() && wb.pane_of(tab.id).is_some_and(|p| wb.entries(p).len() > 1) {
-        items.push((Item::SplitRight, "Move to new pane on the right"));
-        items.push((Item::SplitDown, "Move to new pane below"));
+    if let Some(p) = wb.pane_of(tab.id).filter(|p| wb.entries(*p).len() > 1) {
+        if wb.has_room(p, SplitDir::Horizontal) {
+            items.push((Item::SplitRight, "Move to new pane on the right"));
+        }
+        if wb.has_room(p, SplitDir::Vertical) {
+            items.push((Item::SplitDown, "Move to new pane below"));
+        }
     }
     items.push((Item::Close, "Close tab"));
     if tab.on_server {
@@ -141,9 +145,9 @@ fn tab_menu(
                     match item {
                         Item::SplitRight | Item::SplitDown => workbench.update(cx, |w, cx| {
                             let dir = if matches!(item, Item::SplitRight) {
-                                opnterm_state::SplitDir::Horizontal
+                                SplitDir::Horizontal
                             } else {
-                                opnterm_state::SplitDir::Vertical
+                                SplitDir::Vertical
                             };
                             if let Some(pane) = w.pane_of(id) {
                                 w.split_moving(id, pane, dir, false);
@@ -645,9 +649,17 @@ const ROW_BUTTON: f32 = 28.0;
 /// The Split control: "Split" and two buttons, right and down, the same
 /// as Shell › Split Right / Split Down (the current tab moves into the
 /// new pane when the pane holds others; else a new local shell opens
-/// there). Shown while another pane fits.
+/// there). Each is shown while there is room for that split.
 fn split_buttons(wb: &Workbench, theme: &Theme) -> Option<Div> {
-    if !wb.can_split() {
+    let room = |right: bool| {
+        let dir = if right {
+            SplitDir::Horizontal
+        } else {
+            SplitDir::Vertical
+        };
+        wb.has_room(wb.focused(), dir)
+    };
+    if !room(true) && !room(false) {
         return None;
     }
     let what = "choose what goes in the new pane";
@@ -685,7 +697,7 @@ fn split_buttons(wb: &Workbench, theme: &Theme) -> Option<Div> {
             false,
         ),
     ];
-    for (id, icon, tip, right) in buttons {
+    for (id, icon, tip, right) in buttons.into_iter().filter(|b| room(b.3)) {
         group = group.child(
             div()
                 .id(id)
@@ -719,7 +731,8 @@ fn split_buttons(wb: &Workbench, theme: &Theme) -> Option<Div> {
 /// The layout picker: Side by side, Stacked, Grid, One big with the rest
 /// stacked. Shown with two or more panes; the arrangement in use is lit.
 fn layout_picker(wb: &Workbench, workbench: &Entity<Workbench>, theme: &Theme) -> Option<Div> {
-    if wb.pane_count() < 2 {
+    // Over a page there is no split to arrange.
+    if wb.pane_count() < 2 || wb.page_is_full() {
         return None;
     }
     let current = wb.current_preset();
@@ -766,6 +779,19 @@ fn layout_picker(wb: &Workbench, workbench: &Entity<Workbench>, theme: &Theme) -
     Some(group)
 }
 
+/// Turns the shared keyboard on, when two or more panes show a terminal,
+/// or off.
+pub fn toggle_shared(w: &mut Workbench) {
+    if w.shared_on() {
+        w.set_shared(false, &|_| false);
+    } else {
+        let live = crate::panes::live_terminal(w);
+        if w.shared_available(&live) {
+            w.set_shared(true, &live);
+        }
+    }
+}
+
 /// The Shared keyboard button (#122): shown while two or more panes show
 /// a terminal (or while it is on); turns typing into every pane of the
 /// group on or off.
@@ -776,7 +802,7 @@ fn shared_button(
 ) -> Option<gpui::Stateful<Div>> {
     let live = crate::panes::live_terminal(wb);
     let on = wb.shared_on();
-    if !on && !wb.shared_available(&live) {
+    if wb.page_is_full() || (!on && !wb.shared_available(&live)) {
         return None;
     }
     let color = if on { theme.warning } else { theme.text_muted };
@@ -798,22 +824,23 @@ fn shared_button(
             .when(!on, |d| d.hover(|s| s.text_color(theme.text)))
             .child(crate::icons::icon(crate::icons::KEYBOARD, 14.0, color))
             .child(label)
-            .tooltip(crate::widgets::tooltip(if on {
-                "Shared keyboard is on: typing goes to every pane in the group. Click to turn it off"
-            } else {
-                "Shared keyboard: type into every terminal pane at once"
-            }))
+            .tooltip(crate::widgets::tooltip(format!(
+                "{} ({})",
+                if on {
+                    "Shared keyboard is on: typing goes to every pane in the group. Click to turn it off"
+                } else {
+                    "Shared keyboard: type into every terminal pane at once"
+                },
+                if cfg!(target_os = "macos") {
+                    "\u{2325}\u{2318}K"
+                } else {
+                    "Ctrl+Alt+K"
+                }
+            )))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 workbench.update(cx, |w, cx| {
-                    if w.shared_on() {
-                        w.set_shared(false, &|_| false);
-                    } else {
-                        let live = crate::panes::live_terminal(w);
-                        if w.shared_available(&live) {
-                            w.set_shared(true, &live);
-                        }
-                    }
+                    toggle_shared(w);
                     cx.notify();
                 });
             }),

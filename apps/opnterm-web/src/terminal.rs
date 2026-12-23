@@ -26,7 +26,7 @@ use opnterm_web_core::core::secret::Secret;
 use opnterm_web_core::core::session::CloseReason;
 use opnterm_web_core::core::session::TermSize;
 use opnterm_web_core::core::tabs::{
-    LayoutPreset, PaneId, SplitDir, TabId, TabKind, TabStatus, Workbench,
+    LayoutPreset, PaneId, SharedNote, SplitDir, TabId, TabKind, TabStatus, Workbench,
 };
 use opnterm_web_core::core::terminal_behaviour::{
     AutoReconnect, ExitOutcome, KeepTab, SESSION_ENDED_KEEP, StartupOnce, connection_lost,
@@ -2386,13 +2386,13 @@ fn live_terminals(b: &Workbench) -> HashSet<TabId> {
 }
 
 /// Keeps the shared keyboard honest: off on a phone (one pane), and off
-/// once fewer than two of its panes show a live terminal.
+/// once fewer than two of its panes hold a live terminal.
 pub(crate) fn watch_sharing(terms: Terms) {
     Effect::new(move |_| {
         let phone = terms.phone.get();
         let stale = terms
             .bench
-            .with(|b| b.shared_on() && (phone || b.shared_live_count() < 2));
+            .with(|b| b.shared_on() && (phone || b.sharing_is_over()));
         if stale {
             terms.bench.update(|b| b.set_shared(false, &|_| false));
         }
@@ -2500,18 +2500,33 @@ pub fn LayoutPicker() -> impl IntoView {
     }
 }
 
-/// The reminder over the panes while the shared keyboard is on.
+/// The reminder over the panes while the shared keyboard is on; in a pane
+/// that is left out it says so, with Share this pane.
 #[component]
 pub fn SharedStrip() -> impl IntoView {
     let terms = expect_context::<Terms>();
     let on = move || !terms.phone.get() && terms.bench.with(Workbench::shared_on);
-    let n = move || terms.bench.with(Workbench::shared_live_count);
+    let note = move || terms.bench.with(Workbench::shared_note);
     view! {
         <Show when=on>
             <div class="shared-strip" role="status">
                 <span class="mask-ico i-keyboard" aria-hidden="true"></span>
-                <span>{move || format!("Shared keyboard is on \u{b7} typing goes to {} panes", n())}</span>
+                <span>{move || note().map(SharedNote::text)}</span>
                 <span class="spacer"></span>
+                <Show when=move || note() == Some(SharedNote::NotThisPane)>
+                    <button
+                        type="button"
+                        class="link include"
+                        on:click=move |_| {
+                            terms.bench.update(|b| {
+                                let pane = b.focused();
+                                b.toggle_shared_pane(pane);
+                            })
+                        }
+                    >
+                        "Share this pane"
+                    </button>
+                </Show>
                 <button
                     type="button"
                     class="link"

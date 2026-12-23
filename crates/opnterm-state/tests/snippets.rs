@@ -139,6 +139,7 @@ fn a_snippet_from_the_palette_goes_where_typing_goes() {
     // A pane left out of the group types for itself.
     let third = wb.split(wb.pane_of(b).unwrap(), SplitDir::Vertical);
     wb.move_tab(c, third, 0);
+    wb.toggle_shared_pane(third);
     wb.activate(c);
     assert_eq!(SendTarget::like_typing(&wb), SendTarget::ThisTab);
     wb.activate(a);

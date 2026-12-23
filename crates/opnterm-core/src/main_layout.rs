@@ -11,6 +11,9 @@ pub const DRAWER: f32 = 280.0;
 pub const TAB_ROW: f32 = 36.0;
 pub const STATUS_BAR: f32 = 24.0;
 pub const PANE_GAP: f32 = 6.0;
+/// The smallest a pane can be made, and be split into.
+pub const PANE_MIN_W: f32 = 220.0;
+pub const PANE_MIN_H: f32 = 110.0;
 pub const PANE_RADIUS: f32 = 8.0;
 pub const PANE_HEADER: f32 = 24.0;
 

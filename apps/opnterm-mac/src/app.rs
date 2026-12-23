@@ -29,8 +29,8 @@ use opnterm_state::networks::{UpNetwork, networks_line};
 use opnterm_state::server_route::RouteError;
 use opnterm_state::{
     AppData, CheckStatus, ConnectPlan, DB_FILE, ForwardRow, LOCAL_TAB_TITLE, LockDecision,
-    SendTarget, SettingsFile, SplitDir, StartScreen, Startup, StatusLine, StatusSource, TabId,
-    TabKind, TabStatus, TerminalPrefs, UpdateInfo, UpdatePhase, Workbench, banner_text,
+    SendTarget, SettingsFile, Side, SplitDir, StartScreen, Startup, StatusLine, StatusSource,
+    TabId, TabKind, TabStatus, TerminalPrefs, UpdateInfo, UpdatePhase, Workbench, banner_text,
     close_confirm_text, connect_plan, data_dir, ensure_private_dir, forward_mark, forward_row,
     forwards_elsewhere_line, forwards_in_tunnel_line, forwards_line, forwards_to_start,
     lock_allowed, lock_decision, mismatch_replacement, plan_send, send_summary, settings_path,
@@ -849,8 +849,8 @@ impl Shell {
         });
         let dashboard = cx.new(|cx| DashboardView::new(data.clone(), workbench.clone(), cx));
         let observe = cx.observe(&workbench, |this: &mut Shell, wb, cx| {
-            // Below two live terminals in the group, sharing turns off (and
-            // the reminder strip goes).
+            // With fewer than two live terminals left in the group, sharing
+            // turns off (and the reminder strip goes).
             wb.update(cx, |w, cx| {
                 if w.end_sharing_if_alone() {
                     cx.notify();
@@ -1585,6 +1585,13 @@ impl Shell {
         self.choose_in_split(pane, dir, false, cx);
     }
 
+    /// Goes to the pane on that side of the focused one.
+    fn focus_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.update(cx, |w| {
+            w.focus_side(side);
+        });
+    }
+
     /// Splits `pane` and shows the picker in the new one: its tab.
     fn choose_in_split(
         &mut self,
@@ -1760,7 +1767,7 @@ impl Shell {
         use opnterm_ui::PaletteTarget as T;
         let (pane, room) = {
             let w = self.workbench.read(cx);
-            (w.focused(), w.can_split())
+            (w.focused(), w.has_room(w.focused(), SplitDir::Horizontal))
         };
         let right = (SplitDir::Horizontal, false);
         match target {
@@ -5469,7 +5476,13 @@ impl Render for Shell {
         let theme = Theme::get(cx).clone();
         let status = self.status(cx);
         let snippets_open = AppSettings::get(cx).snippets_open;
-        let can_split = self.workbench.read(cx).can_split();
+        let (room_right, room_down) = {
+            let w = self.workbench.read(cx);
+            (
+                w.has_room(w.focused(), SplitDir::Horizontal),
+                w.has_room(w.focused(), SplitDir::Vertical),
+            )
+        };
         let rail_active = self.rail_active(cx);
         self.rail.update(cx, |r, _| r.set_active(rail_active));
         let picker = self
@@ -5664,16 +5677,48 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Quit, _, cx| {
                 this.request_quit(cx);
             }))
-            // At four panes the split commands are not available: the
-            // menu items grey out and the shortcuts do nothing.
-            .when(can_split, |d| {
+            // At four panes, or without room, the split commands are not
+            // available: the menu items grey out and the shortcuts do
+            // nothing.
+            .when(room_right, |d| {
                 d.on_action(cx.listener(|this, _: &SplitRight, _, cx| {
                     this.split_choosing(SplitDir::Horizontal, cx);
                 }))
-                .on_action(cx.listener(|this, _: &SplitDown, _, cx| {
+            })
+            .when(room_down, |d| {
+                d.on_action(cx.listener(|this, _: &SplitDown, _, cx| {
                     this.split_choosing(SplitDir::Vertical, cx);
                 }))
             })
+            // Between panes: with one pane there is nowhere to go.
+            .when(self.workbench.read(cx).pane_count() > 1, |d| {
+                d.on_action(cx.listener(|this, _: &opnterm_ui::FocusPaneLeft, _, cx| {
+                    this.focus_side(Side::Left, cx);
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::FocusPaneRight, _, cx| {
+                    this.focus_side(Side::Right, cx);
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::FocusPaneAbove, _, cx| {
+                    this.focus_side(Side::Up, cx);
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::FocusPaneBelow, _, cx| {
+                    this.focus_side(Side::Down, cx);
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::ToggleFullPane, _, cx| {
+                    this.update(cx, Workbench::toggle_full);
+                }))
+                .on_action(cx.listener(
+                    |this, _: &opnterm_ui::ToggleSharedKeyboard, _, cx| {
+                        this.update(cx, opnterm_ui::toggle_shared);
+                    },
+                ))
+            })
+            .on_action(cx.listener(|this, go: &opnterm_ui::GoToTab, _, cx| {
+                let n = go.0;
+                this.update(cx, |w| {
+                    w.activate_nth(n);
+                });
+            }))
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| {
                 this.update(cx, |w| w.cycle(false));
             }))

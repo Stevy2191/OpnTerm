@@ -109,7 +109,7 @@ pub use sidebar::{SidebarEvent, SidebarView, TunnelMark};
 pub use snippets_panel::{SnippetsEvent, SnippetsPanel};
 pub use ssh_config_dialog::SshConfigDialog;
 pub use status_bar::{skinned_status_bar, status_bar};
-pub use tabs::TabStrip;
+pub use tabs::{TabStrip, toggle_shared};
 pub use terminal_view::{RemoteExec, TabBehaviour, TerminalEvent, TerminalView, Throughput};
 pub use text_field::{TextField, TextFieldEvent};
 pub use theme::Theme;
@@ -123,9 +123,26 @@ pub use vault_dialogs::{
     RestoreInstead, SetupDialog, UnlockDialog,
 };
 
+/// Show the tab with this number (from 1) of the focused pane's row.
+#[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
+#[action(namespace = opnterm, no_json)]
+pub struct GoToTab(pub usize);
+
 gpui::actions!(
     opnterm,
     [
+        /// Go to the pane on the left of the focused one.
+        FocusPaneLeft,
+        /// Go to the pane on the right of the focused one.
+        FocusPaneRight,
+        /// Go to the pane above the focused one.
+        FocusPaneAbove,
+        /// Go to the pane below the focused one.
+        FocusPaneBelow,
+        /// Make the focused pane fill the window, or put the split back.
+        ToggleFullPane,
+        /// Turn the shared keyboard on or off.
+        ToggleSharedKeyboard,
         /// Open a local terminal tab in the focused pane.
         NewLocalTab,
         /// Close the active tab of the focused pane.
