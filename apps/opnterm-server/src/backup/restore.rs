@@ -98,6 +98,7 @@ pub fn run(opts: &Options, key: &BackupKey) -> Result<Vec<String>, String> {
         ));
     }
     std::fs::rename(&tmp, &db).map_err(|e| format!("cannot move the restored database: {e}"))?;
+    crate::rolled_back::write(&opts.data_dir)?;
     out.push(format!("Restored {}.", db.display()));
     let secret = &restored.secret_key;
     if opts.current_secret.as_deref() == Some(&secret[..]) {
@@ -210,6 +211,7 @@ mod tests {
             "{msg}"
         );
         assert!(!data.join(DB_FILE).exists(), "--check changes nothing");
+        assert!(!data.join(crate::rolled_back::FILE).exists());
         assert!(!data.join(TMP).exists());
 
         assert!(
@@ -230,6 +232,11 @@ mod tests {
             b"0123456789abcdef0123456789abcdef"
         );
         assert!(msg.contains("OPNTERM_SECRET_KEY"), "{msg}");
+        // The apps learn that this data is older than theirs.
+        let back = std::fs::read(data.join(crate::rolled_back::FILE)).unwrap();
+        let back: opnterm_proto::RolledBack = serde_json::from_slice(&back).unwrap();
+        assert_eq!(back.id.len(), 32);
+        assert!(back.at > 1_700_000_000);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

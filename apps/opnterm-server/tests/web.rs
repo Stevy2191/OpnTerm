@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //! The browser client's files at `/app/`: the server's own web page, always
 //! served (first set-up happens there), with strict headers and safe paths.
-//! The admin's `web_client` setting is the "Browser terminals" switch: it
+//! The admin's `web_client` setting was the "Browser terminals" switch: it
 //! no longer hides the page.
 mod common;
 
@@ -66,7 +66,8 @@ fn web_page_is_served_whatever_the_switch_says() {
         &a,
         json!({"registration_open": false, "require_2fa": false, "web_client": false}),
     );
-    assert_eq!(v["web_client"], json!(false));
+    // The old switch: always on now.
+    assert_eq!(v["web_client"], json!(true));
     assert_eq!(get(&s, "/app/").status().as_u16(), 200);
     assert_eq!(get(&s, "/app/main.js").status().as_u16(), 200);
 

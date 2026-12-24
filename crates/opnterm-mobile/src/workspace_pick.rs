@@ -114,6 +114,7 @@ mod tests {
             last_sync: None,
             hand_over_note: None,
             can_hand_over: false,
+            can_follow: false,
             error: None,
         }
     }

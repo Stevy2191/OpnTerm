@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::algorithms::AlgorithmPolicy;
 use crate::forward::{ForwardKind, PortForward};
-use crate::ids::{CredentialId, FolderId, HostId, NetworkId, SnippetId, WorkspaceId};
+use crate::ids::{
+    CredentialId, DestinationId, FolderId, HostId, NetworkId, SnippetId, WorkspaceId,
+};
 use crate::order::OrderKey;
 use crate::secret::Secret;
 use serde::{Deserialize, Serialize};
@@ -103,9 +105,10 @@ pub enum DeviceProfile {
     Named(String),
 }
 
-/// Where a host's connections are made ("Connect from"). Only a server
-/// workspace has a server: in a Local one it is always `Direct` (see
-/// [`crate::inherit::resolve`]).
+/// Where a host's connections are made. The workspace decides: `ViaServer`
+/// on a server, else `Direct` (see [`crate::inherit::resolve`]). Older
+/// versions let a host choose ("Connect from"); what they saved is kept and
+/// not used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Route {
     /// This device.
@@ -142,6 +145,31 @@ pub enum OnExit {
 pub struct QuickAction {
     pub label: String,
     pub command: String,
+}
+
+/// The file name a saved config starts with.
+pub const DEFAULT_CONFIG_NAME: &str = "{host} {date}_{time}.cfg";
+
+fn default_config_name() -> String {
+    DEFAULT_CONFIG_NAME.into()
+}
+
+/// Where a switch's config is saved (#161): a folder inside a backup
+/// destination, and the name of the file. Checked by
+/// [`crate::destinations::check_config_folder`] and
+/// [`crate::destinations::check_config_name`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigSave {
+    pub destination: DestinationId,
+    /// The destination's name when it was chosen: a folder on another
+    /// computer is not known here, and a message can still name it.
+    #[serde(default)]
+    pub label: String,
+    /// Parts joined with `/`; empty: the destination's own folder.
+    #[serde(default)]
+    pub folder: String,
+    #[serde(default = "default_config_name")]
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -184,6 +212,9 @@ pub struct HostSettings {
     pub on_exit: Inheritable<OnExit>,
     /// A snippet run when the session starts. Added with the host editor; older records inherit.
     pub startup_snippet: Inheritable<Option<SnippetId>>,
+    /// Where the host's config is saved (#161). Added in 0.7.4; older
+    /// records inherit, and the app default is nowhere.
+    pub config_save: Inheritable<Option<ConfigSave>>,
     /// Offer the saved password at `su` prompts. Added with the host editor; older records inherit.
     pub su_autofill: Inheritable<bool>,
     /// Seconds between status checks (30, 60, 300, 900 or 3600); `None` is off. The app default is 60 s, what the apps and the server always did. Added with the host editor; older records inherit.
@@ -281,6 +312,8 @@ pub struct HostSettingsRecord {
     #[serde(default = "inherit")]
     pub startup_snippet: Inheritable<Option<SnippetId>>,
     #[serde(default = "inherit")]
+    pub config_save: Inheritable<Option<ConfigSave>>,
+    #[serde(default = "inherit")]
     pub su_autofill: Inheritable<bool>,
     #[serde(default = "inherit")]
     pub status_check_secs: Inheritable<Option<u32>>,
@@ -376,6 +409,7 @@ impl From<HostSettingsRecord> for HostSettings {
             on_drop: r.on_drop,
             on_exit: r.on_exit,
             startup_snippet: r.startup_snippet,
+            config_save: r.config_save,
             su_autofill: r.su_autofill,
             status_check_secs: r.status_check_secs,
             main_mount: r.main_mount,
@@ -443,6 +477,7 @@ impl From<HostSettings> for HostSettingsRecord {
             on_drop: s.on_drop,
             on_exit: s.on_exit,
             startup_snippet: s.startup_snippet,
+            config_save: s.config_save,
             su_autofill: s.su_autofill,
             status_check_secs: s.status_check_secs,
             main_mount: s.main_mount,
@@ -493,6 +528,7 @@ impl Default for HostSettings {
             on_drop: Inheritable::Inherit,
             on_exit: Inheritable::Inherit,
             startup_snippet: Inheritable::Inherit,
+            config_save: Inheritable::Inherit,
             su_autofill: Inheritable::Inherit,
             status_check_secs: Inheritable::Inherit,
             main_mount: Inheritable::Inherit,
@@ -547,6 +583,7 @@ impl HostSettings {
             on_drop: Inheritable::Value(OnDrop::ShowReconnect),
             on_exit: Inheritable::Value(OnExit::CloseTab),
             startup_snippet: Inheritable::Value(None),
+            config_save: Inheritable::Value(None),
             su_autofill: Inheritable::Value(false),
             status_check_secs: Inheritable::Value(Some(60)),
             main_mount: Inheritable::Value(None),

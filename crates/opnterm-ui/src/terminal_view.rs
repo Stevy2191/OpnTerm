@@ -6,13 +6,14 @@
 
 use bytes::Bytes;
 use gpui::{
-    App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, CursorStyle, Entity, EventEmitter,
-    ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollDelta, ScrollEvent,
-    SharedString, StatefulInteractiveElement, Styled, Task, WeakEntity, Window, anchored, deferred,
-    div, px,
+    App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, CursorStyle, Entity,
+    EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render,
+    ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement, Styled, Task,
+    UTF16Selection, WeakEntity, Window, anchored, deferred, div, px,
 };
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -135,6 +136,10 @@ pub enum TerminalEvent {
     /// host types it into the other panes of the group too
     /// ([`TerminalView::type_shared_key`]).
     Typed(gpui::Keystroke),
+    /// The offer to fill the sudo password was answered with a key: filled
+    /// with Enter, or put away. For the shared keyboard: the other panes
+    /// that offer theirs do the same ([`TerminalView::answer_shared_sudo`]).
+    AnsweredSudo { fill: bool },
     /// Text was pasted into the session, for the shared keyboard
     /// ([`TerminalView::paste_shared`]).
     Pasted(String),
@@ -185,6 +190,9 @@ pub struct TerminalView {
     /// Size last sent to the session (`None` after attach).
     sent_size: Option<TermSize>,
     pub(crate) geometry: Option<GridGeometry>,
+    /// Text still being composed (an accent, Chinese, Japanese), shown at
+    /// the cursor until it is done.
+    pub(crate) composing: String,
     focus: FocusHandle,
     zoom_steps: i32,
     /// Base font size for this tab (a host setting); `None` uses the skin's.
@@ -411,6 +419,22 @@ impl TerminalView {
         })
     }
 
+    /// A view with no session yet: it finds its size while the session
+    /// starts, so a shell can start at the size it will have (#138).
+    pub fn waiting(scrollback: u32, prefs: TerminalPrefs, cx: &mut App) -> Entity<TerminalView> {
+        cx.new(|cx| TerminalView::empty(scrollback, None, prefs, cx))
+    }
+
+    /// Whether it had a session, still running or not.
+    pub fn had_session(&self) -> bool {
+        self.had_session
+    }
+
+    /// Whether it was drawn, so [`Self::size`] is its real size.
+    pub fn is_laid_out(&self) -> bool {
+        self.geometry.is_some()
+    }
+
     fn empty(
         scrollback: u32,
         log: Option<LogWriter>,
@@ -426,6 +450,7 @@ impl TerminalView {
             size: INITIAL_SIZE,
             sent_size: None,
             geometry: None,
+            composing: String::new(),
             focus: cx.focus_handle(),
             zoom_steps: 0,
             base_font: None,
@@ -2001,8 +2026,23 @@ impl TerminalView {
     // ----- keyboard -----
 
     fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.user_active();
         let k = &e.keystroke;
+        if crate::typed_key::waits(k, &self.composing) {
+            return;
+        }
+        // ⌥ as Meta sends the key itself, not the character it would type.
+        if k.modifiers.alt && self.prefs.option_as_meta {
+            self.press(k, cx);
+        } else if let Some(k) = crate::typed_key::meant(k) {
+            self.press(&k, cx);
+        }
+    }
+
+    /// A key press, or text that came without one
+    /// ([`crate::typed_key::text_key`]).
+    fn press(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) {
+        self.user_active();
+        self.composing.clear();
         let m = &k.modifiers;
         if self.pending_paste.is_some() {
             match k.key.as_str() {
@@ -2029,20 +2069,20 @@ impl TerminalView {
             match k.key.as_str() {
                 "enter" if !m.modified() => {
                     self.fill_sudo(cx);
+                    cx.emit(TerminalEvent::AnsweredSudo { fill: true });
                     cx.stop_propagation();
                     return;
                 }
                 "escape" => {
-                    self.sudo_offer = false;
-                    self.sudo_quiet = true;
-                    cx.notify();
+                    self.put_offer_away(cx);
+                    cx.emit(TerminalEvent::AnsweredSudo { fill: false });
                     cx.stop_propagation();
                     return;
                 }
                 // Typing the password by hand: step aside.
                 _ => {
-                    self.sudo_offer = false;
-                    self.sudo_quiet = true;
+                    self.put_offer_away(cx);
+                    cx.emit(TerminalEvent::AnsweredSudo { fill: false });
                 }
             }
         }
@@ -2086,9 +2126,45 @@ impl TerminalView {
             && !self.sudo_offer
     }
 
+    /// Takes the offer down until the prompt is gone.
+    fn put_offer_away(&mut self, cx: &mut Context<Self>) {
+        self.sudo_offer = false;
+        self.sudo_quiet = true;
+        cx.notify();
+    }
+
+    /// Another pane of the shared keyboard group answered its offer to fill
+    /// the sudo password: if this one offers its own too, it is filled (or
+    /// put away) here as well. No password goes from one pane to another.
+    pub fn answer_shared_sudo(&mut self, fill: bool, cx: &mut Context<Self>) {
+        if !self.sudo_offer
+            || self.closed.is_some()
+            || self.search.is_some()
+            || self.pending_paste.is_some()
+        {
+            return;
+        }
+        if fill {
+            self.user_active();
+            self.fill_sudo(cx);
+        } else {
+            self.put_offer_away(cx);
+        }
+    }
+
     /// Types a key from another pane of the shared keyboard group, encoded
-    /// for this terminal's own mode (see [`Self::takes_shared_input`]).
+    /// for this terminal's own mode (see [`Self::takes_shared_input`]). At a
+    /// sudo prompt with the offer showing, only Enter and Esc count: they
+    /// answer it, as they would in this pane.
     pub fn type_shared_key(&mut self, k: &gpui::Keystroke, cx: &mut Context<Self>) {
+        if self.sudo_offer {
+            match k.key.as_str() {
+                "enter" if !k.modifiers.modified() => self.answer_shared_sudo(true, cx),
+                "escape" => self.answer_shared_sudo(false, cx),
+                _ => {}
+            }
+            return;
+        }
         if !self.takes_shared_input() {
             return;
         }
@@ -2306,6 +2382,105 @@ fn button(
             .text_color(theme.text)
     }
     .child(label)
+}
+
+/// Text the system hands over apart from key presses (#146).
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        (!self.composing.is_empty()).then(|| 0..self.composing.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.composing.clear();
+        cx.notify();
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composing.clear();
+        if let Some(t) = crate::typed_key::handed_over(text)
+            && self.accepts_text_input(window, cx)
+        {
+            // A line break is Enter to the program, as when it is pasted.
+            let t = t.replace("\r\n", "\r").replace('\n', "\r");
+            self.press(&crate::typed_key::text_key(&t), cx);
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composing.clear();
+        if self.accepts_text_input(window, cx) {
+            self.composing.push_str(text);
+        }
+        cx.notify();
+    }
+
+    /// Where the system puts its list of characters: at the cursor.
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        element: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let Some(g) = self.geometry else {
+            return Some(element);
+        };
+        let (row, col) = self.model.cursor();
+        let (w, h) = (g.cell.cell_width, g.cell.cell_height);
+        Some(Bounds::new(
+            g.origin + gpui::point(px(w * f32::from(col)), px(h * f32::from(row))),
+            gpui::size(px(w), px(h)),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.closed.is_none() && self.pending_paste.is_none()
+    }
 }
 
 impl Render for TerminalView {

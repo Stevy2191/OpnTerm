@@ -489,6 +489,17 @@ pub struct PendingUpdate {
 
 impl Global for UpdateOffer {}
 
+/// Undoing the last update of this app, for Settings.
+#[derive(Clone, Default)]
+pub struct GoingBack {
+    /// What "Go back" goes back to.
+    pub to: Option<opnterm_state::before_update::Kept>,
+    /// What went wrong, or that this version was gone back to.
+    pub note: Option<String>,
+}
+
+impl Global for GoingBack {}
+
 /// Bumped when Settings deletes a Touch ID item, so the Dashboard's
 /// locked state re-reads the keychain (it only does when the workspace
 /// shown changes otherwise).
@@ -501,6 +512,7 @@ impl Global for TouchIdChanged {}
 pub struct SettingsView {
     _check: Subscription,
     _offer: Subscription,
+    _going_back: Subscription,
     data: Entity<AppData>,
     modals: Entity<ModalLayer>,
     page: SettingsPage,
@@ -589,6 +601,7 @@ impl SettingsView {
         let mut v = SettingsView {
             _check: cx.observe_global::<UpdateCheck>(|_, cx| cx.notify()),
             _offer: cx.observe_global::<UpdateOffer>(|_, cx| cx.notify()),
+            _going_back: cx.observe_global::<GoingBack>(|_, cx| cx.notify()),
             data,
             modals,
             page: SettingsPage::General,
@@ -1205,6 +1218,7 @@ impl SettingsView {
                 theme,
             ))
             .children(self.update_row(cx, theme))
+            .children(Self::go_back_row(cx, theme))
             .child(Self::section("Wording", theme))
             .child(Self::row(
                 "Plain wording",
@@ -1295,6 +1309,41 @@ impl SettingsView {
             );
         }
         Some(Self::row("Update", Some(&text), control, theme))
+    }
+
+    /// "Go back to 0.7.1": undoes the last update, with its data.
+    fn go_back_row(cx: &App, theme: &Theme) -> Option<gpui::Div> {
+        let g = cx.try_global::<GoingBack>()?.clone();
+        let note = g.note.unwrap_or_default();
+        let busy = cx.try_global::<UpdateOffer>().is_some_and(|o| {
+            use opnterm_state::UpdatePhase as P;
+            matches!(
+                o.0.as_ref().map(|u| &u.phase),
+                Some(P::Downloading(_) | P::Installing | P::Restarting)
+            )
+        });
+        let Some(k) = g.to else {
+            return (!note.is_empty())
+                .then(|| Self::row("Undo an update", Some(&note), div(), theme));
+        };
+        let text = format!(
+            "{note}{}If the update broke something: puts OpnTerm and its data on this computer \
+             back to how they were on {}.",
+            if note.is_empty() { "" } else { " " },
+            opnterm_state::day_and_clock(k.at)
+        );
+        let label = format!("Go back to {}\u{2026}", k.version);
+        let b = button("go-back", label, ButtonKind::Secondary, theme).h(px(30.0));
+        let b = if busy {
+            disabled(b)
+        } else {
+            b.on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(crate::UndoUpdate), cx);
+            })
+        };
+        // A button of its own width, not the whole column.
+        let b = div().flex().child(b);
+        Some(Self::row("Undo the last update", Some(&text), b, theme))
     }
 
     fn appearance(&self, s: &Settings, cx: &mut Context<Self>, theme: &Theme) -> gpui::Div {
@@ -2057,7 +2106,7 @@ impl SettingsView {
             .child(Self::section("Server tabs", theme))
             .child(Self::row_w(
                 opnterm_sync::server_tabs::CLOSE_SETTING_TITLE,
-                Some("For a host that runs on the server: closing its tab ends the session there, keeps it running to attach to again (it counts toward your sessions on the server), or asks. Quitting does the same. A session that runs tmux keeps running. Right-click a tab to choose for that tab."),
+                Some("For hosts of a server workspace: end the session, keep it running so you can come back to it later, or ask each time. Quitting does the same. A session in tmux always keeps running. Right-click a tab to choose for that tab only."),
                 close_server,
                 400.0,
                 theme,

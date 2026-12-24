@@ -21,16 +21,18 @@ use opnterm_web_core::connect::{ConnectPlan, PlanError, TerminalPlan, plan, plan
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::core::main_layout::ToolKind;
 use opnterm_web_core::core::repo::KnownHostEntry;
+use opnterm_web_core::core::save_login::{Changed, SaveFor, SaveOffer, TypedLogin};
 use opnterm_web_core::core::secret::Secret;
 use opnterm_web_core::core::session::CloseReason;
 use opnterm_web_core::core::session::TermSize;
 use opnterm_web_core::core::tabs::{
-    LayoutPreset, PaneId, SplitDir, TabId, TabKind, TabStatus, Workbench,
+    LayoutPreset, PaneId, SharedNote, SplitDir, TabId, TabKind, TabStatus, Workbench,
 };
 use opnterm_web_core::core::terminal_behaviour::{
     AutoReconnect, ExitOutcome, KeepTab, SESSION_ENDED_KEEP, StartupOnce, connection_lost,
     history_gate, quick_action_bytes,
 };
+use opnterm_web_core::edit::Change;
 use opnterm_web_core::keys::{self, Button, Mods};
 use opnterm_web_core::look::Lines;
 use opnterm_web_core::panes::{self, Rect};
@@ -98,6 +100,9 @@ extern "C" {
     /// leaves them to the browser.
     #[wasm_bindgen(method, js_name = setImageHandler)]
     fn set_image_handler(this: &Term, f: &JsValue);
+    /// `f()` runs after each write once xterm.js has parsed it.
+    #[wasm_bindgen(method, js_name = setWrittenHandler)]
+    fn set_written_handler(this: &Term, f: &JsValue);
     /// A short message over the terminal.
     #[wasm_bindgen(method)]
     fn notice(this: &Term, text: &str);
@@ -189,6 +194,7 @@ type OnData = Closure<dyn FnMut(js_sys::Uint8Array)>;
 type OnResize = Closure<dyn FnMut(u16, u16)>;
 type OnStyle = Closure<dyn FnMut(f64, String) -> js_sys::Float64Array>;
 type OnImages = Closure<dyn FnMut(js_sys::Array)>;
+type OnWritten = Closure<dyn FnMut()>;
 
 /// What a tab holds besides what the page shows.
 struct Live {
@@ -201,7 +207,7 @@ struct Live {
     /// The host's own terminal theme (#112), set when it connects.
     own_theme: Rc<RefCell<Option<String>>>,
     /// The terminal's callbacks: kept as long as it is.
-    _callbacks: (OnData, OnResize, OnStyle, OnImages),
+    _callbacks: (OnData, OnResize, OnStyle, OnImages, OnWritten),
 }
 
 /// A command whose output is being saved (#17).
@@ -246,6 +252,8 @@ pub enum Question {
     Login {
         hop: String,
         username: Option<String>,
+        /// Where the login can be saved, if anywhere.
+        offer: Option<SaveOffer>,
     },
     Keyboard {
         hop: String,
@@ -265,7 +273,7 @@ pub enum Question {
 
 enum Reply {
     Yes(oneshot::Sender<bool>),
-    Login(oneshot::Sender<Option<(String, Secret)>>),
+    Login(oneshot::Sender<Option<(String, Secret, SaveFor)>>),
     Answers(oneshot::Sender<Option<Vec<Secret>>>),
 }
 
@@ -560,7 +568,7 @@ impl Terms {
     }
 
     /// Shows or hides the sudo fill offer for tab `id`'s cursor line, a
-    /// moment after output arrives (once xterm has parsed it).
+    /// moment after output is on the screen (xterm has parsed it).
     fn check_sudo(&self, id: u32) {
         if !self.has_sudo(id) {
             return;
@@ -623,9 +631,39 @@ impl Terms {
         }
     }
 
+    /// Fills tab `id`'s sudo prompt and gives its terminal the keyboard.
+    fn fill_sudo(&self, id: u32) {
+        self.type_sudo_password(id);
+        self.with_term(id, |t| t.focus());
+    }
+
+    /// The offer in tab `from` was answered with a key: filled with Enter,
+    /// or put away. The other panes of the shared keyboard group that offer
+    /// to fill their sudo password do the same, each with its own.
+    fn answer_shared_sudo(&self, from: u32, fill: bool) {
+        let targets = self.bench.with_untracked(|b| b.input_targets(tab_id(from)));
+        for t in targets.into_iter().map(|t| t.0 as u32) {
+            if t != from && self.offers_sudo(t) && self.takes_shared_input(t) {
+                self.answer_sudo(t, fill);
+            }
+        }
+    }
+
+    fn answer_sudo(&self, id: u32, fill: bool) {
+        if fill {
+            self.type_sudo_password(id);
+        } else {
+            self.drop_sudo_offer(id, true);
+        }
+    }
+
+    fn offers_sudo(&self, id: u32) -> bool {
+        self.sudo_offer.with_untracked(|o| o.contains(&id))
+    }
+
     /// Types the saved password and Enter into tab `id`'s sudo prompt. It is
     /// not kept in the command history or typed into shared panes.
-    fn fill_sudo(&self, id: u32) {
+    fn type_sudo_password(&self, id: u32) {
         let pw = self
             .behaviour
             .with_value(|b| b.get(&id).and_then(|t| t.plan.sudo_password.clone()));
@@ -638,11 +676,10 @@ impl Terms {
             bytes.push(b'\r');
             s.send(bytes);
         }
-        self.with_term(id, |t| t.focus());
     }
 
     /// Types the startup snippet once a prompt shows (looked for a moment
-    /// after output arrives, once xterm has parsed it).
+    /// after output is on the screen, when xterm has parsed it).
     fn check_startup(&self, id: u32) {
         let wanted = self
             .behaviour
@@ -941,6 +978,20 @@ impl Terms {
         })
     }
 
+    /// Whether closing the page loses a terminal: one is connected that
+    /// neither the server nor tmux keeps running (#150).
+    pub fn losing_with_page(&self) -> bool {
+        let setting = crate::look::close_server_tab();
+        self.tabs.with_untracked(|ts| {
+            ts.iter().any(|t| {
+                t.is_terminal()
+                    && t.state == TabState::Open
+                    && t.tmux.is_none()
+                    && (t.server.is_none() || on_close(setting, false) == OnClose::End)
+            })
+        })
+    }
+
     fn remove(&self, id: u32) {
         self.stop_retry(id);
         self.behaviour.update_value(|b| {
@@ -1085,12 +1136,21 @@ impl Terms {
 
     /// Keys typed (or pasted) in tab `from`, already sent there: the
     /// other panes of the shared keyboard group get them too, when `from`
-    /// is in it. Each gets the same bytes.
+    /// is in it. Each gets the same bytes, but one offering to fill its
+    /// sudo password only takes Enter and Esc, which answer that offer.
     fn type_shared(&self, from: u32, bytes: &[u8]) {
         let targets = self.bench.with_untracked(|b| b.input_targets(tab_id(from)));
         for t in targets.into_iter().map(|t| t.0 as u32) {
-            if t != from && self.takes_shared_input(t) {
-                self.send_to(t, bytes);
+            if t == from || !self.takes_shared_input(t) {
+                continue;
+            }
+            match bytes {
+                b"\r" if self.offers_sudo(t) => self.answer_sudo(t, true),
+                b"\x1b" if self.offers_sudo(t) => self.answer_sudo(t, false),
+                _ if self.offers_sudo(t) => {}
+                _ => {
+                    self.send_to(t, bytes);
+                }
             }
         }
     }
@@ -1235,6 +1295,7 @@ pub(crate) fn page_ask(ctx: Ctx, terms: Terms, workspace: WorkspaceId, tab: u32)
         terms,
         workspace,
         tab,
+        typed: Rc::default(),
     })
 }
 
@@ -1244,6 +1305,8 @@ struct PageAsk {
     terms: Terms,
     workspace: WorkspaceId,
     tab: u32,
+    /// A login typed and to be saved, until it is known to work.
+    typed: Rc<RefCell<Option<TypedLogin>>>,
 }
 
 impl Ask for PageAsk {
@@ -1279,18 +1342,59 @@ impl Ask for PageAsk {
 
     fn login(
         &self,
+        host: HostId,
         hop: &str,
         username: Option<String>,
     ) -> LocalBoxFuture<'static, Option<(String, Secret)>> {
+        let offer = self.ctx.with_workspace(self.workspace, |w| {
+            opnterm_web_core::core::save_login::offer(host, &w.hosts, &w.folders, w.workspace_ref())
+        });
         let (tx, rx) = oneshot::channel();
         self.terms.ask(
             Question::Login {
                 hop: hop.to_string(),
                 username,
+                offer: offer.flatten(),
             },
             Reply::Login(tx),
         );
-        Box::pin(async move { rx.await.ok().flatten() })
+        let typed = self.typed.clone();
+        Box::pin(async move {
+            let (username, password, save) = rx.await.ok().flatten()?;
+            *typed.borrow_mut() = (save != SaveFor::Nothing).then(|| TypedLogin {
+                host,
+                save,
+                username: username.clone(),
+                password: password.clone(),
+            });
+            Some((username, password))
+        })
+    }
+
+    fn login_worked(&self, host: HostId) {
+        let typed = self.typed.borrow_mut().take();
+        let Some(login) = typed.filter(|t| t.host == host) else {
+            return;
+        };
+        let changed = self.ctx.with_workspace(self.workspace, |w| {
+            opnterm_web_core::core::save_login::with_login(&login, &w.hosts, &w.folders)
+        });
+        let ctx = self.ctx;
+        let failed = move |why: String| {
+            ctx.error.set(Some(format!(
+                "Signed in, but the login was not saved: {why}"
+            )));
+        };
+        let change = match changed.flatten() {
+            Some(Changed::Host(h)) => Change::Host(h),
+            Some(Changed::Folder(f)) => Change::Folder(f),
+            None => return failed("the host is gone.".into()),
+        };
+        ctx.change(change, move |r| {
+            if let Err(e) = r {
+                failed(e.to_string());
+            }
+        });
     }
 
     fn keyboard_interactive(
@@ -1499,8 +1603,8 @@ fn open_host_as(
         .with(|q| q.borrow_mut().take())
         .filter(|(h, _)| *h == host)
         .map(|(_, bytes)| bytes);
-    if !ctx.server.get_untracked().browser_terminals() {
-        ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+    if !ctx.server.get_untracked().is_ready() {
+        ctx.error.set(Some(crate::text::NOT_READY.into()));
         return;
     }
     let mut taken: Vec<String> = terms
@@ -1556,58 +1660,116 @@ fn open_host_as(
     };
     ctx.error.set(None);
     leptos::task::spawn_local(async move {
-        if p.unencrypted() {
-            let ok = terms
-                .yes_no(Question::Telnet {
-                    host: p.target.name.clone(),
-                })
-                .await
-                .unwrap_or(false);
-            if !ok {
-                return;
-            }
-        }
-        // A rule may hold opening a terminal until someone approves (#110).
-        let item = crate::approvals::Item::new(
-            workspace,
-            host,
-            opnterm_web_core::proto::approvals::ActionKind::Terminal,
-            "Open a terminal",
+        open_planned(
+            ctx,
+            terms,
+            (workspace, host),
+            place,
+            p,
+            title,
+            quick_first,
+            None,
         )
-        .detail(p.run.as_deref().unwrap_or_default());
-        let approved = match crate::approvals::gate(ctx, vec![item]).await {
-            Ok(ids) => ids,
-            Err(why) => {
-                ctx.error.set(Some(why));
-                return;
-            }
-        };
-        let tab = Tab {
-            id: 0,
-            title: title.unwrap_or_else(|| p.target.name.clone()),
-            workspace,
-            host,
-            state: TabState::Connecting,
-            tmux: p.tmux_session.clone(),
-            files: false,
-            tmux_list: None,
-            services: false,
-            docker: false,
-            run: p.run.clone(),
-            server: None,
-            parent: None,
-        };
-        // The terminal view starts the connection once it is on the page.
-        terms.add_tab(tab, place, |id| {
-            if let Some(bytes) = quick_first {
-                QUICK_FIRST.with(|m| m.borrow_mut().insert(id, bytes));
-            }
-            PENDING.with(|m| m.borrow_mut().insert(id, p));
-            if !approved.is_empty() {
-                APPROVED.with(|m| m.borrow_mut().insert(id, approved));
-            }
-        });
+        .await;
     });
+}
+
+/// Opens a tab connecting as `p` says (attached to `server`'s session while
+/// that runs), once its questions are answered. The tab, unless one was a no.
+#[allow(clippy::too_many_arguments)]
+async fn open_planned(
+    ctx: Ctx,
+    terms: Terms,
+    (workspace, host): (WorkspaceId, HostId),
+    place: Place,
+    p: ConnectPlan,
+    title: Option<String>,
+    quick_first: Option<Vec<u8>>,
+    server: Option<uuid::Uuid>,
+) -> Option<u32> {
+    if p.unencrypted() {
+        let ok = terms
+            .yes_no(Question::Telnet {
+                host: p.target.name.clone(),
+            })
+            .await
+            .unwrap_or(false);
+        if !ok {
+            return None;
+        }
+    }
+    // A rule may hold opening a terminal until someone approves (#110).
+    let item = crate::approvals::Item::new(
+        workspace,
+        host,
+        opnterm_web_core::proto::approvals::ActionKind::Terminal,
+        "Open a terminal",
+    )
+    .detail(p.run.as_deref().unwrap_or_default());
+    let approved = match crate::approvals::gate(ctx, vec![item]).await {
+        Ok(ids) => ids,
+        Err(why) => {
+            ctx.error.set(Some(why));
+            return None;
+        }
+    };
+    let tab = Tab {
+        id: 0,
+        title: title.unwrap_or_else(|| p.target.name.clone()),
+        workspace,
+        host,
+        state: TabState::Connecting,
+        tmux: p.tmux_session.clone(),
+        files: false,
+        tmux_list: None,
+        services: false,
+        docker: false,
+        run: p.run.clone(),
+        server,
+        parent: None,
+    };
+    // The terminal view starts the connection once it is on the page.
+    let id = terms.add_tab(tab, place, |id| {
+        if let Some(bytes) = quick_first {
+            QUICK_FIRST.with(|m| m.borrow_mut().insert(id, bytes));
+        }
+        PENDING.with(|m| m.borrow_mut().insert(id, p));
+        if !approved.is_empty() {
+            APPROVED.with(|m| m.borrow_mut().insert(id, approved));
+        }
+    });
+    Some(id)
+}
+
+/// Opens again a terminal that was open before the page was refreshed
+/// (#150): in its tmux session, with its command, or attached to its
+/// session on the server.
+pub(crate) async fn open_again(
+    ctx: Ctx,
+    terms: Terms,
+    t: &opnterm_web_core::open_tabs::SavedTab,
+) -> Option<u32> {
+    let mut p = match ctx.with_workspace(t.workspace, |w| plan_for(ctx, w, t.host, &[])) {
+        Some(Ok(p)) => p,
+        Some(Err(e)) => {
+            ctx.plan_error(t.workspace, &e);
+            return None;
+        }
+        None => return None,
+    };
+    p.tmux_session = t.tmux.clone();
+    p.run = t.run.clone();
+    open_planned(
+        ctx,
+        terms,
+        (t.workspace, t.host),
+        Place::Here,
+        p,
+        Some(t.title.clone()),
+        None,
+        t.server,
+    )
+    .await
 }
 
 /// `[{ type, name, bytes }]` from term.js as (extension, bytes); others
@@ -1790,8 +1952,6 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
             terms.with_term(id, |t| t.print(&d));
             terms.record_output(id, &d);
             terms.capture_feed(id, &d);
-            terms.check_startup(id);
-            terms.check_sudo(id);
         }
         Event::Closed(why, reason) => {
             terms.capture_finish(id, None);
@@ -1897,13 +2057,14 @@ fn closed_on_server(sid: uuid::Uuid, tmux: bool, name: String, end: Option<bool>
     };
     let look = use_context::<Look>();
     let end_it = move || {
-        let Some(net) = crate::server_page::net(ctx) else {
-            return;
-        };
         // Opening the host again must not offer the session as it ends.
         crate::ending::closing(sid, true);
         leptos::task::spawn_local(async move {
-            if let Err(e) = server::end(&net, sid).await {
+            let done = match crate::server_page::net_when_free(ctx).await {
+                Some(net) => server::end(&net, sid).await,
+                None => Err(crate::server_page::BUSY.to_string()),
+            };
+            if let Err(e) = done {
                 crate::ending::closing(sid, false);
                 crate::toast::show(format!("The session couldn’t be ended: {e}"), None);
             }
@@ -1972,7 +2133,17 @@ async fn open_somewhere(
     server: Option<uuid::Uuid>,
     approval: Option<uuid::Uuid>,
 ) -> Result<session::Session, String> {
-    if let Some(sid) = server {
+    // Its session has ended: a new one, without asking for the old.
+    let gone = match server {
+        Some(sid) if p.on_server => server::running(net)
+            .await
+            .is_ok_and(|l| l.sessions.iter().all(|r| r.id != sid)),
+        _ => false,
+    };
+    if gone {
+        set_server(terms, id, None);
+    }
+    if let Some(sid) = server.filter(|_| !gone) {
         match server::attach(net, sid, size, events.clone()).await {
             Ok((s, _)) => return Ok(s),
             Err(e) => {
@@ -2130,15 +2301,16 @@ fn reconnect(ctx: Ctx, terms: Terms, id: u32) {
 /// The limit banner's End: ends `ids` on the server, then connects the
 /// tab again (which shows the banner again if still at the limit).
 fn end_then_reconnect(ctx: Ctx, terms: Terms, id: u32, ids: Vec<uuid::Uuid>) {
-    let Some(net) = crate::server_page::net(ctx) else {
-        return;
-    };
     terms.limits.update(|l| {
         if let Some(l) = l.get_mut(&id) {
             l.busy = true;
         }
     });
     leptos::task::spawn_local(async move {
+        let Some(net) = crate::server_page::net_when_free(ctx).await else {
+            crate::toast::show(crate::server_page::BUSY.to_string(), None);
+            return reconnect(ctx, terms, id);
+        };
         for sid in ids {
             if let Err(e) =
                 opnterm_web_core::sync::end_server_session(&net.client, &net.shared, sid).await
@@ -2216,13 +2388,13 @@ fn live_terminals(b: &Workbench) -> HashSet<TabId> {
 }
 
 /// Keeps the shared keyboard honest: off on a phone (one pane), and off
-/// once fewer than two of its panes show a live terminal.
+/// once fewer than two of its panes hold a live terminal.
 pub(crate) fn watch_sharing(terms: Terms) {
     Effect::new(move |_| {
         let phone = terms.phone.get();
         let stale = terms
             .bench
-            .with(|b| b.shared_on() && (phone || b.shared_live_count() < 2));
+            .with(|b| b.shared_on() && (phone || b.sharing_is_over()));
         if stale {
             terms.bench.update(|b| b.set_shared(false, &|_| false));
         }
@@ -2330,18 +2502,33 @@ pub fn LayoutPicker() -> impl IntoView {
     }
 }
 
-/// The reminder over the panes while the shared keyboard is on.
+/// The reminder over the panes while the shared keyboard is on; in a pane
+/// that is left out it says so, with Share this pane.
 #[component]
 pub fn SharedStrip() -> impl IntoView {
     let terms = expect_context::<Terms>();
     let on = move || !terms.phone.get() && terms.bench.with(Workbench::shared_on);
-    let n = move || terms.bench.with(Workbench::shared_live_count);
+    let note = move || terms.bench.with(Workbench::shared_note);
     view! {
         <Show when=on>
             <div class="shared-strip" role="status">
                 <span class="mask-ico i-keyboard" aria-hidden="true"></span>
-                <span>{move || format!("Shared keyboard is on \u{b7} typing goes to {} panes", n())}</span>
+                <span>{move || note().map(SharedNote::text)}</span>
                 <span class="spacer"></span>
+                <Show when=move || note() == Some(SharedNote::NotThisPane)>
+                    <button
+                        type="button"
+                        class="link include"
+                        on:click=move |_| {
+                            terms.bench.update(|b| {
+                                let pane = b.focused();
+                                b.toggle_shared_pane(pane);
+                            })
+                        }
+                    >
+                        "Share this pane"
+                    </button>
+                </Show>
                 <button
                     type="button"
                     class="link"
@@ -2355,10 +2542,9 @@ pub fn SharedStrip() -> impl IntoView {
 }
 
 /// A pane's card frame (several panes): its border and its header, with
-/// the shown tab's title and its close button, and the shared keyboard
-/// badge. The tab's
-/// view sits inside it ([`panes::body_box`]).
-fn pane_card(terms: Terms, pane: PaneId) -> impl IntoView {
+/// the shared keyboard badge and the pane's tabs. The shown tab's view sits inside it ([`panes::body_box`]).
+fn pane_card(ctx: Ctx, pane: PaneId) -> impl IntoView {
+    let terms = ctx.terms;
     let place = move || {
         terms.bench.with(|b| {
             panes::rects(b.layout())
@@ -2376,10 +2562,6 @@ fn pane_card(terms: Terms, pane: PaneId) -> impl IntoView {
     };
     let focused = move || terms.bench.with(|b| b.focused() == pane);
     let in_group = move || terms.bench.with(|b| b.shared_panes().contains(&pane));
-    let tab = move || {
-        let id = shown()?;
-        terms.tabs.with(|t| t.iter().find(|t| t.id == id).cloned())
-    };
     // The badge: sharing is on, more than two panes show a terminal, and
     // this one shows a live one.
     let badge = move || {
@@ -2391,11 +2573,6 @@ fn pane_card(terms: Terms, pane: PaneId) -> impl IntoView {
                     .and_then(|(_, a)| a)
                     .is_some_and(|t| live.contains(&t))
         })
-    };
-    let dot = move || match tab().map(|t| t.state) {
-        Some(TabState::Open) => "dot ok",
-        Some(TabState::Connecting) => "dot busy",
-        _ => "dot off",
     };
     view! {
         <div
@@ -2433,21 +2610,7 @@ fn pane_card(terms: Terms, pane: PaneId) -> impl IntoView {
                         <span class="mask-ico i-keyboard" aria-hidden="true"></span>
                     </button>
                 </Show>
-                <span class=dot></span>
-                <span class="pane-title">{move || tab().map(|t| t.title).unwrap_or_default()}</span>
-                <button
-                    type="button"
-                    class="pane-close"
-                    title="Close tab"
-                    aria-label="Close tab"
-                    on:click=move |_| {
-                        if let Some(id) = shown() {
-                            terms.close(id);
-                        }
-                    }
-                >
-                    "\u{d7}"
-                </button>
+                {crate::frame::pane_tabs(ctx, pane)}
             </div>
         </div>
     }
@@ -2455,10 +2618,11 @@ fn pane_card(terms: Terms, pane: PaneId) -> impl IntoView {
 
 /// The sessions: every tab's view placed in its pane (all stay mounted,
 /// so sessions and scrollback survive; only the tab a pane shows is
-/// visible). With several panes each is a card with a header. The focused
-/// pane's tabs are in the tab row.
+/// visible). With several panes each is a card with its tabs in a header;
+/// one pane's are in the tab row.
 #[component]
 pub fn Bench() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
     let terms = expect_context::<Terms>();
     let cards = move || terms.bench.with(|b| panes::cards(b, terms.phone.get()));
     let card_panes = move || {
@@ -2483,7 +2647,7 @@ pub fn Bench() -> impl IntoView {
     view! {
         <div class="bench" class:multi=cards>
             <div class="bench-area">
-            <For each=card_panes key=|p| *p children=move |p| pane_card(terms, PaneId(p)) />
+            <For each=card_panes key=|p| *p children=move |p| pane_card(ctx, PaneId(p)) />
             <For
                 each=move || terms.tabs.get()
                 key=|t| t.id
@@ -2542,13 +2706,22 @@ fn TerminalView(id: u32) -> impl IntoView {
             let s = terms
                 .live
                 .with_value(|l| l.get(&id).and_then(|l| l.session.clone()));
-            if terms.sudo_offer.with_untracked(|o| o.contains(&id)) {
+            if terms.offers_sudo(id) {
                 // The offer: Enter fills, Esc lets you type, any other key is
                 // typing the password by hand.
                 match d.to_vec().as_slice() {
-                    b"\r" => return terms.fill_sudo(id),
-                    b"\x1b" => return terms.drop_sudo_offer(id, true),
-                    _ => terms.drop_sudo_offer(id, true),
+                    b"\r" => {
+                        terms.fill_sudo(id);
+                        return terms.answer_shared_sudo(id, true);
+                    }
+                    b"\x1b" => {
+                        terms.drop_sudo_offer(id, true);
+                        return terms.answer_shared_sudo(id, false);
+                    }
+                    _ => {
+                        terms.drop_sudo_offer(id, true);
+                        terms.answer_shared_sudo(id, false);
+                    }
                 }
             }
             if let Some(s) = s {
@@ -2617,6 +2790,11 @@ fn TerminalView(id: u32) -> impl IntoView {
             paste_images(ctx, terms, look, id, images_from_js(&list));
         });
         term.set_image_handler(on_images.as_ref());
+        let on_written = OnWritten::new(move || {
+            terms.check_startup(id);
+            terms.check_sudo(id);
+        });
+        term.set_written_handler(on_written.as_ref());
         term.focus();
         terms.live.update_value(|l| {
             l.insert(
@@ -2627,7 +2805,7 @@ fn TerminalView(id: u32) -> impl IntoView {
                     bar: Default::default(),
                     lines,
                     own_theme: Rc::default(),
-                    _callbacks: (on_data, on_resize, on_style, on_images),
+                    _callbacks: (on_data, on_resize, on_style, on_images, on_written),
                 },
             );
         });
@@ -2986,7 +3164,40 @@ fn Dialog(id: u32, q: Question) -> impl IntoView {
             }
             .into_any()
         }
-        Question::Login { hop, username } => {
+        Question::Login {
+            hop,
+            username,
+            offer,
+        } => {
+            let save = RwSignal::new(offer.as_ref().map_or(SaveFor::Nothing, |o| o.start));
+            let choices = offer.map(|o| {
+                let segs = o
+                    .choices()
+                    .into_iter()
+                    .map(|(to, label)| {
+                        view! {
+                            <button
+                                type="button"
+                                class="seg"
+                                class:on=move || save.get() == to
+                                aria-pressed=move || (save.get() == to).to_string()
+                                on:click=move |_| save.set(to)
+                            >
+                                {label}
+                            </button>
+                        }
+                    })
+                    .collect_view();
+                view! {
+                    <div class="save-login">
+                        <span class="muted small">"Save this login for"</span>
+                        <div class="segs" role="group" aria-label="Save this login for">{segs}</div>
+                    </div>
+                }
+            });
+            let note = choices
+                .is_none()
+                .then(|| view! { <p class="muted small">"Used for this connection only; nothing is saved."</p> });
             let user: NodeRef<leptos::html::Input> = NodeRef::new();
             let pw: NodeRef<leptos::html::Input> = NodeRef::new();
             let has_user = username.is_some();
@@ -2995,7 +3206,7 @@ fn Dialog(id: u32, q: Question) -> impl IntoView {
                 let (Some(u), Some(p)) = (user.get(), pw.get()) else {
                     return;
                 };
-                let answer = (u.value(), Secret::from(p.value()));
+                let answer = (u.value(), Secret::from(p.value()), save.get_untracked());
                 p.set_value("");
                 terms.answer(id, |r| {
                     if let Reply::Login(tx) = r {
@@ -3005,7 +3216,7 @@ fn Dialog(id: u32, q: Question) -> impl IntoView {
             };
             view! {
                 <h2>{format!("Sign in to {hop}")}</h2>
-                <p class="muted small">"Used for this connection only; nothing is saved."</p>
+                {note}
                 <form on:submit=submit>
                     <label>
                         "Username"
@@ -3027,6 +3238,7 @@ fn Dialog(id: u32, q: Question) -> impl IntoView {
                             autofocus=has_user
                         />
                     </label>
+                    {choices}
                     <div class="actions">
                         <button type="submit">"Sign in"</button>
                         <button type="button" class="secondary" on:click=move |_| cancel()>

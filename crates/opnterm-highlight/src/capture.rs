@@ -104,6 +104,12 @@ fn like_prompt(line: &str, stem: &str) -> bool {
         && l.ends_with(['#', '>', '$', '%', ']'])
 }
 
+/// Whether `line` is the prompt of the device that showed `prompt`, in
+/// whatever mode it is now (`core-1>` and `core-1#`).
+pub fn same_device_prompt(line: &str, prompt: &str) -> bool {
+    line.trim_end() == prompt.trim_end() || like_prompt(line, prompt_stem(prompt))
+}
+
 impl Capture {
     /// A capture of `command` (one or more lines), sent at a terminal
     /// whose current line is `prompt`. `profile` gives the paging.

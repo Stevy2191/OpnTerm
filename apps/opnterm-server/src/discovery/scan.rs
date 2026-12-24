@@ -70,7 +70,6 @@ struct Progress {
 pub struct Scan {
     pub id: Uuid,
     pub owner: String,
-    pub owner_is_admin: bool,
     pub email: String,
     pub targets: String,
     pub scheduled: bool,
@@ -451,7 +450,6 @@ pub(crate) async fn start(
     let scan = Arc::new(Scan {
         id: Uuid::new_v4(),
         owner: a.uid.clone(),
-        owner_is_admin: a.is_admin,
         email: a.email.clone(),
         targets: req.targets.trim().to_string(),
         scheduled,
@@ -660,13 +658,13 @@ pub async fn create(
     user: AuthUser,
     ApiJson(req): ApiJson<ScanRequest>,
 ) -> Result<Json<ScanStarted>, AppError> {
-    let a = access(&state, &user).await?;
+    let a = access(&state, &user)?;
     Ok(Json(start(&state, &a, req, false).await?))
 }
 
 /// `GET /v1/discovery/scans`: running and recent scans, newest first.
 pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<ScanList>, AppError> {
-    let a = access(&state, &user).await?;
+    let a = access(&state, &user)?;
     Ok(Json(ScanList {
         scans: state
             .discovery
@@ -695,7 +693,7 @@ pub async fn events(
     Path(id): Path<String>,
     Query(q): Query<After>,
 ) -> Result<Json<ScanEvents>, AppError> {
-    let a = access(&state, &user).await?;
+    let a = access(&state, &user)?;
     let scan = state
         .discovery
         .scans
@@ -710,7 +708,7 @@ pub async fn stop(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Empty>, AppError> {
-    let a = access(&state, &user).await?;
+    let a = access(&state, &user)?;
     let scan = state
         .discovery
         .scans
@@ -801,7 +799,7 @@ pub async fn ask_router(
     Path(id): Path<String>,
     ApiJson(req): ApiJson<SnmpRequest>,
 ) -> Result<Json<Empty>, AppError> {
-    let a = access(&state, &user).await?;
+    let a = access(&state, &user)?;
     // Only the owner: seeing a scan (Shared inventory, an admin) is not it.
     let scan = state
         .discovery

@@ -689,7 +689,7 @@ fn admin_endpoints_require_admin() {
                     "server_sessions_new_accounts": true,
                     "signin_animation": "match_skin", "update_check": false,
                     "discovery": {"enabled": true, "shared_inventory": false,
-                                  "scheduled_scans": false},
+                                  "scheduled_scans": true},
                     "remember_days": 30, "monitoring": true, "device_unlock": true,
                     "account_unlock": false,
                     "session_limits": {"max_per_user": 20, "max_total": 200,
@@ -704,7 +704,7 @@ fn admin_endpoints_require_admin() {
     want["update_check"] = json!(false);
     want["server_sessions_new_accounts"] = json!(true);
     want["discovery"] =
-        json!({"enabled": true, "shared_inventory": false, "scheduled_scans": false});
+        json!({"enabled": true, "shared_inventory": false, "scheduled_scans": true});
     want["remember_days"] = json!(30);
     want["monitoring"] = json!(true);
     want["device_unlock"] = json!(true);

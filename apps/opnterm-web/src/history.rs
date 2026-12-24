@@ -90,7 +90,7 @@ fn account(ctx: Ctx) -> Option<(Uuid, UnlockedVault)> {
 }
 
 /// [`account`], waiting (up to 15 s) while a sync has it.
-async fn account_soon(ctx: Ctx) -> Option<(Uuid, UnlockedVault)> {
+pub(crate) async fn account_soon(ctx: Ctx) -> Option<(Uuid, UnlockedVault)> {
     for _ in 0..150 {
         if let Some(a) = account(ctx) {
             return Some(a);

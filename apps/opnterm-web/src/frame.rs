@@ -10,11 +10,12 @@ use crate::look::{Look, word_now};
 use crate::modal::{Ask, Dialog, Renaming, ask_then};
 use crate::terminal::{Place, TabState, Terms, open_host};
 use crate::text::{
-    TERMINALS_OFF, delete_folder_text, delete_text, delete_workspace_text, notices, status_text,
+    NOT_READY, delete_folder_text, delete_text, delete_workspace_text, notices, status_text,
     unsynced_note,
 };
 use leptos::prelude::*;
 use opnterm_web_core::browser;
+use opnterm_web_core::core::files::{ClickMode, click_selection};
 use opnterm_web_core::core::ids::{FolderId, HostId, SnippetId, WorkspaceId};
 use opnterm_web_core::core::main_layout::{HostAction, RailItem, ToolKind, fit_actions};
 use opnterm_web_core::core::tabs::{PaneId, SplitDir, TabId};
@@ -158,7 +159,7 @@ pub(crate) fn getting_started(ctx: Ctx, ws: WorkspaceId) -> impl IntoView {
                     id="start-discover"
                     on:click=move |_| crate::discovery::open(ctx, ws, None)
                 >
-                    "Discover on the server\u{2026}"
+                    "Discovery\u{2026}"
                 </button>
             })}
         </div>
@@ -593,7 +594,7 @@ fn danger(label: impl Into<String>, f: impl Fn() + 'static) -> Item {
 
 fn items(ctx: Ctx, target: Target) -> Vec<Item> {
     let terms = ctx.terms;
-    let terminals = ctx.server.get_untracked().browser_terminals();
+    let terminals = ctx.server.get_untracked().is_ready();
     match target {
         Target::Host(ws, h) => {
             let Some(d) = ctx
@@ -631,6 +632,13 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                     crate::terminal::attach_running(ctx, terms, ws, h, id)
                 }));
             }
+            if terminals
+                && ctx.with_workspace(ws, |w| crate::save_config::offered(w, h)) == Some(true)
+            {
+                out.push(act("Save config", move || {
+                    crate::save_config::save_host(ctx, ws, h)
+                }));
+            }
             out.push(act("Open metrics", move || {
                 ctx.workspace.set(Some(ws));
                 show_page(ctx, Pane::Metrics(h));
@@ -645,6 +653,10 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                         folder: None,
                     },
                 )
+            }));
+            out.push(act("Select", move || {
+                ctx.selected.set(None);
+                choose(ctx, ws, h, ClickMode::Toggle)
             }));
             out.push(act("Duplicate\u{2026}", move || {
                 open_in(ctx, ws, Dialog::Duplicate(h))
@@ -713,10 +725,17 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 }),
                 Item::Line,
             ];
+            if terminals {
+                v.push(act("Save configs\u{2026}", move || {
+                    crate::save_config::save_folder(ctx, ws, f)
+                }));
+            }
             if ctx.disc.allowed() {
                 v.push(act("Scan network\u{2026}", move || {
                     crate::discovery::open(ctx, ws, Some(f))
                 }));
+            }
+            if terminals || ctx.disc.allowed() {
                 v.push(Item::Line);
             }
             v.push(act("Rename\u{2026}", move || {
@@ -1047,7 +1066,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
         })
         .unwrap_or_default()
     };
-    let terminals = move || ctx.server.get().browser_terminals();
+    let terminals = move || ctx.server.get().is_ready();
     let look = expect_context::<Look>();
     let placeholder = move || look.word("search_hosts").to_string();
     // New hosts go in the selected folder, or the selected host's.
@@ -1130,16 +1149,6 @@ pub(crate) fn Sidebar() -> impl IntoView {
                         })
                         .collect_view()
                 }}
-                <Show when=move || ctx.filter.get().trim().is_empty() && ctx.with_vault(|_| ()).is_some()>
-                    <button
-                        type="button"
-                        class="add-workspace"
-                        id="add-workspace"
-                        on:click=move |_| add_workspace(ctx)
-                    >
-                        "+ Add workspace\u{2026}"
-                    </button>
-                </Show>
                 <Show when=move || sections().iter().all(|(_, _, r)| r.is_empty())>
                     {move || {
                         if ctx.busy.get() {
@@ -1160,7 +1169,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                     }}
                 </Show>
                 <Show when=move || !terminals()>
-                    <p class="side-note terminals-off">{TERMINALS_OFF}</p>
+                    <p class="side-note terminals-off">{NOT_READY}</p>
                 </Show>
                 {move || {
                     notes()
@@ -1169,6 +1178,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                         .collect_view()
                 }}
             </div>
+            {chosen_bar(ctx)}
             <div class="side-foot">
                 <button
                     type="button"
@@ -1250,6 +1260,7 @@ fn pick_workspace(ctx: Ctx, ws: WorkspaceId) {
     ctx.drawer_ws.set(Some(key));
     if untrack(|| ctx.workspace_id()) != Some(ws) {
         ctx.selected.set(None);
+        ctx.chosen.set(None);
     }
     ctx.workspace.set(Some(ws));
 }
@@ -1323,6 +1334,17 @@ fn WorkspacePicker(picking: RwSignal<bool>, choice: Signal<Option<WorkspaceId>>)
                             })
                             .collect_view()
                     }}
+                    <li
+                        class="ws-choice ws-new"
+                        role="option"
+                        aria-selected="false"
+                        on:click=move |_| {
+                            picking.set(false);
+                            add_workspace(ctx);
+                        }
+                    >
+                        "+ New workspace\u{2026}"
+                    </li>
                 </ul>
             </Show>
         </div>
@@ -1376,13 +1398,89 @@ fn quick_connect_typed(ctx: Ctx) {
         return;
     };
     let Some(ws) = ctx.workspace_id() else { return };
-    if !ctx.server.get_untracked().browser_terminals() {
-        ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+    if !ctx.server.get_untracked().is_ready() {
+        ctx.error.set(Some(crate::text::NOT_READY.into()));
         return;
     }
     ctx.filter.set(String::new());
     crate::terminal::quick_connect(ctx, ctx.terms, ws, &t);
     close_drawer(ctx);
+}
+
+/// A click on host `h` with Ctrl/Cmd or Shift held, or on its tick box.
+fn choose(ctx: Ctx, ws: WorkspaceId, h: HostId, mode: ClickMode) {
+    let (filter, expanded) = (ctx.filter.get_untracked(), ctx.expanded.get_untracked());
+    let order: Vec<String> = untrack(|| {
+        ctx.with_workspace(ws, |w| {
+            view::rows(w, &filter, &expanded)
+                .into_iter()
+                .filter_map(|r| match r {
+                    Row::Host { id, .. } => Some(id.0.to_string()),
+                    _ => None,
+                })
+                .collect()
+        })
+    })
+    .unwrap_or_default();
+    // The host clicked before is the first one chosen.
+    let before = match ctx.selected.get_untracked() {
+        Some(Sel::Host(s)) => Some(s),
+        _ => None,
+    };
+    let mut names: Vec<String> = ctx
+        .chosen
+        .get_untracked()
+        .filter(|(w, _)| *w == ws)
+        .map(|(_, l)| l.iter().map(|h| h.0.to_string()).collect())
+        .unwrap_or_default();
+    if names.is_empty() && mode == ClickMode::Toggle {
+        names.extend(before.filter(|b| *b != h).map(|b| b.0.to_string()));
+    }
+    let anchor = before.map(|b| b.0.to_string());
+    let (now, _) = click_selection(&names, anchor.as_deref(), &order, &h.0.to_string(), mode);
+    let now: Vec<HostId> = now
+        .iter()
+        .filter_map(|n| uuid::Uuid::parse_str(n).ok().map(HostId))
+        .collect();
+    ctx.workspace.set(Some(ws));
+    // Shift-click keeps where it started.
+    if mode != ClickMode::Range || before.is_none() {
+        ctx.selected.set(Some(Sel::Host(h)));
+    }
+    ctx.chosen.set((!now.is_empty()).then_some((ws, now)));
+}
+
+/// Edit for the chosen hosts: one opens as itself.
+fn edit_chosen(ctx: Ctx) {
+    let Some((ws, hosts)) = ctx.chosen.get_untracked() else {
+        return;
+    };
+    let dialog = match hosts[..] {
+        [one] => Dialog::Host {
+            id: Some(one),
+            folder: None,
+        },
+        _ => Dialog::Chosen,
+    };
+    open_in(ctx, ws, dialog);
+}
+
+/// "3 selected", Edit and Clear, over New host.
+fn chosen_bar(ctx: Ctx) -> impl IntoView {
+    let n = move || ctx.chosen.with(|c| c.as_ref().map_or(0, |(_, l)| l.len()));
+    view! {
+        <Show when=move || n() != 0>
+            <div class="chosen-bar" role="group" aria-label="Selected hosts">
+                <span class="caption">{move || format!("{} selected", n())}</span>
+                <button type="button" class="secondary" on:click=move |_| edit_chosen(ctx)>
+                    "Edit\u{2026}"
+                </button>
+                <button type="button" class="link" on:click=move |_| ctx.chosen.set(None)>
+                    "Clear"
+                </button>
+            </div>
+        </Show>
+    }
 }
 
 /// A folder row's indent; host cards are indented as much
@@ -1422,9 +1520,9 @@ fn section(
                     Row::Folder { id, depth, name, expanded, sort, look } => {
                         folder_row(ctx, ws, id, depth, name, expanded, sort, look).into_any()
                     }
-                    Row::Host { id, depth, name, address, protocol, badge, look, .. } => {
+                    Row::Host { id, depth, name, address, protocol, look, .. } => {
                         host_row(
-                            ctx, ws, id, depth, name, address, protocol, badge, look, tones,
+                            ctx, ws, id, depth, name, address, protocol, look, tones,
                             terminals,
                         )
                         .into_any()
@@ -1535,7 +1633,6 @@ fn host_row(
     name: String,
     address: String,
     protocol: &'static str,
-    badge: Option<&'static str>,
     look: opnterm_web_core::core::about::RowLook,
     tones: Memo<HashMap<HostId, &'static str>>,
     terminals: bool,
@@ -1565,7 +1662,19 @@ fn host_row(
         })
         .collect_view();
     let menu = context_menu(ctx, Target::Host(ws, id));
-    let selected = move || ctx.selected.get() == Some(Sel::Host(id));
+    let choosing = move || ctx.chosen.with(Option::is_some);
+    let ticked = move || {
+        ctx.chosen
+            .with(|c| c.as_ref().is_some_and(|(_, l)| l.contains(&id)))
+    };
+    let selected = move || {
+        if choosing() {
+            ticked()
+        } else {
+            ctx.selected.get() == Some(Sel::Host(id))
+        }
+    };
+    let tick_label = format!("Select {name}");
     let connectable = terminals && (protocol == "SSH" || protocol == "Telnet");
     let (proto, features) = ctx
         .with_workspace(ws, |w| {
@@ -1607,7 +1716,14 @@ fn host_row(
             class:selected=selected
             title=title
             style:margin-left=format!("{}px", view::CARD_INDENT * f32::from(depth))
-            on:click=move |_| {
+            on:click=move |ev: web_sys::MouseEvent| {
+                if ev.shift_key() {
+                    return choose(ctx, ws, id, ClickMode::Range);
+                }
+                if ev.ctrl_key() || ev.meta_key() {
+                    return choose(ctx, ws, id, ClickMode::Toggle);
+                }
+                ctx.chosen.set(None);
                 ctx.workspace.set(Some(ws));
                 ctx.selected.set(Some(Sel::Host(id)));
             }
@@ -1627,16 +1743,19 @@ fn host_row(
             on:contextmenu=menu
         >
             <div class="line">
+                <Show when=choosing>
+                    <input
+                        type="checkbox"
+                        class="host-tick"
+                        aria-label=tick_label.clone()
+                        prop:checked=ticked
+                        on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()
+                        on:dblclick=move |ev: web_sys::MouseEvent| ev.stop_propagation()
+                        on:change=move |_| choose(ctx, ws, id, ClickMode::Toggle)
+                    />
+                </Show>
                 {mark}
                 <span class="name">{name}</span>
-                {badge.map(|b| view! {
-                    <span
-                        class="tag-server"
-                        title="Server sessions: the server runs this host\u{2019}s sessions when it can be reached"
-                    >
-                        {b}
-                    </span>
-                })}
                 {dot}
             </div>
             <div class="line sub">
@@ -1885,6 +2004,42 @@ fn page_title(ctx: Ctx) -> String {
     }
 }
 
+/// The session tabs of `pane` (on a phone every pane's) and which is
+/// current; in the tab row (`row`) none is while a page is shown.
+fn pane_sessions(terms: Terms, pane: PaneId, row: bool) -> Vec<(crate::terminal::Tab, bool)> {
+    let one = terms.phone.get();
+    let (ids, active) = terms.bench.with(|b| panes::pane_tabs(b, pane, one));
+    let shown = !row || terms.active.get().is_some();
+    let all = terms.tabs.get();
+    // A host's tools are one tab: the host tab's (the strip switches).
+    let active = active.and_then(|t| {
+        all.iter()
+            .find(|x| TabId(u64::from(x.id)) == t)
+            .map(|x| x.parent.unwrap_or(x.id))
+    });
+    ids.into_iter()
+        .filter_map(|t| {
+            all.iter()
+                .find(|x| TabId(u64::from(x.id)) == t && x.parent.is_none())
+                .map(|x| (x.clone(), shown && active == Some(x.id)))
+        })
+        .collect()
+}
+
+/// The tabs of `pane`, in its header (#135).
+pub(crate) fn pane_tabs(ctx: Ctx, pane: PaneId) -> impl IntoView {
+    let terms = ctx.terms;
+    view! {
+        <nav class="pane-tabs" aria-label="Tabs of this pane">
+            <For
+                each=move || pane_sessions(terms, pane, false)
+                key=|(t, a)| (t.id, t.title.clone(), t.state.clone(), *a)
+                children=move |(t, active)| session_tab(ctx, t, active)
+            />
+        </nav>
+    }
+}
+
 /// The tab row: the page's tab, the focused pane's session tabs, the
 /// new-tab button, then the Server button, Shared keyboard, the layout
 /// picker and Snippets. On a phone it is the whole title bar, with the
@@ -1893,25 +2048,18 @@ fn page_title(ctx: Ctx) -> String {
 pub(crate) fn TabRow() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let terms = ctx.terms;
+    // With a split each pane shows its own tabs, and the row names it.
+    let split = move || {
+        terms
+            .bench
+            .with(|b| panes::cards(b, terms.phone.get()).then(|| b.split_title()))
+            .flatten()
+    };
     let tabs = move || {
-        let one = terms.phone.get();
-        let pane = terms.bench.with(|b| b.focused());
-        let (ids, active) = terms.bench.with(|b| panes::pane_tabs(b, pane, one));
-        let shown = terms.active.get().is_some();
-        let all = terms.tabs.get();
-        // A host's tools are one tab: the host tab's (the strip switches).
-        let active = active.and_then(|t| {
-            all.iter()
-                .find(|x| TabId(u64::from(x.id)) == t)
-                .map(|x| x.parent.unwrap_or(x.id))
-        });
-        ids.into_iter()
-            .filter_map(|t| {
-                all.iter()
-                    .find(|x| TabId(u64::from(x.id)) == t && x.parent.is_none())
-                    .map(|x| (x.clone(), shown && active == Some(x.id)))
-            })
-            .collect::<Vec<_>>()
+        if split().is_some() {
+            return Vec::new();
+        }
+        pane_sessions(terms, terms.bench.with(|b| b.focused()), true)
     };
     let page_shown = move || terms.active.get().is_none();
     let look = expect_context::<Look>();
@@ -1962,6 +2110,19 @@ pub(crate) fn TabRow() -> impl IntoView {
                 />
                 <Show when=move || ctx.disc.open.get().is_some()>
                     {discovery_tab(ctx)}
+                </Show>
+                <Show when=move || split().is_some()>
+                    <div class="tab split-tab" class:current=move || !page_shown()>
+                        <button
+                            type="button"
+                            class="tab-name"
+                            title="The split terminals"
+                            on:click=move |_| terms.show_sessions()
+                        >
+                            <span class="mask-ico i-side-by-side" aria-hidden="true"></span>
+                            <span class="tab-title">{move || split().unwrap_or_default()}</span>
+                        </button>
+                    </div>
                 </Show>
                 <For
                     each=tabs
@@ -2133,15 +2294,7 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool) -> impl IntoView
                 on:click=move |_| terms.show_host_tab(id)
             >
                 <span class=dot></span>
-                <span class="tab-title">{title}</span>
-                {t.server.is_some().then(|| view! {
-                    <span
-                        class="tag-server"
-                        title="Runs on the server. Right-click the tab to close it ending the session there or keeping it running"
-                    >
-                        "Server"
-                    </span>
-                })}
+                <span class="tab-title" title=title.clone()>{title.clone()}</span>
             </button>
             <button
                 type="button"
@@ -2183,7 +2336,7 @@ pub(crate) fn HostStrip() -> impl IntoView {
     };
     move || {
         let (ws, host, now, state) = shown()?;
-        let terminals = ctx.server.get().browser_terminals();
+        let terminals = ctx.server.get().is_ready();
         ctx.rev.track();
         let (name, address, tools) = ctx
             .with_workspace(ws, |w| {
@@ -2320,9 +2473,6 @@ pub(crate) fn StatusBar() -> impl IntoView {
         } else {
             format!("{kind} \u{b7} {address}")
         };
-        if t.server.is_some() {
-            s.push_str(" \u{b7} on the server");
-        }
         if let TabState::Closed(_) = t.state {
             s.push_str(" \u{b7} disconnected");
         }

@@ -21,7 +21,6 @@ pub mod dialogs;
 pub mod discovery;
 pub mod docker_view;
 pub mod files;
-pub mod folder_panel;
 pub mod forwards_dialog;
 pub mod gauges;
 pub mod highlight_editor;
@@ -47,6 +46,7 @@ pub mod run_books;
 pub mod run_dialog;
 pub mod runs;
 pub mod runs_view;
+pub mod save_config;
 pub mod scan;
 pub mod schedules_dialog;
 pub mod scripts_view;
@@ -69,11 +69,13 @@ pub mod terminal_element;
 pub mod terminal_view;
 pub mod text_field;
 pub mod theme;
+pub mod tips;
 pub mod titlebar;
 pub mod tmux_view;
 pub mod tool_strip;
 pub mod transfer;
 pub mod tunnels_dialog;
+pub mod typed_key;
 pub mod unlock_anim;
 pub mod vault_dialogs;
 pub mod widgets;
@@ -89,7 +91,6 @@ pub use dashboard::{DashboardEvent, DashboardView};
 pub use dialogs::{ConfirmDialog, Dismissed, HostKeyChangedDialog, PromptDialog, PromptRequest};
 pub use discovery::DiscoveryView;
 pub use files::{FilesEvent, FilesView, FsDone, FsProgress, RemoteFs, TransferJob};
-pub use folder_panel::FolderPanel;
 pub use forwards_dialog::ForwardsDialog;
 pub use host_editor::HostEditor;
 pub use metrics_page::MetricsView;
@@ -101,17 +102,17 @@ pub use panes::{KeyboardAt, PaneContent, PaneView, moves_to_page};
 pub use profiles::Profiles;
 pub use rail::{Rail, RailEvent};
 pub use scan::{NetworkScanner, ScanEvents, ScanHandle, ScannerHandle};
-pub use server_dialogs::{AddWorkspaceDialog, HandOverDialog};
+pub use server_dialogs::{AddWorkspaceDialog, HandOverDialog, WentBackDialog};
 pub use server_sessions::{ServerSessions, resume_sessions};
 pub use settings::{
-    AppSettings, PendingUpdate, SettingsView, UpdateCheck, UpdateOffer, UserSkins,
+    AppSettings, GoingBack, PendingUpdate, SettingsView, UpdateCheck, UpdateOffer, UserSkins,
     apply_appearance, load_user_fonts, open_link,
 };
 pub use sidebar::{SidebarEvent, SidebarView, TunnelMark};
 pub use snippets_panel::{SnippetsEvent, SnippetsPanel};
 pub use ssh_config_dialog::SshConfigDialog;
 pub use status_bar::{skinned_status_bar, status_bar};
-pub use tabs::TabStrip;
+pub use tabs::{TabStrip, toggle_shared};
 pub use terminal_view::{RemoteExec, TabBehaviour, TerminalEvent, TerminalView, Throughput};
 pub use text_field::{TextField, TextFieldEvent};
 pub use theme::Theme;
@@ -125,9 +126,26 @@ pub use vault_dialogs::{
     RestoreInstead, SetupDialog, UnlockDialog,
 };
 
+/// Show the tab with this number (from 1) of the focused pane's row.
+#[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
+#[action(namespace = opnterm, no_json)]
+pub struct GoToTab(pub usize);
+
 gpui::actions!(
     opnterm,
     [
+        /// Go to the pane on the left of the focused one.
+        FocusPaneLeft,
+        /// Go to the pane on the right of the focused one.
+        FocusPaneRight,
+        /// Go to the pane above the focused one.
+        FocusPaneAbove,
+        /// Go to the pane below the focused one.
+        FocusPaneBelow,
+        /// Make the focused pane fill the window, or put the split back.
+        ToggleFullPane,
+        /// Turn the shared keyboard on or off.
+        ToggleSharedKeyboard,
         /// Open a local terminal tab in the focused pane.
         NewLocalTab,
         /// Close the active tab of the focused pane.
@@ -146,6 +164,7 @@ gpui::actions!(
         CheckForUpdates,
         /// Download and install the release a check found ("Update now").
         InstallUpdate,
+        UndoUpdate,
         /// Focus the sidebar's host search field.
         FocusHostSearch,
         /// Quit OpnTerm.

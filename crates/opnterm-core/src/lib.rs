@@ -9,7 +9,9 @@ pub mod approvals;
 pub mod archive;
 pub mod backup;
 pub mod backup_flow;
+pub mod bulk_edit;
 pub mod cmd_history;
+pub mod config_targets;
 pub mod credentials;
 pub mod destinations;
 #[cfg(feature = "sqlite")]
@@ -52,6 +54,7 @@ pub mod repo;
 pub mod run_book;
 pub mod run_history;
 pub mod same_machine;
+pub mod save_login;
 pub mod scheduled_jobs;
 pub mod scripts;
 pub mod secret;
@@ -74,6 +77,7 @@ pub mod wake;
 pub mod words;
 pub mod workspace_key;
 pub mod workspace_names;
+pub mod zip_stream;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

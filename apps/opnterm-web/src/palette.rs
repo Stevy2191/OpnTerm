@@ -11,7 +11,7 @@ use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::core::model::Snippet;
 use opnterm_web_core::core::palette::{Entry, Kind, search};
 use opnterm_web_core::core::same_machine::host_detail;
-use opnterm_web_core::core::snippets::{placeholders, render, to_wire};
+use opnterm_web_core::core::snippets::{placeholders, render};
 
 use crate::app::{Ctx, Pane};
 use crate::modal::Dialog;
@@ -190,17 +190,17 @@ fn run(ctx: Ctx, t: Target) {
         Target::Tab(id) => ctx.terms.show(Some(id)),
         Target::Host(ws, h) => crate::frame::open_terminal(ctx, ws, h),
         Target::Snippet(s) => {
-            // No questions and a connected terminal shown: sent at once;
-            // else the snippets panel, which asks.
+            // No questions and a connected terminal shown: sent at once,
+            // where typing goes; else the snippets panel, which asks.
             let active = ctx
                 .terms
                 .active
                 .get_untracked()
                 .filter(|id| ctx.terms.has_session(*id));
             match (active, placeholders(&s.body).is_empty()) {
-                (Some(id), true) => {
+                (Some(_), true) => {
                     if let Ok(text) = render(&s.body, &BTreeMap::new()) {
-                        ctx.terms.send_to(id, &to_wire(&text));
+                        crate::snippets::send_like_typing(ctx, s.name, text, s.id);
                     }
                 }
                 _ => ctx.terms.snippets_open.set(true),
@@ -216,8 +216,8 @@ fn run(ctx: Ctx, t: Target) {
         Target::Lock => ctx.lock(),
         Target::Quick(t) => {
             let Some(ws) = ctx.workspace_id() else { return };
-            if !ctx.server.get_untracked().browser_terminals() {
-                ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+            if !ctx.server.get_untracked().is_ready() {
+                ctx.error.set(Some(crate::text::NOT_READY.into()));
                 return;
             }
             crate::terminal::quick_connect(ctx, ctx.terms, ws, &t);

@@ -610,21 +610,6 @@ pub async fn server_session_exec<T: Transport>(
     shared.note(client.server_session_exec(access.expose(), id, &req).await)
 }
 
-/// Lets an account use server sessions, or takes that away (admins).
-pub async fn admin_set_server_sessions<T: Transport>(
-    client: &ServerClient<T>,
-    shared: &SharedSession,
-    user: uuid::Uuid,
-    allowed: bool,
-) -> Result<(), SyncError> {
-    let access = fresh_access(client, shared).await?;
-    shared.note(
-        client
-            .admin_set_server_sessions(access.expose(), user, allowed)
-            .await,
-    )
-}
-
 /// The newest server-session events (admins).
 pub async fn admin_server_sessions_log<T: Transport>(
     client: &ServerClient<T>,
@@ -679,6 +664,17 @@ pub async fn admin_update_run<T: Transport>(
 ) -> Result<(), SyncError> {
     let access = fresh_access(client, shared).await?;
     shared.note(client.admin_update_run(access.expose(), version).await)
+}
+
+/// Asks the host to go back to before the last update, to the `version`
+/// it offered (admins only).
+pub async fn admin_update_rollback<T: Transport>(
+    client: &ServerClient<T>,
+    shared: &SharedSession,
+    version: &str,
+) -> Result<(), SyncError> {
+    let access = fresh_access(client, shared).await?;
+    shared.note(client.admin_update_rollback(access.expose(), version).await)
 }
 
 /// Server backups: status, last run and the backups kept (admins only).

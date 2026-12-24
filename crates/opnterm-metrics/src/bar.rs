@@ -52,7 +52,7 @@ impl RootDisk {
     /// neither. `None` for an empty filesystem.
     pub fn used_percent(&self) -> Option<f32> {
         let usable = self.used_kib.checked_add(self.avail_kib)?;
-        (usable > 0).then(|| (100.0 * self.used_kib as f64 / usable as f64) as f32)
+        (usable > 0).then_some((100.0 * self.used_kib as f64 / usable as f64) as f32)
     }
 }
 

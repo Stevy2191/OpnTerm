@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Controls the host editor, the folder's Host settings and anything else
 //! that edits a [`HostSettings`] share: an inherited value is shown as the
-//! value it resolves to with "from X" beside it, and "Use inherited" puts it
+//! value it resolves to with "From X" beside it, and "Use the folder's" puts it
 //! back. Nothing here writes an override until the user picks a value.
 
 use gpui::{
@@ -9,7 +9,7 @@ use gpui::{
     ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
     prelude::*, px,
 };
-use opnterm_core::host_editor::from_text;
+use opnterm_core::host_editor::{Target, back_text, from_text};
 use opnterm_core::inherit::{EffectiveSettings, InheritField, Sourced};
 use opnterm_core::model::{Folder, HostSettings, Inheritable};
 
@@ -31,8 +31,11 @@ pub(crate) trait Inherited {
     /// The settings as they resolve with `field` back to inherit.
     fn inherited(&self, field: InheritField) -> EffectiveSettings;
     fn folders(&self) -> &[Folder];
-    /// "set on this host", "set on this folder".
-    fn own_label(&self) -> &'static str;
+    fn target(&self) -> Target;
+    /// "Set on this host", "Set on this folder".
+    fn own_label(&self) -> &'static str {
+        self.target().own_text()
+    }
 }
 
 /// How one inheritable setting is read and written: the value on the
@@ -73,9 +76,10 @@ pub(crate) fn small(text: impl Into<SharedString>, theme: &Theme) -> Div {
         .child(text.into())
 }
 
-/// "Use inherited": drops this level's value.
+/// "Use the folder's": drops this level's value.
 pub(crate) fn use_inherited<E: Editing, T: 'static>(
     acc: Acc<T>,
+    text: &'static str,
     theme: &Theme,
     cx: &mut Context<E>,
 ) -> Stateful<Div> {
@@ -84,7 +88,7 @@ pub(crate) fn use_inherited<E: Editing, T: 'static>(
         .text_size(px(12.0))
         .text_color(theme.accent)
         .cursor_pointer()
-        .child("Use inherited")
+        .child(text)
         .on_click(cx.listener(move |this: &mut E, _, _, cx| {
             (acc.set)(this.settings_mut(), Inheritable::Inherit);
             this.dropped(acc.field, cx);
@@ -93,7 +97,8 @@ pub(crate) fn use_inherited<E: Editing, T: 'static>(
         }))
 }
 
-/// "from X" while inherited, or "set on this host" with "Use inherited".
+/// "From X" while inherited, or "Set on this host" with "Use the
+/// folder's". Several hosts have no one place: their rows say it.
 pub(crate) fn note<E: Editing, I: Inherited, T: 'static>(
     acc: Acc<T>,
     cur: &Inheritable<T>,
@@ -101,19 +106,25 @@ pub(crate) fn note<E: Editing, I: Inherited, T: 'static>(
     theme: &Theme,
     cx: &mut Context<E>,
 ) -> AnyElement {
+    if ctx.target() == Target::Many {
+        return div().into_any_element();
+    }
     match cur {
         Inheritable::Inherit => {
             let e = ctx.inherited(acc.field);
             small(from_text(&(acc.pick)(&e).source, ctx.folders()), theme).into_any_element()
         }
-        Inheritable::Value(_) => div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(8.0))
-            .child(small(ctx.own_label(), theme))
-            .child(use_inherited(acc, theme, cx))
-            .into_any_element(),
+        Inheritable::Value(_) => {
+            let above = (acc.pick)(&ctx.inherited(acc.field)).source;
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(small(ctx.own_label(), theme))
+                .child(use_inherited(acc, back_text(&above), theme, cx))
+                .into_any_element()
+        }
     }
 }
 
@@ -153,7 +164,7 @@ pub(crate) fn switch_ctl<E: Editing, I: Inherited>(
 }
 
 /// A compact dropdown for an inheritable choice; its last item is "Use
-/// inherited". `options` must include what the setting resolves to.
+/// the folder's". `options` must include what the setting resolves to.
 pub(crate) fn select_ctl<E: Editing, I: Inherited, T: Clone + PartialEq + 'static>(
     acc: Acc<T>,
     cur: &Inheritable<T>,
@@ -187,15 +198,18 @@ pub(crate) fn select_ctl<E: Editing, I: Inherited, T: Clone + PartialEq + 'stati
             )
         })
         .collect();
-    items.push(DropdownItem::new(
-        "Use inherited",
-        matches!(cur, Inheritable::Inherit),
-        cx.listener(move |this: &mut E, _, _, cx| {
-            (acc.set)(this.settings_mut(), Inheritable::Inherit);
-            this.edited();
-            this.set_dd(None, cx);
-        }),
-    ));
+    if ctx.target() != Target::Many {
+        let above = (acc.pick)(&ctx.inherited(acc.field)).source;
+        items.push(DropdownItem::new(
+            back_text(&above),
+            matches!(cur, Inheritable::Inherit),
+            cx.listener(move |this: &mut E, _, _, cx| {
+                (acc.set)(this.settings_mut(), Inheritable::Inherit);
+                this.edited();
+                this.set_dd(None, cx);
+            }),
+        ));
+    }
     let weak = cx.weak_entity();
     let dd = dropdown(
         id,

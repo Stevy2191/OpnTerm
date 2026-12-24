@@ -6,6 +6,7 @@
 
 mod builtin;
 pub mod capture;
+pub mod config;
 pub mod engine;
 
 #[cfg(not(any(feature = "full", feature = "lite")))]
@@ -40,7 +41,32 @@ pub struct Profile {
     /// How the device pages long output, for saving a command's output
     /// (#17). None: it does not page, or OpnTerm does not know how.
     pub paging: Option<Paging>,
+    /// How to get from the `>` prompt to `#` (#161).
+    pub enable: Option<Enable>,
+    /// What prints the device's whole config (#161). None: OpnTerm can't
+    /// save the config of this device.
+    pub config: Option<ConfigCommand>,
 }
+
+/// Getting from the `>` prompt to `#`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Enable {
+    pub command: String,
+    /// The line that asks for the password.
+    pub password_pattern: String,
+}
+
+/// What prints a device's whole config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigCommand {
+    pub command: String,
+    /// Lines that change on their own (a clock, an uptime): left out, so
+    /// that a config that was not changed compares equal ([`config::clean`]).
+    pub drop: Vec<String>,
+}
+
+/// The most `drop` patterns of a [`ConfigCommand`].
+pub const MAX_DROP: usize = 32;
 
 /// How a device pages long output, and how to stop it (#17).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -299,6 +325,10 @@ struct RawProfile {
     detect: Vec<RawDetect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     paging: Option<RawPaging>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    enable: Option<RawEnable>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    config: Option<RawConfig>,
     #[serde(default)]
     rule: Vec<RawRule>,
 }
@@ -309,6 +339,19 @@ struct RawPaging {
     off: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     more: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawEnable {
+    command: String,
+    password: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawConfig {
+    command: String,
+    #[serde(default)]
+    drop: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -366,15 +409,43 @@ pub fn validate(p: &Profile) -> Result<(), ProfileError> {
                 error,
             })?;
         }
-        if let Some(c) = &pg.off_command
-            && (c.trim().is_empty()
-                || c.chars().count() > MAX_PAGING_COMMAND
-                || c.chars().any(char::is_control))
-        {
-            return Err(ProfileError::Toml(
-                "paging: the off command must be one line of at most 120 characters".into(),
-            ));
+        if let Some(c) = &pg.off_command {
+            one_line("paging: the off command", c)?;
         }
+    }
+    if let Some(en) = &p.enable {
+        one_line("enable: the command", &en.command)?;
+        compile(&en.password_pattern).map_err(|error| ProfileError::BadPattern {
+            rule: "enable".into(),
+            error,
+        })?;
+    }
+    if let Some(c) = &p.config {
+        one_line("config: the command", &c.command)?;
+        if c.drop.len() > MAX_DROP {
+            return Err(ProfileError::Toml(format!(
+                "config: drop takes at most {MAX_DROP} patterns"
+            )));
+        }
+        for d in &c.drop {
+            compile(d).map_err(|error| ProfileError::BadPattern {
+                rule: "config".into(),
+                error,
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// A command a profile sends: one line, not too long.
+fn one_line(what: &str, command: &str) -> Result<(), ProfileError> {
+    if command.trim().is_empty()
+        || command.chars().count() > MAX_PAGING_COMMAND
+        || command.chars().any(char::is_control)
+    {
+        return Err(ProfileError::Toml(format!(
+            "{what} must be one line of at most {MAX_PAGING_COMMAND} characters"
+        )));
     }
     Ok(())
 }
@@ -439,6 +510,14 @@ pub fn parse_profile(text: &str) -> Result<Profile, ProfileError> {
             off_command: pg.off,
             more_pattern: pg.more,
         }),
+        enable: raw.enable.map(|e| Enable {
+            command: e.command,
+            password_pattern: e.password,
+        }),
+        config: raw.config.map(|c| ConfigCommand {
+            command: c.command,
+            drop: c.drop,
+        }),
     };
     validate(&p)?;
     Ok(p)
@@ -460,6 +539,14 @@ pub fn to_toml(p: &Profile) -> String {
         paging: p.paging.as_ref().map(|pg| RawPaging {
             off: pg.off_command.clone(),
             more: pg.more_pattern.clone(),
+        }),
+        enable: p.enable.as_ref().map(|e| RawEnable {
+            command: e.command.clone(),
+            password: e.password_pattern.clone(),
+        }),
+        config: p.config.as_ref().map(|c| RawConfig {
+            command: c.command.clone(),
+            drop: c.drop.clone(),
         }),
         rule: p
             .rules

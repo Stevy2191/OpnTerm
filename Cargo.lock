@@ -5448,7 +5448,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "opnterm-connect"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "bytes",
  "futures",
@@ -5470,10 +5470,11 @@ dependencies = [
 
 [[package]]
 name = "opnterm-core"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "crc32fast",
  "fractional_index",
  "ipnet",
  "opnterm-proto",
@@ -5485,11 +5486,12 @@ dependencies = [
  "tokio",
  "uuid",
  "zeroize",
+ "zip",
 ]
 
 [[package]]
 name = "opnterm-discovery"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "chrono",
  "opnterm-core",
@@ -5503,7 +5505,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-highlight"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "regex",
  "regex-lite",
@@ -5513,7 +5515,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-mac"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "async-channel",
  "chrono",
@@ -5546,7 +5548,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-metrics"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "opnterm-core",
  "serde",
@@ -5557,7 +5559,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-mobile"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -5589,7 +5591,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-proto"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305 0.11.0",
@@ -5604,7 +5606,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-run"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "opnterm-core",
  "opnterm-highlight",
@@ -5614,7 +5616,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-scan"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "aes 0.9.4",
  "dns-lookup",
@@ -5636,7 +5638,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-serial"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "bytes",
  "opnterm-core",
@@ -5646,7 +5648,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-server"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "alacritty_terminal",
  "argon2",
@@ -5696,7 +5698,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-skin"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "log",
  "opnterm-core",
@@ -5710,7 +5712,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-ssh"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "bytes",
  "futures",
@@ -5724,7 +5726,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-state"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "chrono",
  "dirs 5.0.1",
@@ -5751,7 +5753,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-sync"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -5773,7 +5775,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-sysevents"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -5785,7 +5787,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-telnet"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "bytes",
  "opnterm-core",
@@ -5794,7 +5796,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-term"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "alacritty_terminal",
  "bytes",
@@ -5808,7 +5810,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-ui"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "async-channel",
  "bytes",
@@ -5840,7 +5842,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-vault"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "argon2",
  "chacha20poly1305 0.11.0",
@@ -5858,7 +5860,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-web"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "console_error_panic_hook",
  "futures",
@@ -5875,7 +5877,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-web-core"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "futures",
  "getrandom 0.2.17",
@@ -5907,7 +5909,7 @@ dependencies = [
 
 [[package]]
 name = "opnterm-wg"
-version = "0.7.0"
+version = "0.7.6"
 dependencies = [
  "base64 0.22.1",
  "bytes",

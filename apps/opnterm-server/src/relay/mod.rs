@@ -16,7 +16,7 @@ pub mod policy;
 use crate::api::{AuthUser, ClientIp, State};
 use crate::config::RelayConfig;
 use crate::crypto::{hash_token, new_token};
-use crate::{db, error::AppError, now};
+use crate::{error::AppError, now};
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State as S};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -258,7 +258,7 @@ pub(crate) async fn resolve(
     let mut first_refusal = None;
     let mut ok = Vec::new();
     for a in found {
-        match relay.policy.refuses(a.ip()) {
+        match relay.policy.refuses_at(a.ip(), port) {
             None => {
                 if !ok.contains(&a) {
                     ok.push(a);
@@ -285,10 +285,10 @@ pub async fn ticket(
     crate::api::ApiJson(req): crate::api::ApiJson<RelayTicketRequest>,
 ) -> Result<axum::Json<RelayTicketResponse>, AppError> {
     let relay = state.relay.clone();
-    if state.web_dir.is_none() || !state.db.call(|c| db::get_setting(c, "web_client")).await? {
+    if state.web_dir.is_none() {
         return Err(AppError::Api(
             ErrorCode::RelayRefused,
-            "browser terminals are turned off on this server",
+            "this server has no web page",
         ));
     }
     let host = clean_host(&req.host)
@@ -560,7 +560,7 @@ async fn pipe(
     (outcome, up, down)
 }
 
-/// The session still exists, its account is enabled and the web client on.
+/// The session still exists, its account is enabled.
 async fn session_alive(state: &State, uid: &str, sid: &str) -> bool {
     let (uid, sid) = (uid.to_string(), sid.to_string());
     state
@@ -574,7 +574,7 @@ async fn session_alive(state: &State, uid: &str, sid: &str) -> bool {
                     |r| r.get(0),
                 )
                 .optional()?;
-            Ok(disabled == Some(false) && db::get_setting(c, "web_client")?)
+            Ok(disabled == Some(false))
         })
         .await
         .unwrap_or(true)
@@ -687,13 +687,13 @@ pub fn close_leftovers(c: &rusqlite::Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The newest entries of `relay_log`.
-pub fn read_log(c: &rusqlite::Connection) -> Result<Vec<RelayLogEntry>, AppError> {
+/// The newest entries of `relay_log` for one account.
+pub fn read_log(c: &rusqlite::Connection, uid: &str) -> Result<Vec<RelayLogEntry>, AppError> {
     let mut st = c.prepare(
         "SELECT email, client_ip, host, address, port, protocol, started, ended, bytes_up,
-         bytes_down, outcome FROM relay_log ORDER BY id DESC LIMIT ?1",
+         bytes_down, outcome FROM relay_log WHERE user_id = ?2 ORDER BY id DESC LIMIT ?1",
     )?;
-    let rows = st.query_map([LOG_PAGE], |r| {
+    let rows = st.query_map(params![LOG_PAGE, uid], |r| {
         let protocol: String = r.get(5)?;
         Ok(RelayLogEntry {
             email: r.get(0)?,

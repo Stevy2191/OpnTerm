@@ -387,7 +387,7 @@ impl HostEditor {
             .children(
                 current
                     .is_none()
-                    .then(|| super::controls::small("from Settings \u{203a} Terminal", theme)),
+                    .then(|| super::controls::small("From Settings \u{203a} Terminal", theme)),
             )
             .into_any_element()
     }

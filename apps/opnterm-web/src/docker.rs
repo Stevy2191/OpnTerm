@@ -71,8 +71,8 @@ pub(crate) fn close(id: u32) {
 
 /// Opens the Docker tab of `host`, where `place` says.
 pub(crate) fn open(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, place: Place) {
-    if !ctx.server.get_untracked().browser_terminals() {
-        ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+    if !ctx.server.get_untracked().is_ready() {
+        ctx.error.set(Some(crate::text::NOT_READY.into()));
         return;
     }
     let Some(name) = ctx

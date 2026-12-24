@@ -28,7 +28,7 @@ use opnterm_core::repo::WorkspaceRepo;
 #[cfg(feature = "store")]
 use opnterm_core::store::Store;
 use opnterm_core::store::{RecordKind, StoreError};
-use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord, SkippedKinds};
+use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord, RollbackNote, SkippedKinds};
 use opnterm_core::workspace_key::{WorkspaceKeyRecord, workspace_key_id};
 use opnterm_proto::sync_limits::{MAX_ITEM_BYTES, PAGE_MAX_BYTES, PAGE_MAX_ITEMS};
 use opnterm_proto::{
@@ -118,6 +118,17 @@ pub trait SyncStore {
     fn skipped(&self) -> Result<Option<SkippedKinds>, StoreError>;
     /// Replaces that note (`None`: nothing left out).
     fn set_skipped(&mut self, skipped: Option<&SkippedKinds>) -> Result<(), StoreError>;
+    /// Which rollback of the server this device has settled.
+    fn rollback_note(&self) -> Result<RollbackNote, StoreError>;
+    fn set_rollback_note(&mut self, note: &RollbackNote) -> Result<(), StoreError>;
+    /// One transaction (see `Store::follow_server`): `batch` is all the
+    /// account has now. Returns the workspaces the server knows nothing of.
+    fn follow(
+        &mut self,
+        batch: &[Applied],
+        server_revision: u64,
+        note: &RollbackNote,
+    ) -> Result<Vec<WorkspaceId>, StoreError>;
 }
 
 /// [`SyncStore`] over the app's store for one unlocked account.
@@ -204,6 +215,30 @@ impl SyncStore for AccountStore<'_> {
     fn set_skipped(&mut self, skipped: Option<&SkippedKinds>) -> Result<(), StoreError> {
         self.store.set_sync_skipped(self.account.0, skipped)
     }
+
+    fn rollback_note(&self) -> Result<RollbackNote, StoreError> {
+        self.store.rollback_note(self.account.0)
+    }
+
+    fn set_rollback_note(&mut self, note: &RollbackNote) -> Result<(), StoreError> {
+        self.store.set_rollback_note(self.account.0, note)
+    }
+
+    fn follow(
+        &mut self,
+        batch: &[Applied],
+        server_revision: u64,
+        note: &RollbackNote,
+    ) -> Result<Vec<WorkspaceId>, StoreError> {
+        self.store.follow_server(
+            self.vault,
+            self.account.0,
+            &self.workspaces,
+            batch,
+            server_revision,
+            note,
+        )
+    }
 }
 
 /// A request the round wants sent.
@@ -242,6 +277,10 @@ pub struct RoundReport {
     /// know them (a newer app on another device wrote them). They stay on
     /// the server, and an updated app pulls them.
     pub skipped_kinds: Vec<String>,
+    /// After following a server that went back: the workspaces it knows
+    /// nothing of (made since). Their records are gone from this device; the
+    /// app drops the workspaces.
+    pub vanished: Vec<WorkspaceId>,
     /// This round pulled again from the first item an older version of
     /// the app left out, because this version knows its kind now.
     pub repulled: bool,
@@ -299,6 +338,10 @@ pub struct Round {
     in_flight: Vec<Planned>,
     /// What this round's pull left out.
     skipped_now: SkippedKinds,
+    /// Taking the server's data as it is: the items pulled so far.
+    following: Option<Vec<SyncItem>>,
+    /// The first page was checked for a server that went back.
+    checked: bool,
 }
 
 impl Default for Round {
@@ -325,6 +368,39 @@ fn same_content(a: &Envelope, b: &Envelope) -> bool {
     a.kind == b.kind && a.deleted == b.deleted && a.payload == b.payload
 }
 
+/// Whether the server holds older data than this device knows it had: then
+/// nothing is applied or pushed ([`SyncError::ServerWentBack`]). A round
+/// checks its first page; an app checks one itself before it hands
+/// workspaces over ([`crate::hub_move`]), which happens before the round.
+pub fn check_rollback(store: &mut dyn SyncStore, page: &PullResponse) -> Result<(), SyncError> {
+    let mut note = store.rollback_note().map_err(store_err)?;
+    let known = store.server_revision().map_err(store_err)?.max(note.seen);
+    let told = page.rolled_back.as_ref();
+    if known > 0 {
+        let new = told.filter(|r| note.is_new(&r.id, r.at));
+        if new.is_some() || page.server_revision < known {
+            // Older for sure: then what the server tells is about this, also
+            // when the clocks say otherwise.
+            let told = told.filter(|r| note.id.as_deref() != Some(&r.id));
+            return Err(SyncError::ServerWentBack {
+                at: told.map(|r| r.at),
+            });
+        }
+    } else {
+        // The first pull: whatever the server has is what this device takes.
+        note.settled_at = Some(now_ms() / 1000);
+    }
+    if let Some(r) = told
+        && note.id.as_deref() != Some(&r.id)
+    {
+        note.id = Some(r.id.clone());
+    }
+    if note != store.rollback_note().map_err(store_err)? {
+        store.set_rollback_note(&note).map_err(store_err)?;
+    }
+    Ok(())
+}
+
 impl Round {
     pub fn new() -> Round {
         Round {
@@ -338,6 +414,20 @@ impl Round {
             keys: HashMap::new(),
             in_flight: Vec::new(),
             skipped_now: SkippedKinds::default(),
+            following: None,
+            checked: false,
+        }
+    }
+
+    /// A round that takes the server's data as it is, undoing what this
+    /// device has beyond it: for a server that went back
+    /// ([`SyncError::ServerWentBack`]), once the person agreed. Everything
+    /// is pulled first and then written at once, so a round that breaks off
+    /// changes nothing.
+    pub fn following() -> Round {
+        Round {
+            following: Some(Vec::new()),
+            ..Round::new()
         }
     }
 
@@ -386,6 +476,9 @@ impl Round {
     ) -> Result<Option<NetRequest>, SyncError> {
         loop {
             match self.phase {
+                Phase::Start if self.following.is_some() => {
+                    self.phase = Phase::Pull { since: 0 };
+                }
                 Phase::Start => {
                     let mut since = store.server_revision().map_err(store_err)?;
                     // Updated since a pull left items out: pull again from
@@ -459,7 +552,31 @@ impl Round {
         resp: NetResponse,
     ) -> Result<(), SyncError> {
         match (self.phase, resp) {
+            (Phase::AwaitPull, NetResponse::Pull(mut page)) if self.following.is_some() => {
+                let so_far = self.following.get_or_insert_default();
+                let last = so_far.last().map_or(0, |i| i.revision);
+                if page.has_more && page.items.last().is_none_or(|i| i.revision <= last) {
+                    return Err(SyncError::Protocol("a page that leads nowhere".into()));
+                }
+                so_far.append(&mut page.items);
+                self.phase = if page.has_more {
+                    Phase::Pull {
+                        since: so_far.last().map_or(0, |i| i.revision),
+                    }
+                } else {
+                    page.items = self.following.take().unwrap_or_default();
+                    self.apply_all(store, vault, page)?;
+                    Phase::Push {
+                        pass: self.next_pass,
+                    }
+                };
+                Ok(())
+            }
             (Phase::AwaitPull, NetResponse::Pull(page)) => {
+                if !self.checked {
+                    check_rollback(store, &page)?;
+                    self.checked = true;
+                }
                 let more = page.has_more;
                 let since = self.apply_page(store, vault, page)?;
                 // A pull again from the first skipped item has seen every
@@ -621,6 +738,81 @@ impl Round {
         Ok((applied, notice))
     }
 
+    /// The keys first, whatever their place in the page: they open the rest.
+    fn open_keys(
+        &mut self,
+        store: &dyn SyncStore,
+        vault: &UnlockedVault,
+        items: &[SyncItem],
+    ) -> Result<(), SyncError> {
+        for item in items.iter().filter(|i| is_key_item(i)) {
+            let env = self.open_item(store, vault, item)?;
+            let key = env
+                .payload
+                .and_then(|p| serde_json::from_value::<WorkspaceKeyRecord>(p).ok())
+                .and_then(|r| r.key())
+                .ok_or_else(|| SyncError::Protocol("a workspace key is damaged".into()))?;
+            self.keys.insert(WorkspaceId(env.workspace), key);
+        }
+        Ok(())
+    }
+
+    /// Following: `page` holds every item of the account, and replaces what
+    /// is here. An item changed between two pages is in it twice: the last
+    /// one counts.
+    fn apply_all(
+        &mut self,
+        store: &mut dyn SyncStore,
+        vault: &UnlockedVault,
+        page: PullResponse,
+    ) -> Result<(), SyncError> {
+        // Only the server's keys: one made here since is not known there.
+        self.open_keys(store, vault, &page.items)?;
+        let mut last = 0;
+        let mut newest = HashMap::new();
+        for (n, item) in page.items.iter().enumerate() {
+            if item.revision <= last {
+                return Err(SyncError::Protocol("items out of order".into()));
+            }
+            last = item.revision;
+            newest.insert(item.id, n);
+        }
+        let mut batch = Vec::new();
+        let mut skipped = SkippedKinds::default();
+        for (n, item) in page.items.iter().enumerate() {
+            if newest[&item.id] != n {
+                continue;
+            }
+            let remote = self.open_item(store, vault, item)?;
+            if !remote.known_kind() {
+                skipped.add(item.revision, &remote.kind);
+                continue;
+            }
+            batch.push(Applied::agreed(
+                remote.to_local(item.id, item.version)?,
+                item.ciphertext.0.clone(),
+            ));
+        }
+        let note = RollbackNote {
+            id: page.rolled_back.map(|r| r.id),
+            settled_at: Some(now_ms() / 1000),
+            seen: 0,
+        };
+        let revision = last.max(page.server_revision);
+        self.report.vanished = store.follow(&batch, revision, &note).map_err(store_err)?;
+        store
+            .set_skipped(Some(&skipped).filter(|s| !s.kinds.is_empty()))
+            .map_err(store_err)?;
+        self.report.skipped_kinds = skipped.kinds;
+        self.report.server_revision = revision;
+        self.report.pulled += batch.len();
+        for a in &batch {
+            self.report.touch(a.record.workspace);
+        }
+        self.note_infos(&batch);
+        Ok(())
+    }
+
     /// Applies one pull page in one transaction; returns the revision to
     /// pull from next.
     fn apply_page(
@@ -640,17 +832,7 @@ impl Round {
         let mut skipped = SkippedKinds::default();
         let mut last = self.report.server_revision;
         self.load_keys(store)?;
-        // The keys first, whatever their place in the page: they open the
-        // rest.
-        for item in page.items.iter().filter(|i| is_key_item(i)) {
-            let env = self.open_item(store, vault, item)?;
-            let key = env
-                .payload
-                .and_then(|p| serde_json::from_value::<WorkspaceKeyRecord>(p).ok())
-                .and_then(|r| r.key())
-                .ok_or_else(|| SyncError::Protocol("a workspace key is damaged".into()))?;
-            self.keys.insert(WorkspaceId(env.workspace), key);
-        }
+        self.open_keys(store, vault, &page.items)?;
         for item in &page.items {
             if !seen.insert(item.id) || item.revision <= last {
                 return Err(SyncError::Protocol("items out of order".into()));
@@ -825,6 +1007,11 @@ impl Round {
             }
         }
         store.apply(&batch, None).map_err(store_err)?;
+        let mut note = store.rollback_note().map_err(store_err)?;
+        if resp.server_revision > note.seen {
+            note.seen = resp.server_revision;
+            store.set_rollback_note(&note).map_err(store_err)?;
+        }
         self.note_infos(&batch);
         self.save_notices(store, notices)
     }
@@ -889,7 +1076,16 @@ pub async fn run_round<N: SyncNet>(
     vault: &UnlockedVault,
     store: &mut dyn SyncStore,
 ) -> Result<RoundReport, SyncError> {
-    let mut round = Round::new();
+    drive(Round::new(), net, vault, store).await
+}
+
+/// [`run_round`] with a given round.
+pub async fn drive<N: SyncNet>(
+    mut round: Round,
+    net: &N,
+    vault: &UnlockedVault,
+    store: &mut dyn SyncStore,
+) -> Result<RoundReport, SyncError> {
     while let Some(req) = round.next(store, vault)? {
         let resp = match req {
             NetRequest::Pull { since } => NetResponse::Pull(net.pull(since).await?),
@@ -908,4 +1104,15 @@ pub async fn sync_round<T: Transport>(
     store: &mut dyn SyncStore,
 ) -> Result<RoundReport, SyncError> {
     run_round(&SessionNet { client, session }, vault, store).await
+}
+
+/// One round that takes the server's data as it is (see [`Round::following`]).
+pub async fn follow_round<T: Transport>(
+    client: &ServerClient<T>,
+    session: &SharedSession,
+    vault: &UnlockedVault,
+    store: &mut dyn SyncStore,
+) -> Result<RoundReport, SyncError> {
+    let net = SessionNet { client, session };
+    drive(Round::following(), &net, vault, store).await
 }

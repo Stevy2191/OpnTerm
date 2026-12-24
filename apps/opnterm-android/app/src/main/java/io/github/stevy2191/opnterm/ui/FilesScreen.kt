@@ -417,7 +417,7 @@ private fun CompressDialog(items: List<FileItem>, onClose: () -> Unit, onDone: (
         format = f
         if (!edited) name = archiveSuggest(names, f)
     }
-    AlertDialog(
+    FormDialog(
         onDismissRequest = onClose,
         title = { Text(if (items.size == 1) "Compress ${items[0].name}" else "Compress ${items.size} items") },
         text = {
@@ -453,7 +453,7 @@ private fun CompressDialog(items: List<FileItem>, onClose: () -> Unit, onDone: (
 @Composable
 private fun NameDialog(title: String, start: String, onClose: () -> Unit, onDone: (String) -> Unit) {
     var name by remember { mutableStateOf(start) }
-    AlertDialog(
+    FormDialog(
         onDismissRequest = onClose,
         title = { Text(title) },
         text = { OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text("Name") }) },

@@ -1,84 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Routing section: where SSH is opened from, jump hosts, the network
-//! and a proxy command.
+//! How a host is reached: jump hosts, the network and a proxy command.
 
+use super::Kind;
 use super::Props;
-use super::controls::{Choice, note, select_ctl};
-use super::form::route_value;
+use super::controls::{Choice, select_ctl};
 use crate::modal::segments;
 use leptos::prelude::*;
-use opnterm_web_core::core::model::WorkspaceKind;
 use opnterm_web_core::editing::jump_targets;
 use opnterm_web_core::host_editor::RowId;
 
 pub(super) fn control(id: RowId, p: Props) -> AnyView {
     match id {
-        RowId::OpenSshFrom => open_ssh_from(p).into_any(),
         RowId::JumpHosts => jump_hosts(p).into_any(),
         RowId::Network => network(p).into_any(),
         RowId::ProxyCommand => proxy_command(p).into_any(),
         _ => ().into_any(),
-    }
-}
-
-/// Automatic, This device or Through a server. Only in a server workspace.
-fn open_ssh_from(p: Props) -> impl IntoView {
-    let (env, f, about) = (p.env, p.form, p.about);
-    let server = env
-        .ctx
-        .with_ws(|w| matches!(w.workspace_ref().kind, WorkspaceKind::Server { .. }))
-        .unwrap_or(false);
-    let c = Choice::new(f.route, |e| {
-        (route_value(e.route.value).into(), e.route.source)
-    });
-    let selected = move || {
-        if about.about.with(|a| a.automatic) {
-            0
-        } else if c.value(env) == "server" {
-            2
-        } else {
-            1
-        }
-    };
-    let tip = (!server).then_some("Needs a server");
-    view! {
-        <div class="field he-seg">
-            <span class="caption sr-only">"Connect from"</span>
-            <div class="segments" role="radiogroup" aria-label="Connect from">
-                {["Automatic", "This device", "Through a server"]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, label)| {
-                        view! {
-                            <button
-                                type="button"
-                                class="segment"
-                                class:current=move || selected() == i
-                                role="radio"
-                                aria-checked=move || (selected() == i).to_string()
-                                disabled=!server
-                                title=tip
-                                on:click=move |_| {
-                                    about.about.update(|a| a.automatic = i == 0);
-                                    match i {
-                                        1 => f.route.set("direct".into()),
-                                        2 => f.route.set("server".into()),
-                                        _ => {}
-                                    }
-                                }
-                            >
-                                {label}
-                            </button>
-                        }
-                    })
-                    .collect_view()}
-            </div>
-            {if server {
-                note(env, c, Callback::new(move |()| f.route.set("inherit".into()))).into_any()
-            } else {
-                view! { <span class="caption">"(Needs a server)"</span> }.into_any()
-            }}
-        </div>
     }
 }
 
@@ -106,7 +42,7 @@ fn jump_hosts(p: Props) -> impl IntoView {
     view! {
         <div class="he-stack">
             {select_ctl(env, "Connect through", c, options, None)}
-            {env.kind.is_host().then(|| crate::about::then_through_row(ctx, p.about, p.host_id, p.has_first))}
+            {matches!(env.kind, Kind::Host { .. } | Kind::Many { .. }).then(|| crate::about::then_through_row(ctx, p.about, p.host_id, p.has_first))}
         </div>
     }
 }
@@ -137,7 +73,7 @@ fn network(p: Props) -> impl IntoView {
             e.network.source,
         )
     });
-    select_ctl(env, "Network", c, options, None)
+    select_ctl(env, "WireGuard network", c, options, None)
 }
 
 fn proxy_command(p: Props) -> impl IntoView {
@@ -149,17 +85,23 @@ fn proxy_command(p: Props) -> impl IntoView {
                 .value
                 .clone()
                 .unwrap_or_else(|| "none".to_string());
-            format!("{text}, {}", env.from(e.proxy_command.source))
+            format!("{text} \u{b7} {}", env.from(e.proxy_command.source))
         })
         .unwrap_or_default()
+    };
+    let inherit = move || match env.kind {
+        Kind::Many { .. } => "Leave as it is",
+        _ => env
+            .eff(|e| env.back(e.proxy_command.source))
+            .unwrap_or_default(),
     };
     view! {
         <div class="he-stack">
             {segments(
                 "Proxy command",
                 f.proxy_mode,
-                || vec![
-                    ("inherit".to_string(), "Use inherited".to_string()),
+                move || vec![
+                    ("inherit".to_string(), inherit().to_string()),
                     ("none".to_string(), "None".to_string()),
                     ("command".to_string(), "Command".to_string()),
                 ],
@@ -167,7 +109,7 @@ fn proxy_command(p: Props) -> impl IntoView {
                 None,
                 None,
             )}
-            <Show when=move || f.proxy_mode.get() == "inherit">
+            <Show when=move || !env.kind.is_many() && f.proxy_mode.get() == "inherit">
                 <span class="caption">{inherited}</span>
             </Show>
             <Show when=move || f.proxy_mode.get() == "command">

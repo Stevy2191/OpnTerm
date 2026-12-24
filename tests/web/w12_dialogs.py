@@ -46,8 +46,8 @@ with Browser(1400, 900) as b:
     b.dialog("modern", "the host editor")
     sub = b.js("window.__top().querySelector('.modal-subtitle').innerText")
     assert sub == "SSH · Lab", sub
-    assert texts(b, ".modal-tab") == ["Connection", "Look & features", "Terminal", "Monitoring", "Forwarding",
-                                      "Routing", "Security"], texts(b, ".modal-tab")
+    assert texts(b, ".modal-tab") == ["Basics", "Look & features", "Terminal", "Connection", "Forwarding",
+                                      "Monitoring", "Security"], texts(b, ".modal-tab")
     assert texts(b, ".modal-foot button") == ["Delete…", "Cancel", "Save"], texts(b, ".modal-foot button")
     assert rect(b, ".modal.host-editor")[0] == 900, rect(b, ".modal.host-editor")
     protos = b.js("[...window.__field('Protocol').querySelectorAll('.segment')].map(s => [s.innerText, s.disabled])")
@@ -58,10 +58,11 @@ with Browser(1400, 900) as b:
     assert b.js("document.activeElement?.closest('label')?.firstChild.textContent.trim()") == "Name", \
         "the keyboard is not in the first field"
     height = rect(b, ".modal.host-editor")[1]
-    b.js("window.__tab('Routing')")
-    b.wait("!!window.__label('Connect through')?.offsetParent", "the Routing section")
+    assert b.js("!!window.__label('Connect through')?.offsetParent"), "the jump host is not among the basics"
+    b.js("window.__tab('Security')")
+    b.wait("!window.__label('Connect through')?.offsetParent", "the Security section")
     assert rect(b, ".modal.host-editor")[1] == height, "switching sections moved the dialog"
-    b.js("window.__tab('Connection')")
+    b.js("window.__tab('Basics')")
     b.shot("w12-1-host-editor.png")
     escape(b)
     b.wait("!document.querySelector('.modal')", "Esc to close the editor")
@@ -164,7 +165,7 @@ with Browser(1400, 900) as b:
     assert groups == ["This device", "Synced", "Server \u00b7 admin"], groups
     nav = b.js("[...document.querySelectorAll('.settings-nav .settings-item')].map(x => x.textContent.trim())")
     assert nav == ["General", "Appearance", "Terminal", "Dashboard", "Workspaces", "Host defaults",
-                   "Backups", "Security", "Users & invites", "Features", "Server sessions",
+                   "Backups", "Security", "Users & invites", "Push notifications", "Activity & limits",
                    "Server & updates", "About"], nav
     assert b.js("!!document.querySelector('.settings-nav .settings-nav-warn')"), "the missing two-factor note"
     tag = b.js("document.querySelector('.settings-tag')?.innerText.trim()")
@@ -215,7 +216,7 @@ with Browser(1400, 900) as b:
         return x.width && y.width && x.left < y.right && y.left < x.right && x.top < y.bottom && y.top < x.bottom; };
       const bad = [];
       for (const r of document.querySelectorAll('.host-row')) {
-        const parts = [...r.querySelectorAll('.name, .tag-server, .proto, .addr, .card-btns')];
+        const parts = [...r.querySelectorAll('.name, .proto, .addr, .card-btns')];
         parts.forEach((a, i) => parts.slice(i + 1).forEach(b => { if (over(a, b)) bad.push(a.className + '/' + b.className); }));
       }
       // On a phone the drawer's foot has Credentials; a wide window's rail has an icon.
@@ -244,7 +245,7 @@ with Browser(1400, 900) as b:
 
     # Host defaults and Workspaces (the conflicts); a server page.
     b.open_settings("Host defaults")
-    assert texts(b, ".ws-defaults .modal-tab") == ["Connection", "Terminal", "Monitoring", "Routing", "Security"]
+    assert texts(b, ".ws-defaults .modal-tab") == ["Basics", "Terminal", "Connection", "Forwarding", "Monitoring", "Security"]
     assert b.js("window.__segval('Sign in as')"), "no credential choice"
     assert b.js("document.querySelector('.settings-intro')?.innerText.startsWith('What every host in this workspace starts with.')")
     b.open_settings("Workspaces")

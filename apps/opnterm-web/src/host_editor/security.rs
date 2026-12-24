@@ -94,7 +94,7 @@ fn legacy(p: Props) -> impl IntoView {
                 role="switch"
                 class="switch"
                 id="alg-legacy"
-                aria-label="Legacy algorithms"
+                aria-label="Allow old encryption"
                 prop:checked=on
                 on:change=toggle
             />

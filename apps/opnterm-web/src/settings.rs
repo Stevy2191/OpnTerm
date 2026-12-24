@@ -948,10 +948,9 @@ fn Terminal() -> impl IntoView {
         {row(
             opnterm_web_core::sync::server_tabs::CLOSE_SETTING_TITLE,
             Some(
-                "For a host that runs on the server: closing its tab, or this page, ends the \
-                 session there, keeps it running to attach to again (it counts toward your \
-                 sessions on the server), or asks (closing the page then keeps it). A session \
-                 that runs tmux keeps running. Right-click a tab to choose for that tab."
+                "For hosts of a server workspace: end the session, keep it running so you can come back to it later, or ask each \
+                 time. A session in tmux always keeps running. Right-click a tab to choose for \
+                 that tab only."
                     .to_string(),
             ),
             view! {

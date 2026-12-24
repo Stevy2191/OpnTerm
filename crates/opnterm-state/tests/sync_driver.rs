@@ -258,3 +258,69 @@ fn a_move_before_the_round_shows_as_switching_over() {
     d.on_moving(a(), false);
     assert_eq!(d.status(a()), Some(&SyncStatus::Syncing));
 }
+
+/// Following a server that went back, as the app does it: a copy first, then
+/// the server's data; a workspace made since is gone, and says which hosts'
+/// tabs to close.
+#[test]
+fn following_keeps_a_copy_and_drops_what_was_made_since() {
+    let (_v, header, _r, _a) = create_server_vault("pw", KDF).unwrap();
+    let user = Uuid::new_v4();
+    let acct = AccountId(user);
+    let server = Server::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = opnterm_core::store::Store::open(&dir.path().join("opnterm.db")).unwrap();
+    let (mut d, ws) = device_on(store, &header, user, "Home");
+    d.save_host(&host(ws, "kept")).unwrap();
+    round(&mut d, acct, &server);
+    let backup = (server.items.borrow().clone(), *server.revision.borrow());
+
+    let made = d.create_server_workspace(acct, "Work").unwrap();
+    let gone = host(made, "jira");
+    d.save_host(&gone).unwrap();
+    d.save_host(&host(ws, "since")).unwrap();
+    round(&mut d, acct, &server);
+    round(&mut d, acct, &server);
+    assert_eq!(d.workspaces_of(acct).len(), 2);
+
+    *server.items.borrow_mut() = backup.0;
+    *server.revision.borrow_mut() = backup.1;
+    let copy = d.copy_before_following().unwrap().unwrap();
+    // Without links: a Mac's temporary folder is one, and SQLite names the
+    // file behind it.
+    assert_eq!(
+        copy.parent().unwrap().canonicalize().unwrap(),
+        dir.path().join("before-rollback").canonicalize().unwrap()
+    );
+    let removed = follow(&mut d, acct, &server);
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].name, "Work");
+    assert_eq!(removed[0].hosts, [gone.id]);
+    assert_eq!(d.workspaces_of(acct), [ws]);
+    let names: Vec<&str> = d
+        .snapshot(ws)
+        .unwrap()
+        .hosts
+        .iter()
+        .map(|h| h.name.as_str())
+        .collect();
+    assert_eq!(names, ["kept"]);
+    // The copy is a whole database with what was here.
+    let old = opnterm_core::store::Store::open(&copy).unwrap();
+    assert_eq!(old.workspaces().unwrap().len(), 2);
+    // The newest three copies stay.
+    for _ in 0..4 {
+        d.copy_before_following().unwrap();
+    }
+    let copies = std::fs::read_dir(dir.path().join("before-rollback"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "db")
+        })
+        .count();
+    assert_eq!(copies, 3);
+}

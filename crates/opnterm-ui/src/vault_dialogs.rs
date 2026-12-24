@@ -361,8 +361,17 @@ impl Render for SetupDialog {
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
                     );
                 }
+                // Beside the button, on more lines when they need them.
+                let mut others = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(12.0))
+                    .flex_1()
+                    .min_w_0();
                 if self.first_run && !busy {
-                    footer = footer.child(
+                    others = others.child(
                         button(
                             "setup-restore",
                             "Restore from a backup\u{2026}",
@@ -374,7 +383,7 @@ impl Render for SetupDialog {
                             cx.emit(Dismissed);
                         })),
                     );
-                    footer = footer.child(
+                    others = others.child(
                         button(
                             "setup-server",
                             "Connect to a server instead",
@@ -389,7 +398,7 @@ impl Render for SetupDialog {
                         })),
                     );
                 }
-                footer = footer.child(div().flex_1()).child(if busy {
+                footer = footer.child(others).child(if busy {
                     disabled(create)
                 } else {
                     create.on_click(cx.listener(|this, _, _, cx| this.create(cx)))

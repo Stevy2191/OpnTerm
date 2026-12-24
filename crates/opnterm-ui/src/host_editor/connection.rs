@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Connection section: protocol, name and folder, address and port,
-//! how the host signs in, the sudo password, the device type and the SSH
-//! options (keepalive, agent forwarding, environment).
+//! The Basics (protocol, name and folder, address and port, how the host
+//! signs in, the sudo password) and the device type and SSH options.
 
 use opnterm_state::{device_choices_in, device_label_in, inherited_credential_card};
 
@@ -35,8 +34,8 @@ impl HostEditor {
                     if p == Protocol::Serial {
                         this.ports = opnterm_serial::list();
                     }
-                    if !opnterm_core::host_editor::sections_for(p).contains(&this.section) {
-                        this.section = Section::Connection;
+                    if !sections_for(this.target, p).contains(&this.section) {
+                        this.section = Section::Basics;
                     }
                     let port = this.form.port.clone();
                     this.port.update(cx, |f, cx| f.set_text(&port, cx));
@@ -65,7 +64,16 @@ impl HostEditor {
                 this.set_dropdown(None, cx);
             }),
         )];
-        for (id, path) in folder_choices(snap) {
+        // A folder can't go inside itself.
+        let inside = self
+            .folder
+            .as_ref()
+            .map(|f| opnterm_state::subtree(snap, f.id).0)
+            .unwrap_or_default();
+        for (id, path) in folder_choices(snap)
+            .into_iter()
+            .filter(|(id, _)| !inside.contains(id))
+        {
             folder_items.push(DropdownItem::new(
                 format!("{} \u{203a} {path}", ws.name),
                 self.form.folder == Some(id),
@@ -206,12 +214,16 @@ impl HostEditor {
         let mut modes = segments(theme).max_w_full();
         for m in CredentialMode::ALL
             .into_iter()
-            .filter(|m| !(ctx.defaults && *m == CredentialMode::JustThisHost))
+            .filter(|m| ctx.target == Target::Host || *m != CredentialMode::JustThisHost)
         {
             modes = modes.child(
                 segment(
                     SharedString::from(format!("cred-{m:?}")),
-                    m.label(),
+                    match m {
+                        CredentialMode::Inherit if ctx.target == Target::Many => "Leave as it is",
+                        CredentialMode::Inherit if ctx.target == Target::Defaults => "Ask",
+                        m => m.label(),
+                    },
                     mode == m,
                     true,
                     theme,
@@ -220,6 +232,7 @@ impl HostEditor {
             );
         }
         let body: AnyElement = match mode {
+            CredentialMode::Inherit if ctx.target == Target::Many => div().into_any_element(),
             CredentialMode::Inherit => {
                 let card = inherited_credential_card(&ctx.preview, snap, ws);
                 let folder = card.folder;
@@ -252,7 +265,7 @@ impl HostEditor {
                         button("edit-folder", "Edit folder", ButtonKind::Ghost, theme)
                             .text_size(px(12.0))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                FolderPanel::show(
+                                HostEditor::show_folder(
                                     this.data.clone(),
                                     this.modals.clone(),
                                     this.workspace,
@@ -384,55 +397,85 @@ impl HostEditor {
         switch_ctl(acc!(UseAgent, use_agent), &cur, true, ctx, theme, cx)
     }
 
-    /// The sudo password (host only) and the Fill sudo switch.
+    /// The sudo password: this one, or the one from the folder. Without
+    /// any, whether the login password is offered instead.
     pub(super) fn sudo_ctl(
         &mut self,
         ctx: &Ctx,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let set = self.form.settings.about.sudo_password.is_some();
-        let fill = self.fill_sudo_ctl(ctx, theme, cx);
-        // The password on its own line, then "Fill sudo prompts" with its
-        // switch and "from X", laid out like every other switch row.
-        let field = line()
-            .child(div().w(px(240.0)).child(self.sudo.clone()))
-            .when(set, |d| {
-                d.child(
-                    button("sudo-clear", "Remove", ButtonKind::Secondary, theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.form.settings.about.sudo_password = None;
-                            this.sudo.update(cx, |f, cx| f.set_text("", cx));
-                            cx.notify();
-                        }),
-                    ),
-                )
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .child(field)
-            .child(line().child(small("Fill sudo prompts", theme)).child(fill))
-            .into_any_element()
-    }
-
-    /// The Fill sudo switch (here and in Terminal).
-    pub(super) fn fill_sudo_ctl(
-        &mut self,
-        ctx: &Ctx,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let cur = self.form.settings.sudo_autofill.clone();
-        switch_ctl(
-            acc!(SudoAutofill, sudo_autofill),
-            &cur,
-            true,
-            ctx,
-            theme,
-            cx,
-        )
+        let own = self.form.settings.about.sudo_password.is_some()
+            || !self.sudo.read(cx).text().is_empty();
+        // Whose it would be without one here.
+        let mut without = ctx.preview.clone();
+        without.settings.about.sudo_password = None;
+        let chain = opnterm_core::inherit::folder_chain(&ctx.snap.folders, without.folder);
+        let above = opnterm_core::inherit::sudo_password_source(&without, &chain);
+        let mut col = div().flex().flex_col().gap(px(8.0));
+        // Host defaults hold no password: only the switch.
+        if ctx.target != Target::Defaults {
+            let hint = match (self.form.settings.about.sudo_password.is_some(), &above) {
+                (true, _) => "Saved. Type to replace it.",
+                (false, Some(_)) if ctx.target != Target::Many => {
+                    "From the folder. Type to change."
+                }
+                _ => "Sudo password",
+            };
+            self.sudo
+                .update(cx, |f, cx| f.set_placeholder(hint.to_string(), cx));
+            let note = match (&above, own) {
+                _ if ctx.target == Target::Many => None,
+                (_, true) => Some(
+                    line()
+                        .gap(px(8.0))
+                        .child(small(ctx.target.own_text(), theme))
+                        .child(
+                            super::rows::link(
+                                "sudo-clear",
+                                match &above {
+                                    Some(s) => back_text(s),
+                                    None => "Remove",
+                                },
+                                theme,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.form.settings.about.sudo_password = None;
+                                this.sudo.update(cx, |f, cx| f.set_text("", cx));
+                                cx.notify();
+                            })),
+                        )
+                        .into_any_element(),
+                ),
+                (Some(s), false) => {
+                    Some(small(from_text(s, &ctx.snap.folders), theme).into_any_element())
+                }
+                (None, false) => None,
+            };
+            col = col.child(
+                line()
+                    .child(div().w(px(260.0)).child(self.sudo.clone()))
+                    .children(note),
+            );
+        }
+        // A password saved here is offered: nothing more to choose.
+        if !own {
+            let text = match above {
+                Some(_) => "Offer it when sudo asks",
+                None => "Offer the login password when sudo asks",
+            };
+            let cur = self.form.settings.sudo_autofill.clone();
+            let sw = switch_ctl(
+                acc!(SudoAutofill, sudo_autofill),
+                &cur,
+                true,
+                ctx,
+                theme,
+                cx,
+            );
+            col = col.child(line().child(small(text, theme)).child(sw));
+        }
+        col.into_any_element()
     }
 
     pub(super) fn device_ctl(
@@ -488,7 +531,7 @@ impl HostEditor {
         )
     }
 
-    /// Agent forwarding (here and in Forwarding): one switch, one setting.
+    /// Agent forwarding.
     pub(super) fn agent_forwarding_ctl(
         &mut self,
         ctx: &Ctx,

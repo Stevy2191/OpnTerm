@@ -46,7 +46,6 @@ fn host(name: &str, workspace_id: Option<String>) -> HostInput {
         private_key: None,
         key_passphrase: None,
         jump_host_id: None,
-        on_server: None,
         about: None,
         credential_id: None,
         sections: None,
@@ -422,7 +421,6 @@ fn wait_screen(s: &opnterm_mobile::Session, want: &str) {
 
 #[test]
 fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
-    use opnterm_proto::server_sessions::Policy;
     let dir = tempfile::tempdir().unwrap();
     let key = b64(&[5u8; 32]);
     let server = Server::start_with(
@@ -447,34 +445,7 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
         let SignInOutcome::SignedIn(admin) = out.next else {
             panic!("signed in")
         };
-        let me = admin.session.user.id;
-        let shared = SharedSession::new(admin.session);
-        admin_set_settings(
-            &c,
-            &shared,
-            &opnterm_proto::AdminSettings {
-                account_unlock: None,
-                history_days: None,
-                session_limits: None,
-                registration_open: false,
-                require_2fa: false,
-                web_client: None,
-                server_sessions: Some(Policy { on: true }),
-                signin_animation: None,
-                update_check: None,
-                server_sessions_new_accounts: None,
-                discovery: None,
-                remember_days: None,
-                monitoring: None,
-                device_unlock: None,
-            },
-        )
-        .await
-        .unwrap();
-        admin_set_server_sessions(&c, &shared, me, true)
-            .await
-            .unwrap();
-        shared
+        SharedSession::new(admin.session)
     });
     let running = |rt: &tokio::runtime::Runtime| {
         rt.block_on(running_server_sessions(&c, &shared))
@@ -506,7 +477,6 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
             private_key: None,
             key_passphrase: None,
             jump_host_id: None,
-            on_server: Some(true),
             about: None,
             credential_id: None,
             sections: None,
@@ -546,42 +516,6 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
     wait_screen(&again, "> again");
     assert_eq!(running(&rt), 1);
     again.disconnect();
-
-    // Off: the phone connects itself, starting nothing on the server.
-    phone
-        .save_host(HostInput {
-            id: Some(id.clone()),
-            name: "switch".into(),
-            address: "127.0.0.1".into(),
-            port: Some(port),
-            protocol: "telnet".into(),
-            username: String::new(),
-            password: None,
-            network: NetworkChoice::Inherit,
-            workspace_id: None,
-            tmux: None,
-            private_key: None,
-            key_passphrase: None,
-            jump_host_id: None,
-            on_server: Some(false),
-            about: None,
-            credential_id: None,
-            sections: None,
-        })
-        .unwrap();
-    rt.block_on(async {
-        for s in running_server_sessions(&c, &shared).await.unwrap().sessions {
-            end_server_session(&c, &shared, s.id).await.unwrap();
-        }
-    });
-    let direct = phone
-        .clone()
-        .connect(id, 80, 24, std::sync::Arc::new(Quiet))
-        .unwrap();
-    wait_screen(&direct, "ready");
-    assert!(!direct.on_server());
-    assert_eq!(running(&rt), 0);
-    direct.disconnect();
 }
 
 /// The account's workspaces the server holds a key of, and whether the
@@ -752,4 +686,86 @@ fn the_phone_asks_before_handing_over() {
     link(&other, &server.base, "Phone B");
     other.sync_servers();
     assert_eq!(names(&other), [(EMAIL.to_string(), "router".to_string())]);
+}
+
+/// The server is put back to before an update: the phone asks once, sends
+/// nothing meanwhile, and after a yes has what the server has. What is only
+/// on the phone stays, and a copy of its data is kept.
+#[test]
+fn the_phone_asks_before_it_follows_a_server_that_went_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let older = tempfile::tempdir().unwrap();
+    let secret = random_secret();
+    let server = Server::start(dir.path(), &secret);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let addr = ServerAddress::parse(&server.base).unwrap();
+        let c = ServerClient::new(HttpTransport::new(&addr, false).unwrap());
+        let tok = JoinToken::Setup(server.setup_token.clone().unwrap());
+        create_account(&c, EMAIL, PW, "Mac", Some(tok))
+            .await
+            .unwrap();
+    });
+    let (phone_dir, phone) = phone();
+    let ws = link(&phone, &server.base, "Phone");
+    let id = phone.linked_servers()[0].id.clone();
+    phone.save_host(host("router", Some(ws.clone()))).unwrap();
+    phone.save_host(host("only here", None)).unwrap();
+    phone.sync_servers();
+    phone.answer_hand_over(id.clone(), true);
+    phone.sync_servers();
+    let before = names(&phone);
+    assert_eq!(phone.pending_went_back(id.clone()), None);
+
+    let server = server.restart(dir.path(), &secret, || {
+        replace_data(dir.path(), older.path());
+    });
+    phone.save_host(host("made since", Some(ws))).unwrap();
+    phone.sync_servers();
+    let newer = names(&phone);
+    assert_eq!((before.len(), newer.len()), (2, 3));
+
+    let server = server.restart(dir.path(), &secret, || put_back(older.path(), dir.path()));
+    phone.sync_servers();
+    let text = phone.pending_went_back(id.clone()).expect("a question");
+    assert!(
+        text.contains("was put back to how it was before an update on "),
+        "{text}"
+    );
+    assert_eq!(names(&phone), newer, "nothing changes before the answer");
+    let (_d2, other) = self::phone();
+    link(&other, &server.base, "Phone B");
+    other.sync_servers();
+    assert_eq!(names(&other).len(), 1, "and nothing was sent");
+
+    // "Not now": quiet, and the card offers the choice again.
+    phone.answer_went_back(id.clone(), false);
+    phone.sync_servers();
+    assert_eq!(phone.pending_went_back(id.clone()), None);
+    assert!(phone.linked_servers()[0].can_follow);
+    phone.ask_went_back_again(id.clone());
+    assert!(phone.pending_went_back(id.clone()).is_some());
+
+    phone.answer_went_back(id.clone(), true);
+    assert!(phone.sync_servers(), "the host list is to be reloaded");
+    assert_eq!(names(&phone), before);
+    let s = phone.linked_servers().remove(0);
+    assert_eq!((s.error, s.can_follow), (None, false));
+    assert_eq!(phone.pending_went_back(id), None);
+    let copies = std::fs::read_dir(phone_dir.path().join("before-rollback")).unwrap();
+    assert_eq!(copies.count(), 1);
+
+    // Both ways work again.
+    phone
+        .save_host(host(
+            "after",
+            Some(phone.linked_servers()[0].workspaces[0].id.clone()),
+        ))
+        .unwrap();
+    phone.sync_servers();
+    other.sync_servers();
+    assert_eq!(names(&other).len(), 2);
 }

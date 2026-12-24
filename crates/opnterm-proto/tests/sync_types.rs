@@ -77,6 +77,7 @@ fn push_and_pull_bodies_round_trip() {
         items: vec![item()],
         server_revision: 42,
         has_more: false,
+        rolled_back: None,
     };
     let s = serde_json::to_string(&res).unwrap();
     assert_eq!(serde_json::from_str::<PullResponse>(&s).unwrap(), res);
@@ -183,6 +184,7 @@ fn a_full_page_fits_the_body_and_response_caps() {
             .collect(),
         server_revision: u64::MAX,
         has_more: true,
+        rolled_back: None,
     };
     let len = serde_json::to_vec(&res).unwrap().len();
     assert!(len < 8 * 1024 * 1024, "{len}");

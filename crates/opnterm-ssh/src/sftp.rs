@@ -177,8 +177,16 @@ impl Remote {
             .map_err(|e| err("Could not rename", from, e))
     }
 
-    /// Deletes a file, or a folder with everything in it.
+    /// Deletes a file, or a folder with everything in it. A link to a folder
+    /// is only a link: what it points to stays.
     pub async fn remove(&self, path: &str, folder: bool) -> Result<(), SftpError> {
+        let folder = folder
+            && self
+                .session
+                .symlink_metadata(path)
+                .await
+                .map_err(|e| err("Could not delete", path, e))?
+                .is_dir();
         if !folder {
             return self
                 .session

@@ -33,6 +33,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{CredentialId, DestinationId, HostId, WorkspaceId};
+use crate::model::ConfigSave;
 use crate::output_name::{DATE_MARK, NameVars, TIME_MARK, expand};
 
 /// The pattern a new destination starts with.
@@ -205,6 +206,71 @@ pub fn check(d: &Destination) -> Result<(), String> {
     Ok(())
 }
 
+/// The folder of a [`ConfigSave`] as it is kept: trimmed, with `/` between
+/// its parts. It stays inside the destination.
+pub fn check_config_folder(folder: &str) -> Result<String, String> {
+    let f = folder.trim().replace('\\', "/");
+    if f.is_empty() {
+        return Ok(f);
+    }
+    let bad = f.contains(['{', '}'])
+        || f.chars().any(char::is_control)
+        || f.chars().count() > MAX_FIELD
+        || f.split('/').any(|p| matches!(p.trim(), "" | "." | ".."));
+    if bad {
+        return Err("Give a folder inside the destination, like Switch Configs/ATS.".into());
+    }
+    Ok(f)
+}
+
+/// The file name of a [`ConfigSave`] as it is kept: one name, with
+/// `{host}` in it, so that two switches never write the same file.
+pub fn check_config_name(name: &str) -> Result<String, String> {
+    let n = name.trim();
+    if n.is_empty() {
+        return Err("Give the files a name.".into());
+    }
+    if n.contains(['/', '\\']) || n.contains("..") {
+        return Err("The file name is one name: put folders in the folder field.".into());
+    }
+    if n.chars().count() > MAX_FIELD {
+        return Err("That is too long.".into());
+    }
+    if n.contains("{job}") || n.contains("{file}") {
+        return Err("Use {host}, {folder}, {date} or {time} in the file name.".into());
+    }
+    expand(n, &sample_vars())?;
+    if !n.contains("{host}") {
+        return Err("The file name needs {host}, so each switch gets its own file.".into());
+    }
+    Ok(n.to_string())
+}
+
+/// What `name` gives for an example switch, for under the field.
+pub fn config_name_example(name: &str) -> Result<String, String> {
+    let name = check_config_name(name)?;
+    let vars = NameVars {
+        host: "core-sw-01".into(),
+        ..sample_vars()
+    };
+    Ok(expand(&name, &vars)?.join("/"))
+}
+
+/// `d` for saving configs as `save` says: in its folder, under its name,
+/// and only when the config changed.
+pub fn config_destination(d: &Destination, save: &ConfigSave) -> Result<Destination, String> {
+    let folder = check_config_folder(&save.folder)?;
+    let name = check_config_name(&save.name)?;
+    Ok(Destination {
+        pattern: match folder.as_str() {
+            "" => name,
+            f => format!("{f}/{name}"),
+        },
+        only_changed: true,
+        ..d.clone()
+    })
+}
+
 /// `smb://nas/backups/switches` (`nas:4445` for another port) from what a
 /// person may paste: the server, the share and the path in it.
 pub fn parse_smb_url(text: &str) -> Option<(String, String, String)> {
@@ -281,6 +347,15 @@ impl Saved {
             },
             Saved::Unchanged { same_as } => format!("unchanged since {same_as}, not saved again"),
         }
+    }
+
+    /// [`Saved::describe`] as a line of its own: "Saved switches/....cfg".
+    pub fn line(&self) -> String {
+        let s = self.describe();
+        let mut c = s.chars();
+        c.next()
+            .map(|f| f.to_uppercase().chain(c).collect())
+            .unwrap_or_default()
     }
 }
 

@@ -28,6 +28,9 @@ pub struct ProfileDraft {
     pub rules: Vec<Rule>,
     /// Kept as it was (the editor has no fields for it yet).
     pub paging: Option<opnterm_highlight::Paging>,
+    /// Kept as they are: the editor does not show them (#161).
+    pub enable: Option<opnterm_highlight::Enable>,
+    pub config: Option<opnterm_highlight::ConfigCommand>,
 }
 
 impl ProfileDraft {
@@ -38,6 +41,8 @@ impl ProfileDraft {
             detect: p.detect.clone(),
             rules: p.rules.clone(),
             paging: p.paging.clone(),
+            enable: p.enable.clone(),
+            config: p.config.clone(),
         }
     }
 
@@ -49,6 +54,8 @@ impl ProfileDraft {
             detect: Vec::new(),
             rules: Vec::new(),
             paging: None,
+            enable: None,
+            config: None,
         }
     }
 
@@ -153,6 +160,8 @@ impl ProfileDraft {
             detect: self.detect.clone(),
             rules: self.rules.clone(),
             paging: self.paging.clone(),
+            enable: self.enable.clone(),
+            config: self.config.clone(),
         }
     }
 }

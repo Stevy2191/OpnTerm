@@ -7,7 +7,7 @@
 //! - **Sign-in passkeys** (#70), from any passkey manager, Bitwarden
 //!   included: the server checks the passkey and signs in; the vault stays
 //!   locked until the master password opens it. Added and removed in
-//!   Settings, Workspaces.
+//!   Settings, Account and security.
 //! - **Passkey unlock** (#91) for sign-in passkeys: once set up in this
 //!   browser, a passkey sign-in (or the passkey on the lock screen) opens
 //!   the vault too. The sealing is `opnterm_web_core::device_unlock`.
@@ -72,7 +72,7 @@ extern "C" {
 const DEVICE_GONE: &str = "Passkey unlock no longer works in this browser (the master password \
      was changed, the passkey was removed, an admin turned it off, or this site's data was \
      cleared), so it has been turned off. Use your master password; you can set it up again \
-     in Settings, Workspaces.";
+     in Settings, Account and security.";
 
 /// Unlock with the account was turned off (here, elsewhere, or by an
 /// admin).
@@ -89,7 +89,7 @@ enum Via {
 
 /// A sign-in passkey the server does not know (removed, or never added).
 const UNKNOWN_PASSKEY: &str = "That passkey is not one this server knows. Sign in with your \
-     master password, then add the passkey in Settings, Workspaces.";
+     master password, then add the passkey in Settings, Account and security.";
 
 /// Setting up failed for want of PRF, after the passkey manager had
 /// already saved the passkey.
@@ -98,7 +98,8 @@ const NO_PRF_SAVED: &str = "Your passkey manager made a passkey, but it can't un
      example). The passkey it saved under \u{201c}OpnTerm\u{201d} is no use here: delete it \
      there. Try again with your browser's or device's own passkeys (Google Password Manager, \
      iCloud Keychain, Windows Hello) or a security key. If the passkey manager offers no other \
-     choice, use \u{201c}Unlock with a sign-in passkey\u{201d} in Settings, Workspaces instead: \
+     choice, use \u{201c}Unlock with a sign-in passkey\u{201d} in Settings, Account and \
+     security instead: \
      it works with any passkey manager. Your master password keeps working.";
 
 /// Before setting up: which passkeys work.
@@ -106,7 +107,7 @@ const WHICH_PASSKEYS: &str = "It needs a passkey with the PRF feature: your brow
      device's own passkeys (Google Password Manager, iCloud Keychain, Windows Hello) or a \
      recent security key. Some passkey managers, such as Bitwarden, don't offer it yet: when \
      one offers to save the passkey, choose your browser or device instead. With Bitwarden, \
-     use \u{201c}Unlock with a sign-in passkey\u{201d} in Settings, Workspaces.";
+     use \u{201c}Unlock with a sign-in passkey\u{201d} in Settings, Account and security.";
 
 const STALE: &str = "Your master password was changed on another device, so the passkey set up \
                      in this browser no longer works and has been turned off. Use the new \
@@ -441,19 +442,25 @@ fn server_allows_account_unlock(ctx: Ctx) -> bool {
 }
 
 /// Asks the server whether unlock with the account is on for the account
-/// (the lock screen's button, Settings' row).
+/// (the lock screen's button, Settings' row). Call it once the server's
+/// info is here.
 async fn load_account_unlock(ctx: Ctx) {
     if !server_allows_account_unlock(ctx) {
         ctx.account_unlock.set(Some(false));
         return;
     }
-    let Some(a) = ctx.take_when_free().await else {
-        return;
-    };
-    let res = a.account_unlock_status().await;
-    ctx.put_back(a);
-    if let Ok(s) = res {
-        ctx.account_unlock.set(Some(s.on));
+    // A request that fails is tried again: the lock screen asks only once.
+    for wait in [1_000, 3_000, 0] {
+        let Some(a) = ctx.take_when_free().await else {
+            return;
+        };
+        let res = a.account_unlock_status().await;
+        ctx.put_back(a);
+        if let Ok(s) = res {
+            ctx.account_unlock.set(Some(s.on));
+            return;
+        }
+        browser::sleep_ms(wait).await;
     }
 }
 
@@ -552,8 +559,8 @@ pub fn SignInWithPasskey() -> impl IntoView {
                             "It unlocks the vault in this browser too. Or use your master \
                              password:"
                         } else {
-                            "From any passkey manager, once added in Settings, Workspaces. Then \
-                             your master password unlocks the vault. Or sign in with it:"
+                            "From any passkey manager, once added in Settings, Account and \
+                             security. Then your master password unlocks the vault. Or sign in with it:"
                         }}
                     </p>
                 </div>
@@ -610,10 +617,22 @@ pub fn UnlockWithPasskey() -> impl IntoView {
             </button>
         })
     };
-    // Unlock with the account: asked once the lock screen shows.
-    if ctx.account_unlock.get_untracked().is_none() && js_available() {
-        leptos::task::spawn_local(load_account_unlock(ctx));
-    }
+    // Unlock with the account: asked once the lock screen shows and the
+    // server's info is here (after a refresh the session can come first).
+    let asked = StoredValue::new(false);
+    Effect::new(move |_| {
+        let ready = ctx
+            .server
+            .with(|s| matches!(s, crate::text::ServerState::Ready(_)));
+        if ready
+            && !asked.get_value()
+            && ctx.account_unlock.get_untracked().is_none()
+            && js_available()
+        {
+            asked.set_value(true);
+            leptos::task::spawn_local(load_account_unlock(ctx));
+        }
+    });
     let account = move || {
         if ctx.account_unlock.get() != Some(true) || !js_available() {
             return None;
@@ -633,7 +652,29 @@ pub fn UnlockWithPasskey() -> impl IntoView {
             </button>
         })
     };
-    view! { {prf} {dev} {account} }
+    // No passkey opens this vault yet: say where to turn it on, or a person
+    // with a sign-in passkey wonders where its button is.
+    let hint = move || {
+        let off = ctx.account_unlock.get() == Some(false);
+        if !off || !js_available() || prf().is_some() || dev().is_some() {
+            return None;
+        }
+        let offered = ctx.server.with(|s| match s {
+            crate::text::ServerState::Ready(i) => {
+                i.account_unlock == Some(true) || i.device_unlock == Some(true)
+            }
+            _ => false,
+        });
+        offered.then(|| {
+            view! {
+                <p class="caption passkey-hint">
+                    "Want to unlock with a passkey? Unlock with your master password once, then \
+                     turn it on in Settings, Account and security."
+                </p>
+            }
+        })
+    };
+    view! { {prf} {dev} {account} {hint} }
 }
 
 /// Setting the passkey up or turning it off: a row in Settings, Account
@@ -835,7 +876,7 @@ pub fn PasskeySetting() -> impl IntoView {
     }
 }
 
-/// Sign-in passkeys (#70) in Settings, Workspaces: the list, adding one (with
+/// Sign-in passkeys (#70) in Settings, Account and security: the list, adding one (with
 /// the master password) and removing one.
 #[component]
 pub fn SignInPasskeys() -> impl IntoView {
@@ -1227,7 +1268,7 @@ fn server_allows_device_unlock(ctx: Ctx) -> Option<bool> {
 }
 
 /// Passkey unlock in this browser (#91), under the sign-in passkeys in
-/// Settings, Workspaces: turned on with the master password and one of them.
+/// Settings, Account and security: turned on with the master password and one of them.
 #[component]
 fn DeviceUnlockSetting(has_passkeys: Signal<bool>) -> impl IntoView {
     let ctx = expect_context::<Ctx>();

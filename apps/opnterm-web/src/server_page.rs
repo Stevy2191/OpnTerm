@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use leptos::prelude::*;
+use opnterm_web_core::browser;
 pub(crate) use opnterm_web_core::on_server::running_terminal;
 use opnterm_web_core::proto::server_sessions::RunningList;
 use opnterm_web_core::server::{self, Work};
@@ -114,12 +115,29 @@ pub(crate) fn net(ctx: Ctx) -> Option<Net> {
     })
 }
 
+/// Why something asked for was not done ([`net_when_free`] gave up).
+pub(crate) const BUSY: &str = "The page is busy. Try again.";
+
+/// [`net`], once a sync that has the account gives it back. What someone
+/// asks for uses this: it must not be lost because a sync is running.
+pub(crate) async fn net_when_free(ctx: Ctx) -> Option<Net> {
+    for _ in 0..100 {
+        if let Some(n) = net(ctx) {
+            return Some(n);
+        }
+        browser::sleep_ms(100).await;
+    }
+    None
+}
+
 /// Fetches "Running on the server" again.
 pub(crate) fn load_running(ctx: Ctx) {
-    let Some(net) = net(ctx) else { return };
     let on = ctx.on_server;
     // The answer can come after a lock or sign-out: try_set then drops it.
     leptos::task::spawn_local(async move {
+        let Some(net) = net_when_free(ctx).await else {
+            return;
+        };
         // Server sessions off, or the server out of reach: nothing shows.
         let list = server::running(&net).await.ok().map(|l| on.shown(l));
         let _ = on.running.try_set(list);
@@ -132,9 +150,11 @@ pub(crate) fn load_work(ctx: Ctx) {
     if ctx.hand_over.with_untracked(Option::is_some) {
         return;
     }
-    let Some(net) = net(ctx) else { return };
     let work = ctx.on_server.work;
     leptos::task::spawn_local(async move {
+        let Some(net) = net_when_free(ctx).await else {
+            return;
+        };
         // Server sessions off, or not allowed: nothing shows.
         let _ = work.try_set(server::work(&net).await.ok());
     });
@@ -315,8 +335,7 @@ pub(crate) fn ServerPage() -> impl IntoView {
             </p>
             <Show when=move || !on.offered()>
                 <p class="muted">
-                    "This server runs nothing for you: an admin turns server sessions on in \
-                     Settings, Server sessions."
+                    "Nothing here yet."
                 </p>
             </Show>
             <crate::approvals_view::ApprovalsSection />

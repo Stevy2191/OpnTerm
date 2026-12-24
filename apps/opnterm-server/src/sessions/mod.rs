@@ -21,26 +21,18 @@ mod screen;
 pub mod tunnels;
 mod work;
 
-use crate::api::{AdminUser, ApiJson, AuthUser, State};
+use crate::api::{AdminUser, AuthUser, State};
 use crate::error::AppError;
-use crate::{db, now};
+use crate::now;
 use axum::Json;
-use axum::extract::{Path, State as S};
+use axum::extract::State as S;
 use opnterm_proto::hub::{self, SealedWorkspaceKey};
-use opnterm_proto::server_sessions::{
-    self as ss, AllowRequest, LogEntry, LogResponse, Policy, Status, Target,
-};
-use opnterm_proto::{B64, Empty, ErrorCode};
+use opnterm_proto::server_sessions::{self as ss, LogEntry, LogResponse, Status, Target};
+use opnterm_proto::{B64, ErrorCode};
 use opnterm_vault::WorkspaceKey;
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 use zeroize::Zeroizing;
-
-/// The settings key of the admin's switch. The name is from when there were
-/// two levels, so a server set up then keeps its choice.
-pub const ON_SETTING: &str = "server_sessions_per_session";
-/// New accounts may use server sessions.
-pub const NEW_ACCOUNTS_SETTING: &str = "server_sessions_new_accounts";
 
 /// What the log's `level` column says now; older rows have the levels.
 const LOG_LEVEL: &str = "hub";
@@ -147,21 +139,6 @@ pub fn spawn_sweeper(state: State) {
     });
 }
 
-/// Monitoring's switch (#83): on unless an admin turned it off.
-pub const MONITORING_SETTING: &str = "monitoring";
-
-/// Whether monitoring is on (it also needs server sessions on).
-pub fn monitoring_on(c: &rusqlite::Connection) -> Result<bool, AppError> {
-    db::get_setting_or(c, MONITORING_SETTING, true)
-}
-
-/// Server sessions as an admin set them.
-pub fn read_policy(c: &rusqlite::Connection) -> Result<Policy, AppError> {
-    Ok(Policy {
-        on: db::get_setting(c, ON_SETTING)?,
-    })
-}
-
 /// Where a target connects, for the log.
 pub(crate) fn place(t: &Target) -> Option<(String, u16)> {
     Some((t.address.clone(), t.port))
@@ -203,24 +180,22 @@ pub(crate) async fn log(
         .await
 }
 
-/// Whether the account may use server sessions here: on for the server and
-/// for the account.
+/// Whether the server works for the account: always, unless an admin
+/// disabled it (or it is gone).
 pub(crate) async fn permitted(state: &State, uid: &str) -> Result<bool, AppError> {
     let uid = uid.to_string();
-    let (policy, allowed) = state
+    state
         .db
         .call(move |c| {
-            let allowed: Option<bool> = c
-                .query_row(
-                    "SELECT server_sessions FROM users WHERE id = ?1 AND disabled = 0",
-                    [&uid],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            Ok((read_policy(c)?, allowed.unwrap_or(false)))
+            Ok(c.query_row(
+                "SELECT 1 FROM users WHERE id = ?1 AND disabled = 0",
+                [&uid],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
         })
-        .await?;
-    Ok(allowed && policy.on)
+        .await
 }
 
 /// Refused unless [`permitted`].
@@ -228,86 +203,30 @@ pub(crate) async fn allowed(state: &State, uid: &str) -> Result<(), AppError> {
     if permitted(state, uid).await? {
         return Ok(());
     }
-    Err(AppError::Api(
-        ErrorCode::ServerSessionsOff,
-        "server sessions are not on for your account on this server",
-    ))
+    Err(AppError::code(ErrorCode::AccountDisabled))
 }
 
-/// `GET /v1/server-sessions`.
-pub async fn status(S(state): S<State>, user: AuthUser) -> Result<Json<Status>, AppError> {
-    let uid = user.uid.clone();
-    let (policy, allowed) = state
-        .db
-        .call(move |c| {
-            let allowed: bool = c.query_row(
-                "SELECT server_sessions FROM users WHERE id = ?1",
-                [&uid],
-                |r| r.get(0),
-            )?;
-            Ok((read_policy(c)?, allowed))
-        })
-        .await?;
+/// `GET /v1/server-sessions`: the server's key. `on` and `allowed` are for
+/// apps from when an admin could switch them off.
+pub async fn status(S(state): S<State>, _user: AuthUser) -> Result<Json<Status>, AppError> {
     Ok(Json(Status {
-        on: policy.on,
-        allowed,
+        on: true,
+        allowed: true,
         key: Some(B64(state.sessions_key.public.to_vec())),
     }))
 }
 
-/// `PUT /v1/admin/users/{id}/server-sessions`. Taking it away ends
-/// what the server runs for the account at once.
-pub async fn set_allowed(
-    S(state): S<State>,
-    _admin: AdminUser,
-    Path(id): Path<String>,
-    ApiJson(req): ApiJson<AllowRequest>,
-) -> Result<Json<Empty>, AppError> {
-    let id = Uuid::parse_str(&id)
-        .map_err(|_| AppError::code(ErrorCode::NotFound))?
-        .to_string();
-    let uid = id.clone();
-    let changed = state
-        .db
-        .call(move |c| {
-            Ok(c.execute(
-                "UPDATE users SET server_sessions = ?2 WHERE id = ?1",
-                params![uid, req.allowed],
-            )?)
-        })
-        .await?;
-    if changed == 0 {
-        return Err(AppError::code(ErrorCode::NotFound));
-    }
-    if !req.allowed {
-        state
-            .live
-            .end_user(&id, "an admin took server sessions away from your account");
-        state.tunnels.stop_user(&id);
-        state.monitor.forget_user(&id);
-    } else {
-        tunnels::start_user(&state, &id).await;
-    }
-    tracing::info!(
-        "server sessions {} for an account",
-        if req.allowed { "allowed" } else { "taken away" }
-    );
-    Ok(Json(Empty {}))
-}
-
-/// `GET /v1/admin/server-sessions-log`: the newest events, newest first.
-pub async fn read_log(
-    S(state): S<State>,
-    _admin: AdminUser,
-) -> Result<Json<LogResponse>, AppError> {
+/// `GET /v1/admin/server-sessions-log`: the newest events of the asker's
+/// own account, newest first.
+pub async fn read_log(S(state): S<State>, admin: AdminUser) -> Result<Json<LogResponse>, AppError> {
     let entries = state
         .db
-        .call(|c| {
+        .call(move |c| {
             let mut st = c.prepare(
                 "SELECT at, user_id, email, host, event, address, port, detail
-                 FROM server_sessions_log ORDER BY id DESC LIMIT ?1",
+                 FROM server_sessions_log WHERE user_id = ?2 ORDER BY id DESC LIMIT ?1",
             )?;
-            let rows = st.query_map([LOG_PAGE], |r| {
+            let rows = st.query_map(params![LOG_PAGE, admin.0.uid], |r| {
                 Ok((
                     r.get::<_, i64>(0)?,
                     r.get::<_, String>(1)?,

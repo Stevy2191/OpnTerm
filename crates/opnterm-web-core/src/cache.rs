@@ -11,7 +11,7 @@
 
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::repo::workspace_info_id;
-use opnterm_core::sync_store::SkippedKinds;
+use opnterm_core::sync_store::{RollbackNote, SkippedKinds};
 use opnterm_core::workspace_key::{WorkspaceKeyRecord, workspace_key_id};
 use opnterm_proto::{B64, PullResponse};
 use opnterm_sync::{Envelope, SyncError, envelope, open_kept};
@@ -53,6 +53,9 @@ pub struct ItemCache {
     /// (see `SkippedKinds`). Older caches have none.
     #[serde(default)]
     pub skipped: Option<SkippedKinds>,
+    /// Which rollback of the server this browser has settled.
+    #[serde(default)]
+    pub rollback: RollbackNote,
     /// Deleted workspaces the server still has to be told to remove (#131).
     #[serde(default)]
     pub removing: BTreeSet<Uuid>,
@@ -68,6 +71,7 @@ impl ItemCache {
             pending: BTreeMap::new(),
             notices: BTreeMap::new(),
             skipped: None,
+            rollback: RollbackNote::default(),
             removing: BTreeSet::new(),
         }
     }
@@ -229,6 +233,7 @@ mod tests {
             items,
             server_revision,
             has_more,
+            rolled_back: None,
         }
     }
 

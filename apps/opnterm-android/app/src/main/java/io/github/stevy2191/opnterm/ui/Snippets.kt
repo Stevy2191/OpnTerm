@@ -331,7 +331,7 @@ internal fun SendSnippetDialog(
     val values = remember(snippet.id) { snippet.placeholders.associateWith { mutableStateOf("") } }
     var all by remember { mutableStateOf(false) }
     val ready = values.values.all { it.value.isNotEmpty() }
-    AlertDialog(
+    FormDialog(
         onDismissRequest = onDismiss,
         title = { Text(snippet.name) },
         text = {
@@ -395,7 +395,7 @@ internal fun SnippetEditor(
     val allSnippets by state.snippets.collectAsStateWithLifecycle()
     val ws = snippet?.workspaceId ?: workspaceId ?: workspaces.firstOrNull()?.id
     val wsHosts = allHosts.filter { it.workspaceId == ws }.sortedBy { it.name.lowercase() }
-    AlertDialog(
+    FormDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (snippet == null) "New snippet" else "Edit snippet") },
         text = {

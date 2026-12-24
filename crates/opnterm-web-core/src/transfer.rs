@@ -11,6 +11,8 @@
 use std::cell::Cell;
 
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
+use opnterm_core::files::{FileEntry, remote_join};
+use opnterm_core::zip_stream::ZipStream;
 use opnterm_ssh::sftp::{CHUNK, Remote, err};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wasm_bindgen::JsCast;
@@ -230,6 +232,108 @@ pub async fn download(
             Err(e)
         }
     }
+}
+
+/// Copies `items` of the server folder `dir` into `saver` as one .zip:
+/// files, and folders with everything in them (links inside folders are
+/// left out, as in every folder copy). `progress` gets the bytes of the
+/// files so far.
+pub async fn download_zip(
+    remote: &Remote,
+    dir: &str,
+    items: &[FileEntry],
+    mut saver: Saver,
+    progress: &dyn Fn(u64),
+    cancel: &Cell<bool>,
+) -> Result<u64, String> {
+    match write_zip(remote, dir, items, &mut saver, progress, cancel).await {
+        Ok(n) => saver.finish().await.map(|_| n),
+        Err(e) => {
+            saver.abort().await;
+            Err(e)
+        }
+    }
+}
+
+async fn write_zip(
+    remote: &Remote,
+    dir: &str,
+    items: &[FileEntry],
+    saver: &mut Saver,
+    progress: &dyn Fn(u64),
+    cancel: &Cell<bool>,
+) -> Result<u64, String> {
+    let mut zip = ZipStream::new();
+    let mut done = 0u64;
+    let mut buf = vec![0u8; CHUNK];
+    for item in items {
+        if cancel.get() {
+            return Err(CANCELLED.to_string());
+        }
+        let root = remote_join(dir, &item.name);
+        // Every file to copy: its path on the server, and in the archive.
+        let mut files = Vec::new();
+        if item.is_folder() {
+            check_path(&item.name)?;
+            saver.write(&zip.folder(&item.name, item.modified)).await?;
+            for (rel, size) in remote.walk(&root).await.map_err(|e| e.0)? {
+                let name = format!("{}/{rel}", item.name);
+                check_path(&name)?;
+                match size {
+                    Some(_) => files.push((remote_join(&root, &rel), name, size, None)),
+                    None => saver.write(&zip.folder(&name, None)).await?,
+                }
+            }
+        } else {
+            check_path(&item.name)?;
+            files.push((root, item.name.clone(), item.size, item.modified));
+        }
+        for (path, name, size, modified) in files {
+            if cancel.get() {
+                return Err(CANCELLED.to_string());
+            }
+            let mut src = remote.open_read(&path).await.map_err(|e| e.0)?;
+            let copied = async {
+                saver.write(&zip.start_file(&name, size, modified)).await?;
+                loop {
+                    if cancel.get() {
+                        return Err(CANCELLED.to_string());
+                    }
+                    let n = src
+                        .read(&mut buf)
+                        .await
+                        .map_err(|e| err("Could not read", &path, e).0)?;
+                    if n == 0 {
+                        break;
+                    }
+                    zip.data(&buf[..n]);
+                    saver.write(&buf[..n]).await?;
+                    done += n as u64;
+                    progress(done);
+                }
+                saver.write(&zip.end_file()?).await
+            }
+            .await;
+            let _ = src.shutdown().await;
+            copied?;
+        }
+    }
+    saver.write(&zip.finish()).await?;
+    Ok(done)
+}
+
+/// Refuses a path a server could use to write outside the folder the
+/// archive is opened in.
+fn check_path(path: &str) -> Result<(), String> {
+    if path
+        .split('/')
+        .any(|p| p.is_empty() || p == "." || p == "..")
+    {
+        return Err(format!(
+            "\u{201c}{path}\u{201d} can't be put in an archive."
+        ));
+    }
+    Ok(())
 }
 
 /// Copies a picked or dropped file to the server as `path` (replacing it),

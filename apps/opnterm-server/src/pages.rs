@@ -49,13 +49,16 @@ fn page(public_url: &str, kind: &str, token: &str) -> Response {
 <style>
 body {{ font: 16px/1.5 -apple-system, system-ui, sans-serif; max-width: 36rem; margin: 3rem auto; padding: 0 1rem; color: #1d1d1f; background: #fff; }}
 code {{ display: block; padding: .6rem .8rem; background: #f2f2f4; border-radius: 6px; word-break: break-all; }}
-@media (prefers-color-scheme: dark) {{ body {{ color: #e8e8ea; background: #1c1c1e; }} code {{ background: #2c2c2e; }} }}
+@media (prefers-color-scheme: dark) {{ body {{ color: #e8e8ea; background: #1c1c1e; }} code {{ background: #2c2c2e; }} a {{ color: #8ab4f8; }} }}
 </style>
 </head>
 <body>
 <h1>{title}</h1>
 <p>{intro} Your keys are made on your own device; this server never sees your
 master password.</p>
+<p>So that it can connect for you, also with your devices off, this server can read the
+hosts and logins in server workspaces, once you hand them to it. Local workspaces stay
+on your device.</p>
 <p><a href="{web}">Create the account in this browser</a></p>
 <p>Or in the OpnTerm app:</p>
 <ol>
@@ -136,5 +139,27 @@ mod tests {
             super::escape("<a href='x'>&\""),
             "&lt;a href=&#39;x&#39;&gt;&amp;&quot;"
         );
+    }
+
+    #[tokio::test]
+    async fn the_setup_page_says_what_the_server_can_read() {
+        for kind in ["setup", "invite"] {
+            let b = super::page("https://opnterm.example.net", kind, "abc").into_body();
+            let b = axum::body::to_bytes(b, 1 << 20).await.unwrap();
+            let t = String::from_utf8(b.to_vec()).unwrap().replace('\n', " ");
+            assert!(t.contains("never sees your master password"));
+            assert!(t.contains(
+                "can read the hosts and logins in server workspaces, once you hand them to it"
+            ));
+            assert!(t.contains("Local workspaces stay on your device"));
+            // Links are readable on the dark page too.
+            let dark = t.split("prefers-color-scheme: dark").nth(1).unwrap();
+            assert!(
+                dark.split("</style>")
+                    .next()
+                    .unwrap()
+                    .contains("a { color: ")
+            );
+        }
     }
 }

@@ -4,20 +4,24 @@
 //! macOS uses ⌘ for every app shortcut, so all Ctrl keys reach the terminal.
 //! Elsewhere (Linux) Ctrl alone belongs to the terminal as well (Ctrl+C,
 //! Ctrl+D, Ctrl+W, …), so app shortcuts use Ctrl+Shift, like GNOME Terminal
-//! and Konsole; tab switching also accepts Ctrl+PageUp/PageDown.
+//! and Konsole; tab switching also accepts Ctrl+PageUp/PageDown,
+//! and Ctrl+Alt+1-9 goes to a tab by its number.
 
 use gpui::{KeyBinding, Menu, MenuItem};
 use opnterm_ui::{
     AddWorkspace, BackUpOpnTerm, CloseTab, Copy, ExportWorkspace, Find, FocusDashboardFilter,
-    FocusHostSearch, ImportHosts, ImportSshConfig, LockVault, NewLocalTab, NextTab, OpenDashboard,
-    OpenDiscovery, OpenDockerTool, OpenFilesHere, OpenNmap, OpenRuns, OpenScripts,
-    OpenSerialConsole, OpenServer, OpenServicesTool, OpenSettings, OpenTmuxSessions, Paste,
-    PreviousTab, Quit, RestoreFromBackup, SaveTabAsHost, ScanNetwork, SplitDown, SplitRight,
-    SwitchAccount, ToggleSidebar, ToggleSnippets, ZoomIn, ZoomOut, ZoomReset,
+    FocusHostSearch, FocusPaneAbove, FocusPaneBelow, FocusPaneLeft, FocusPaneRight, GoToTab,
+    ImportHosts, ImportSshConfig, LockVault, NewLocalTab, NextTab, OpenDashboard, OpenDiscovery,
+    OpenDockerTool, OpenFilesHere, OpenNmap, OpenRuns, OpenScripts, OpenSerialConsole, OpenServer,
+    OpenServicesTool, OpenSettings, OpenTmuxSessions, Paste, PreviousTab, Quit, RestoreFromBackup,
+    SaveTabAsHost, ScanNetwork, SplitDown, SplitRight, SwitchAccount, ToggleFullPane,
+    ToggleSharedKeyboard, ToggleSidebar, ToggleSnippets, ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Key context of the terminal view; its bindings only apply there.
 const TERMINAL: Option<&str> = Some("Terminal");
+/// Anywhere but in a text field, where Ctrl+Shift+arrows select words.
+const NOT_TYPING: Option<&str> = Some("!TextField");
 /// Key context of the Dashboard tab.
 const DASHBOARD: Option<&str> = Some("Dashboard");
 
@@ -62,6 +66,21 @@ fn mac_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-0", OpenDashboard, None),
         KeyBinding::new("cmd-shift-n", OpenDiscovery, None),
         KeyBinding::new("cmd-f", FocusDashboardFilter, DASHBOARD),
+        KeyBinding::new("cmd-alt-left", FocusPaneLeft, None),
+        KeyBinding::new("cmd-alt-right", FocusPaneRight, None),
+        KeyBinding::new("cmd-alt-up", FocusPaneAbove, None),
+        KeyBinding::new("cmd-alt-down", FocusPaneBelow, None),
+        KeyBinding::new("cmd-shift-enter", ToggleFullPane, None),
+        KeyBinding::new("cmd-alt-k", ToggleSharedKeyboard, None),
+        KeyBinding::new("cmd-1", GoToTab(1), None),
+        KeyBinding::new("cmd-2", GoToTab(2), None),
+        KeyBinding::new("cmd-3", GoToTab(3), None),
+        KeyBinding::new("cmd-4", GoToTab(4), None),
+        KeyBinding::new("cmd-5", GoToTab(5), None),
+        KeyBinding::new("cmd-6", GoToTab(6), None),
+        KeyBinding::new("cmd-7", GoToTab(7), None),
+        KeyBinding::new("cmd-8", GoToTab(8), None),
+        KeyBinding::new("cmd-9", GoToTab(9), None),
     ]
 }
 
@@ -103,6 +122,21 @@ fn other_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-)", OpenDashboard, None),
         KeyBinding::new("ctrl-shift-n", OpenDiscovery, None),
         KeyBinding::new("ctrl-shift-f", FocusDashboardFilter, DASHBOARD),
+        KeyBinding::new("ctrl-shift-left", FocusPaneLeft, NOT_TYPING),
+        KeyBinding::new("ctrl-shift-right", FocusPaneRight, NOT_TYPING),
+        KeyBinding::new("ctrl-shift-up", FocusPaneAbove, NOT_TYPING),
+        KeyBinding::new("ctrl-shift-down", FocusPaneBelow, NOT_TYPING),
+        KeyBinding::new("ctrl-shift-enter", ToggleFullPane, None),
+        KeyBinding::new("ctrl-alt-k", ToggleSharedKeyboard, None),
+        KeyBinding::new("ctrl-alt-1", GoToTab(1), None),
+        KeyBinding::new("ctrl-alt-2", GoToTab(2), None),
+        KeyBinding::new("ctrl-alt-3", GoToTab(3), None),
+        KeyBinding::new("ctrl-alt-4", GoToTab(4), None),
+        KeyBinding::new("ctrl-alt-5", GoToTab(5), None),
+        KeyBinding::new("ctrl-alt-6", GoToTab(6), None),
+        KeyBinding::new("ctrl-alt-7", GoToTab(7), None),
+        KeyBinding::new("ctrl-alt-8", GoToTab(8), None),
+        KeyBinding::new("ctrl-alt-9", GoToTab(9), None),
     ]
 }
 
@@ -129,6 +163,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::separator(),
                 MenuItem::action("Split Right", SplitRight),
                 MenuItem::action("Split Down", SplitDown),
+                MenuItem::action("Shared Keyboard", ToggleSharedKeyboard),
                 MenuItem::separator(),
                 MenuItem::action("Open Files Here", OpenFilesHere),
                 MenuItem::action("tmux Sessions", OpenTmuxSessions),
@@ -182,6 +217,12 @@ pub fn app_menus() -> Vec<Menu> {
             items: vec![
                 MenuItem::action("Show Previous Tab", PreviousTab),
                 MenuItem::action("Show Next Tab", NextTab),
+                MenuItem::separator(),
+                MenuItem::action("Go to Pane on the Left", FocusPaneLeft),
+                MenuItem::action("Go to Pane on the Right", FocusPaneRight),
+                MenuItem::action("Go to Pane Above", FocusPaneAbove),
+                MenuItem::action("Go to Pane Below", FocusPaneBelow),
+                MenuItem::action("Pane Fills Window", ToggleFullPane),
             ],
         },
     ]
@@ -195,8 +236,8 @@ mod tests {
     fn bindings_parse() {
         // KeyBinding::new panics on a malformed keystroke; both tables are
         // built on every platform so the macOS one is checked here too.
-        assert_eq!(mac_bindings().len(), 27);
-        assert_eq!(other_bindings().len(), 32);
+        assert_eq!(mac_bindings().len(), 42);
+        assert_eq!(other_bindings().len(), 47);
         assert_eq!(app_menus().len(), 5);
     }
 

@@ -51,29 +51,11 @@ fn server_as(
     assert_eq!(st, 200, "{reg}");
     let a = access(&reg);
     let me = Uuid::parse_str(reg["user"]["id"].as_str().unwrap()).unwrap();
-    switch(&s, &a, true);
-    let (st, v) = s.put_auth(
-        &format!("/v1/admin/users/{me}/server-sessions"),
-        &a,
-        &json!({"allowed": true}),
-    );
-    assert_eq!(st, 200, "{v}");
     (s, admin, a, me)
 }
 
 fn server(dir: &std::path::Path) -> (Server, String, Uuid) {
     server_with(dir, &[])
-}
-
-/// The admin's "Server sessions" switch.
-fn switch(s: &Server, a: &str, on: bool) {
-    let (st, v) = s.put_auth(
-        "/v1/admin/settings",
-        a,
-        &json!({"registration_open": true, "require_2fa": false,
-                "server_sessions": {"on": on}}),
-    );
-    assert_eq!(st, 200, "{v}");
 }
 
 fn schedules(s: &Server, a: &str) -> Vec<Value> {
@@ -926,27 +908,6 @@ fn upgrading_drops_kept_credentials() {
 }
 
 #[test]
-fn a_server_with_server_sessions_off_keeps_them_off() {
-    let dir = tempfile::tempdir().unwrap();
-    let secret = random_secret();
-    let (s, admin, a, _) = server_as(dir.path(), &secret, &[]);
-    switch(&s, &a, false);
-    s.stop();
-    db(dir.path())
-        .execute_batch(&format!(
-            "{KEPT}
-             INSERT INTO settings (key, value) VALUES ('server_sessions_stored', 'false');
-             PRAGMA user_version = 26;"
-        ))
-        .unwrap();
-    let s = Server::start(dir.path(), &secret);
-    let (st, v) = s.post("/v1/login", &admin.login_body());
-    assert_eq!(st, 200, "{v}");
-    let (_, v) = s.get_auth("/v1/admin/settings", &access(&v));
-    assert_eq!(v["server_sessions"], json!({"on": false}));
-}
-
-#[test]
 fn the_migration_keeps_runs() {
     let dir = tempfile::tempdir().unwrap();
     let secret = random_secret();
@@ -1015,104 +976,6 @@ fn the_migration_keeps_runs() {
     ] {
         assert_eq!(count(dir.path(), t), 0, "{t}");
     }
-}
-
-#[test]
-fn turning_server_sessions_off_stops_the_work_and_keeps_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let (s, a, me) = server_with(
-        dir.path(),
-        &[
-            ("OPNTERM_TUNNELS_LOOPBACK_ONLY", "true"),
-            ("OPNTERM_TUNNELS_PORTS", "21310-21311"),
-        ],
-    );
-    let m = moved::Moved::new(&s, &a, me);
-    let at = probed();
-    m.trust(&s, &a, at.port, &at.fingerprint);
-    let host = m.ssh(&s, &a, at.port);
-    let up = m.snippet(&s, &a, "Up", "uptime");
-    assert_eq!(make_schedule(&s, &a, host, up, 60).0, 200);
-    let (st, v) = s.put_auth(
-        &format!("/v1/server-sessions/tunnels/{host}"),
-        &a,
-        &json!({"forwards": [{"to_host": "127.0.0.1", "to_port": echo_server()}]}),
-    );
-    assert_eq!(st, 200, "{v}");
-    let port = v["tunnels"][0]["port"].as_u64().unwrap() as u16;
-    wait_for("the tunnel", 15, || echoes(port));
-    wait_for("a check", 15, || samples(&s, &a, host) > 0);
-    let allow = |on: bool| {
-        let path = format!("/v1/admin/users/{me}/server-sessions");
-        assert_eq!(s.put_auth(&path, &a, &json!({"allowed": on})).0, 200);
-    };
-    allow(false);
-    wait_for("the tunnel to stop", 15, || !echoes(port));
-    std::thread::sleep(Duration::from_millis(1000));
-    let had = samples(&s, &a, host);
-    db(dir.path())
-        .execute("UPDATE scheduled_snippets SET next_run = 1", [])
-        .unwrap();
-    three_ticks();
-    assert_eq!(samples(&s, &a, host), had);
-    assert_eq!(count(dir.path(), "snippet_runs"), 0);
-    // Nothing was lost: given back, it all goes on.
-    allow(true);
-    wait_for("the tunnel again", 15, || echoes(port));
-    wait_for("a check again", 15, || samples(&s, &a, host) > had);
-    assert_eq!(schedules(&s, &a).len(), 1);
-}
-
-#[test]
-fn the_admin_switch_turns_everything_off() {
-    let dir = tempfile::tempdir().unwrap();
-    let (s, a, me) = server_with(
-        dir.path(),
-        &[
-            ("OPNTERM_TUNNELS_LOOPBACK_ONLY", "true"),
-            ("OPNTERM_TUNNELS_PORTS", "21314-21315"),
-        ],
-    );
-    let m = moved::Moved::new(&s, &a, me);
-    let at = probed();
-    m.trust(&s, &a, at.port, &at.fingerprint);
-    let host = m.ssh(&s, &a, at.port);
-    let (st, v) = s.put_auth(
-        &format!("/v1/server-sessions/tunnels/{host}"),
-        &a,
-        &json!({"forwards": [{"to_host": "127.0.0.1", "to_port": echo_server()}]}),
-    );
-    assert_eq!(st, 200, "{v}");
-    let port = v["tunnels"][0]["port"].as_u64().unwrap() as u16;
-    wait_for("the tunnel", 15, || echoes(port));
-    wait_for("a check", 15, || samples(&s, &a, host) > 0);
-    let up = m.snippet(&s, &a, "Up", "uptime");
-    assert_eq!(make_schedule(&s, &a, host, up, 60).0, 200);
-    switch(&s, &a, false);
-    let off = |(st, v): (u16, Value), what: &str| {
-        let got = (st, v["code"].as_str());
-        assert_eq!(got, (403, Some("server_sessions_off")), "{what}: {v}");
-    };
-    off(
-        s.post_auth(
-            "/v1/server-sessions/start",
-            &a,
-            &json!({"host": host, "kind": "files"}),
-        ),
-        "start",
-    );
-    off(make_schedule(&s, &a, host, up, 60), "a new schedule");
-    // What is set up stays listed, so it can still be seen and removed.
-    assert_eq!(schedules(&s, &a).len(), 1);
-    wait_for("the tunnel to stop", 15, || !echoes(port));
-    // A check under way may still store its sample.
-    std::thread::sleep(Duration::from_millis(1000));
-    let had = count(dir.path(), "metrics_samples");
-    three_ticks();
-    assert_eq!(count(dir.path(), "metrics_samples"), had);
-    // On again: it all goes on.
-    switch(&s, &a, true);
-    wait_for("the tunnel again", 15, || echoes(port));
 }
 
 #[test]
@@ -1277,31 +1140,6 @@ fn the_metrics_say_why_a_host_is_not_checked() {
     );
     assert!(
         v.get("not_checking").is_none() && v.get("monitoring_off").is_none(),
-        "{v}"
-    );
-    // Monitoring turned off by an admin (#83): said apart, and in the
-    // server's info; the other settings stay as they were.
-    let monitoring = |on: bool| {
-        let (st, v) = s.put_auth(
-            "/v1/admin/settings",
-            &a,
-            &json!({"registration_open": true, "require_2fa": false, "monitoring": on}),
-        );
-        assert_eq!((st, &v["monitoring"]), (200, &json!(on)), "{v}");
-        s.get_auth("/v1/metrics", &a).1
-    };
-    let v = monitoring(false);
-    assert_eq!(v["monitoring_off"], true, "{v}");
-    assert!(v.get("not_checking").is_none(), "{v}");
-    assert_eq!(s.get("/v1/info").1["monitoring"], false);
-    assert!(monitoring(true).get("monitoring_off").is_none());
-    // With the account not allowed, the server says so.
-    let path = format!("/v1/admin/users/{me}/server-sessions");
-    assert_eq!(s.put_auth(&path, &a, &json!({"allowed": false})).0, 200);
-    let (st, v) = s.get_auth("/v1/metrics", &a);
-    assert_eq!(
-        (st, &v["not_checking"]),
-        (200, &json!("not_allowed")),
         "{v}"
     );
 }

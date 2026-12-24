@@ -162,6 +162,41 @@ fn single_char(s: &str) -> Option<char> {
     it.next().is_none().then_some(c)
 }
 
+/// What a key press typed (see [`typed`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Typed {
+    /// What the key says.
+    Key,
+    /// This text, whatever key it came with.
+    Text(String),
+    /// This named key, sent as text by a program.
+    Named(&'static str),
+    /// Nothing yet: a dead key waits for its letter.
+    Composing,
+}
+
+/// What a key press really typed on a Mac (#146). `key_char` is worked out
+/// from the key's number and the keyboard layout; `event_text` is what the
+/// event itself carries. Programs that type for you (text expanders,
+/// password managers, remote control) send their text with key number 0, the
+/// A key, so `key_char` alone turns all of it into "a". Elsewhere there is
+/// no `event_text`, and the key is taken as it is.
+pub fn typed(key_char: Option<&str>, event_text: Option<&str>) -> Typed {
+    let (Some(ch), Some(text)) = (key_char, event_text) else {
+        return Typed::Key;
+    };
+    // Arrows, function keys and the like, as AppKit numbers them.
+    let special = |c: char| ('\u{f700}'..='\u{f8ff}').contains(&c);
+    match text {
+        "" => Typed::Composing,
+        t if t == ch => Typed::Key,
+        "\r" | "\n" | "\r\n" if !ch.contains(['\r', '\n']) => Typed::Named("enter"),
+        "\t" => Typed::Named("tab"),
+        t if single_char(t).is_some_and(|c| c.is_control() || special(c)) => Typed::Key,
+        t => Typed::Text(t.to_string()),
+    }
+}
+
 /// Encodes a UI keystroke for the pty. `key` is the key name (`"a"`,
 /// `"enter"`, `"space"`, `"f5"`, …) and `key_char` the text it would type
 /// (`"A"` for shift-a, `"ß"` for option-s on macOS).

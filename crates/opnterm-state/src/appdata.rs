@@ -21,6 +21,7 @@ use opnterm_core::model::{
 use opnterm_core::repo::{
     KnownHostEntry, WorkspaceInfo, WorkspaceRepo, WorkspaceSnapshot, workspace_info_id,
 };
+use opnterm_core::save_login::{self, Changed, SaveOffer, TypedLogin};
 use opnterm_core::server_session::ServerSessionRecord;
 use opnterm_core::store::{RecordKind, Store, StoreError};
 use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord};
@@ -738,6 +739,74 @@ impl AppData {
             }
         }
         Ok(())
+    }
+
+    /// Before this device takes the data of a server that went back: a copy
+    /// of its whole database next to it (`before-rollback/`; the newest
+    /// three stay). `None` for a database in memory.
+    pub fn copy_before_following(&self) -> Result<Option<std::path::PathBuf>, DataError> {
+        let Some(dir) = (self.store.path()).and_then(|p| Some(p.parent()?.join("before-rollback")))
+        else {
+            return Ok(None);
+        };
+        let io = |e: std::io::Error| {
+            DataError::Store(StoreError::Corrupt(format!(
+                "cannot write {}: {e}",
+                dir.display()
+            )))
+        };
+        std::fs::create_dir_all(&dir).map_err(io)?;
+        let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S%.3fZ");
+        let to = dir.join(format!("opnterm-{stamp}.db"));
+        self.store.copy_to(&to)?;
+        let mut all: Vec<_> = std::fs::read_dir(&dir)
+            .map_err(io)?
+            .filter_map(|e| Some(e.ok()?.path()))
+            .filter(|p| p.extension().is_some_and(|e| e == "db"))
+            .collect();
+        // Named by time.
+        all.sort();
+        for old in all.iter().rev().skip(3) {
+            let _ = std::fs::remove_file(old);
+        }
+        Ok(Some(to))
+    }
+
+    /// The workspaces a server that went back knows nothing of
+    /// (`RoundReport::vanished`): gone from this device, before
+    /// [`Self::sync_pull_done`] could name them again. Returns what the
+    /// caller has tabs of.
+    pub fn drop_vanished(
+        &mut self,
+        a: AccountId,
+        vanished: &[WorkspaceId],
+    ) -> Result<Vec<RemovedWorkspace>, DataError> {
+        let mut removed = Vec::new();
+        for ws in vanished {
+            if self.ws_account.get(ws) != Some(&a) {
+                continue;
+            }
+            if let Some(w) = self.workspace(*ws) {
+                removed.push(RemovedWorkspace {
+                    id: *ws,
+                    name: w.name.clone(),
+                    hosts: self
+                        .snapshot(*ws)
+                        .map(|s| s.hosts.iter().map(|h| h.id).collect())
+                        .unwrap_or_default(),
+                });
+            }
+            self.store.remove_workspace(*ws)?;
+            opnterm_vault::biometric::forget(ws.0);
+            self.pending_delete.remove(ws);
+            self.workspaces.retain(|w| w.id != *ws);
+            self.headers.remove(ws);
+            self.ws_account.remove(ws);
+            self.snapshots.remove(ws);
+            self.unlock_gen.remove(ws);
+            self.revision += 1;
+        }
+        Ok(removed)
     }
 
     /// The account's workspaces whose deletion (made here or on another
@@ -1524,6 +1593,29 @@ impl AppData {
 
     pub fn save_folder(&mut self, f: &Folder) -> Result<(), DataError> {
         self.write(f.workspace, |r| r.save_folder(f))
+    }
+
+    /// Where the login of `host`, asked for when connecting, can be saved
+    /// (`None`: nowhere, or its workspace is locked).
+    pub fn offer_to_save_login(&self, host: HostId) -> Option<SaveOffer> {
+        self.workspaces().iter().find_map(|w| {
+            let s = self.snapshot(w.id)?;
+            save_login::offer(host, &s.hosts, &s.folders, w)
+        })
+    }
+
+    /// Saves a login that worked where the user chose. False: the host or
+    /// its folder is gone, or its workspace was locked meanwhile.
+    pub fn save_typed_login(&mut self, login: &TypedLogin) -> Result<bool, DataError> {
+        let changed = self.workspaces().iter().find_map(|w| {
+            let s = self.snapshot(w.id)?;
+            save_login::with_login(login, &s.hosts, &s.folders)
+        });
+        match changed {
+            Some(Changed::Host(h)) => self.save_host(&h).map(|()| true),
+            Some(Changed::Folder(f)) => self.save_folder(&f).map(|()| true),
+            None => Ok(false),
+        }
     }
 
     pub fn save_credential(&mut self, c: &Credential) -> Result<(), DataError> {

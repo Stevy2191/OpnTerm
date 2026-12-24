@@ -81,15 +81,22 @@ fn remember_days(server: &ServerState) -> u32 {
 /// and the page was not opened from an invitation.
 async fn resume(ctx: Ctx) {
     if ctx.join.get_untracked().is_some() {
+        ctx.starting.set(false);
         return;
     }
-    // Sign-in waits ("Signing in…") until this is known, so nobody types
-    // into a form the lock screen is about to replace.
+    // Neither screen shows until this is known, or sign-in, with its
+    // passkey button, would flash by before the lock screen. A server that
+    // takes long gets the sign-in screen, still waiting ("Signing in…").
+    leptos::task::spawn_local(async move {
+        browser::sleep_ms(8_000).await;
+        ctx.starting.set(false);
+    });
     ctx.busy.set(true);
     let res = opnterm_web_core::account::resume(&client(), client, &browser::origin()).await;
     if let Ok(Some(a)) = res {
         ctx.resumed(a).await;
     }
+    ctx.starting.set(false);
     ctx.busy.set(false);
 }
 
@@ -165,17 +172,20 @@ pub(crate) struct Ctx {
     /// Sign out as soon as the account is back.
     sign_out_when_back: StoredValue<bool>,
     pub(crate) screen: RwSignal<Screen>,
+    /// The page has just opened and it is not known yet whether this
+    /// browser is still signed in.
+    starting: RwSignal<bool>,
     pub(crate) busy: RwSignal<bool>,
     pub(crate) error: RwSignal<Option<String>>,
     /// A button for the error showing now (the text it belongs to, so a
     /// later error never shows it): opens the host editor where the fix
     /// is.
     pub(crate) error_fix: RwSignal<Option<(String, WorkspaceId, PlanFix)>>,
-    /// The tab the next host editor opens on (then back to General).
-    pub(crate) editor_tab: StoredValue<usize>,
     /// Why the workspaces are not handed to the server (#131), and whether
     /// the person said "Not now".
     pub(crate) hand_over: RwSignal<Option<(String, bool)>>,
+    /// The tabs open before the page was refreshed, offered again (#150).
+    pub(crate) reopen: RwSignal<Option<opnterm_web_core::open_tabs::SavedTabs>>,
     /// The question is open (or waits for another one to close).
     asking_hand_over: StoredValue<bool>,
     /// A short note in the status bar ("Address copied").
@@ -194,6 +204,9 @@ pub(crate) struct Ctx {
     pub(crate) filter: RwSignal<String>,
     pub(crate) expanded: RwSignal<HashSet<FolderId>>,
     pub(crate) selected: RwSignal<Option<Sel>>,
+    /// Hosts chosen together (Ctrl/Cmd-click, Shift-click, their tick
+    /// boxes), all of one workspace; none: just `selected`.
+    pub(crate) chosen: RwSignal<Option<(WorkspaceId, Vec<HostId>)>>,
     pub(crate) pane: RwSignal<Pane>,
     /// The open dialogs (editors), the newest on top.
     pub(crate) dialogs: RwSignal<Vec<crate::modal::Dialog>>,
@@ -276,13 +289,9 @@ impl Ctx {
             .map(|(_, ws, f)| (ws, f))
     }
 
-    /// Opens the host editor where `fix` is.
+    /// Opens the host editor, whose first page has what `fix` names.
     fn open_fix(self, ws: WorkspaceId, fix: PlanFix) {
         self.error.set(None);
-        self.editor_tab.set_value(match fix {
-            PlanFix::Credential(_) => 0,
-            PlanFix::ConnectThrough(_) => 5,
-        });
         crate::frame::open_in(
             self,
             ws,
@@ -307,11 +316,12 @@ impl Ctx {
             lock_when_back: StoredValue::new(false),
             sign_out_when_back: StoredValue::new(false),
             screen: RwSignal::new(Screen::SignIn),
+            starting: RwSignal::new(true),
             busy: RwSignal::new(false),
             error: RwSignal::new(None),
             error_fix: RwSignal::new(None),
-            editor_tab: StoredValue::new(0),
             hand_over: RwSignal::new(None),
+            reopen: RwSignal::new(None),
             asking_hand_over: StoredValue::new(false),
             note: RwSignal::new(None),
             signin_note: RwSignal::new(None),
@@ -322,6 +332,7 @@ impl Ctx {
             filter: RwSignal::new(String::new()),
             expanded: RwSignal::new(HashSet::new()),
             selected: RwSignal::new(None),
+            chosen: RwSignal::new(None),
             pane: RwSignal::new(Pane::Empty),
             dialogs: RwSignal::new(Vec::new()),
             side_open: RwSignal::new(false),
@@ -426,6 +437,7 @@ impl Ctx {
         self.dialogs.set(Vec::new());
         crate::modal::dismiss_question();
         self.selected.set(None);
+        self.chosen.set(None);
         self.menu.set(None);
         self.filter.set(String::new());
         self.expanded.set(HashSet::new());
@@ -789,6 +801,7 @@ impl Ctx {
         crate::notices::forget();
         crate::approvals::forget(a.user().id).await;
         crate::history::forget(a.user().id).await;
+        crate::reopen::forget(self);
         drop(a);
         self.clear_clipboard_now();
         self.reset_view();
@@ -908,6 +921,7 @@ fn watch_activity(ctx: Ctx) {
     // Approvals (#110): read every minute while unlocked.
     crate::approvals::start(ctx);
     crate::history::start(ctx);
+    crate::reopen::start(ctx);
     // Changes from other devices, as the apps pick them up (every minute
     // while unlocked).
     set_interval(
@@ -1029,6 +1043,9 @@ pub fn App() -> impl IntoView {
                             })}
                         </p>
                     })}
+                    <Show when=in_vault>
+                        <crate::reopen::Reopen />
+                    </Show>
                     <div class="work">
                         <Show when=page_shown>
                             <crate::frame::Page />
@@ -1057,6 +1074,11 @@ pub fn App() -> impl IntoView {
                         <p class="banner err" role="alert">{move || ctx.error.get()}</p>
                     </Show>
                     {move || match ctx.screen.get() {
+                        Screen::SignIn if ctx.starting.get() => view! {
+                            // Shows only when it takes a while (style.css).
+                            <p class="muted starting" role="status">"Connecting\u{2026}"</p>
+                        }
+                        .into_any(),
                         Screen::SignIn => view! { <SignIn /> }.into_any(),
                         Screen::Forgot => view! { <crate::recover::ForgotPassword /> }.into_any(),
                         Screen::Create => view! { <crate::join::CreateAccount /> }.into_any(),

@@ -12,6 +12,7 @@
 //! does not expose them); they come back when the program redraws.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener};
 use alacritty_terminal::grid::{Dimensions, Row};
@@ -23,6 +24,11 @@ use opnterm_proto::server_sessions::Size;
 
 /// Longest title kept.
 const MAX_TITLE: usize = 200;
+/// The most output kept as it came for a session's first viewer.
+const MAX_START: usize = 64 * 1024;
+/// How long after its start a session's first viewer gets it. Later, the
+/// host no longer waits for answers to what it asked.
+const START_FOR: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Default)]
 struct Listener {
@@ -72,6 +78,9 @@ pub struct Screen {
     term: Term<Listener>,
     parser: Processor,
     title: Arc<Mutex<Option<String>>>,
+    /// The output so far as it came, until the first viewer has it.
+    start: Option<Vec<u8>>,
+    started: Instant,
 }
 
 impl Screen {
@@ -91,11 +100,31 @@ impl Screen {
             term: Term::new(config, &dims, listener),
             parser: Processor::new(),
             title,
+            start: Some(Vec::new()),
+            started: Instant::now(),
+        }
+    }
+
+    /// What the next viewer to attach is sent. The first one of a session
+    /// that just started gets its output as it came, as from a connection
+    /// of its own: what its tab showed before stays, and its terminal
+    /// answers what the host asked. Anyone else gets a [`Self::snapshot`].
+    pub fn first_view(&mut self) -> Vec<u8> {
+        match self.start.take() {
+            Some(start) if self.started.elapsed() < START_FOR => start,
+            _ => self.snapshot(),
         }
     }
 
     /// Feeds output from the host.
     pub fn advance(&mut self, bytes: &[u8]) {
+        if let Some(start) = &mut self.start {
+            if start.len() + bytes.len() <= MAX_START {
+                start.extend_from_slice(bytes);
+            } else {
+                self.start = None;
+            }
+        }
         self.parser.advance(&mut self.term, bytes);
     }
 
@@ -380,6 +409,31 @@ mod tests {
                     .to_string()
             })
             .collect()
+    }
+
+    /// A new session in a tab that already shows something (Enter
+    /// reconnects) must not wipe it: its first viewer gets the output as
+    /// it came, without the reset a snapshot begins with.
+    #[test]
+    fn the_first_viewer_gets_the_output_as_it_came() {
+        let mut s = Screen::new(size(20, 4), 100);
+        s.advance(b"Welcome\r\n");
+        s.advance(b"$ ");
+        assert_eq!(s.first_view(), b"Welcome\r\n$ ");
+        // Everyone after gets the screen.
+        s.advance(b"ls\r\n");
+        assert_eq!(s.first_view(), s.snapshot());
+        // Too much came before anyone looked: the screen.
+        let mut s = Screen::new(size(20, 4), 100);
+        for _ in 0..=MAX_START / 8 {
+            s.advance(b"a line\r\n");
+        }
+        assert_eq!(s.first_view(), s.snapshot());
+        // So is a session nobody looked at for a while.
+        let mut s = Screen::new(size(20, 4), 100);
+        s.advance(b"$ ");
+        s.started -= START_FOR;
+        assert_eq!(s.first_view(), s.snapshot());
     }
 
     #[test]

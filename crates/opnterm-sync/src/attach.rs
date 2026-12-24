@@ -142,6 +142,7 @@ async fn pump(
     mut input: mpsc::Receiver<SessionInput>,
 ) {
     let mut ended: Option<String> = None;
+    let mut how = CloseReason::Exited(None);
     let reason = loop {
         tokio::select! {
             m = ws.next() => match m {
@@ -152,7 +153,13 @@ async fn pump(
                     }
                 }
                 Some(Ok(Message::Text(t))) => {
-                    if let Ok(Notice::Ended { reason }) = serde_json::from_str(&t) {
+                    if let Ok(Notice::Ended {
+                        reason,
+                        status,
+                        lost,
+                    }) = serde_json::from_str(&t)
+                    {
+                        how = CloseReason::on_server(&reason, status, lost);
                         ended = Some(reason);
                     }
                 }
@@ -194,7 +201,7 @@ async fn pump(
             let _ = events
                 .send(SessionEvent::Data(ended_line(&why).into_bytes().into()))
                 .await;
-            CloseReason::Exited(None)
+            how
         }
         Ended::Detached => CloseReason::Exited(None),
         Ended::Lost(why) => CloseReason::Error(why),

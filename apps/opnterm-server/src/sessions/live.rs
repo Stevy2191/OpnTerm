@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use axum::Json;
@@ -25,8 +25,10 @@ use axum::extract::{Path, State as S};
 use bytes::Bytes;
 use opnterm_core::hub_target::TargetUse;
 use opnterm_core::session::{CloseReason, SessionEvent, SessionInput, TermSize};
+use opnterm_core::terminal_behaviour::connection_lost;
 use opnterm_proto::server_sessions::{
-    Kind, Protocol, Running as RunningInfo, RunningList, Size, StartRequest, StartResponse, Target,
+    Kind, Notice, Protocol, Running as RunningInfo, RunningList, Size, StartRequest, StartResponse,
+    Target,
 };
 use opnterm_proto::{Empty, ErrorCode};
 use opnterm_ssh::client::SshClient;
@@ -136,6 +138,9 @@ pub struct Running {
     stop: watch::Sender<Option<String>>,
     /// Has ended, and why.
     ended: watch::Sender<Option<String>>,
+    /// The shell's exit status, and whether the host's connection was lost;
+    /// set before `ended` says it.
+    how: OnceLock<(Option<i32>, bool)>,
 }
 
 impl Running {
@@ -151,6 +156,16 @@ impl Running {
             active: self.active.load(Ordering::Relaxed),
             viewers: self.viewers.load(Ordering::Relaxed),
             title: self.terminal.as_ref().and_then(|t| lock(&t.screen).title()),
+        }
+    }
+
+    /// The notice a viewer gets when the session ended for `reason`.
+    pub fn ended_notice(&self, reason: String) -> Notice {
+        let (status, lost) = self.how.get().copied().unwrap_or_default();
+        Notice::Ended {
+            reason,
+            status,
+            lost,
         }
     }
 
@@ -170,6 +185,12 @@ impl Running {
                 false
             }
         });
+    }
+
+    /// Whether it was asked to end: the host may take a few seconds to
+    /// close it, and nobody attaches to it meanwhile.
+    pub fn ending(&self) -> bool {
+        self.stop.borrow().is_some()
     }
 
     /// Follows whether the session has ended.
@@ -316,12 +337,12 @@ impl Live {
         lock(&self.inner).running.values().cloned().collect()
     }
 
-    /// The account's sessions, oldest first.
+    /// The account's sessions, oldest first, without those being ended.
     pub fn of(&self, user: &str) -> Vec<Arc<Running>> {
         let mut v: Vec<_> = lock(&self.inner)
             .running
             .values()
-            .filter(|r| r.user == user)
+            .filter(|r| r.user == user && !r.ending())
             .cloned()
             .collect();
         v.sort_by_key(|r| (r.started, r.id));
@@ -402,23 +423,19 @@ pub async fn sweep(state: &State) {
     let allowed = state
         .db
         .call(|c| {
-            let policy = super::read_policy(c)?;
-            let mut st =
-                c.prepare("SELECT id FROM users WHERE server_sessions = 1 AND disabled = 0")?;
+            let mut st = c.prepare("SELECT id FROM users WHERE disabled = 0")?;
             let ids = st
                 .query_map([], |r| r.get::<_, String>(0))?
                 .collect::<Result<std::collections::HashSet<_>, _>>()?;
-            Ok((policy, ids))
+            Ok(ids)
         })
         .await;
-    let Ok((policy, users)) = allowed else {
+    let Ok(users) = allowed else {
         return;
     };
     for r in running {
-        if !policy.on {
-            r.end("an admin turned server sessions off");
-        } else if !users.contains(&r.user) {
-            r.end("your account may no longer use server sessions");
+        if !users.contains(&r.user) {
+            r.end("the account was disabled");
         }
     }
 }
@@ -448,7 +465,16 @@ async fn run_terminal(state: State, r: Arc<Running>, mut events: mpsc::Receiver<
                     s.advance(&d);
                     let _ = term.output.send(d);
                 }
-                Some(SessionEvent::Closed { reason }) => break close_text(&reason),
+                Some(SessionEvent::Closed { reason }) => {
+                    let _ = r.how.set((
+                        match reason {
+                            CloseReason::Exited(status) => status,
+                            _ => None,
+                        },
+                        connection_lost(&reason),
+                    ));
+                    break close_text(&reason);
+                }
                 None => break "the session ended".into(),
             },
             _ = stop.changed() => {
@@ -725,6 +751,7 @@ pub async fn start(
         _hops: opened.hops,
         stop,
         ended,
+        how: OnceLock::new(),
     });
     state.live.insert(r.clone());
     drop(reserved);
@@ -801,6 +828,7 @@ mod tests {
             _hops: vec![],
             stop,
             ended,
+            how: OnceLock::new(),
         })
     }
 
@@ -880,7 +908,8 @@ mod tests {
         assert!(a.stop.borrow().is_some() && b.stop.borrow().is_none());
         live.end_every("off");
         assert_eq!(b.stop.borrow().as_deref(), Some("off"));
-        assert_eq!(live.of("a").len(), 1);
         assert!(live.get("b", a.id).is_none(), "only the owner sees it");
+        // Asked to end: not one to attach to while the host closes it.
+        assert!(live.of("a").is_empty() && live.get("a", a.id).is_some());
     }
 }

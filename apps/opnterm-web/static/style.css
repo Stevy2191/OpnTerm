@@ -101,6 +101,9 @@ button:disabled { opacity: 0.6; cursor: default; }
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .content { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .content > .banner { margin: 12px 16px 0; display: flex; align-items: center; gap: 8px; }
+.content > .banner.reopen { border: 1px solid var(--border); background: var(--card); }
+.content > .banner.reopen span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.content > .banner button.small { flex: none; }
 .content > .banner button.link { margin-left: auto; color: inherit; font-size: calc(16px * var(--z)); }
 .icon-btn {
   background: transparent; border: 0; color: var(--muted); padding: 4px 6px;
@@ -139,6 +142,7 @@ button:disabled { opacity: 0.6; cursor: default; }
 }
 .ws-choice:hover { background: var(--hover); }
 .ws-choice.current { font-weight: 600; }
+.ws-new { color: var(--muted); }
 .ws-check { width: 14px; flex: none; color: var(--accent); }
 /* Quick connect: the search reads as an address (user@host:port). */
 .quick-connect {
@@ -148,13 +152,6 @@ button:disabled { opacity: 0.6; cursor: default; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .quick-connect:hover { background: var(--hover); }
-/* Add workspace… under the workspaces (#96). */
-.add-workspace {
-  display: block; width: 100%; margin: 10px 0 4px; padding: 6px 10px; border: 0;
-  border-radius: 6px; background: transparent; color: var(--muted); text-align: left;
-  font-size: calc(12px * var(--z)); cursor: pointer;
-}
-.add-workspace:hover { background: var(--hover); color: var(--text); }
 .quick-connect .mono { color: var(--accent); font-size: calc(11px * var(--z)); }
 .ws-head {
   display: flex; align-items: center; gap: 6px; padding: 14px 8px 4px;
@@ -568,6 +565,10 @@ button:disabled { opacity: 0.6; cursor: default; }
   margin: 4px -22px -22px; padding: 14px 22px; border-top: 1px solid var(--border);
 }
 .screen-brand { text-align: center; }
+/* While the page asks whether this browser is still signed in: said only
+   when that takes a while. */
+.starting { text-align: center; opacity: 0; animation: starting 0.2s 0.7s forwards; }
+@keyframes starting { to { opacity: 1; } }
 .screen-brand .brand { font-size: calc(22px * var(--z)); }
 .screen-note { text-align: center; margin: 0; }
 
@@ -778,10 +779,6 @@ p.caption { margin: 0; }
   min-width: 18px; padding: 0 5px; border-radius: 999px; font-size: calc(11px * var(--z)); line-height: 18px;
   background: var(--err); color: var(--bg); text-align: center;
 }
-.tag-server {
-  margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: calc(10.5px * var(--z)); font-weight: 500;
-  border: 1px solid var(--accent); color: var(--accent); vertical-align: 1px;
-}
 .running-list { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 8px; }
 .running-list h3 { font-size: calc(13px * var(--z)); margin: 4px 0 6px; }
 .list-toggle { all: unset; cursor: pointer; display: flex; align-items: center; gap: 6px; width: 100%; font: inherit; }
@@ -874,6 +871,15 @@ label.file input { padding: 4px; }
 .crumb-sep { color: var(--muted); padding: 0 2px; }
 .crumb-edit { flex: 1; align-self: stretch; background: transparent; border: 0; cursor: text; min-width: 20px; }
 .files-nav .path input { height: 30px; padding: 0 10px; font-size: calc(12.5px * var(--z)); }
+/* Where a login typed at the sign-in question is saved. */
+.save-login { display: flex; flex-direction: column; gap: 6px; }
+.save-login .seg { flex: 1; background: none; border: 0; color: var(--muted); padding: 6px 10px; border-radius: 6px; }
+.save-login .seg.on { background: var(--selected); color: var(--text); font-weight: 600; }
+
+/* In a narrow pane the search and the sort go under the path. */
+.files-wrap.files-narrow .files-nav { flex-wrap: wrap; }
+.files-wrap.files-narrow .files-nav .crumbs, .files-wrap.files-narrow .files-nav .path { min-width: 240px; }
+.files-wrap.files-narrow .files-search { flex: 1; }
 .files-search { width: 180px; flex: none; height: 30px; padding: 0 10px; }
 .files-sort { width: 140px; flex: none; height: 30px; padding: 0 8px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -908,7 +914,7 @@ button.link:hover { text-decoration: underline; }
 .chev-btn.d3 { margin-left: 42px; } .chev-btn.d4 { margin-left: 56px; }
 .chev-btn.d5 { margin-left: 70px; } .chev-btn.d6 { margin-left: 84px; }
 .chev-btn.d7 { margin-left: 98px; } .chev-btn.d8 { margin-left: 112px; }
-.listing { flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; border: 2px solid transparent; }
+.listing { container: files-list / inline-size; flex: 1; min-width: 0; overflow: auto; display: flex; flex-direction: column; border: 2px solid transparent; }
 .listing.dropping { border-color: var(--accent); border-style: dashed; background: var(--selected); }
 .listing > .err, .listing > .muted { margin: 8px 12px 0; }
 .naming { gap: 8px; margin: 10px 12px 0; border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
@@ -917,7 +923,19 @@ button.link:hover { text-decoration: underline; }
   text-align: left; font-weight: 500; color: var(--muted); padding: 5px 12px; position: sticky; top: 0;
   font-size: calc(11.5px * var(--z)); background: var(--bg); border-bottom: 1px solid var(--border);
 }
-.ftable th:nth-child(2) { width: 72px; } .ftable th:nth-child(3) { width: 150px; } .ftable th:nth-child(4) { width: 100px; }
+.ftable th:nth-child(3) { width: 72px; } .ftable th:nth-child(4) { width: 150px; } .ftable th:nth-child(5) { width: 100px; }
+/* The name stays; the rest goes as the list gets narrower (#148). */
+@container files-list (max-width: 520px) {
+  .ftable th:nth-child(5), .ftable td:nth-child(5) { display: none; }
+}
+@container files-list (max-width: 430px) {
+  .ftable th:nth-child(4), .ftable td:nth-child(4) { display: none; }
+}
+@container files-list (max-width: 260px) {
+  .ftable th:nth-child(3), .ftable td:nth-child(3) { display: none; }
+}
+.ftable .ftick { width: 34px; padding: 0 0 0 12px; }
+.ftable .ftick input { display: block; width: 14px; height: 14px; margin: 0; padding: 0; accent-color: var(--accent); cursor: pointer; }
 .ftable td { height: 28px; padding: 0 12px; vertical-align: middle; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .frow { cursor: default; user-select: none; }
 .frow:hover td { background: var(--hover); }
@@ -933,6 +951,7 @@ button.link:hover { text-decoration: underline; }
   flex: none; padding: 5px 12px; color: var(--muted); border-top: 1px solid var(--border);
   font-size: calc(11.5px * var(--z));
 }
+.files-clear { margin: 0 14px 0 8px; font-size: inherit; }
 .transfers { flex: none; max-height: 40%; overflow: auto; padding: 10px 14px; border-top: 1px solid var(--border); background: var(--sidebar); }
 .transfers-head { display: flex; align-items: center; gap: 12px; }
 .transfers-head h3 { margin: 0; font-size: calc(13px * var(--z)); }
@@ -1417,20 +1436,28 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .discovery-page { display: flex; flex-direction: column; gap: 14px; }
 .discovery-page h1 { margin: 0; }
 .discovery-page > .card { margin: 0; }
-.disc-scan, .disc-inventory, .disc-schedules { display: flex; flex-direction: column; gap: 10px; }
+.disc-scan, .disc-schedules { display: flex; flex-direction: column; gap: 10px; }
 .disc-scan .bridge-note { margin: 0; }
-.disc-scan-form {
-  display: grid; gap: 10px; align-items: end;
-  grid-template-columns: minmax(220px, 1fr) auto;
-}
+/* One line, as in the app: the network box, Scan, Options and how it goes;
+   then the filter, Columns and Export. */
+.disc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.disc-bar > .spacer { flex: 1; }
+.disc-scan-form { display: flex; flex-flow: row nowrap; align-items: center; gap: 10px; }
+.disc-scan-form .disc-targets { width: 280px; }
+.disc-scan-form .disc-targets input { font-family: var(--mono); }
 .disc-go { flex-wrap: nowrap; }
 .disc-progress { display: flex; align-items: center; gap: 8px; }
 .disc-progress .meter { width: 160px; }
 .disc-lines { margin: 0; padding-left: 18px; }
-.disc-inventory { flex-direction: row; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
-.disc-inventory .spacer { flex: 1; }
-.disc-inventory .field { min-width: 220px; }
-.disc-inventory .disc-filter { min-width: 200px; }
+.disc-inventory { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.disc-inventory select { width: auto; max-width: 220px; }
+.disc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.disc-tools #disc-filter { width: 220px; }
+/* The squares, and the chips to their right. */
+.disc-overview { display: flex; align-items: flex-start; gap: 18px; }
+.disc-overview:empty { display: none; }
+.disc-overview .disc-squares { flex: 0 1 auto; min-width: 0; }
+.disc-overview .disc-chips { flex: 1 1 240px; }
 .disc-main { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
 .disc-table-card { padding: 0; overflow: hidden; }
 .disc-empty { padding: 16px; margin: 0; }
@@ -1460,7 +1487,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .disc-table .col-status .dot { margin-right: 6px; }
 .dot.off { --c: var(--border); }
 .disc-table .col-name .known { display: block; }
-.disc-badge { font-size: calc(11px * var(--z)); padding: 0 6px; }
+.disc-badge { font-size: calc(11px * var(--z)); padding: 0 6px; margin-left: 6px; }
 .disc-badge.new { color: var(--ok); }
 .disc-badge.changed { color: var(--warn); }
 .disc-badge.gone { color: var(--muted); }
@@ -1489,7 +1516,9 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
   .disc-details { position: static; }
 }
 @media (max-width: 720px) {
-  .disc-scan-form { grid-template-columns: 1fr; }
+  .disc-scan-form { flex-wrap: wrap; width: 100%; }
+  .disc-scan-form .disc-targets { width: 100%; }
+  .disc-overview { flex-direction: column; gap: 10px; }
   .disc-table .col-mac, .disc-table .col-vendor, .disc-table .col-first_seen,
   .disc-table .col-last_seen { display: none; }
 }
@@ -1499,6 +1528,7 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 .disc-head { display: flex; align-items: flex-end; gap: 12px; }
 .disc-head .grow { flex: 1; }
 .disc-views .field { margin: 0; }
+.disc-views .caption { display: none; }
 .disc-switches { display: flex; flex-direction: column; gap: 10px; }
 .disc-card-head { display: flex; align-items: center; gap: 8px; }
 .disc-card-head h2 { margin: 0; }
@@ -2156,16 +2186,30 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 .pane-card.focused { border-color: var(--accent); }
 .pane-head {
   height: var(--pane-header-h); flex: none; display: flex; align-items: center; gap: 6px;
-  padding: 0 4px 0 8px; background: var(--bg); color: var(--muted);
+  padding: 0 4px 0 0; background: var(--bg); color: var(--muted);
   font-size: calc(11.5px * var(--z)); border-bottom: 1px solid var(--border); user-select: none;
 }
 .pane-card.focused .pane-head { background: var(--card); color: var(--text); }
-.pane-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pane-close, .pane-kbd {
-  width: 18px; height: 18px; flex: none; padding: 0; border: 0; border-radius: 4px;
+/* A pane's own tabs: small and plain in every skin. */
+.pane-tabs { flex: 1; min-width: 0; height: 100%; display: flex; overflow: hidden; }
+.pane-head .pane-tabs .tab {
+  height: 100%; min-width: 34px; max-width: 200px; flex: 0 1 auto; margin: 0; gap: 4px; padding: 0 4px 0 8px;
+  border: 0; border-right: 1px solid var(--border); border-radius: 0; overflow: hidden;
+}
+.pane-head .pane-tabs .tab.current {
+  min-width: 80px; background: var(--input); color: var(--text); font-weight: 400; box-shadow: inset 0 2px var(--muted);
+}
+.pane-head .pane-tabs .tab.current :is(.tab-close, .tab-title) { color: inherit; }
+.pane-card.focused .pane-tabs .tab.current { box-shadow: inset 0 2px var(--accent); }
+.pane-tabs .tab-name { flex: 1; min-width: 0; max-width: none; gap: 6px; }
+.pane-tabs .tab-close { flex: none; }
+.pane-tabs .tab:not(.current):not(:hover) .tab-close { display: none; }
+.split-tab .mask-ico { width: 12px; height: 12px; }
+.pane-kbd {
+  margin-left: 6px; width: 18px; height: 18px; flex: none; padding: 0; border: 0; border-radius: 4px;
   background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center;
 }
-.pane-close:hover, .pane-kbd:hover { color: var(--text); background: var(--input); }
+.pane-kbd:hover { color: var(--text); background: var(--input); }
 .pane-kbd.on { color: var(--warn); }
 .pane-kbd .mask-ico { width: 14px; height: 14px; }
 .bench.multi .tabview {
@@ -2197,6 +2241,22 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
   width: 100%; text-align: left; border: 0; border-radius: 7px; padding: 8px 10px;
 }
 .he-nav .modal-tab.current { background: var(--selected); }
+.he-more {
+  padding: 12px 10px 4px; font-size: calc(11px * var(--z)); font-weight: 600; color: var(--muted);
+  text-transform: uppercase; letter-spacing: 0.03em;
+}
+.he-about { margin: auto 0 0; padding: 14px 10px 0; line-height: 1.45; }
+.he-value { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.he-value.dim { opacity: 0.55; }
+.he-value.dim:focus-within { opacity: 1; }
+.he-note.he-changes { color: var(--accent); }
+.he-note button.link { font-size: calc(11.5px * var(--z)); }
+.chosen-bar {
+  display: flex; align-items: center; gap: 10px; padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+.chosen-bar .caption { flex: 1; }
+.host-tick { flex: none; width: auto; margin: 0; }
 .he-pane { flex: 1 1 auto; min-width: 0; overflow-y: auto; padding: 4px 22px 18px; }
 .he-section { display: flex; flex-direction: column; }
 .he-head {
@@ -2221,8 +2281,8 @@ label.bare { display: block; min-width: 0; }
 .modal .he-interval { width: 110px; }
 .he-ctl select { max-width: 100%; }
 /* The row's own label already says what a segmented control or field is. */
-.he-ctl.nocap > .field:first-child > .caption:first-child,
-.he-ctl.nocap > .field-group > .field:first-child > .caption:first-child {
+.he-ctl.nocap .he-value > .field:first-child > .caption:first-child,
+.he-ctl.nocap .he-value > .field-group > .field:first-child > .caption:first-child {
   position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
 }
 button.link.use-inherited { font-size: calc(11.5px * var(--z)); }
@@ -2253,6 +2313,7 @@ button.link.use-inherited { font-size: calc(11.5px * var(--z)); }
     border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; flex: none;
     align-items: center;
   }
+  .he-more, .he-about { display: none; }
   .he-search { width: 150px; flex: none; margin: 0 8px 0 0; }
   .modal .he-nav .modal-tab.he-nav-item { width: auto; flex: none; }
   .he-pane { padding: 4px 14px 18px; }
@@ -2392,10 +2453,10 @@ table th.col-add, table td.col-add { width: 96px; text-align: right; white-space
 
 /* The Discovery tab's new top: options, the address squares, the type chips
    and the export menu. Colours are the skin's. */
-.disc-net-hint, .disc-away { margin: 0; }
+.disc-away { margin: 0; }
 .disc-options {
   display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px;
-  padding-top: 10px; border-top: 1px solid var(--border);
+  margin: 0;
 }
 .disc-options .check { display: flex; align-items: center; gap: 6px; min-height: 32px; }
 .disc-options .disc-ports { min-width: 200px; }
@@ -2446,6 +2507,10 @@ table th.col-add, table td.col-add { width: 96px; text-align: right; white-space
   display: flex; flex-direction: column; padding: 4px;
   background: var(--card); border: 1px solid var(--border); border-radius: 8px;
 }
+.disc-columns-menu { min-width: 230px; }
+.disc-column { display: flex; align-items: center; gap: 4px; padding: 2px 6px; border-radius: 5px; }
+.disc-column:hover { background: var(--hover); }
+.disc-column .check { display: flex; align-items: center; gap: 6px; flex: 1; min-height: 26px; }
 .disc-warn {
   display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; font-size: calc(12px * var(--z));
   border: 1px solid var(--warn); border-radius: 6px;

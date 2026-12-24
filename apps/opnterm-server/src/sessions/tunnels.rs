@@ -142,11 +142,6 @@ impl Tunnels {
         lock(&self.runners).retain(|(u, _), _| u != uid);
     }
 
-    pub fn stop_all(&self) {
-        lock(&self.runners).clear();
-        lock(&self.status).clear();
-    }
-
     fn live(&self, id: Uuid) -> Live {
         lock(&self.status).get(&id).cloned().unwrap_or(Live {
             state: TunnelState::Starting,

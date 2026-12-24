@@ -252,6 +252,92 @@ with Browser(1300, 900) as b:
            "no 7z on the host")
     print("9b compress to .zip and .tar.gz, extract both, never overwrite, a missing tool said plainly")
 
+    # Several at once (#165): tick boxes, Shift and Ctrl clicks, one question,
+    # one archive.
+    sh("cd /home/opnterm/w5 && mkdir -p many/sub/empty && cd many && for i in 1 2 3 4; do echo file$i > f$i.txt; done"
+       " && echo deep > sub/deep.txt && mkdir target && echo keep > target/keep.txt && ln -s target link && touch .secret"
+       " && chown -R opnterm: /home/opnterm/w5/many")
+    b.js(F + ".querySelector('.nav-refresh').click()")
+    wait_row("many", "the folder of many")
+    rowbtn('many', 'many')
+    wait_row("f4.txt", "its files")
+    b.js(F + ".querySelector('label.check input').click()")
+    wait_row(".secret", "hidden files off", present=False)
+    chosen = lambda: b.js("[..." + F + ".querySelectorAll('.ftable tr.selected .fname-text')].map(x => x.innerText.split(' ')[0])")
+    status = lambda: b.js("(" + F + ".querySelector('.files-chosen')?.innerText || '').replace(/\\s+/g, ' ').trim()")
+
+    def tick(name, **keys):
+        b.js("[..." + F + ".querySelectorAll('.ftable tbody tr')].find(r => r.querySelector('.fname-text').innerText.split(' ')[0] == %s)"
+             ".querySelector('.ftick input').dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, ...%s}))"
+             % (json.dumps(name), json.dumps(keys)))
+        time.sleep(0.1)
+
+    def click_row(name, **keys):
+        b.js("[..." + F + ".querySelectorAll('.ftable tbody tr')].find(r => r.querySelector('.fname-text').innerText.split(' ')[0] == %s)"
+             ".dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true, ...%s}))" % (json.dumps(name), json.dumps(keys)))
+        time.sleep(0.1)
+
+    assert chosen() == [] and status() == ""
+    tick('f1.txt')
+    assert chosen() == ['f1.txt'] and status().startswith("1 item selected"), (chosen(), status())
+    tick('f3.txt')
+    assert chosen() == ['f1.txt', 'f3.txt'], chosen()
+    assert b.js("[..." + F + ".querySelectorAll('.ftick input')].filter(x => x.checked).length") == 2
+    assert b.js(F + ".querySelector('thead .ftick input').indeterminate")
+    click_row('f1.txt')
+    click_row('f4.txt', shiftKey=True)
+    assert chosen() == ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt'], chosen()
+    click_row('f2.txt', ctrlKey=True)
+    assert chosen() == ['f1.txt', 'f3.txt', 'f4.txt'] and status().startswith("3 items selected"), (chosen(), status())
+    b.js(F + ".querySelector('.files-clear').click()")
+    time.sleep(0.1)
+    assert chosen() == [] and status() == ""
+    b.js(F + ".querySelector('thead .ftick input').click()")
+    time.sleep(0.1)
+    assert len(chosen()) == 7 and b.js(F + ".querySelector('thead .ftick input').checked"), chosen()
+    b.shot("w5-many.png")
+
+    # Out of sight is not chosen: hidden files and what the search leaves out.
+    b.js("(() => { const i = " + F + ".querySelector('.files-search'); i.value = 'f1'; i.dispatchEvent(new Event('input', {bubbles: true})); })()")
+    time.sleep(0.2)
+    assert status().startswith("1 item selected"), status()
+    b.js("(() => { const i = " + F + ".querySelector('.files-search'); i.value = ''; i.dispatchEvent(new Event('input', {bubbles: true})); })()")
+    time.sleep(0.2)
+
+    # Everything but the link, as one archive.
+    if 'link' in chosen():
+        tick('link')
+    b.js("window.__fbtn('Download')")
+    zipped = os.path.join(downloads, "many.zip")
+    for _ in range(100):
+        if os.path.exists(zipped):
+            break
+        time.sleep(0.2)
+    import zipfile
+    with zipfile.ZipFile(zipped) as z:
+        assert z.testzip() is None
+        assert sorted(z.namelist()) == ['f1.txt', 'f2.txt', 'f3.txt', 'f4.txt', 'sub/', 'sub/deep.txt',
+                                        'sub/empty/', 'target/', 'target/keep.txt'], z.namelist()
+        assert z.read('sub/deep.txt') == b'deep\n'
+
+    # One question for all, saying what goes; a link goes without its folder.
+    click_row('f1.txt')
+    for n in ('f2.txt', 'sub', 'link'):
+        tick(n)
+    b.js("window.__asked = []")
+    b.js("window.__fbtn('Delete')")
+    wait_row("f1.txt", "the chosen deleted", present=False)
+    asked = b.js("window.__asked")
+    assert len(asked) == 1 and "Delete 3 files and 1 folder?" in asked[0], asked
+    b.wait("!" + F + ".querySelector('.archive-busy')", "done deleting")
+    left = sh("ls -A /home/opnterm/w5/many").split()
+    assert left == ['.secret', 'f3.txt', 'f4.txt', 'target'], left
+    assert sh("cat /home/opnterm/w5/many/target/keep.txt") == "keep", "deleting a link emptied its folder"
+    b.js(F + ".querySelector('label.check input').click()")
+    b.js(F + ".querySelector('.nav-up').click()")
+    b.wait(F + ".querySelector('.files-nav').dataset.path == '/home/opnterm/w5'", "back in w5")
+    print("9c several at once: tick boxes, Shift, Ctrl, Clear; one .zip; one question; a link's folder kept")
+
     sh("pkill -u opnterm sftp-server; pkill -u opnterm sshd")
     time.sleep(1)
     b.js(F + ".querySelector('.nav-refresh').click()")

@@ -38,6 +38,7 @@ pub fn field_is_set(s: &HostSettings, field: InheritField) -> bool {
         InheritField::OnDrop => set(&s.on_drop),
         InheritField::OnExit => set(&s.on_exit),
         InheritField::StartupSnippet => set(&s.startup_snippet),
+        InheritField::ConfigSave => set(&s.config_save),
         InheritField::SuAutofill => set(&s.su_autofill),
         InheritField::StatusCheckSecs => set(&s.status_check_secs),
         InheritField::MainMount => set(&s.main_mount),

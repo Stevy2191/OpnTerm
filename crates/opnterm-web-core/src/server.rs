@@ -298,11 +298,18 @@ pub async fn attach(
     wasm_bindgen_futures::spawn_local(async move {
         let _handlers = handlers;
         let mut ended: Option<String> = None;
+        let mut how = CloseReason::Exited(None);
         let (why, reason) = loop {
             match rx.next().await {
                 Some(Incoming::Binary(b)) => events(Event::Data(b)),
                 Some(Incoming::Text(t)) => {
-                    if let Ok(Notice::Ended { reason }) = serde_json::from_str(&t) {
+                    if let Ok(Notice::Ended {
+                        reason,
+                        status,
+                        lost,
+                    }) = serde_json::from_str(&t)
+                    {
+                        how = CloseReason::on_server(&reason, status, lost);
                         ended = Some(reason);
                     }
                 }
@@ -313,14 +320,13 @@ pub async fn attach(
                             CloseReason::RemoteClosed,
                         )
                     } else if code == close::ENDED {
-                        // The server says why, not with what status.
                         let r = ended.take().unwrap_or(reason);
                         (
                             format!(
                                 "The session on the server ended: {}.",
                                 r.trim_end_matches('.')
                             ),
-                            CloseReason::RemoteClosed,
+                            how,
                         )
                     } else {
                         let text = close_text(code, &reason);
@@ -343,7 +349,12 @@ pub async fn attach(
         };
         events(Event::Closed(why, reason));
     });
-    let session = Session::new(input_tx).on_server(net.clone(), running.id);
+    let mut session = Session::new(input_tx);
+    // Commands (the status bar's figures, tmux) need SSH: a Telnet host's
+    // session has nothing to run them on.
+    if running.protocol == opnterm_proto::server_sessions::Protocol::Ssh {
+        session = session.on_server(net.clone(), running.id);
+    }
     Ok((session, running))
 }
 
@@ -698,13 +709,6 @@ pub mod discovery {
 
     pub async fn remove_schedule(net: &Net, id: Uuid) -> Result<(), String> {
         d::remove_schedule(&net.client, &net.shared, id)
-            .await
-            .map_err(text)
-    }
-
-    /// Admins: allows (or not) an account to use discovery.
-    pub async fn set_allowed(net: &Net, user: Uuid, allowed: bool) -> Result<(), String> {
-        d::admin_set_allowed(&net.client, &net.shared, user, allowed)
             .await
             .map_err(text)
     }

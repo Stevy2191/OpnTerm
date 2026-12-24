@@ -45,7 +45,7 @@ type Rgba = [u8; 4];
 
 mod data {
     use super::*;
-    use opnterm_highlight::Paging;
+    use opnterm_highlight::{ConfigCommand, Enable, Paging};
     include!(concat!(env!("OUT_DIR"), "/look_data.rs"));
 }
 
@@ -508,12 +508,14 @@ pub fn device_label(d: &DeviceProfile) -> String {
     }
 }
 
-/// The built-in profiles: `(id, name)`.
+/// The built-in profiles: `(id, name)`, by name as in the apps.
 pub fn profile_choices() -> Vec<(String, String)> {
-    builtin_profiles()
+    let mut all: Vec<_> = builtin_profiles()
         .iter()
         .map(|p| (p.id.clone(), p.name.clone()))
-        .collect()
+        .collect();
+    all.sort_by_key(|(_, name)| name.to_lowercase());
+    all
 }
 
 /// The built-in profiles (for device scripts, #19).
@@ -871,7 +873,18 @@ mod tests {
             "my-switch (made in the apps)"
         );
         let ids: Vec<String> = profile_choices().into_iter().map(|c| c.0).collect();
-        assert_eq!(ids, ["cisco-ios", "junos", "linux", "macos", "windows"]);
+        assert_eq!(
+            ids,
+            [
+                "cisco-ios",
+                "junos",
+                "linux",
+                "macos",
+                "edgeswitch",
+                "windows"
+            ],
+            "by name, as in the apps"
+        );
         assert_eq!(profile_name("linux").as_deref(), Some("Linux"));
     }
 

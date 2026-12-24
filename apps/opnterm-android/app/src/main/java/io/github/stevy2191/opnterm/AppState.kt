@@ -123,8 +123,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
     private val _screen = MutableStateFlow(startScreen())
     val screen: StateFlow<Screen> = _screen.asStateFlow()
 
-    private val _hosts = MutableStateFlow<List<HostInfo>>(emptyList())
-    val hosts: StateFlow<List<HostInfo>> = _hosts.asStateFlow()
+    private val hostList = HostList<HostInfo, FolderInfo>({ core.hosts() }, { core.folders() })
+    val hosts: StateFlow<List<HostInfo>> = hostList.hosts
 
     private val _snippets = MutableStateFlow<List<SnippetInfo>>(emptyList())
     val snippets: StateFlow<List<SnippetInfo>> = _snippets.asStateFlow()
@@ -510,8 +510,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     // ----- the host list (#103) -----
 
-    private val _folders = MutableStateFlow<List<FolderInfo>>(emptyList())
-    val folders: StateFlow<List<FolderInfo>> = _folders.asStateFlow()
+    val folders: StateFlow<List<FolderInfo>> = hostList.folders
 
     /** What the signed-in servers see of the hosts they monitor: host id to "up", "down" or "attention". */
     private val _hostStatus = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -659,12 +658,6 @@ class AppState(app: Application) : AndroidViewModel(app) {
         syncNow()
     }
 
-    fun tagHosts(ids: List<String>, tag: String) = run {
-        withContext(Dispatchers.Default) { core.tagHosts(ids, tag) }
-        reloadHostsNow()
-        syncNow()
-    }
-
     fun reorderHost(id: String, after: String?) = run {
         withContext(Dispatchers.Default) { core.reorderHost(id, after) }
         reloadHostsNow()
@@ -680,8 +673,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     private suspend fun reloadHostsNow() {
         withContext(Dispatchers.Default) {
-            _hosts.value = core.hosts()
-            _folders.value = core.folders()
+            hostList.reload()
         }
     }
 
@@ -824,7 +816,8 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun lock() {
         core.lock()
         handOver.ask(null, null)
-        _hosts.value = emptyList()
+        wentBack.ask(null, null)
+        hostList.clear()
         _servers.value = core.linkedServers()
         go(Screen.Unlock)
     }
@@ -834,15 +827,15 @@ class AppState(app: Application) : AndroidViewModel(app) {
         if (core.isUnlocked()) {
             core.lock()
             handOver.ask(null, null)
-            _hosts.value = emptyList()
+            wentBack.ask(null, null)
+            hostList.clear()
             if (_screen.value !is Screen.Terminal) go(Screen.Unlock)
         }
     }
 
     fun reloadHosts() = run {
         withContext(Dispatchers.Default) {
-            _hosts.value = core.hosts()
-            _folders.value = core.folders()
+            hostList.reload()
             _workspaces.value = core.workspaces()
             _servers.value = core.linkedServers()
         }
@@ -857,7 +850,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     fun deleteHost(id: String) = run {
         withContext(Dispatchers.Default) { core.deleteHost(id) }
-        _hosts.value = withContext(Dispatchers.Default) { core.hosts() }
+        reloadHostsNow()
         syncNow()
     }
 
@@ -933,9 +926,10 @@ class AppState(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Default) {
                     _servers.value = core.linkedServers()
                     reloadHandOver()
+                    reloadWentBack()
                     if (core.isUnlocked()) followAccountLook()
                     if (changed && core.isUnlocked()) {
-                        _hosts.value = core.hosts()
+                        hostList.reload()
                         _workspaces.value = core.workspaces()
                         _snippets.value = core.snippets()
                     }
@@ -959,6 +953,34 @@ class AppState(app: Application) : AndroidViewModel(app) {
             core.pendingHandOver(s.id)?.let { s.id to it }
         }
         handOver.ask(asked?.first, asked?.second)
+    }
+
+    /** Whether to take the data of a server that was put back to before an update. */
+    val wentBack = WentBackPrompt { id, yes -> core.answerWentBack(id, yes) }
+
+    private fun reloadWentBack() {
+        val asked = if (!core.isUnlocked()) null else _servers.value.firstNotNullOfOrNull { s ->
+            core.pendingWentBack(s.id)?.let { s.id to it }
+        }
+        wentBack.ask(asked?.first, asked?.second)
+    }
+
+    fun answerWentBack(yes: Boolean) = run {
+        withContext(Dispatchers.Default) {
+            wentBack.answer(yes)
+            _servers.value = core.linkedServers()
+            reloadWentBack()
+        }
+        if (yes) syncNow()
+    }
+
+    /** "Choose…" after a "Not now". */
+    fun askWentBackAgain(id: String) = run {
+        withContext(Dispatchers.Default) {
+            core.askWentBackAgain(id)
+            _servers.value = core.linkedServers()
+            reloadWentBack()
+        }
     }
 
     fun answerHandOver(yes: Boolean) = run {
@@ -1047,7 +1069,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) { core.removeServer(id) }
         withContext(Dispatchers.Default) {
             _servers.value = core.linkedServers()
-            _hosts.value = core.hosts()
+            hostList.reload()
             _workspaces.value = core.workspaces()
         }
     }
@@ -1335,7 +1357,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     /** Opens host `hostId` attached to its session `sessionId` on the server. */
     fun attachOnServer(hostId: String, sessionId: String) {
-        val host = _hosts.value.firstOrNull { it.id == hostId }
+        val host = hosts.value.firstOrNull { it.id == hostId }
         if (host == null) {
             showError("That host isn\u2019t in an unlocked workspace here.")
             return

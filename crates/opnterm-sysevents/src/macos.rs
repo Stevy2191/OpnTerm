@@ -6,9 +6,10 @@
 use std::ptr::NonNull;
 
 use block2::RcBlock;
+use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObjectProtocol, ProtocolObject};
-use objc2_app_kit::{NSWorkspace, NSWorkspaceOpenConfiguration};
+use objc2_app_kit::{NSApplication, NSEventType, NSWorkspace, NSWorkspaceOpenConfiguration};
 use objc2_foundation::{
     NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSString, NSURL,
     ns_string,
@@ -52,6 +53,16 @@ fn observe(
         center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
     };
     (center.clone(), token)
+}
+
+pub fn key_event_text() -> Option<String> {
+    let app = NSApplication::sharedApplication(MainThreadMarker::new()?);
+    let event = app.currentEvent()?;
+    // `characters` may only be asked of a key event.
+    if event.r#type() != NSEventType::KeyDown {
+        return None;
+    }
+    Some(event.characters()?.to_string())
 }
 
 pub fn watch(events: async_channel::Sender<SystemEvent>) -> Option<Watcher> {

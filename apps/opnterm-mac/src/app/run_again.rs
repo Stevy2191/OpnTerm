@@ -41,7 +41,9 @@ impl Shell {
                 ..
             } => self.action_again(workspace, host, again, cx),
             // The Runs tab does these itself.
-            AgainPlan::Script { .. } | AgainPlan::Schedule { .. } => {}
+            AgainPlan::Script { .. }
+            | AgainPlan::SaveConfigs { .. }
+            | AgainPlan::Schedule { .. } => {}
         }
     }
 

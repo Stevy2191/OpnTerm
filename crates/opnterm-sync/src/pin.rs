@@ -42,16 +42,16 @@ pub enum KeyProblem {
 impl KeyProblem {
     pub fn user_message(&self) -> String {
         match self {
-            Self::NoKey => "This server has no sessions key, so it can\u{2019}t run sessions \
-                 for you. Ask its admin."
+            Self::NoKey => "This server has no key of its own yet, so it can\u{2019}t open \
+                 sessions. Run \"opnterm-server upgrade\" on its host to make one."
                 .into(),
             Self::Changed { pinned, served } => format!(
-                "The server\u{2019}s sessions key changed, so nothing was handed to it. It was \
-                 {pinned} and is now {served}. If the admin did not change it on purpose, the \
-                 server may be compromised. Compare with the admin, then trust the new key in \
-                 Settings."
+                "The server\u{2019}s key changed, so nothing was sent to it. It was {pinned} and \
+                 is now {served}. That is expected after the server was installed anew. If \
+                 nobody did that, it may be someone else\u{2019}s server. Trust the new key in \
+                 Settings, Workspaces."
             ),
-            Self::Unusable => "The server\u{2019}s sessions key can\u{2019}t be used.".into(),
+            Self::Unusable => "The server\u{2019}s key can\u{2019}t be used.".into(),
         }
     }
 }
@@ -104,15 +104,8 @@ pub fn sessions_key_view(
     pinned: Option<&[u8; 32]>,
     status: &opnterm_proto::server_sessions::Status,
 ) -> SessionsKeyView {
-    let access = if !status.on {
-        "The admin has not turned server sessions on."
-    } else if !status.allowed {
-        "Server sessions are on, but the admin has not allowed your account."
-    } else {
-        "The server runs sessions, tunnels and checks for your server workspaces."
-    };
     let none = SessionsKeyView {
-        label: "Server sessions key",
+        label: "Server key",
         note: String::new(),
         pin: None,
         trust: None,
@@ -120,23 +113,24 @@ pub fn sessions_key_view(
     };
     match check(pinned, status.key.as_ref().map(|k| k.0.as_slice())) {
         PinState::NoKey => SessionsKeyView {
-            label: "Server sessions",
-            note: "This server has no sessions key, so it can\u{2019}t run sessions. Your hosts \
-                   connect from this computer as always."
+            label: "Server key",
+            note: "This server has no key of its own yet, so it can\u{2019}t open sessions. Run \
+                   \"opnterm-server upgrade\" on its host to make one."
                 .into(),
             ..none
         },
         PinState::New { key, fingerprint } => SessionsKeyView {
-            note: format!(
-                "Remembered on this computer now. Compare it with your admin; it should never \
-                 change. {access}"
-            ),
+            note: "How this computer knows it is your server. Remembered now; OpnTerm warns \
+                   you if it ever changes."
+                .into(),
             pin: Some(key),
             fingerprint: Some(fingerprint),
             ..none
         },
         PinState::Matches { fingerprint } => SessionsKeyView {
-            note: format!("The key this computer remembers. {access}"),
+            note: "How this computer knows it is your server. OpnTerm warns you if it ever \
+                   changes."
+                .into(),
             fingerprint: Some(fingerprint),
             ..none
         },
@@ -145,11 +139,11 @@ pub fn sessions_key_view(
             key,
             fingerprint,
         } => SessionsKeyView {
-            label: "Server sessions key changed",
+            label: "Server key changed",
             note: format!(
-                "It was {pinned}. Nothing is handed to the server until you trust the new key. \
-                 If the admin did not change it on purpose, the server may be compromised: \
-                 compare with the admin first."
+                "It was {pinned}. That is expected after the server was installed anew. If nobody \
+                 did that, it may be someone else\u{2019}s server. Nothing is sent to it until \
+                 you trust the new key."
             ),
             trust: Some(key),
             fingerprint: Some(fingerprint),
@@ -206,14 +200,10 @@ mod tests {
         assert_eq!((v.pin, v.trust, v.fingerprint), (None, None, None));
         let v = sessions_key_view(None, &st(Some(a), true, true));
         assert_eq!(v.pin, Some(a));
-        assert!(
-            v.note.contains(
-                "The server runs sessions, tunnels and checks for your server workspaces."
-            )
-        );
+        assert!(!v.note.contains("admin"), "{}", v.note);
         let v = sessions_key_view(Some(&a), &st(Some(a), true, false));
         assert_eq!((v.pin, v.trust), (None, None));
-        assert!(v.note.contains("not allowed your account"));
+        assert!(!v.note.contains("allowed"), "{}", v.note);
         let v = sessions_key_view(Some(&a), &st(Some(b), true, true));
         assert_eq!((v.pin, v.trust), (None, Some(b)));
         assert_eq!(v.fingerprint, Some(fingerprint(&b)));

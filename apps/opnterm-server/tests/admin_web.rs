@@ -265,6 +265,66 @@ fn update_from_the_web_page() {
     assert_eq!(run(&a, "999.0.0").0, 200);
 }
 
+/// "Go back": offered only when the host says it can, and only to the
+/// version it names; the server only writes the request.
+#[test]
+fn going_back_from_the_web_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _admin, reg) = with_admin_env(dir.path(), &[]);
+    let a = access(&reg);
+    let (_, breg) = user(&s, dir.path(), "user@example.com");
+    let back =
+        |t: &str, v: &str| s.post_auth("/v1/admin/update/rollback", t, &json!({"version": v}));
+    let upd = dir.path().join("update");
+    std::fs::create_dir_all(&upd).unwrap();
+    std::fs::write(
+        upd.join("rollback"),
+        r#"{"version":"0.6.5","at":1766450000}"#,
+    )
+    .unwrap();
+    // No updater on the host: not offered.
+    let (_, v) = s.get_auth("/v1/admin/update", &a);
+    assert!(v.get("rollback").is_none(), "{v}");
+    assert_eq!(back(&a, "0.6.5").0, 400);
+    std::fs::write(upd.join("updater"), "systemd\n").unwrap();
+    // Offered whether or not the update check is on.
+    let (_, v) = s.get_auth("/v1/admin/update", &a);
+    assert_eq!(
+        v["rollback"],
+        json!({"version": "0.6.5", "at": 1766450000}),
+        "{v}"
+    );
+
+    assert_eq!(back(&access(&breg), "0.6.5").0, 403);
+    for wrong in ["0.6.4", "", "../0.6.5"] {
+        assert_eq!(back(&a, wrong).0, 400, "{wrong}");
+    }
+    assert!(!upd.join("request").exists());
+    assert_eq!(back(&a, "0.6.5").0, 200);
+    let req: Value = serde_json::from_slice(&std::fs::read(upd.join("request")).unwrap()).unwrap();
+    assert_eq!(req["rollback"], json!("0.6.5"));
+    assert!(
+        req.get("version").is_none(),
+        "an update must not be read into it: {req}"
+    );
+    let (_, v) = s.get_auth("/v1/admin/update", &a);
+    assert_eq!(v["update"]["state"], json!("going_back"), "{v}");
+    assert_eq!(v["update"]["version"], json!("0.6.5"));
+    // One thing at a time.
+    assert_eq!(back(&a, "0.6.5").0, 429);
+
+    // Back on the version it names already: nothing to offer.
+    std::fs::remove_file(upd.join("request")).unwrap();
+    let now = env!("CARGO_PKG_VERSION");
+    std::fs::write(
+        upd.join("rollback"),
+        format!(r#"{{"version":"{now}","at":1}}"#),
+    )
+    .unwrap();
+    let (_, v) = s.get_auth("/v1/admin/update", &a);
+    assert!(v.get("rollback").is_none(), "{v}");
+}
+
 #[test]
 fn update_check_failure_is_reported_plainly() {
     let dir = tempfile::tempdir().unwrap();
@@ -283,70 +343,6 @@ fn update_check_failure_is_reported_plainly() {
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["problem"], json!("the server could not reach GitHub"));
     assert_eq!(v["newer"], json!(false));
-}
-
-/// "Browser terminals" (`web_client`) only stops the relay: the web page
-/// is served either way, `/v1/info` says which, and a ticket is refused in
-/// plain words while it is off.
-#[test]
-fn browser_terminals_switch_only_stops_the_relay() {
-    let dir = tempfile::tempdir().unwrap();
-    let web = tempfile::tempdir().unwrap();
-    std::fs::write(
-        web.path().join("index.html"),
-        "<!doctype html><title>t</title>",
-    )
-    .unwrap();
-    let (s, _admin, reg) = with_admin_env(
-        dir.path(),
-        &[("OPNTERM_WEB_DIR", web.path().to_str().unwrap())],
-    );
-    let a = access(&reg);
-    let set = |on: bool| {
-        let (st, v) = s.put_auth(
-            "/v1/admin/settings",
-            &a,
-            &json!({"registration_open": false, "require_2fa": false, "web_client": on}),
-        );
-        assert_eq!(st, 200, "{v}");
-    };
-    let ticket = || {
-        s.post_auth(
-            "/v1/relay/ticket",
-            &a,
-            &json!({"host": "127.0.0.1", "port": 22, "protocol": "ssh"}),
-        )
-    };
-    let page = || {
-        reqwest::blocking::get(format!("{}/app/", s.base))
-            .unwrap()
-            .status()
-            .as_u16()
-    };
-
-    // On for a new server; turned off, the page is there, terminals are not.
-    let (_, info) = s.get("/v1/info");
-    assert_eq!(info["browser_terminals"], json!(true));
-    set(false);
-    assert_eq!(s.get("/v1/info").1["browser_terminals"], json!(false));
-    assert_eq!(page(), 200);
-    let (st, v) = ticket();
-    assert_eq!(st, 403, "{v}");
-    assert!(
-        v.to_string().contains("browser terminals are turned off"),
-        "{v}"
-    );
-
-    set(true);
-    let (_, info) = s.get("/v1/info");
-    assert_eq!(info["browser_terminals"], json!(true));
-    // Past the switch (the relay may still refuse this address itself).
-    let (_, v) = ticket();
-    assert!(!v.to_string().contains("turned off"), "{v}");
-
-    set(false);
-    assert_eq!(s.get("/v1/info").1["browser_terminals"], json!(false));
-    assert_eq!(page(), 200);
 }
 
 /// Without the web page's files there are no browser terminals to offer.

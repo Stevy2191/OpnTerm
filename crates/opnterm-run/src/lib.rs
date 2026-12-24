@@ -6,6 +6,7 @@
 //! `opnterm_core::run_history`.
 #![forbid(unsafe_code)]
 
+pub mod builtin;
 pub mod device;
 pub mod host;
 

@@ -67,7 +67,6 @@ impl Core {
                 private_key: (!key.is_empty()).then(|| key.clone()),
                 key_passphrase: (!key.is_empty()).then(|| input.passphrase.clone()),
                 jump_host_id: None,
-                on_server: None,
                 about: None,
                 credential_id: None,
                 sections: None,

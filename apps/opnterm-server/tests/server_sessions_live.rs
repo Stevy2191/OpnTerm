@@ -35,19 +35,6 @@ fn server(dir: &std::path::Path, env: &[(&str, &str)]) -> (Server, String, Uuid)
     let (s, _admin, reg) = with_admin_env(dir, &all);
     let a = access(&reg);
     let me = Uuid::parse_str(reg["user"]["id"].as_str().unwrap()).unwrap();
-    let (st, v) = s.put_auth(
-        "/v1/admin/settings",
-        &a,
-        &json!({"registration_open": true, "require_2fa": false,
-                "server_sessions": {"on": true}}),
-    );
-    assert_eq!(st, 200, "{v}");
-    let (st, v) = s.put_auth(
-        &format!("/v1/admin/users/{me}/server-sessions"),
-        &a,
-        &json!({"allowed": true}),
-    );
-    assert_eq!(st, 200, "{v}");
     (s, a, me)
 }
 
@@ -337,7 +324,7 @@ fn starting_needs_an_allowed_address() {
 }
 
 #[test]
-fn limits_and_the_admin_end_sessions() {
+fn limits_and_tickets() {
     let dir = tempfile::tempdir().unwrap();
     let (s, a, me) = server(dir.path(), &[("OPNTERM_SESSIONS_MAX_PER_USER", "1")]);
     let m = moved::Moved::new(&s, &a, me);
@@ -374,43 +361,6 @@ fn limits_and_the_admin_end_sessions() {
     let mut again = connect_ws(&s, &t, None).unwrap();
     let (_, (code, _)) = until_closed(&mut again);
     assert_eq!(code, opnterm_proto::relay::CLOSE_REFUSED);
-
-    // Taking server sessions away from the account ends its sessions.
-    let (st, _) = s.put_auth(
-        &format!("/v1/admin/users/{me}/server-sessions"),
-        &a,
-        &json!({"allowed": false}),
-    );
-    assert_eq!(st, 200);
-    let (ended, (code, _)) = until_closed(&mut ws);
-    assert_eq!(code, ss::close::ENDED);
-    assert_eq!(
-        ended.as_deref(),
-        Some("an admin took server sessions away from your account")
-    );
-
-    // Turning server sessions off ends them too.
-    s.put_auth(
-        &format!("/v1/admin/users/{me}/server-sessions"),
-        &a,
-        &json!({"allowed": true}),
-    );
-    wait_for("the first session to go", || {
-        running(&s, &a)["sessions"].as_array().unwrap().is_empty()
-    });
-    let id = started(&s, &a, &m, port);
-    let (mut ws, _, _) = attach(&s, &a, &id);
-    s.put_auth(
-        "/v1/admin/settings",
-        &a,
-        &json!({"registration_open": true, "require_2fa": false,
-                "server_sessions": {"on": false}}),
-    );
-    let (ended, _) = until_closed(&mut ws);
-    assert_eq!(
-        ended.as_deref(),
-        Some("an admin turned server sessions off")
-    );
 }
 
 #[test]
@@ -495,11 +445,19 @@ fn an_ssh_session_runs_on_the_server() {
     // Reattached: the earlier output is still there.
     let (mut ws, _, screen) = attach(&s, &a, id);
     assert!(screen.contains("server-42"), "{screen:?}");
-    // The shell exiting ends the session.
-    ws.send(Message::Binary(b"exit\r".to_vec().into())).unwrap();
-    let (ended, (code, _)) = until_closed(&mut ws);
+    // The shell exiting ends the session, and says with what status: "When
+    // the shell exits" goes by it.
+    ws.send(Message::Binary(b"exit 3\r".to_vec().into()))
+        .unwrap();
+    let how = loop {
+        if let Message::Text(t) = next(&mut ws) {
+            break serde_json::from_str::<Value>(&t).unwrap();
+        }
+    };
+    assert_eq!((&how["type"], &how["status"]), (&json!("ended"), &json!(3)));
+    assert!(how["reason"].as_str().unwrap().contains("exited"));
+    let (_, (code, _)) = until_closed(&mut ws);
     assert_eq!(code, ss::close::ENDED);
-    assert!(ended.unwrap().contains("exited"));
     // The password was never written to disk.
     s.stop();
     for entry in std::fs::read_dir(dir.path()).unwrap() {
@@ -643,7 +601,7 @@ fn port_forwards_keep_a_tab_on_the_device_that_runs_them() {
 }
 
 #[test]
-fn the_admins_switches_hold_sessions_by_host_id() {
+fn an_old_apps_off_switch_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (s, a, me) = server(dir.path(), &[]);
     let m = moved::Moved::new(&s, &a, me);
@@ -660,18 +618,13 @@ fn the_admins_switches_hold_sessions_by_host_id() {
     let count = || running(&s, &a)["sessions"].as_array().unwrap().len();
     let (st, v) = start_host(&s, &a, host, json!({}));
     assert_eq!((st, v["status"].as_str()), (200, Some("started")), "{v}");
-    // Saving the settings with it still on ends none of these.
-    switch(true);
-    std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(count(), 1, "still on");
+    // Everyone may use everything (0.7.3): an older app can still send the
+    // switch, and it does nothing.
     switch(false);
-    wait_for("the session to end", || count() == 0);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(count(), 1, "still running");
     let (st, v) = start_host(&s, &a, host, json!({}));
-    assert_eq!(
-        (st, v["code"].as_str()),
-        (403, Some("server_sessions_off")),
-        "{v}"
-    );
+    assert_eq!((st, v["status"].as_str()), (200, Some("started")), "{v}");
 }
 
 #[test]

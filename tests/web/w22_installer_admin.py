@@ -91,6 +91,7 @@ with Browser(1100, 800) as b:
     print("6 the master password signs in with the email")
 
     b.open_settings("Account")
+    b.wait("!!document.querySelector('#change-username')", "the Change button")
     b.js("document.querySelector('#change-username').click()")
     b.wait("!!document.querySelector('#username-form')", "the user name form")
     fill(b, "#username-form input", "bad name")

@@ -5,8 +5,8 @@ workspace's menu opens the Discovery tab; the server scans this machine
 bridge-networking note, and the saved hosts it already is; the person's
 own name, type and notes are kept by the server; the table is exported
 as CSV and JSON; Add as host puts it in the vault, and Connect opens a
-terminal to it; Admin shows the discovery switches and Allow discovery;
-and a member without Allow discovery gets no Scan network…."""
+terminal to it; and another account has discovery too, with none of the
+first one's scans in it."""
 import csv
 import glob
 import json
@@ -160,6 +160,36 @@ with Browser(1400, 950) as b:
     assert "First scan of this network" in lines, lines
     group = b.js("document.querySelector('.disc-group')?.innerText")
     assert "127.0.0.0/24" in group, group
+    # Laid out as in the app: the network box, Scan, Options, the filter,
+    # Columns and Export on one line; the squares beside the chips; then the
+    # table, which shows without scrolling.
+    box = lambda sel: b.js("(() => { const r = document.querySelector(%s).getBoundingClientRect();"
+                           " return [r.left, r.top, r.right, r.bottom]; })()" % json.dumps(sel))
+    b.js("document.querySelector('#disc-options').click()")
+    b.wait("!document.querySelector('#disc-options-panel')", "the options closed")
+    bar = [box(s) for s in ("#disc-targets", "#disc-scan", "#disc-options", "#disc-filter",
+                            "#disc-columns", "#disc-export")]
+    middles = [(r[1] + r[3]) / 2 for r in bar]
+    assert max(middles) - min(middles) < 4, middles
+    assert all(x[2] <= y[0] for x, y in zip(bar, bar[1:])), bar
+    squares, chips_at, row_at = box("#disc-squares"), box("#disc-chips"), box(".disc-row")
+    assert squares[2] <= chips_at[0] and abs(squares[1] - chips_at[1]) < 30, (squares, chips_at)
+    assert row_at[3] < b.js("innerHeight"), row_at
+    # The app's columns: the MAC address and when it was seen are under
+    # Columns; the choice stays after a reload of the page.
+    heads = lambda: b.js("[...document.querySelectorAll('.disc-table thead th')].map(x => x.className)")
+    assert "col-type" in heads() and "col-ports" in heads() and "col-mac" not in heads(), heads()
+    b.js("document.querySelector('#disc-columns').click()")
+    b.wait("!!document.querySelector('.disc-columns-menu input[data-column=mac]')", "the list of columns")
+    assert b.js("document.querySelector('.disc-columns-menu input[data-column=name]').disabled")
+    b.js("document.querySelector('.disc-columns-menu input[data-column=mac]').click()")
+    b.wait("!!document.querySelector('.disc-table th.col-mac')", "the MAC address column")
+    assert "mac" not in b.js("JSON.parse(localStorage.getItem('opnterm.discovery-columns')).hidden")
+    b.js("document.querySelector('.disc-columns-menu input[data-column=mac]').click()")
+    b.wait("!document.querySelector('.disc-table th.col-mac')", "the MAC address column gone")
+    b.js("document.querySelector('#disc-columns').click()")
+    b.wait("!document.querySelector('.disc-columns-menu')", "the list of columns closed")
+    print("2b laid out as in the app, with its Columns")
     b.shot("w18-1-scan.png")
     print("2 a scan of this machine: its ports, its network, and that it is a saved host")
 
@@ -286,16 +316,7 @@ with Browser(1400, 950) as b:
     b.wait(ACTIVE + "?.querySelector('.xterm-rows')?.innerText.includes('$')", "the prompt", 30)
     print("7 Connect opens a terminal to found-ssh")
 
-    # The admin's side: the switches and Allow discovery.
-    b.admin("Features")
-    settled(b)
-    assert b.js("document.querySelector('#discovery-enabled').checked")
-    assert not b.js("document.querySelector('#discovery-shared').checked")
-    assert not b.js("document.querySelector('#discovery-scheduled').checked")
-    assert "Passive listening is off" in b.js("document.querySelector('#discovery-capture').innerText")
-    b.close_settings()
-
-    # A member without Allow discovery: no Scan network….
+    # Another account has discovery too, and sees only its own scans.
     b.admin("Invites")
     settled(b)
     b.js("document.querySelector('#create-invite').click()")
@@ -319,25 +340,12 @@ with Browser(1400, 950) as b:
     time.sleep(2)
     items = ws_menu(b)
     assert "Import SSH config…" in items, items
-    assert "Scan network…" not in items, items
-    assert not b.js("!!document.querySelector('.discovery-tab')")
-    print("8 a member without Allow discovery: no Scan network…")
-
-    # The admin allows them: Discovery in Users.
-    b.settings("Sign out")
-    b.wait("!!document.querySelector('input[autocomplete=username]')", "the sign-in screen")
-    b.open()
-    b.sign_in()
-    b.admin("Users")
-    settled(b)
-    row = f"document.querySelector('tr.user[data-email=\"{MEMBER}\"]')"
-    b.wait(f"!!{row}?.querySelector('.allow-discovery')", "Allow discovery")
-    assert not b.js(f"{row}.querySelector('.allow-discovery').checked")
-    b.js(f"{row}.querySelector('.allow-discovery').click()")
-    settled(b)
-    b.wait(f"{row}.querySelector('.allow-discovery').checked", "the member allowed")
-    b.shot("w18-2-users.png")
-    b.close_settings()
-    print("9 the admin allows the member in Users")
+    assert "Scan network…" in items, items
+    b.menu(".ws-head", "Scan network…")
+    b.wait("!!document.querySelector('.disc-views .segments')", "the member's Discovery")
+    time.sleep(1)
+    assert b.js("document.querySelectorAll('.disc-row').length") == 0, "another account's devices"
+    b.shot("w18-2-member.png")
+    print("8 a new member has discovery, with nothing of the first account in it")
 
     b.assert_clean("10")

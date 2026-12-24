@@ -34,6 +34,8 @@ const TOAST_MS: u64 = 4000;
 const PATTERN_KEY: &str = "opnterm.snippet-output.";
 /// Where a snippet's backup destination is kept in this browser.
 const DEST_KEY: &str = "opnterm.snippet-dest.";
+/// What sending to more than one tab asks about.
+const SENDS_TO_EACH: &str = "Each tab receives the commands as if you typed them.";
 /// The file name a terminal's output has in a destination's `{file}`.
 const OUTPUT_FILE: &str = "output.txt";
 
@@ -251,6 +253,40 @@ pub(crate) fn typed_again(
     )));
 }
 
+/// A snippet picked in the palette: into the shown tab, or every pane that
+/// shares its keyboard (after asking). Approvals and the run history as from
+/// the panel.
+pub(crate) fn send_like_typing(ctx: Ctx, name: String, text: String, snippet: SnippetId) {
+    let terms = ctx.terms;
+    let plan = terms.bench.with_untracked(|b| {
+        plan_send(b, SendTarget::like_typing(b), &|t| {
+            terms.has_session(t.0 as u32)
+        })
+    });
+    let ids: Vec<u32> = plan.send_to.iter().map(|t| t.0 as u32).collect();
+    let wanted = ids.len() + plan.skipped_disconnected;
+    let question = format!("Send \u{201c}{name}\u{201d} to {} tabs?", ids.len());
+    let go = move || {
+        let (tabs, title, bytes) = (ids.clone(), name.clone(), to_wire(&text));
+        when_approved(
+            ctx,
+            terms,
+            &ids,
+            &name,
+            &text,
+            snippet,
+            move |why| ctx.note.set(Some(why)),
+            move || typed_again(ctx, &tabs, &title, snippet, &bytes, wanted),
+        );
+    };
+    if plan.needs_confirm {
+        let q = Ask::new(&question, SENDS_TO_EACH, "Send", false);
+        crate::modal::ask_then(q, go);
+    } else {
+        go();
+    }
+}
+
 /// One "Send and save output": what is left and what came of it.
 #[derive(Default)]
 struct Batch {
@@ -303,7 +339,9 @@ pub fn SnippetsPanel() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let look = expect_context::<crate::look::Look>();
     let terms = expect_context::<Terms>();
-    let target = RwSignal::new(SendTarget::ThisTab);
+    let target = RwSignal::new(
+        SendTarget::ThisTab.with_sharing(0, terms.bench.with_untracked(|b| b.shared_live_count())),
+    );
     let show_all = RwSignal::new(false);
     let asking: RwSignal<Option<(Snippet, Vec<String>, bool)>> = RwSignal::new(None);
     let naming: RwSignal<Option<Naming>> = RwSignal::new(None);
@@ -392,11 +430,15 @@ pub fn SnippetsPanel() -> impl IntoView {
             .styling
             .with(|s| s.get(&id).and_then(|s| s.label.clone()))
     };
-    // Sharing is off now: back to this tab.
-    Effect::new(move || {
-        if shared() == 0 && target.get_untracked() == SendTarget::Shared {
-            target.set(SendTarget::ThisTab);
+    // "Send to" follows the shared keyboard on and off.
+    Effect::new(move |was: Option<usize>| {
+        let now = shared();
+        let old = target.get_untracked();
+        let new = old.with_sharing(was.unwrap_or(now), now);
+        if new != old {
+            target.set(new);
         }
+        now
     });
 
     let say = move |text: String| {
@@ -540,12 +582,7 @@ pub fn SnippetsPanel() -> impl IntoView {
             )
         };
         if needs_confirm {
-            let q = Ask::new(
-                &question,
-                "Each tab receives the commands as if you typed them.",
-                "Send",
-                false,
-            );
+            let q = Ask::new(&question, SENDS_TO_EACH, "Send", false);
             crate::modal::ask_then(q, go);
         } else {
             go();

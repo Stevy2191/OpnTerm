@@ -137,6 +137,23 @@ fn pull_empty_then_push_then_pull() {
     assert_eq!(pull(&s, &at, 3)["items"][0]["id"], id(2));
 }
 
+/// The host leaves `rolled-back` in the data it put back; apps learn of it
+/// with every pull. Anything unreadable there is no rollback.
+#[test]
+fn a_server_that_went_back_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, at) = admin_server(dir.path());
+    assert!(pull(&s, &at, 0).get("rolled_back").is_none());
+    let file = dir.path().join("rolled-back");
+    std::fs::write(&file, "{\"id\":\"0123abcd\",\"at\":1766450000}\n").unwrap();
+    assert_eq!(
+        pull(&s, &at, 0)["rolled_back"],
+        json!({"id": "0123abcd", "at": 1766450000})
+    );
+    std::fs::write(&file, "half of it").unwrap();
+    assert!(pull(&s, &at, 0).get("rolled_back").is_none());
+}
+
 #[test]
 fn push_conflict_returns_current_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();

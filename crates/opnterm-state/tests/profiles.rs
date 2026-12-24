@@ -13,7 +13,14 @@ fn load_builtins_only() {
     let lib = ProfileLibrary::load(&dir.path().join("highlight"));
     assert_eq!(
         names(&lib),
-        ["Cisco IOS", "Junos", "Linux", "macOS", "Windows"]
+        [
+            "Cisco IOS",
+            "Junos",
+            "Linux",
+            "macOS",
+            "UniFi EdgeSwitch",
+            "Windows"
+        ]
     );
     assert!(lib.problems.is_empty());
 }
@@ -29,7 +36,14 @@ fn user_overrides_builtin() {
     let again = ProfileLibrary::load(dir.path());
     assert_eq!(
         names(&again),
-        ["Junos", "Linux", "macOS", "My IOS", "Windows"]
+        [
+            "Junos",
+            "Linux",
+            "macOS",
+            "My IOS",
+            "UniFi EdgeSwitch",
+            "Windows"
+        ]
     );
     assert_eq!(again.get("cisco-ios"), Some(&p));
     assert!(again.is_override("cisco-ios"));
@@ -92,7 +106,8 @@ fn import_export_roundtrip() {
     let mut lib = ProfileLibrary::load(dir.path());
     let p = lib.import(&file).unwrap();
     assert_eq!(p.id, "my-linux");
-    assert_eq!(p.rules, builtin_profiles()[2].rules);
+    let linux = builtin_profiles().iter().find(|b| b.id == "linux").unwrap();
+    assert_eq!(p.rules, linux.rules);
     assert!(ProfileLibrary::load(dir.path()).get("my-linux").is_some());
     let broken = out.path().join("broken.toml");
     std::fs::write(&broken, "version = 1\nid = \"BAD\"\nname = \"x\"\n").unwrap();

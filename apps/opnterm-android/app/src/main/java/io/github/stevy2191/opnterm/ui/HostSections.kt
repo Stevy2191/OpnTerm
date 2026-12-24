@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -111,8 +110,15 @@ class SectionsDraft(info: HostSectionsInfo) {
     )
 }
 
-/** What a value set here is called: "Set on this host", or on Host defaults "Set for the workspace". */
+/** What a value set here is called: "Set on this host", "Set on this folder", or on Host defaults "Set for the workspace". */
 val LocalOwnLabel = androidx.compose.runtime.compositionLocalOf { "Set on this host" }
+
+/** Several hosts are edited: a setting without a value here is left as it is on each. */
+val LocalMany = androidx.compose.runtime.compositionLocalOf { false }
+
+/** What holds without a value here: where it comes from, or for several hosts that it stays. */
+@Composable
+fun unsetText(inherited: String) = if (LocalMany.current) "Leave as it is" else inherited
 
 @Composable
 private fun Hint(text: String) {
@@ -121,11 +127,21 @@ private fun Hint(text: String) {
 
 /**
  * A setting that can be inherited, as a full-size switch. An inherited value
- * says where it comes from ("On (from Lab)"); picking a value sets it on this
- * host, and "Use inherited" takes it back. `note` (agent rows) shows under it.
+ * says where it comes from ("On · From folder Lab"); picking a value sets it
+ * here, and `back` ("Use the folder's") takes it back. `note` (agent rows)
+ * shows under it.
  */
 @Composable
-fun InheritedSwitch(own: Boolean?, inheritedOn: Boolean, inherited: String, enabled: Boolean = true, note: String? = null, onChange: (Boolean?) -> Unit) {
+fun InheritedSwitch(own: Boolean?, inheritedOn: Boolean, inherited: String, back: String, note: String? = null, onChange: (Boolean?) -> Unit) {
+    if (LocalMany.current) {
+        // A switch can't show "leave it": two buttons can.
+        InheritedChoice(
+            when (own) { null -> ""; true -> "on"; false -> "off" },
+            listOf("On" to "on", "Off" to "off"), inherited, back,
+        ) { onChange(if (it.isEmpty()) null else it == "on") }
+        note?.let { Hint(it) }
+        return
+    }
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -133,22 +149,22 @@ fun InheritedSwitch(own: Boolean?, inheritedOn: Boolean, inherited: String, enab
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.weight(1f),
             )
-            Switch(checked = own ?: inheritedOn, enabled = enabled, onCheckedChange = { onChange(it) })
+            Switch(checked = own ?: inheritedOn, onCheckedChange = { onChange(it) })
         }
         note?.let { Hint(it) }
-        if (own != null) TextButton(onClick = { onChange(null) }) { Text("Use inherited") }
+        BackButton(own != null, back) { onChange(null) }
     }
 }
 
-/** "Use inherited" for a value the host sets itself. */
+/** The one way back for a value set here: "Use the folder's". */
 @Composable
-fun UseInherited(set: Boolean, onClick: () -> Unit) {
-    if (set) TextButton(onClick = onClick) { Text("Use inherited") }
+fun BackButton(set: Boolean, back: String, onClick: () -> Unit) {
+    if (set) TextButton(onClick = onClick) { Text(unsetText(back)) }
 }
 
 /** One of a few choices, or inherited (own empty): the inherited one says where from. */
 @Composable
-fun InheritedChoice(own: String, choices: List<Pair<String, String>>, inherited: String, onChange: (String) -> Unit) {
+fun InheritedChoice(own: String, choices: List<Pair<String, String>>, inherited: String, back: String, onChange: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             choices.forEachIndexed { i, (label, key) ->
@@ -157,23 +173,22 @@ fun InheritedChoice(own: String, choices: List<Pair<String, String>>, inherited:
                 }
             }
         }
-        if (own.isEmpty()) Hint(inherited) else UseInherited(true) { onChange("") }
+        if (own.isEmpty()) { if (!LocalMany.current) Hint(inherited) } else BackButton(true, back) { onChange("") }
     }
 }
 
 @Composable
-fun NumberSetting(label: String, value: String, inherited: String, onChange: (String) -> Unit) {
+fun NumberSetting(label: String, value: String, inherited: String, back: String, onChange: (String) -> Unit) {
     Column {
         OutlinedTextField(
             value, onChange,
             label = { Text(label) },
-            placeholder = { Text("Inherit") },
-            supportingText = { if (value.isBlank()) Text(inherited) else Text(LocalOwnLabel.current) },
+            supportingText = { if (value.isBlank()) Text(unsetText(inherited)) else Text(LocalOwnLabel.current) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.fillMaxWidth(),
         )
-        UseInherited(value.isNotBlank()) { onChange("") }
+        BackButton(value.isNotBlank(), back) { onChange("") }
     }
 }
 
@@ -182,16 +197,15 @@ fun NumberSetting(label: String, value: String, inherited: String, onChange: (St
  * `own` null inherits, "" is nothing, else the text.
  */
 @Composable
-fun OptTextSetting(label: String, own: String?, inherited: String, nothing: String, onChange: (String?) -> Unit) {
+fun OptTextSetting(label: String, own: String?, inherited: String, back: String, nothing: String, onChange: (String?) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         OutlinedTextField(
             own.orEmpty(), { onChange(it.ifEmpty { null }) },
             label = { Text(label) },
-            placeholder = { Text(inherited) },
             supportingText = {
                 Text(
                     when (own) {
-                        null -> inherited
+                        null -> unsetText(inherited)
                         "" -> "${LocalOwnLabel.current}: $nothing"
                         else -> LocalOwnLabel.current
                     },
@@ -203,7 +217,7 @@ fun OptTextSetting(label: String, own: String?, inherited: String, nothing: Stri
         )
         Row {
             if (own != "") TextButton(onClick = { onChange("") }) { Text(nothing) }
-            UseInherited(own != null) { onChange(null) }
+            BackButton(own != null, back) { onChange(null) }
         }
     }
 }
@@ -295,7 +309,7 @@ private fun ForwardDialog(onDismiss: () -> Unit, onAdd: (ForwardInfo) -> Unit) {
     val listenPort = listen.toIntOrNull()?.takeIf { it in 1..65535 }
     val toPort = port.toIntOrNull()?.takeIf { it in 1..65535 }
     val ok = listenPort != null && (kind == "socks" || (host.isNotBlank() && toPort != null))
-    AlertDialog(
+    FormDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add forward") },
         text = {

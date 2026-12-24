@@ -29,6 +29,7 @@ struct FakePrompter {
     confirm_delay: Duration,
     confirmed: AtomicUsize,
     asked: AtomicUsize,
+    worked: AtomicUsize,
 }
 
 impl FakePrompter {
@@ -38,6 +39,7 @@ impl FakePrompter {
             confirm_delay: Duration::ZERO,
             confirmed: AtomicUsize::new(0),
             asked: AtomicUsize::new(0),
+            worked: AtomicUsize::new(0),
         })
     }
 
@@ -47,6 +49,7 @@ impl FakePrompter {
             confirm_delay: delay,
             confirmed: AtomicUsize::new(0),
             asked: AtomicUsize::new(0),
+            worked: AtomicUsize::new(0),
         })
     }
 }
@@ -79,6 +82,10 @@ impl CredentialPrompter for FakePrompter {
         self.asked.fetch_add(1, Ordering::SeqCst);
         let c = self.creds.clone();
         Box::pin(async move { c })
+    }
+
+    fn login_worked(&self, _: HostId) {
+        self.worked.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -139,6 +146,7 @@ fn settings(c: ResolvedCredential) -> EffectiveSettings {
         on_drop: v(opnterm_core::model::OnDrop::ShowReconnect),
         on_exit: v(opnterm_core::model::OnExit::CloseTab),
         startup_snippet: v(None),
+        config_save: v(None),
         su_autofill: v(false),
         status_check_secs: v(None),
         main_mount: v(None),
@@ -291,9 +299,15 @@ async fn ask_every_time_ssh_opens_and_test_connection() {
     let p = FakePrompter::new(Some(("opnterm", "opnterm")));
     test_connection(&t, p.clone()).await.unwrap();
     assert_eq!(p.asked.load(Ordering::SeqCst), 1);
+    assert_eq!(p.worked.load(Ordering::SeqCst), 1);
 
     let bad = FakePrompter::new(Some(("opnterm", "nope")));
-    let e = test_connection(&t, bad).await.err().unwrap();
+    let e = test_connection(&t, bad.clone()).await.err().unwrap();
+    assert_eq!(
+        bad.worked.load(Ordering::SeqCst),
+        0,
+        "a refused login is never saved"
+    );
     assert_eq!(
         e,
         ConnectError::Ssh(opnterm_ssh::client::SshError::AuthFailed)
@@ -465,6 +479,19 @@ async fn sftp_lists_transfers_renames_and_deletes() {
     sftp.create_file(&empty).await.unwrap();
     assert_eq!(sftp.stat(&empty).await.unwrap().size, Some(0));
     assert!(sftp.create_file(&empty).await.is_err());
+
+    // Deleting a link to a folder deletes the link, not what is in the
+    // folder (listings show such a link as a folder).
+    let link = format!("{dir}/link");
+    sftp.exec_output(&format!("ln -s '{dir}/sub' '{link}'"))
+        .await
+        .unwrap();
+    let shown = sftp.list(&dir).await.unwrap();
+    let shown = shown.iter().find(|e| e.name == "link").unwrap();
+    assert_eq!(shown.kind, FileKind::Folder);
+    sftp.remove(&link, true).await.unwrap();
+    assert!(sftp.stat(&link).await.is_err());
+    assert!(sftp.stat(&empty).await.is_ok(), "the linked folder kept");
 
     // Delete the whole tree.
     sftp.remove(&dir, true).await.unwrap();

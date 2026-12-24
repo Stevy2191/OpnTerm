@@ -1,79 +1,104 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The rows of the editor: the frame (label and help on the left, the
-//! control on the right), which rows a host, a folder and the workspace's
-//! Host defaults get, and the sections with search over them.
+//! control on the right), what a folder's hosts and several hosts add to
+//! it, and the sections with search over them.
 
 use super::{Kind, Props};
 use leptos::prelude::*;
+use opnterm_web_core::core::bulk_edit::BulkEdit;
 use opnterm_web_core::core::model::Protocol;
-use opnterm_web_core::host_editor::{Row, RowId, Section, row_applies, rows, search};
+use opnterm_web_core::editing::hosts_inside;
+use opnterm_web_core::host_editor::{
+    Row, RowId, Section, Target, applies, rows, search, section_rows, serial_only, shows,
+};
 
-/// Rows only a host has (a folder and the workspace's Host defaults do
-/// not).
-fn host_only(id: RowId) -> bool {
-    matches!(
-        id,
-        RowId::Protocol
-            | RowId::Address
-            | RowId::Environment
-            | RowId::Features
-            | RowId::Tags
-            | RowId::ListedUnder
-            | RowId::FilesOpenIn
-            | RowId::TerminalTheme
-            | RowId::Notes
-            | RowId::FillSudo
-            | RowId::QuickActions
-            | RowId::WatchPaths
-            | RowId::PortForwards
-            | RowId::AgentForwardingMirror
-            | RowId::HostKey
-    )
+/// Whether the browser's editor shows the row `id`: a serial port is on
+/// the computer the desktop app runs on.
+fn here(target: Target, protocol: Protocol, id: RowId) -> bool {
+    !serial_only(id) && shows(target, protocol, id)
 }
 
-/// Whether `id` is a row of this kind of editor.
-pub(super) fn applies(kind: Kind, id: RowId) -> bool {
-    // A serial port is on the computer the desktop app runs on.
-    if matches!(
-        id,
-        RowId::SerialDevice | RowId::SerialLine | RowId::SerialAutoOpen
-    ) {
-        return false;
+/// Whether `section` has a row for this host.
+pub(super) fn has_rows(target: Target, protocol: Protocol, section: Section) -> bool {
+    section_rows(section).any(|r| here(target, protocol, r.id))
+}
+
+/// Under a folder's row: the hosts inside that have their own value, and
+/// whether they follow the folder from now on.
+fn own_inside(id: RowId, p: Props) -> impl IntoView {
+    let count = Memo::new(move |_| {
+        let Some(f) = p.folder_id else { return 0 };
+        p.env
+            .ctx
+            .with_ws_tracked(|w| {
+                hosts_inside(w, f)
+                    .iter()
+                    .filter(|h| BulkEdit::has_own(id, &h.settings))
+                    .count()
+            })
+            .unwrap_or(0)
+    });
+    view! {
+        <Show when=move || count.get() != 0>
+            <div class="he-line he-inside">
+                <span class="caption">{move || BulkEdit::own_text(count.get())}</span>
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || p.back.with(|b| b.contains(&id))
+                        on:change=move |_| p.back.update(|b| {
+                            if b.contains(&id) {
+                                b.retain(|r| *r != id);
+                            } else {
+                                b.push(id);
+                            }
+                        })
+                    />
+                    "Use the folder\u{2019}s there too"
+                </label>
+            </div>
+        </Show>
     }
-    match kind {
-        Kind::Host { .. } => true,
-        // A folder is named and placed, and has a colour and icon of its own.
-        Kind::Folder { .. } => !host_only(id),
-        Kind::Workspace => !host_only(id) && !matches!(id, RowId::NameFolder | RowId::ColourIcon),
+}
+
+/// Under a row of several hosts: what happens to it.
+fn what_changes(row: &'static Row, p: Props) -> impl IntoView {
+    let id = row.id;
+    let given = move || super::many::given(id, p);
+    let back = move || p.back.with(|b| b.contains(&id));
+    let text = move || {
+        if given() {
+            if id == RowId::Tags {
+                "Will be added to each host\u{2019}s tags."
+            } else {
+                "Will be changed."
+            }
+        } else if back() {
+            "Each host will use its folder\u{2019}s."
+        } else {
+            "Not changed."
+        }
+    };
+    let changes = move || given() || back();
+    view! {
+        <span class="caption he-note" class:he-changes=changes>
+            {text}
+            <Show when=changes>
+                <button type="button" class="link" on:click=move |_| super::many::leave(id, p)>
+                    "Leave as it is"
+                </button>
+            </Show>
+            <Show when=move || !changes() && row.field.is_some()>
+                <button
+                    type="button"
+                    class="link"
+                    on:click=move |_| p.back.update(|b| b.push(id))
+                >
+                    "Use the folder\u{2019}s"
+                </button>
+            </Show>
+        </span>
     }
-}
-
-/// Rows that are only for SSH hosts.
-pub(super) fn ssh_only(id: RowId) -> bool {
-    matches!(
-        id,
-        RowId::SudoPassword
-            | RowId::UseAgent
-            | RowId::Keepalive
-            | RowId::KeepaliveMaxMisses
-            | RowId::AgentForwarding
-            | RowId::AgentForwardingMirror
-            | RowId::Environment
-            | RowId::LegacyAlgorithms
-            | RowId::AlgorithmLists
-    )
-}
-
-/// The sections that have a row for this kind of editor.
-pub(crate) fn sections(kind: Kind) -> Vec<Section> {
-    Section::ALL
-        .into_iter()
-        .filter(|s| {
-            rows()
-                .iter()
-                .any(|r| r.section == *s && applies(kind, r.id))
-        })
-        .collect()
 }
 
 /// One row: label and help, then the control.
@@ -84,13 +109,20 @@ fn frame(
 ) -> impl IntoView {
     let nocap = matches!(row.id, RowId::Protocol | RowId::SignInAs);
     let help = row.help;
+    let many = p.env.kind.is_many();
+    // What the hosts have now can differ: only a change stands out.
+    let dim = move || many && !super::many::given(row.id, p);
     view! {
         <div class="he-row" id=format!("row-{:?}", row.id) class:hidden=move || !shown()>
             <div class="he-label">
                 <span class="he-name">{row.label}</span>
                 {(!help.is_empty()).then(|| view! { <span class="caption he-help">{help}</span> })}
             </div>
-            <div class="he-ctl" class:nocap=nocap>{super::control(row.id, p)}</div>
+            <div class="he-ctl" class:nocap=nocap>
+                <div class="he-value" class:dim=dim>{super::control(row.id, p)}</div>
+                {matches!(p.env.kind, Kind::Folder { .. }).then(|| own_inside(row.id, p))}
+                {many.then(|| what_changes(row, p))}
+            </div>
         </div>
     }
 }
@@ -104,13 +136,11 @@ pub(crate) fn content(
 ) -> impl IntoView {
     let hits = Memo::new(move |_| search(&query.get()));
     let searching = move || !query.with(|q| q.trim().is_empty());
-    let kind = p.env.kind;
+    let target = p.env.kind.target();
     let proto = p.proto;
     let shown = move |row: &'static Row| {
         move || {
-            applies(kind, row.id)
-                && (!ssh_only(row.id) || proto.get() == Protocol::Ssh)
-                && (proto.get() != Protocol::Serial || row_applies(row.id, Protocol::Serial))
+            here(target, proto.get(), row.id)
                 && if searching() {
                     hits.with(|h| h.contains(&row.id))
                 } else {
@@ -124,7 +154,7 @@ pub(crate) fn content(
         .map(|s| {
             let mine: Vec<&'static Row> = rows()
                 .iter()
-                .filter(|r| r.section == s && applies(kind, r.id))
+                .filter(|r| r.section == s && applies(target, r.id) && !serial_only(r.id))
                 .collect();
             let group_shown = {
                 let mine = mine.clone();

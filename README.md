@@ -74,6 +74,8 @@ host once you're in.
 - Telnet for switches and routers, and an SFTP file manager with **Edit on my Mac**.
 - Serial consoles over a USB console cable (desktop), with Send Break and a speed you can
   change while connected.
+- Save the configs of a whole folder of switches to a NAS, an SFTP server or a folder
+  in one click.
 
 **Organising**
 - Folders inside folders, with defaults that hosts inherit, and saved credentials.

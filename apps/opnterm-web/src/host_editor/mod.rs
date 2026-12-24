@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The host editor: a modal with a section nav on the left (Connection,
-//! Look & features, Terminal, Monitoring, Forwarding, Routing, Security),
-//! search over every row, and each row's label and help beside its control.
+//! The host editor: a modal with a section nav on the left (Basics, then
+//! "More settings"), search over every row, and each row's label and help
+//! beside its control.
 //! The rows, their order and their words come from
 //! `opnterm_core::host_editor`, as on the desktop and the phone.
 //!
-//! The folder's Host settings and the workspace's Host defaults use the
-//! same rows (the host-only ones left out); see `rows::applies`.
+//! A folder, the workspace's Host defaults and several hosts at once use
+//! the same rows (`Target` says which apply).
 //!
 //! Test connection is not offered: the server has no route that tests a
 //! host without opening a session (see `Props`'s doc in the report).
@@ -16,6 +16,7 @@ pub(crate) mod controls;
 pub(crate) mod form;
 mod forwarding;
 mod look;
+mod many;
 mod monitoring;
 mod routing;
 mod rows;
@@ -31,6 +32,7 @@ use crate::text::delete_text;
 use controls::Env;
 pub(crate) use form::Form;
 use leptos::prelude::*;
+pub(crate) use many::ManyEditor;
 use opnterm_web_core::core::about::HostHas;
 use opnterm_web_core::core::forms::HostForm;
 use opnterm_web_core::core::ids::{FolderId, HostId};
@@ -38,10 +40,8 @@ use opnterm_web_core::core::model::Protocol;
 use opnterm_web_core::core::order::OrderKey;
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::editing::{Inherited, Layer, check_jump, inherited, next_order_key};
-use opnterm_web_core::host_editor::{RowId, Section};
+use opnterm_web_core::host_editor::{MORE_SETTINGS, RowId, Section, Target, sections};
 use std::rc::Rc;
-
-pub(crate) use rows::sections;
 
 /// Which layer a settings form edits.
 #[derive(Clone, Copy)]
@@ -55,6 +55,10 @@ pub(crate) enum Kind {
         parent: Signal<Option<FolderId>>,
     },
     Workspace,
+    /// Several hosts, in `folder` when they share one.
+    Many {
+        folder: Option<FolderId>,
+    },
 }
 
 impl Kind {
@@ -62,12 +66,16 @@ impl Kind {
         matches!(self, Kind::Host { .. })
     }
 
-    /// What "Inherit" is called here.
-    pub fn inherit_word(self) -> &'static str {
-        if matches!(self, Kind::Workspace) {
-            "App default"
-        } else {
-            "Inherit"
+    pub fn is_many(self) -> bool {
+        matches!(self, Kind::Many { .. })
+    }
+
+    pub fn target(self) -> Target {
+        match self {
+            Kind::Host { .. } => Target::Host,
+            Kind::Folder { .. } => Target::Folder,
+            Kind::Workspace => Target::Defaults,
+            Kind::Many { .. } => Target::Many,
         }
     }
 
@@ -77,6 +85,7 @@ impl Kind {
             Kind::Host { folder } => folder.get(),
             Kind::Folder { parent } => parent.get(),
             Kind::Workspace => None,
+            Kind::Many { folder } => folder,
         }
     }
 }
@@ -112,6 +121,9 @@ pub(crate) struct Props {
     pub error: RwSignal<Option<String>>,
     /// What each setting inherits, as words (the credential's card).
     pub inh: Memo<Option<Inherited>>,
+    /// A folder: the rows its hosts follow from now on. Several hosts: the
+    /// rows put back to their folder's.
+    pub back: RwSignal<Vec<RowId>>,
 }
 
 impl Props {
@@ -148,6 +160,7 @@ impl Props {
             existing: false,
             error,
             inh,
+            back: RwSignal::new(Vec::new()),
         }
     }
 }
@@ -201,6 +214,20 @@ pub(crate) fn adder(
     }
 }
 
+thread_local! {
+    static OPEN_AT: std::cell::Cell<Section> = const { std::cell::Cell::new(Section::Basics) };
+}
+
+/// The next editor opens at `section`.
+pub(crate) fn open_at(section: Section) {
+    OPEN_AT.with(|s| s.set(section));
+}
+
+/// The section an editor opens at.
+pub(crate) fn first_section() -> Section {
+    OPEN_AT.with(|s| s.replace(Section::Basics))
+}
+
 /// The control of one row.
 pub(crate) fn control(id: RowId, p: Props) -> AnyView {
     use RowId::*;
@@ -213,11 +240,11 @@ pub(crate) fn control(id: RowId, p: Props) -> AnyView {
             look::control(id, p)
         }
         Scrollback | FontSize | Tmux | LogSession | CommandHistory | OnDrop | OnExit
-        | StartupSnippet | FillSudo | FillSu | QuickActions => terminal::control(id, p),
+        | StartupSnippet | SaveConfigsTo | FillSu | QuickActions => terminal::control(id, p),
         Metrics | StatusChecks | MainDisk | IgnoreMounts | WatchPaths | ContainerAlerts
         | JobAlerts => monitoring::control(id, p),
-        PortForwards | AgentForwardingMirror => forwarding::control(id, p),
-        OpenSshFrom | JumpHosts | Network | ProxyCommand => routing::control(id, p),
+        PortForwards => forwarding::control(id, p),
+        JumpHosts | Network | ProxyCommand => routing::control(id, p),
         HostKey | LegacyAlgorithms | AlgorithmLists => security::control(id, p),
         // The desktop app's: never shown here.
         SerialDevice | SerialLine | SerialAutoOpen => ().into_any(),
@@ -229,15 +256,23 @@ pub(crate) fn control(id: RowId, p: Props) -> AnyView {
 /// defaults, which sit inside Settings), not a column.
 pub(crate) fn editor_body(p: Props, section: RwSignal<Section>, strip: bool) -> impl IntoView {
     let query = RwSignal::new(String::new());
-    let shown = sections(p.env.kind);
+    let target = p.env.kind.target();
+    let shown = sections(target);
     let nav = shown
         .into_iter()
-        .map(|s| {
+        .enumerate()
+        .map(|(i, s)| {
+            // Basics stands alone; the rest is for when it is needed.
+            let heading = (i == 1 && !strip).then(
+                || view! { <span class="he-more" role="presentation">{MORE_SETTINGS}</span> },
+            );
             view! {
+                {heading}
                 <button
                     type="button"
                     role="tab"
                     class="modal-tab he-nav-item"
+                    class:hidden=move || !rows::has_rows(target, p.proto.get(), s)
                     class:current=move || {
                         section.get() == s && query.with(|q| q.trim().is_empty())
                     }
@@ -271,16 +306,22 @@ pub(crate) fn editor_body(p: Props, section: RwSignal<Section>, strip: bool) -> 
                     }
                 />
                 {nav}
+                {(!strip).then(|| view! {
+                    <p class="caption he-about">
+                        {match p.env.kind {
+                            Kind::Folder { .. } => "The hosts inside use these, unless they have \
+                                                    their own.",
+                            Kind::Many { .. } => "Only what you change is saved, to each of these \
+                                                  hosts.",
+                            _ => "A value from the folder follows it. Change it to give this \
+                                  host its own.",
+                        }}
+                    </p>
+                })}
             </nav>
             <div class="he-pane">{rows::content(p, section, query)}</div>
         </div>
     }
-}
-
-/// The section a fix opens (see `Ctx::open_fix`), by its place in
-/// `Section::ALL`.
-fn section_at(i: usize) -> Section {
-    Section::ALL.get(i).copied().unwrap_or(Section::Connection)
 }
 
 #[component]
@@ -339,9 +380,7 @@ pub(crate) fn HostEditor(
     let about = crate::about::AboutForm::new(&form.settings.about);
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
-    // Opened from an error's fix: on its section, once.
-    let section = RwSignal::new(section_at(ctx.editor_tab.get_value()));
-    ctx.editor_tab.set_value(0);
+    let section = RwSignal::new(first_section());
     let folder_now = Signal::derive(move || parse_id(&in_folder.get()).map(FolderId));
     let layer = Signal::derive(move || Layer::Host {
         id: host_id,
@@ -410,7 +449,7 @@ pub(crate) fn HostEditor(
                 .with_vault(|v| opnterm_web_core::view::same_machine_elsewhere(v, ws, &host))
                 .unwrap_or_default();
             if !found.is_empty() {
-                section.set(Section::Connection);
+                section.set(Section::Basics);
                 return dup.set(Some(found));
             }
         }
@@ -535,6 +574,7 @@ pub(crate) fn HostEditor(
         existing,
         error,
         inh,
+        back: RwSignal::new(Vec::new()),
     };
     let body = view! {
         <div class="he-body">

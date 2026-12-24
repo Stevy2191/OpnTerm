@@ -52,6 +52,13 @@ pub enum SyncError {
     TwoFactorCodeNeeded,
     /// The server's answer did not make sense.
     Protocol(String),
+    /// The server was put back to older data than this device has (its
+    /// update was undone, or a backup restored). Nothing was changed: the
+    /// person decides whether this device follows. `at`: when, in Unix
+    /// seconds, if the server tells.
+    ServerWentBack {
+        at: Option<i64>,
+    },
     /// A rule holds the action, but nobody who may approve it has set up
     /// approvals yet (#110): nothing was sent.
     NobodyCanApprove,
@@ -131,6 +138,9 @@ impl SyncError {
     /// What the app shows. Never includes keys, tokens or the password.
     pub fn user_message(&self) -> String {
         match self {
+            Self::ServerWentBack { .. } => "This server was put back to how it was before an \
+                 update, so it holds older data than this device. Sync waits until you choose."
+                .into(),
             Self::Network(detail) => {
                 format!(
                     "Could not reach the server. Check the address and your connection. ({detail})"
@@ -284,11 +294,11 @@ fn api_text(e: &ApiError) -> String {
             "Too many connections are open. Close one and try again. {}",
             server_text(&e.message)
         ),
-        ErrorCode::ServerSessionsOff => "Server sessions are not on for your account on this \
-             server. Ask its admin, or connect directly."
+        ErrorCode::ServerSessionsOff => "This server is too old to open sessions for every \
+             account. Update it."
             .into(),
-        ErrorCode::SessionsKeyChanged => "The server\u{2019}s sessions key changed. Check it in \
-             Settings before handing it anything."
+        ErrorCode::SessionsKeyChanged => "The server\u{2019}s key changed. Check it in Settings, \
+             Workspaces, before you connect."
             .into(),
         ErrorCode::ServerSessionsBusy => format!(
             "You have as many sessions running on the server as it allows. End one in \

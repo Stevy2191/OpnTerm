@@ -239,7 +239,18 @@ pub fn transfers_summary(rows: &[TransferRow]) -> String {
 pub fn delete_question(names: &[String], folders: usize) -> (String, String) {
     let title = match names {
         [one] => format!("Delete \u{201c}{one}\u{201d}?"),
-        many => format!("Delete {} items?", many.len()),
+        many => {
+            let count = |n: usize, what: &str| match n {
+                1 => format!("1 {what}"),
+                n => format!("{n} {what}s"),
+            };
+            let files = many.len().saturating_sub(folders);
+            match (files, folders) {
+                (f, 0) => format!("Delete {}?", count(f, "file")),
+                (0, d) => format!("Delete {}?", count(d, "folder")),
+                (f, d) => format!("Delete {} and {}?", count(f, "file"), count(d, "folder")),
+            }
+        }
     };
     let body = if folders > 0 {
         "Folders are deleted with everything in them. This cannot be undone.".to_string()
@@ -379,4 +390,94 @@ pub fn items_text(shown: usize, total: usize, searching: bool) -> String {
     } else {
         format!("{shown} {}", noun(shown))
     }
+}
+
+/// How a click changes a multi-selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClickMode {
+    /// A plain click: just this item.
+    Single,
+    /// ⌘-click (Ctrl-click on Linux): add or remove this item.
+    Toggle,
+    /// Shift-click: everything from the anchor to this item, in view order.
+    Range,
+}
+
+/// The items chosen after clicking `clicked` (names in `order`, the order
+/// shown), given the current choice and its anchor. Returns the new choice
+/// (in view order) and the new anchor.
+pub fn click_selection(
+    chosen: &[String],
+    anchor: Option<&str>,
+    order: &[String],
+    clicked: &str,
+    mode: ClickMode,
+) -> (Vec<String>, Option<String>) {
+    let pos = |n: &str| order.iter().position(|o| o == n);
+    let in_order = |set: &[String]| -> Vec<String> {
+        order.iter().filter(|o| set.contains(o)).cloned().collect()
+    };
+    match mode {
+        ClickMode::Single => (vec![clicked.to_string()], Some(clicked.to_string())),
+        ClickMode::Toggle => {
+            let mut set = chosen.to_vec();
+            if let Some(i) = set.iter().position(|n| n == clicked) {
+                set.remove(i);
+                let anchor = set.last().cloned();
+                (in_order(&set), anchor)
+            } else {
+                set.push(clicked.to_string());
+                (in_order(&set), Some(clicked.to_string()))
+            }
+        }
+        ClickMode::Range => match (anchor.and_then(pos), pos(clicked)) {
+            (Some(a), Some(b)) => {
+                let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+                (order[lo..=hi].to_vec(), anchor.map(str::to_string))
+            }
+            _ => (vec![clicked.to_string()], Some(clicked.to_string())),
+        },
+    }
+}
+
+/// "3 items selected · 12 MB".
+pub fn selection_summary(entries: &[FileEntry], chosen: &[String]) -> Option<String> {
+    if chosen.len() < 2 {
+        return None;
+    }
+    let bytes: u64 = entries
+        .iter()
+        .filter(|e| chosen.contains(&e.name) && !e.is_folder())
+        .filter_map(|e| e.size)
+        .sum();
+    let mut s = format!("{} items selected", chosen.len());
+    if bytes > 0 {
+        s.push_str(&format!(" \u{b7} {}", bytes_text(bytes)));
+    }
+    Some(s)
+}
+
+/// What the header's tick box does: chooses every item shown, or none when
+/// all of them are already chosen.
+pub fn toggle_all(chosen: &[String], order: &[String]) -> Vec<String> {
+    if all_chosen(chosen, order) {
+        Vec::new()
+    } else {
+        order.to_vec()
+    }
+}
+
+/// Whether every item shown is chosen (never for an empty folder).
+pub fn all_chosen(chosen: &[String], order: &[String]) -> bool {
+    !order.is_empty() && order.iter().all(|n| chosen.contains(n))
+}
+
+/// The .zip a download of `chosen` (items of the folder `dir`) is saved as:
+/// the item's name for one, the folder's for several.
+pub fn download_name(dir: &str, chosen: &[String]) -> String {
+    let name = match chosen {
+        [one] => one.as_str(),
+        _ => dir.rsplit('/').find(|p| !p.is_empty()).unwrap_or("Files"),
+    };
+    format!("{name}.zip")
 }

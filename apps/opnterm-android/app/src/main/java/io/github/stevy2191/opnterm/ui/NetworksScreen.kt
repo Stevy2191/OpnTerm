@@ -366,11 +366,11 @@ private fun AddNetworkDialog(
         result.contents?.let { load(it) }
     }
 
-    AlertDialog(
+    FormDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add network") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(false to "Import .conf", true to "Create new").forEachIndexed { i, (value, label) ->
                         SegmentedButton(
@@ -498,11 +498,11 @@ private fun DeviceDialog(state: AppState, id: String, onDismiss: () -> Unit) {
         }
     }
     val s = sheet
-    AlertDialog(
+    FormDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add this device to your router") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (s == null) {
                     problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     return@Column

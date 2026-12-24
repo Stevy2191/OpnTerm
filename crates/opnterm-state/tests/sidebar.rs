@@ -272,21 +272,17 @@ fn with_login(mut h: Host) -> Host {
     h
 }
 
+/// In a server workspace a host's terminals go through the server, except
+/// where the server can't: it can't ask for a login, and port forwards end
+/// on the device.
 #[test]
-fn every_host_whose_tab_runs_on_the_server_carries_the_badge() {
-    let kind = WorkspaceKind::Server {
-        url: "https://opnterm.example.test".into(),
-    };
-    let badges = |kind: WorkspaceKind| {
+fn hosts_of_a_server_workspace_go_through_it() {
+    let runs = |kind: WorkspaceKind| {
         let w = ws("Team", kind);
-        let mut lab = folder(w.id, None, "lab", SortMode::Alphabetical, 1);
-        lab.defaults.route = Inheritable::Value(Route::Direct);
-        let direct = with_login(host(w.id, Some(lab.id), "direct", "x", 1));
-        let mut own = with_login(host(w.id, Some(lab.id), "own choice", "x", 2));
-        own.settings.route = Inheritable::Value(Route::ViaServer);
-        // The server can't ask for a login, and forwards run on the device.
-        let asks = host(w.id, None, "asks", "x", 1);
-        let plain = with_login(host(w.id, None, "plain", "x", 2));
+        let mut old = with_login(host(w.id, None, "old", "x", 1));
+        // An older version's Connect from changes nothing.
+        old.settings.route = Inheritable::Value(Route::Direct);
+        let asks = host(w.id, None, "asks", "x", 2);
         let mut forwards = with_login(host(w.id, None, "forwards", "x", 3));
         forwards.settings.forwards = vec![opnterm_core::forward::PortForward::local(
             8080,
@@ -294,26 +290,20 @@ fn every_host_whose_tab_runs_on_the_server_carries_the_badge() {
             80,
         )];
         let snap = WorkspaceSnapshot {
-            folders: vec![lab.clone()],
-            hosts: vec![direct, own, asks, plain, forwards],
+            hosts: vec![old, asks, forwards],
             ..Default::default()
         };
-        build_rows(&[view(&w, snap)], "", &[lab.id].into())
-            .into_iter()
-            .filter_map(|r| match r {
-                Row::Host { name, badge, .. } => badge.map(|b| (name, b)),
-                _ => None,
-            })
+        snap.hosts
+            .iter()
+            .filter(|h| opnterm_state::host_draft::connect_plan(h, &snap, &w).terminal_on_server())
+            .map(|h| h.name.clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        badges(kind),
-        [
-            ("own choice".to_string(), "Server"),
-            ("plain".to_string(), "Server")
-        ]
-    );
-    assert_eq!(badges(WorkspaceKind::Local), []);
+    let server = WorkspaceKind::Server {
+        url: "https://opnterm.example.test".into(),
+    };
+    assert_eq!(runs(server), ["old"]);
+    assert!(runs(WorkspaceKind::Local).is_empty());
 }
 
 #[test]
@@ -518,6 +508,44 @@ fn the_shown_workspace_falls_back_to_the_first_when_gone() {
     );
     assert_eq!(shown_workspace(&views, None), Some(home));
     assert_eq!(shown_workspace(&[], Some(lab)), None);
+}
+
+/// A locked local vault doesn't come up in place of a workspace that is
+/// gone while an account is unlocked.
+#[test]
+fn a_shown_workspace_that_is_gone_gives_way_to_an_unlocked_account() {
+    let mut views = mixed();
+    let gone = Some(WorkspaceId::new());
+    for v in &mut views {
+        v.locked = true;
+    }
+    let i = views.iter().position(|v| v.account.is_some()).unwrap();
+    views[i].locked = false;
+    assert_eq!(shown_workspace(&views, gone), Some(views[i].workspace.id));
+    // Nothing was picked yet, or the account is locked too: the first.
+    let first = shown_workspace(&views, None);
+    assert_ne!(first, Some(views[i].workspace.id));
+    views[i].locked = true;
+    assert_eq!(shown_workspace(&views, gone), first);
+}
+
+/// The workspace made at sign-in is replaced by the account's own at the
+/// first sync: the account stays open, also with an unlocked local vault.
+#[test]
+fn an_account_stays_open_when_its_workspace_is_replaced() {
+    let mut views = mixed();
+    let i = views.iter().position(|v| v.account.is_some()).unwrap();
+    let account = views[i].account.as_ref().unwrap().id;
+    assert_eq!(
+        same_account_workspace(&views, account),
+        Some(views[i].workspace.id)
+    );
+    let other = opnterm_core::ids::AccountId(uuid::Uuid::new_v4());
+    assert_eq!(same_account_workspace(&views, other), None);
+    for v in &mut views {
+        v.locked = true;
+    }
+    assert_eq!(same_account_workspace(&views, account), None);
 }
 
 #[test]

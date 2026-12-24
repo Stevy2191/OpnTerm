@@ -141,6 +141,7 @@ fn settings() -> EffectiveSettings {
         on_drop: v(opnterm_core::model::OnDrop::ShowReconnect),
         on_exit: v(opnterm_core::model::OnExit::CloseTab),
         startup_snippet: v(None),
+        config_save: v(None),
         su_autofill: v(false),
         status_check_secs: v(None),
         main_mount: v(None),

@@ -20,15 +20,17 @@ use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::main_layout::{CardHas, DRAWER, Drawer, RailItem, ToolKind, tools_for};
 use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
+use opnterm_core::save_login::TypedLogin;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_core::settings_nav::SettingsPage;
+use opnterm_state::before_update::{self, Kept, undo_confirm_text};
 use opnterm_state::login_unlock::{self, ComputerEvent, LoginAction};
 use opnterm_state::networks::{UpNetwork, networks_line};
 use opnterm_state::server_route::RouteError;
 use opnterm_state::{
     AppData, CheckStatus, ConnectPlan, DB_FILE, ForwardRow, LOCAL_TAB_TITLE, LockDecision,
-    SendTarget, SettingsFile, SplitDir, StartScreen, Startup, StatusLine, StatusSource, TabId,
-    TabKind, TabStatus, TerminalPrefs, UpdateInfo, UpdatePhase, Workbench, banner_text,
+    SendTarget, SettingsFile, Side, SplitDir, StartScreen, Startup, StatusLine, StatusSource,
+    TabId, TabKind, TabStatus, TerminalPrefs, UpdateInfo, UpdatePhase, Workbench, banner_text,
     close_confirm_text, connect_plan, data_dir, ensure_private_dir, forward_mark, forward_row,
     forwards_elsewhere_line, forwards_in_tunnel_line, forwards_line, forwards_to_start,
     lock_allowed, lock_decision, mismatch_replacement, plan_send, send_summary, settings_path,
@@ -48,7 +50,8 @@ use opnterm_ui::{
     Quit, ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView, SetupDialog,
     ShowForwards, ShowNetworks, ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent,
     SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar,
-    ToggleSnippets, UnlockDialog, UpdateCheck, apply_appearance, moves_to_page, skinned_status_bar,
+    ToggleSnippets, UnlockDialog, UpdateCheck, WentBackDialog, apply_appearance, moves_to_page,
+    skinned_status_bar,
 };
 use opnterm_ui::{Rail, RailEvent};
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
@@ -156,6 +159,9 @@ fn open_data(cx: &mut App) -> Result<AppData, String> {
     ensure_private_dir(&dir)
         .map_err(|e| format!("OpnTerm could not create {}: {e}", dir.display()))?;
     let settings = settings_path(&dir);
+    // Before anything is opened: another version keeps a copy first.
+    let version = env!("CARGO_PKG_VERSION");
+    let started = before_update::at_start(&dir, version);
     // The removed network watch's file (best effort).
     let _ = std::fs::remove_file(dir.join("network-watch.json"));
     crate::prompter::init_approvals(&dir);
@@ -163,6 +169,18 @@ fn open_data(cx: &mut App) -> Result<AppData, String> {
         SettingsFile::load(&settings),
         Some(settings),
     ));
+    let note = started.went_back_from.map(|from| {
+        // Else it would update again by itself.
+        AppSettings::update(cx, |s| s.auto_update = false);
+        format!(
+            "Went back from {from} to {version}. The data from {from} is kept in {}.",
+            dir.join(before_update::ASIDE).display()
+        )
+    });
+    cx.set_global(opnterm_ui::GoingBack {
+        to: before_update::going_back_to(&dir, version),
+        note: note.or(started.problem),
+    });
     cx.set_global(opnterm_ui::UserSkins::load(dir.join("skins")));
     opnterm_ui::load_user_fonts(cx);
     apply_appearance(cx);
@@ -373,6 +391,9 @@ fn save_trusted_key(
     }
 }
 
+/// What the app says when a login typed by hand could not be saved.
+const LOGIN_NOT_SAVED: &str = "Signed in, but the login was not saved";
+
 /// Runs connection tests for the host editor on the tokio runtime.
 struct AppConnector {
     prompts: async_channel::Sender<PromptRequest>,
@@ -385,11 +406,14 @@ impl Connector for AppConnector {
     }
 
     fn test(&self, plan: ConnectPlan, cx: &mut App, done: TestDone) {
-        let prompter = Arc::new(GpuiPrompter::new(
-            self.prompts.clone(),
-            plan.host.name.clone(),
-            plan.username_hint.clone(),
-        ));
+        let prompter = Arc::new(
+            GpuiPrompter::new(
+                self.prompts.clone(),
+                plan.host.name.clone(),
+                plan.username_hint.clone(),
+            )
+            .without_saving(),
+        );
         let target = target(
             &plan,
             None,
@@ -418,11 +442,14 @@ impl Connector for AppConnector {
 
 impl AppConnector {
     fn run(&self, plan: ConnectPlan, command: String, cx: &mut App, done: opnterm_ui::ExecDone) {
-        let prompter = Arc::new(GpuiPrompter::new(
-            self.prompts.clone(),
-            plan.host.name.clone(),
-            plan.username_hint.clone(),
-        ));
+        let prompter = Arc::new(
+            GpuiPrompter::new(
+                self.prompts.clone(),
+                plan.host.name.clone(),
+                plan.username_hint.clone(),
+            )
+            .without_saving(),
+        );
         let target = target(
             &plan,
             None,
@@ -655,6 +682,8 @@ struct Opening {
     run: Option<(String, String)>,
     plain: bool,
     approval: Vec<uuid::Uuid>,
+    /// The picker of a new pane it takes the place of (#133).
+    into: Option<TabId>,
 }
 
 /// The port forwards running on a terminal tab's connection.
@@ -739,6 +768,9 @@ struct Shell {
     subscriptions: HashMap<TabId, Subscription>,
     /// The tab whose terminal was last given keyboard focus.
     focused_tab: Option<TabId>,
+    /// The keyboard goes back to the active tab's page when next drawn:
+    /// what had it went away (the host drawer).
+    refocus: bool,
     prefs: TerminalPrefs,
     auto_lock: AutoLock,
     /// Since when a lock waits for server work to finish (see `lock`).
@@ -823,8 +855,8 @@ impl Shell {
         });
         let dashboard = cx.new(|cx| DashboardView::new(data.clone(), workbench.clone(), cx));
         let observe = cx.observe(&workbench, |this: &mut Shell, wb, cx| {
-            // Below two live terminals in the group, sharing turns off (and
-            // the reminder strip goes).
+            // With fewer than two live terminals left in the group, sharing
+            // turns off (and the reminder strip goes).
             wb.update(cx, |w, cx| {
                 if w.end_sharing_if_alone() {
                     cx.notify();
@@ -848,7 +880,20 @@ impl Shell {
         let prompt_loop = cx.spawn(async move |this, cx| {
             while let Ok(req) = prompt_rx.recv().await {
                 let shown = this.update(cx, |shell: &mut Shell, cx| {
-                    let view = cx.new(|cx| PromptDialog::new(req, cx));
+                    let req = match req {
+                        PromptRequest::SaveLogin(login) => {
+                            shell.save_typed_login(&login, cx);
+                            return;
+                        }
+                        r => r,
+                    };
+                    let offer = match &req {
+                        PromptRequest::Credentials { save_on, .. } => {
+                            save_on.and_then(|h| shell.data.read(cx).offer_to_save_login(h))
+                        }
+                        _ => None,
+                    };
+                    let view = cx.new(|cx| PromptDialog::new(req, offer, cx));
                     shell.modals.update(cx, |m, cx| m.show(view, cx));
                 });
                 if shown.is_err() {
@@ -1067,12 +1112,21 @@ impl Shell {
                         let _ = this.update(cx, |shell, cx| shell.pick_tool(tab, tool, cx));
                     })
                 }),
+                on_host_drop: Some({
+                    let this = cx.weak_entity();
+                    Rc::new(move |ws, host, pane, at, cx: &mut App| {
+                        let _ = this.update(cx, |shell, cx| {
+                            shell.host_dropped(ws, host, pane, at, cx);
+                        });
+                    })
+                }),
                 ..PaneContent::default()
             }),
             starting: HashSet::new(),
             auto_attempts: HashSet::new(),
             subscriptions: HashMap::new(),
             focused_tab: None,
+            refocus: false,
             prefs: settings.terminal_prefs(),
             auto_lock: AutoLock::new(settings.auto_lock()),
             lock_pending: None,
@@ -1089,7 +1143,7 @@ impl Shell {
             _install_on_quit: cx.on_app_quit(|shell: &mut Shell, cx| {
                 opnterm_ui::cmd_history::flush(&shell.data, true, cx);
                 if let Some(p) = shell.prepared.take().filter(|p| p.applies_on_quit())
-                    && let Err(e) = install::apply(p)
+                    && let Err(e) = install::apply(p, false)
                 {
                     update::log_failure(&e);
                 }
@@ -1219,13 +1273,14 @@ impl Shell {
                 .contains(&key);
         let has = on && opnterm_vault::login_unlock::has(key.0);
         if !login_unlock::unlock_at_start(on, has) {
-            return self.show_unlock_with(ws, login_unlock::start_note(on, true), cx);
+            return self.show_unlock_with(ws, login_unlock::start_note(on, true, false), cx);
         }
         let data = self.data.clone();
         let this = cx.weak_entity();
         opnterm_ui::login_unlock::try_unlock(&data, key, cx, move |cx, ok| {
             if !ok {
-                let note = login_unlock::start_note(true, true);
+                let refused = opnterm_vault::login_unlock::was_refused(key.0);
+                let note = login_unlock::start_note(true, true, refused);
                 let _ = this.update(cx, |shell, cx| shell.show_unlock_with(ws, note, cx));
             }
         });
@@ -1458,11 +1513,16 @@ impl Shell {
     }
 
     /// The workspace whose snippets the panel lists: the active host tab's,
-    /// else the first one.
+    /// else the open one.
     fn snippet_workspace(&self, cx: &App) -> Option<WorkspaceId> {
         let tab = self.workbench.read(cx).active_tab();
         tab.and_then(|t| self.host_tabs.get(&t).map(|h| h.workspace))
-            .or_else(|| self.data.read(cx).workspaces().first().map(|w| w.id))
+            .or_else(|| {
+                opnterm_state::shown_workspace(
+                    &self.data.read(cx).views(),
+                    AppSettings::get(cx).sidebar_workspace,
+                )
+            })
     }
 
     /// Updates what the Snippets panel shows for the active tab.
@@ -1492,6 +1552,288 @@ impl Shell {
         });
     }
 
+    /// The open tabs, for the pickers.
+    fn tab_entries(
+        &self,
+        cx: &gpui::App,
+    ) -> Vec<opnterm_core::palette::Entry<opnterm_ui::PaletteTarget>> {
+        use opnterm_core::palette::{Entry, Kind};
+        let mut v = Vec::new();
+        for t in self.workbench.read(cx).tabs() {
+            // A host's tools are tabs of its host tab: picking one shows
+            // that tool there.
+            if t.kind == TabKind::Choose {
+                continue;
+            }
+            let title = match t.kind.tool() {
+                Some(tool) if tool != ToolKind::Terminal => {
+                    format!("{} \u{b7} {}", t.title, tool.label())
+                }
+                _ => t.title.clone(),
+            };
+            v.push(Entry {
+                kind: Kind::Tab,
+                title,
+                detail: String::new(),
+                target: opnterm_ui::PaletteTarget::Tab(t.id),
+            });
+        }
+        v
+    }
+
+    /// Split right or down (#133): a new pane with a picker for what goes
+    /// in it.
+    fn split_choosing(&mut self, dir: SplitDir, cx: &mut Context<Self>) {
+        let (pane, from) = {
+            let w = self.workbench.read(cx);
+            (w.focused(), w.active_tab())
+        };
+        // Not of a pane that is still being chosen for.
+        if from.is_some_and(|t| self.content.choosers.contains_key(&t)) {
+            return;
+        }
+        self.choose_in_split(pane, dir, false, cx);
+    }
+
+    /// Goes to the pane on that side of the focused one.
+    fn focus_side(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.update(cx, |w| {
+            w.focus_side(side);
+        });
+    }
+
+    /// Splits `pane` and shows the picker in the new one: its tab.
+    fn choose_in_split(
+        &mut self,
+        pane: opnterm_state::PaneId,
+        dir: SplitDir,
+        before: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<TabId> {
+        let from = self.workbench.read(cx).active_tab();
+        let mut choose = None;
+        self.update(cx, |w| choose = w.split_choose(pane, dir, before));
+        let choose = choose?;
+        let entries = self.pane_entries(from, cx);
+        let view = cx.new(|cx| opnterm_ui::Palette::in_pane(entries, cx));
+        cx.subscribe(&view, move |this, _, pick: &opnterm_ui::PalettePick, cx| {
+            this.pane_pick(choose, pick.target.clone(), cx);
+        })
+        .detach();
+        cx.subscribe(&view, move |this, _, _: &opnterm_ui::Dismissed, cx| {
+            this.update(cx, |w| w.close_choose(choose, from));
+        })
+        .detach();
+        Rc::make_mut(&mut self.content)
+            .choosers
+            .insert(choose, view);
+        cx.notify();
+        Some(choose)
+    }
+
+    /// What a new pane offers: the host of the tab it was split from
+    /// again, a shell here, the open tabs, recent addresses, every host.
+    fn pane_entries(
+        &self,
+        from: Option<TabId>,
+        cx: &gpui::App,
+    ) -> Vec<opnterm_core::palette::Entry<opnterm_ui::PaletteTarget>> {
+        use opnterm_core::palette::{Entry, Kind};
+        use opnterm_ui::PaletteTarget as T;
+        let mut v = Vec::new();
+        let again = from
+            .and_then(|t| self.workbench.read(cx).tab(t))
+            .and_then(|t| t.kind.host())
+            .and_then(|h| Some((self.workspace_of_host(h, cx)?, h)));
+        if let Some((ws, h)) = again {
+            let name = self
+                .data
+                .read(cx)
+                .snapshot(ws)
+                .and_then(|s| s.hosts.iter().find(|x| x.id == h))
+                .or_else(|| self.quick_hosts.get(&h))
+                .map(|x| x.name.clone())
+                .unwrap_or_default();
+            v.push(Entry {
+                kind: Kind::Host,
+                title: "Same host again".into(),
+                detail: name,
+                target: T::Host(ws, h),
+            });
+        }
+        v.push(Entry {
+            kind: Kind::Local,
+            title: if cfg!(target_os = "macos") {
+                "This Mac".into()
+            } else {
+                "This computer".into()
+            },
+            detail: "A shell here".into(),
+            target: T::Local,
+        });
+        v.extend(self.tab_entries(cx));
+        for text in &self.recents.0 {
+            if let Some(t) = opnterm_core::quick::parse_loose(text) {
+                v.push(Entry {
+                    kind: Kind::Recent,
+                    title: text.clone(),
+                    detail: "Recent connection".into(),
+                    target: T::Quick(t),
+                });
+            }
+        }
+        v.extend(self.host_entries(cx));
+        v
+    }
+
+    /// `target` in the place of the picker `choose`.
+    fn pane_pick(
+        &mut self,
+        choose: TabId,
+        target: opnterm_ui::PaletteTarget,
+        cx: &mut Context<Self>,
+    ) {
+        use opnterm_ui::PaletteTarget as T;
+        match target {
+            T::Tab(id) => self.update(cx, |w| w.move_in_place(choose, id)),
+            T::Local => self.update(cx, |w| {
+                w.open_in_place(choose, TabKind::Local, LOCAL_TAB_TITLE.to_string());
+            }),
+            T::Host(ws, h) => self.open_host_at(ws, h, choose, cx),
+            T::Quick(t) => {
+                if let Some(ws) = self.sidebar.read(cx).current_workspace(cx) {
+                    let h = self.quick_host(ws, &t);
+                    self.open_host_at(ws, h, choose, cx);
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// Opens the host's terminal in the place of the picker `choose`.
+    fn open_host_at(
+        &mut self,
+        ws: WorkspaceId,
+        host: HostId,
+        choose: TabId,
+        cx: &mut Context<Self>,
+    ) {
+        let how = Opening {
+            into: Some(choose),
+            ..Opening::default()
+        };
+        self.open_host_how(ws, host, how, cx);
+    }
+
+    /// Opens the host in a new pane beside `pane` (in that pane when there
+    /// is no room for one more).
+    fn open_host_in_split(
+        &mut self,
+        ws: WorkspaceId,
+        host: HostId,
+        pane: opnterm_state::PaneId,
+        (dir, before): (SplitDir, bool),
+        cx: &mut Context<Self>,
+    ) {
+        match self.choose_in_split(pane, dir, before, cx) {
+            Some(choose) => self.open_host_at(ws, host, choose, cx),
+            None => self.open_host(ws, host, cx),
+        }
+    }
+
+    /// A host dragged from the list onto `pane` (#133).
+    fn host_dropped(
+        &mut self,
+        ws: WorkspaceId,
+        host: HostId,
+        pane: opnterm_state::PaneId,
+        at: Option<(SplitDir, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(side) = at {
+            return self.open_host_in_split(ws, host, pane, side, cx);
+        }
+        self.update(cx, |w| w.focus(pane));
+        // On a picker: that is what goes there.
+        let choose = self
+            .workbench
+            .read(cx)
+            .active_tab()
+            .filter(|t| self.content.choosers.contains_key(t));
+        match choose {
+            Some(c) => self.open_host_at(ws, host, c, cx),
+            None => self.open_host(ws, host, cx),
+        }
+    }
+
+    /// Cmd/Ctrl+Enter in the palette: what was picked, in a split. `false`:
+    /// it is nothing that goes in one, or there is no room.
+    fn pick_in_split(
+        &mut self,
+        target: &opnterm_ui::PaletteTarget,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use opnterm_ui::PaletteTarget as T;
+        let (pane, room) = {
+            let w = self.workbench.read(cx);
+            (w.focused(), w.has_room(w.focused(), SplitDir::Horizontal))
+        };
+        let right = (SplitDir::Horizontal, false);
+        match target {
+            T::Tab(id) => {
+                let mut moved = None;
+                self.update(cx, |w| moved = w.split_moving(*id, pane, right.0, right.1));
+                moved.is_some()
+            }
+            T::Host(ws, h) if room => {
+                self.open_host_in_split(*ws, *h, pane, right, cx);
+                true
+            }
+            T::Quick(t) if room => match self.sidebar.read(cx).current_workspace(cx) {
+                Some(ws) => {
+                    let h = self.quick_host(ws, t);
+                    self.open_host_in_split(ws, h, pane, right, cx);
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// The saved hosts of every workspace, for the pickers.
+    fn host_entries(
+        &self,
+        cx: &gpui::App,
+    ) -> Vec<opnterm_core::palette::Entry<opnterm_ui::PaletteTarget>> {
+        let data = self.data.read(cx);
+        let mut v = Vec::new();
+        for w in data.workspaces() {
+            let Some(snap) = data.snapshot(w.id) else {
+                continue;
+            };
+            let space = opnterm_core::same_machine::Space {
+                workspace: w,
+                folders: &snap.folders,
+                hosts: &snap.hosts,
+                credentials: &snap.credentials,
+            };
+            // By name, so equal matches come in a steady order.
+            let mut hosts: Vec<_> = snap.hosts.iter().collect();
+            hosts.sort_by_key(|h| h.name.to_lowercase());
+            for h in hosts {
+                v.push(opnterm_core::palette::Entry {
+                    kind: opnterm_core::palette::Kind::Host,
+                    title: h.name.clone(),
+                    detail: opnterm_core::same_machine::host_detail(&space, h),
+                    target: opnterm_ui::PaletteTarget::Host(w.id, h.id),
+                });
+            }
+        }
+        v
+    }
+
     /// The command palette, over tabs, hosts, snippets, pages and actions.
     fn show_palette(&mut self, cx: &mut Context<Self>) {
         use opnterm_core::palette::{Entry, Kind};
@@ -1502,37 +1844,14 @@ impl Shell {
             detail,
             target,
         };
-        let mut v = Vec::new();
-        for t in self.workbench.read(cx).tabs() {
-            // A host's tools are tabs of its host tab: picking one shows
-            // that tool there.
-            let title = match t.kind.tool() {
-                Some(tool) if tool != ToolKind::Terminal => {
-                    format!("{} \u{b7} {}", t.title, tool.label())
-                }
-                _ => t.title.clone(),
-            };
-            v.push(entry(Kind::Tab, &title, String::new(), T::Tab(t.id)));
-        }
+        let mut v = self.tab_entries(cx);
+        v.extend(self.host_entries(cx));
         {
             let data = self.data.read(cx);
             for w in data.workspaces() {
                 let Some(snap) = data.snapshot(w.id) else {
                     continue;
                 };
-                let space = opnterm_core::same_machine::Space {
-                    workspace: w,
-                    folders: &snap.folders,
-                    hosts: &snap.hosts,
-                    credentials: &snap.credentials,
-                };
-                // By name, so equal matches come in a steady order.
-                let mut hosts: Vec<_> = snap.hosts.iter().collect();
-                hosts.sort_by_key(|h| h.name.to_lowercase());
-                for h in hosts {
-                    let detail = opnterm_core::same_machine::host_detail(&space, h);
-                    v.push(entry(Kind::Host, &h.name, detail, T::Host(w.id, h.id)));
-                }
                 for sn in &snap.snippets {
                     let first = sn.body.lines().next().unwrap_or_default();
                     let detail = format!("{} \u{b7} {first}", w.name);
@@ -1610,7 +1929,10 @@ impl Shell {
         }
         let view = cx.new(|cx| opnterm_ui::Palette::new(v, cx));
         cx.subscribe(&view, |this, _, pick: &opnterm_ui::PalettePick, cx| {
-            this.palette_pick(pick.0.clone(), cx);
+            if pick.split && this.pick_in_split(&pick.target, cx) {
+                return;
+            }
+            this.palette_pick(pick.target.clone(), cx);
         })
         .detach();
         self.modals.update(cx, |m, cx| m.show(view, cx));
@@ -1620,10 +1942,14 @@ impl Shell {
         use opnterm_ui::PaletteTarget as T;
         match t {
             T::Tab(id) => self.update(cx, |w| w.activate(id)),
+            T::Local => self.update(cx, |w| {
+                w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
+            }),
             T::Host(ws, h) => self.open_host(ws, h, cx),
             T::Snippet(sn) => {
-                // No questions: sent to this tab; else the snippets panel,
-                // which asks for the values.
+                // No questions: sent where typing goes (this tab, or the
+                // panes sharing the keyboard); else the snippets panel, which
+                // asks for the values.
                 let text = opnterm_core::snippets::placeholders(&sn.body)
                     .is_empty()
                     .then(|| {
@@ -1631,12 +1957,13 @@ impl Shell {
                             .ok()
                     })
                     .flatten();
+                let target = SendTarget::like_typing(self.workbench.read(cx));
                 match text {
                     Some(text) => self.snippets_event(
                         &SnippetsEvent::Send {
                             name: sn.name,
                             text,
-                            target: SendTarget::ThisTab,
+                            target,
                             save: None,
                             snippet: Some(sn.id),
                         },
@@ -2194,6 +2521,7 @@ impl Shell {
     /// from the status bar); else where it was left.
     fn open_settings(&mut self, page: Option<SettingsPage>, cx: &mut Context<Self>) {
         let mut opened = None;
+        self.page_opens(cx);
         self.update(cx, |w| opened = Some(w.open_settings()));
         let Some((tab, _)) = opened else { return };
         let view = match self.content.settings.get(&tab) {
@@ -2379,7 +2707,7 @@ impl Shell {
             return;
         }
         if let Some(prepared) = self.prepared.take() {
-            self.apply_update(prepared, cx);
+            self.apply_update(prepared, None, cx);
             return;
         }
         let target = match self.install_target.clone() {
@@ -2414,19 +2742,111 @@ impl Shell {
                     shell.prepared = Some(prepared);
                     shell.set_update_phase(UpdatePhase::Ready { on_quit }, cx);
                 }
-                Ok(prepared) => shell.apply_update(prepared, cx),
+                Ok(prepared) => shell.apply_update(prepared, None, cx),
                 Err(e) => shell.set_update_phase(UpdatePhase::Failed(e), cx),
             });
         })
         .detach();
     }
 
+    /// Settings > "Go back to X": asks, then installs that release again;
+    /// at its start it puts the data from before the update back.
+    fn undo_update(&mut self, cx: &mut Context<Self>) {
+        let Some(k) = cx
+            .try_global::<opnterm_ui::GoingBack>()
+            .and_then(|g| g.to.clone())
+        else {
+            return;
+        };
+        let body = undo_confirm_text(&k, self.host_tabs.len());
+        let title = format!("Go back to OpnTerm {}?", k.version);
+        let this = cx.weak_entity();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                title.clone(),
+                body,
+                "Go back",
+                move |cx| {
+                    this.update(cx, |shell, cx| shell.go_back(k.clone(), cx))
+                        .map_err(|_| "The window is gone.".to_string())
+                },
+                cx,
+            )
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn go_back(&mut self, k: Kept, cx: &mut Context<Self>) {
+        if matches!(
+            self.update_phase,
+            UpdatePhase::Downloading(_) | UpdatePhase::Installing | UpdatePhase::Restarting
+        ) {
+            return;
+        }
+        // A downloaded update must not be installed when OpnTerm quits.
+        self.prepared = None;
+        self.update = Some(opnterm_state::UpdateInfo {
+            version: k.version.clone(),
+            ..Default::default()
+        });
+        self.set_update_phase(UpdatePhase::Downloading(None), cx);
+        let (tx, progress) = async_channel::bounded(8);
+        let version = k.version.clone();
+        let done = cx.global::<Runtime>().spawn_channel(async move {
+            let info = update::fetch_version(&version).await?;
+            let target = tokio::task::spawn_blocking(install::current_target)
+                .await
+                .map_err(|e| e.to_string())??;
+            install::prepare(info, target, tx).await
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(p) = progress.recv().await {
+                let phase = match p {
+                    install::Progress::Downloading(f) => UpdatePhase::Downloading(f),
+                    install::Progress::Installing => UpdatePhase::Installing,
+                };
+                let _ = this.update(cx, |shell, cx| shell.set_update_phase(phase, cx));
+            }
+            let result = done
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("it stopped unexpectedly".into()));
+            let _ = this.update(cx, |shell, cx| match result {
+                Ok(prepared) => shell.apply_update(prepared, Some(k), cx),
+                Err(e) => shell.going_back_failed(&e, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// Nothing changed; Settings says why, and "Go back" stays.
+    fn going_back_failed(&mut self, why: &str, cx: &mut Context<Self>) {
+        self.update = None;
+        self.set_update_phase(UpdatePhase::Available, cx);
+        let g = cx.default_global::<opnterm_ui::GoingBack>();
+        g.note = Some(format!("Could not go back: {why}. Nothing was changed."));
+    }
+
     /// Puts a prepared update in place (on Linux the system asks for the
-    /// administrator password), then restarts.
-    fn apply_update(&mut self, prepared: install::Prepared, cx: &mut Context<Self>) {
+    /// administrator password), then restarts. `back`: the copy to go back
+    /// to with it.
+    fn apply_update(
+        &mut self,
+        prepared: install::Prepared,
+        back: Option<Kept>,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = data_dir();
+        let going_back = back.is_some();
+        // Before it is installed: the installed version looks for it.
+        if let (Some(k), Some(dir)) = (&back, &dir)
+            && let Err(e) = before_update::ask(dir, env!("CARGO_PKG_VERSION"), k)
+        {
+            return self.going_back_failed(&format!("cannot write in {}: {e}", dir.display()), cx);
+        }
         self.set_update_phase(UpdatePhase::Installing, cx);
         let done = cx.global::<Runtime>().spawn_channel(async move {
-            tokio::task::spawn_blocking(move || install::apply(prepared))
+            tokio::task::spawn_blocking(move || install::apply(prepared, going_back))
                 .await
                 .map_err(|e| e.to_string())?
         });
@@ -2440,6 +2860,12 @@ impl Shell {
                     Ok(()) => {
                         shell.set_update_phase(UpdatePhase::Restarting, cx);
                         cx.quit();
+                    }
+                    Err(e) if going_back => {
+                        if let Some(dir) = &dir {
+                            before_update::cancel(dir);
+                        }
+                        shell.going_back_failed(&e, cx);
                     }
                     Err(e) => shell.set_update_phase(UpdatePhase::Failed(e), cx),
                 }
@@ -2462,6 +2888,21 @@ impl Shell {
     }
 
     /// The status bar line for the active tab.
+    /// Saves a login typed at the sign-in question, now that it worked.
+    fn save_typed_login(&mut self, login: &TypedLogin, cx: &mut Context<Self>) {
+        let saved = self.data.update(cx, |d, cx| {
+            let r = d.save_typed_login(login);
+            cx.notify();
+            r
+        });
+        let why = match saved {
+            Ok(true) => return,
+            Ok(false) => "the workspace was locked or the host is gone".to_string(),
+            Err(e) => e.to_string(),
+        };
+        opnterm_ui::server_close::toast(format!("{LOGIN_NOT_SAVED}: {why}."), None, cx);
+    }
+
     fn status(&self, cx: &App) -> Option<StatusLine> {
         // With no tab open, the bar still shows running tunnels.
         let Some(tab) = self.workbench.read(cx).active_tab() else {
@@ -2511,6 +2952,11 @@ impl Shell {
             Some(t) if matches!(t.kind, TabKind::Metrics(_)) => Some(t.title.clone()),
             _ => None,
         };
+        if self.content.choosers.contains_key(&tab) {
+            line.connection = "New pane".into();
+            line.size = String::new();
+            line.encoding = "";
+        }
         if let Some(name) = metrics {
             line.connection = format!("Metrics \u{b7} {name}");
             line.size = String::new();
@@ -2828,6 +3274,7 @@ impl Shell {
             || !closed_tmux.is_empty()
             || !closed_services.is_empty()
             || !closed_docker.is_empty()
+            || self.content.choosers.keys().any(|t| !open.contains(t))
             || self.content.metrics.keys().any(|t| !open.contains(t))
             || self.content.discovery.keys().any(|t| !open.contains(t))
             || self.content.nmap.keys().any(|t| !open.contains(t))
@@ -2841,6 +3288,7 @@ impl Shell {
             content.terminals.retain(|t, _| open.contains(t));
             content.messages.retain(|t, _| open.contains(t));
             content.files.retain(|t, _| open.contains(t));
+            content.choosers.retain(|t, _| open.contains(t));
             content.tmux.retain(|t, _| open.contains(t));
             content.services.retain(|t, _| open.contains(t));
             content.docker.retain(|t, _| open.contains(t));
@@ -2943,8 +3391,40 @@ impl Shell {
             .retain(|t, owner| open.contains(t) && open.contains(owner));
         self.tunnels.deferring_tabs.retain(|t| open.contains(t));
         for tab in new_local {
-            self.start_local(tab, INITIAL_SIZE, cx);
+            self.start_new_local(tab, cx);
         }
+    }
+
+    /// A new local shell, started at its pane's real size: one started at
+    /// another size and resized at once leaves zsh's "%" above the first
+    /// prompt (#138).
+    fn start_new_local(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let view = TerminalView::waiting(self.prefs.scrollback, self.prefs.clone(), cx);
+        // A Mac's own shell highlights as macOS even with a prompt
+        // auto-detect does not know.
+        if cfg!(target_os = "macos") {
+            view.update(cx, |v, cx| v.set_fallback_profile(Some("macos".into()), cx));
+        }
+        self.add_view(tab, view.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            // Drawn within a frame or two; a tab that is not in front is
+            // not drawn and starts at the usual size.
+            for _ in 0..20 {
+                if view.read_with(cx, |v, _| v.is_laid_out()) {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(15))
+                    .await;
+            }
+            let size = view.read_with(cx, |v, _| v.size());
+            let _ = this.update(cx, |shell, cx| {
+                if shell.workbench.read(cx).tab(tab).is_some() {
+                    shell.start_local(tab, size, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn start_local(&mut self, tab: TabId, size: TermSize, cx: &mut Context<Self>) {
@@ -2980,7 +3460,11 @@ impl Shell {
         match result {
             Ok(session) => {
                 if let Some(view) = self.content.terminals.get(&tab).cloned() {
+                    let first = !view.read(cx).had_session();
                     view.update(cx, |v, cx| v.attach(session, cx));
+                    if first {
+                        self.type_waiting(tab, cx);
+                    }
                 } else {
                     let view = TerminalView::new(
                         session,
@@ -3001,9 +3485,14 @@ impl Shell {
             }
             Err(e) => {
                 let msg = format!("Could not start the shell: {e}");
-                Rc::make_mut(&mut self.content)
-                    .messages
-                    .insert(tab, msg.clone());
+                let content = Rc::make_mut(&mut self.content);
+                // Never started: the message shows in the terminal's place.
+                if let Some(v) = content.terminals.get(&tab)
+                    && !v.read(cx).had_session()
+                {
+                    content.terminals.remove(&tab);
+                }
+                content.messages.insert(tab, msg.clone());
                 self.set_status(tab, TabStatus::Disconnected(msg), cx);
             }
         }
@@ -3096,6 +3585,11 @@ impl Shell {
                     v.update(cx, |v, cx| v.type_shared_key(key, cx));
                 }
             }
+            TerminalEvent::AnsweredSudo { fill } => {
+                for v in self.shared_targets(tab, cx) {
+                    v.update(cx, |v, cx| v.answer_shared_sudo(*fill, cx));
+                }
+            }
             TerminalEvent::Pasted(text) => {
                 for v in self.shared_targets(tab, cx) {
                     v.update(cx, |v, cx| v.paste_shared(text, cx));
@@ -3133,6 +3627,33 @@ impl Shell {
         cx.notify();
     }
 
+    /// A page opens, however it was asked for: the host drawer would cover
+    /// it (#142).
+    fn page_opens(&mut self, cx: &mut Context<Self>) {
+        if self.drawer.on_page() {
+            self.refocus = true;
+            cx.notify();
+        }
+    }
+
+    /// Escape while the host drawer is open: its menu, selection or search
+    /// goes first, then the drawer; the terminal has the keyboard again.
+    fn drawer_escape(&mut self, e: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if !self.drawer.open
+            || k.key != "escape"
+            || k.modifiers.modified()
+            || self.modals.read(cx).is_open()
+        {
+            return;
+        }
+        let busy = self.sidebar.update(cx, |s, cx| s.escape(cx));
+        self.drawer.on_escape(busy);
+        self.refocus = !busy;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// The rail's current item: Hosts while the drawer is open, else the
     /// page in front.
     fn rail_active(&self, cx: &App) -> Option<RailItem> {
@@ -3157,6 +3678,7 @@ impl Shell {
         if matches!(
             ev,
             SidebarEvent::OpenHost(..)
+                | SidebarEvent::OpenInSplit(..)
                 | SidebarEvent::RunQuick(..)
                 | SidebarEvent::OpenLocal
                 | SidebarEvent::QuickConnect(..)
@@ -3175,6 +3697,10 @@ impl Shell {
             SidebarEvent::OpenHost(workspace, host) => self.open_host(*workspace, *host, cx),
             SidebarEvent::RunQuick(workspace, host, command) => {
                 self.run_quick(*workspace, *host, command, cx)
+            }
+            SidebarEvent::OpenInSplit(workspace, host, dir) => {
+                let pane = self.workbench.read(cx).focused();
+                self.open_host_in_split(*workspace, *host, pane, (*dir, false), cx)
             }
             // A host's tools open on its tab: the pane that holds it.
             SidebarEvent::OpenFiles(workspace, host) => {
@@ -3253,6 +3779,16 @@ impl Shell {
         t: &opnterm_core::quick::QuickTarget,
         cx: &mut Context<Self>,
     ) {
+        let id = self.quick_host(workspace, t);
+        self.open_host(workspace, id, cx);
+    }
+
+    /// A host for the typed address `t`, not saved.
+    fn quick_host(
+        &mut self,
+        workspace: WorkspaceId,
+        t: &opnterm_core::quick::QuickTarget,
+    ) -> HostId {
         // Remembered on this computer, newest first.
         self.recents.add(&t.text());
         if let Some(p) = recents_path() {
@@ -3261,7 +3797,7 @@ impl Shell {
         let h = opnterm_core::quick::quick_host(t, workspace);
         let id = h.id;
         self.quick_hosts.insert(id, h);
-        self.open_host(workspace, id, cx);
+        id
     }
 
     /// File › Save Tab as Host: the host editor with the active
@@ -3431,6 +3967,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let mut opened = None;
+        self.page_opens(cx);
         self.update(cx, |w| opened = Some(w.open_discovery()));
         let Some((tab, _)) = opened else { return };
         let view = match self.content.discovery.get(&tab) {
@@ -3472,6 +4009,7 @@ impl Shell {
     ) {
         let ws = self.snippet_workspace(cx);
         let mut opened = None;
+        self.page_opens(cx);
         self.update(cx, |w| opened = Some(w.open_scripts()));
         let Some((tab, fresh)) = opened else { return };
         if !self.content.scripts.contains_key(&tab) {
@@ -3501,6 +4039,7 @@ impl Shell {
     /// Shows the Credentials tab (one per window) on `ws`.
     fn open_credentials(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
         let mut opened = None;
+        self.page_opens(cx);
         self.update(cx, |w| opened = Some(w.open_credentials()));
         let Some((tab, _)) = opened else { return };
         match self.content.credentials.get(&tab) {
@@ -3526,6 +4065,7 @@ impl Shell {
     /// on the servers of the signed-in accounts.
     fn open_server(&mut self, cx: &mut Context<Self>) {
         let mut opened = None;
+        self.page_opens(cx);
         self.update(cx, |w| opened = Some(w.open_server()));
         let Some((tab, _)) = opened else { return };
         if !self.content.server.contains_key(&tab) {
@@ -3925,17 +4465,28 @@ impl Shell {
         run: Option<(String, String)>,
         cx: &mut Context<Self>,
     ) {
-        if server.is_some() || self.quick_hosts.contains_key(&host) {
-            let how = Opening {
-                tmux,
-                server,
-                run,
-                ..Opening::default()
-            };
+        let how = Opening {
+            tmux,
+            server,
+            run,
+            ..Opening::default()
+        };
+        self.open_host_how(workspace, host, how, cx);
+    }
+
+    /// Opens the host's tab as `how` says, once no approval rule holds it.
+    fn open_host_how(
+        &mut self,
+        workspace: WorkspaceId,
+        host: HostId,
+        how: Opening,
+        cx: &mut Context<Self>,
+    ) {
+        if how.server.is_some() || self.quick_hosts.contains_key(&host) {
             self.open_host_now(workspace, host, how, cx);
             return;
         }
-        let title = match &run {
+        let title = match &how.run {
             Some((command, _)) => format!("Run {command}"),
             None => "Open a terminal".to_string(),
         };
@@ -3945,7 +4496,7 @@ impl Shell {
             opnterm_proto::approvals::ActionKind::Terminal,
             &title,
         );
-        if let Some((command, _)) = &run {
+        if let Some((command, _)) = &how.run {
             item = item.text(command);
         }
         let this = cx.weak_entity();
@@ -3954,11 +4505,8 @@ impl Shell {
             let ids = ids.to_vec();
             let _ = this.update(cx, |shell, cx| {
                 let how = Opening {
-                    tmux,
-                    server,
-                    run,
                     approval: ids,
-                    ..Opening::default()
+                    ..how
                 };
                 shell.open_host_now(workspace, host, how, cx);
             });
@@ -3981,6 +4529,7 @@ impl Shell {
             run,
             plain,
             approval,
+            into,
         } = how;
         let name = self
             .data
@@ -3995,7 +4544,10 @@ impl Shell {
         };
         let mut tab = None;
         self.update(cx, |w| {
-            tab = Some(w.open(TabKind::Host(host), name.clone()))
+            tab = Some(match into {
+                Some(choose) => w.open_in_place(choose, TabKind::Host(host), name.clone()),
+                None => w.open(TabKind::Host(host), name.clone()),
+            })
         });
         let tab = tab?;
         // A plain tab is never offered a session that runs already.
@@ -4557,7 +5109,6 @@ impl Shell {
             unsent: opnterm_ui::sync_runner::send_changes(&self.data, ws, cx),
             command,
             attached,
-            automatic: opnterm_state::server_route::automatic_check(plan),
             approval,
         })
     }
@@ -4922,7 +5473,8 @@ impl Shell {
             Some(f) if page.as_ref().is_some_and(|p| p.contains(f, window)) => KeyboardAt::InPage,
             Some(_) => KeyboardAt::Elsewhere,
         };
-        if moves_to_page(active != self.focused_tab, at) {
+        let back = std::mem::take(&mut self.refocus);
+        if moves_to_page(back || active != self.focused_tab, at) {
             target.focus(window, cx);
         }
         self.focused_tab = active;
@@ -4943,7 +5495,7 @@ impl Shell {
     }
 
     /// Asks whether to hand an account's workspaces to its server (#131),
-    /// once no other dialog is open.
+    /// or to follow a server that went back, once no other dialog is open.
     fn ask_hand_over(&mut self, cx: &mut Context<Self>) {
         if self.modals.read(cx).is_open() {
             return;
@@ -4951,6 +5503,10 @@ impl Shell {
         if let Some((a, fp)) = opnterm_ui::sync_runner::SyncRunner::hand_over_question(cx) {
             let data = self.data.clone();
             let view = cx.new(|cx| HandOverDialog::new(data, a, fp, cx));
+            self.modals.update(cx, |m, cx| m.show(view, cx));
+        } else if let Some((a, at)) = opnterm_ui::sync_runner::SyncRunner::went_back_question(cx) {
+            let data = self.data.clone();
+            let view = cx.new(|cx| WentBackDialog::new(data, a, at, cx));
             self.modals.update(cx, |m, cx| m.show(view, cx));
         }
     }
@@ -4976,6 +5532,7 @@ impl Shell {
                 | TabKind::Docker(h)
                 | TabKind::Metrics(h) => hosts.contains(&h),
                 TabKind::Local
+                | TabKind::Choose
                 | TabKind::Dashboard
                 | TabKind::Discovery
                 | TabKind::Nmap
@@ -5003,10 +5560,15 @@ impl Shell {
     }
 
     fn update(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Workbench)) {
-        self.workbench.update(cx, |w, cx| {
+        let moved = self.workbench.update(cx, |w, cx| {
+            let before = w.active_tab();
             f(w);
             cx.notify();
+            w.active_tab() != before
         });
+        if moved {
+            self.page_opens(cx);
+        }
     }
 }
 
@@ -5017,7 +5579,13 @@ impl Render for Shell {
         let theme = Theme::get(cx).clone();
         let status = self.status(cx);
         let snippets_open = AppSettings::get(cx).snippets_open;
-        let can_split = self.workbench.read(cx).can_split();
+        let (room_right, room_down) = {
+            let w = self.workbench.read(cx);
+            (
+                w.has_room(w.focused(), SplitDir::Horizontal),
+                w.has_room(w.focused(), SplitDir::Vertical),
+            )
+        };
         let rail_active = self.rail_active(cx);
         self.rail.update(cx, |r, _| r.set_active(rail_active));
         let picker = self
@@ -5044,7 +5612,11 @@ impl Render for Shell {
             .map(|_| save_offer_banner(&theme, cx));
         let root = div()
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, _, _, _| this.touch()))
+            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                this.touch();
+                opnterm_ui::tips::key_pressed(e, window, cx);
+                this.drawer_escape(e, cx);
+            }))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
             .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(false, cx)))
             .on_action(cx.listener(|this, _: &opnterm_ui::AddWorkspace, _, cx| {
@@ -5063,6 +5635,7 @@ impl Render for Shell {
             )
             // Settings > Update now (the banner calls start_update itself).
             .on_action(cx.listener(|this, _: &InstallUpdate, _, cx| this.start_update(cx)))
+            .on_action(cx.listener(|this, _: &opnterm_ui::UndoUpdate, _, cx| this.undo_update(cx)))
             .on_action(cx.listener(|this, _: &ImportHosts, _, cx| {
                 this.sidebar.update(cx, |s, cx| s.import_current(cx));
             }))
@@ -5183,6 +5756,7 @@ impl Render for Shell {
                 this.save_tab_as_host(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenDashboard, _, cx| {
+                this.page_opens(cx);
                 this.update(cx, |w| {
                     w.open_dashboard();
                 });
@@ -5216,20 +5790,48 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &Quit, _, cx| {
                 this.request_quit(cx);
             }))
-            // At four panes the split commands are not available: the
-            // menu items grey out and the shortcuts do nothing.
-            .when(can_split, |d| {
+            // At four panes, or without room, the split commands are not
+            // available: the menu items grey out and the shortcuts do
+            // nothing.
+            .when(room_right, |d| {
                 d.on_action(cx.listener(|this, _: &SplitRight, _, cx| {
-                    this.update(cx, |w| {
-                        w.split_active(w.focused(), SplitDir::Horizontal);
-                    });
-                }))
-                .on_action(cx.listener(|this, _: &SplitDown, _, cx| {
-                    this.update(cx, |w| {
-                        w.split_active(w.focused(), SplitDir::Vertical);
-                    });
+                    this.split_choosing(SplitDir::Horizontal, cx);
                 }))
             })
+            .when(room_down, |d| {
+                d.on_action(cx.listener(|this, _: &SplitDown, _, cx| {
+                    this.split_choosing(SplitDir::Vertical, cx);
+                }))
+            })
+            // Between panes: with one pane there is nowhere to go.
+            .when(self.workbench.read(cx).pane_count() > 1, |d| {
+                d.on_action(cx.listener(|this, _: &opnterm_ui::FocusPaneLeft, _, cx| {
+                    this.focus_side(Side::Left, cx);
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::FocusPaneRight, _, cx| {
+                    this.focus_side(Side::Right, cx);
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::FocusPaneAbove, _, cx| {
+                    this.focus_side(Side::Up, cx);
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::FocusPaneBelow, _, cx| {
+                    this.focus_side(Side::Down, cx);
+                }))
+                .on_action(cx.listener(|this, _: &opnterm_ui::ToggleFullPane, _, cx| {
+                    this.update(cx, Workbench::toggle_full);
+                }))
+                .on_action(cx.listener(
+                    |this, _: &opnterm_ui::ToggleSharedKeyboard, _, cx| {
+                        this.update(cx, opnterm_ui::toggle_shared);
+                    },
+                ))
+            })
+            .on_action(cx.listener(|this, go: &opnterm_ui::GoToTab, _, cx| {
+                let n = go.0;
+                this.update(cx, |w| {
+                    w.activate_nth(n);
+                });
+            }))
             .on_action(cx.listener(|this, _: &PreviousTab, _, cx| {
                 this.update(cx, |w| w.cycle(false));
             }))
@@ -5244,6 +5846,7 @@ impl Render for Shell {
             .text_color(theme.text)
             .font_family(theme.ui_font.clone())
             .text_size(theme.ui_size)
+            .child(opnterm_ui::tips::watch())
             .child(TitleBar::new(picker))
             .child(
                 div()

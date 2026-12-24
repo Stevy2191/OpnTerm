@@ -9,11 +9,13 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::*, px, relative,
+    AnyElement, App, CursorStyle, DragMoveEvent, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce, SharedString, Styled,
+    Window, div, prelude::*, px, relative,
 };
+use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::main_layout::{PANE_GAP, PANE_HEADER, PANE_RADIUS};
-use opnterm_state::{Layout, PaneId, SplitDir, Tab, TabId, TabKind, Workbench};
+use opnterm_state::{Layout, PaneId, SharedNote, SplitDir, Tab, TabId, TabKind, Workbench};
 
 use crate::files::FilesView;
 use crate::terminal_view::TerminalView;
@@ -26,6 +28,10 @@ pub struct PaneContent {
     /// The bars over serial tabs.
     pub serial: HashMap<TabId, Entity<crate::serial::SerialBar>>,
     pub files: HashMap<TabId, Entity<FilesView>>,
+    /// Pickers of new panes (#133).
+    pub choosers: HashMap<TabId, Entity<crate::palette::Palette>>,
+    /// A host dropped from the list on a pane: opens there.
+    pub on_host_drop: Option<OnHostDrop>,
     pub tmux: HashMap<TabId, Entity<crate::tmux_view::TmuxView>>,
     /// Services tabs (#107).
     pub services: HashMap<TabId, Entity<crate::services_view::ServicesView>>,
@@ -60,6 +66,17 @@ pub struct PaneContent {
     pub settings: HashMap<TabId, Entity<crate::settings::SettingsView>>,
 }
 
+/// Opens a host in a pane: as a tab of it, or in a new pane on the side
+/// given (`true`: before it).
+pub type OnHostDrop = Rc<dyn Fn(WorkspaceId, HostId, PaneId, Option<(SplitDir, bool)>, &mut App)>;
+
+/// What is dragged over the panes.
+#[derive(Clone, Copy)]
+enum Dragging {
+    Tab(TabId),
+    Host,
+}
+
 impl PaneContent {
     /// The focus handle of tab `t`'s own view, if its kind has one.
     pub fn view_focus(&self, t: TabId, wb: &Workbench, cx: &App) -> Option<FocusHandle> {
@@ -72,6 +89,7 @@ impl PaneContent {
         self.files
             .get(&t)
             .map(|v| v.focus_handle(cx))
+            .or_else(|| self.choosers.get(&t).map(|v| v.focus_handle(cx)))
             .or_else(|| self.metrics.get(&t).map(|v| v.focus_handle(cx)))
             .or_else(|| self.discovery.get(&t).map(|v| v.focus_handle(cx)))
             .or_else(|| self.nmap.get(&t).map(|v| v.focus_handle(cx)))
@@ -121,12 +139,14 @@ struct Ctx<'a> {
     content: &'a PaneContent,
     /// The panes in the shared keyboard group.
     group: Vec<PaneId>,
+    /// The pane that fills the window, if one does.
+    full: Option<PaneId>,
     /// Pane headers show the shared keyboard badge (more than two
     /// terminal panes, sharing on).
     badges: bool,
     /// The tab being dragged from the tab row, if any: panes show where
     /// it can be dropped.
-    drag: Option<TabId>,
+    drag: Option<Dragging>,
 }
 
 fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
@@ -137,8 +157,27 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                 SplitDir::Horizontal => first.h_full().w(relative(*ratio)),
                 SplitDir::Vertical => first.w_full().h(relative(*ratio)),
             };
-            // Pane cards sit apart on the sidebar colour (no divider).
+            // Pane cards sit apart on the sidebar colour; the gap between
+            // them is dragged to resize.
+            let after = opnterm_state::first_pane(b);
+            let dir = *dir;
+            let entity = cx.entity.clone();
             let container = div()
+                .relative()
+                .on_drag_move(move |e: &DragMoveEvent<DraggedDivider>, _, cx| {
+                    if e.drag(cx).0 != after {
+                        return;
+                    }
+                    let at = e.event.position - e.bounds.origin;
+                    let (at, total) = match dir {
+                        SplitDir::Horizontal => (at.x, e.bounds.size.width),
+                        SplitDir::Vertical => (at.y, e.bounds.size.height),
+                    };
+                    entity.update(cx, |w, cx| {
+                        w.drag_divider(after, f32::from(at), f32::from(total));
+                        cx.notify();
+                    });
+                })
                 .flex()
                 .size_full()
                 .min_w_0()
@@ -158,21 +197,88 @@ fn render_layout(l: &Layout, cx: &Ctx) -> AnyElement {
                         .min_h_0()
                         .child(render_layout(b, cx)),
                 )
+                .child(divider(dir, *ratio, after, cx))
                 .into_any_element()
         }
         Layout::Pane { id, active, .. } => {
             let body = with_strip(pane_body(*id, *active, cx), *active, cx);
-            let pane = if cx.split {
+            let pane = if cx.split && !cx.wb.page_is_full() {
                 pane_card(*id, *active, body, cx)
             } else {
                 body
             };
             match cx.drag {
-                Some(tab) => with_drop_zones(*id, tab, pane, cx),
+                Some(Dragging::Tab(tab)) => with_drop_zones(*id, tab, pane, cx),
+                Some(Dragging::Host) => with_host_zones(*id, pane, cx),
                 None => pane,
             }
         }
     }
+}
+
+/// The divider before this pane, being dragged.
+struct DraggedDivider(PaneId);
+
+/// What follows the pointer while a divider is dragged: nothing.
+struct NoPreview;
+
+impl gpui::Render for NoPreview {
+    fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+/// How far the divider's handle reaches over the panes on both sides.
+const DIVIDER_REACH: f32 = 2.0;
+
+/// The handle in the gap before the pane `after`: dragged it resizes both
+/// sides, double-clicked it makes them equal.
+fn divider(dir: SplitDir, ratio: f32, after: PaneId, cx: &Ctx) -> AnyElement {
+    let accent = cx.theme.accent;
+    let entity = cx.entity.clone();
+    let thick = px(PANE_GAP + 2.0 * DIVIDER_REACH);
+    let (cursor, handle) = match dir {
+        SplitDir::Horizontal => (
+            CursorStyle::ResizeLeftRight,
+            div()
+                .left(relative(ratio))
+                .ml(px(-DIVIDER_REACH))
+                .top_0()
+                .h_full()
+                .w(thick),
+        ),
+        SplitDir::Vertical => (
+            CursorStyle::ResizeUpDown,
+            div()
+                .top(relative(ratio))
+                .mt(px(-DIVIDER_REACH))
+                .left_0()
+                .w_full()
+                .h(thick),
+        ),
+    };
+    handle
+        .id(("pane-divider", after.0))
+        .absolute()
+        .occlude()
+        .rounded(px(3.0))
+        .cursor(cursor)
+        .hover(|s| s.bg(accent.opacity(0.35)))
+        .on_drag(DraggedDivider(after), |_, _, _, cx| {
+            // Not a tab: the panes show no drop zones.
+            cx.set_global(crate::tabs::TabDrag::None);
+            cx.new(|_| NoPreview)
+        })
+        .on_click(move |ev, _, cx| {
+            cx.stop_propagation();
+            if ev.click_count() == 2 {
+                entity.update(cx, |w, cx| {
+                    w.even_divider(after);
+                    cx.notify();
+                });
+            }
+        })
+        .into_any_element()
 }
 
 /// Where a dragged tab lands in a pane: the middle moves it into the pane,
@@ -198,26 +304,88 @@ fn with_drop_zones(pane: PaneId, tab: TabId, body: AnyElement, cx: &Ctx) -> AnyE
     let entry_len = wb.entry_of(tab).map_or(1, |e| e.members.len());
     let empties_from = wb.pane(from).is_some_and(|(t, _)| t.len() == entry_len);
     let can_move = from != pane;
-    let can_split = if from == pane {
-        !empties_from && wb.can_split()
-    } else {
-        empties_from || wb.can_split()
+    let fits = |dir| {
+        if from == pane {
+            !empties_from && wb.has_room(pane, dir)
+        } else {
+            empties_from || wb.has_room(pane, dir)
+        }
     };
-    let zones: &[Zone] = match (can_move, can_split) {
-        (true, true) => &[
-            Zone::Left,
-            Zone::Right,
-            Zone::Top,
-            Zone::Bottom,
-            Zone::Middle,
-        ],
-        (true, false) => &[Zone::Middle],
-        (false, true) => &[Zone::Left, Zone::Right, Zone::Top, Zone::Bottom],
-        (false, false) => return body,
+    let can_split = (fits(SplitDir::Horizontal), fits(SplitDir::Vertical));
+    let entity = cx.entity.clone();
+    drop_zones::<crate::tabs::DraggedTab>(
+        pane,
+        body,
+        can_move,
+        can_split,
+        cx,
+        Rc::new(move |item, at, cx| {
+            let tab = item.tab;
+            entity.update(cx, |w, cx| {
+                match at {
+                    None => w.move_entry(tab, pane),
+                    Some((dir, before)) => {
+                        w.split_moving(tab, pane, dir, before);
+                    }
+                }
+                cx.notify();
+            });
+        }),
+    )
+}
+
+/// `pane` with its drop zones for a host dragged from the list (#133): the
+/// middle opens it as a tab there, an edge in a new pane on that side.
+fn with_host_zones(pane: PaneId, body: AnyElement, cx: &Ctx) -> AnyElement {
+    let Some(open) = cx.content.on_host_drop.clone() else {
+        return body;
     };
+    drop_zones::<crate::sidebar::DraggedRow>(
+        pane,
+        body,
+        true,
+        (
+            cx.wb.has_room(pane, SplitDir::Horizontal),
+            cx.wb.has_room(pane, SplitDir::Vertical),
+        ),
+        cx,
+        Rc::new(move |item, at, cx| {
+            if let Some((ws, host)) = item.host() {
+                open(ws, host, pane, at, cx);
+            }
+        }),
+    )
+}
+
+/// What a drop of a `D` does: `None` in the middle, else the side.
+type OnDrop<D> = Rc<dyn Fn(&D, Option<(SplitDir, bool)>, &mut App)>;
+
+/// The zones a drop would do something in: `can_split` side by side, and
+/// one above the other.
+fn drop_zones<D: 'static>(
+    pane: PaneId,
+    body: AnyElement,
+    can_move: bool,
+    can_split: (bool, bool),
+    cx: &Ctx,
+    act: OnDrop<D>,
+) -> AnyElement {
+    let mut zones = Vec::new();
+    if can_split.0 {
+        zones.extend([Zone::Left, Zone::Right]);
+    }
+    if can_split.1 {
+        zones.extend([Zone::Top, Zone::Bottom]);
+    }
+    if can_move {
+        zones.push(Zone::Middle);
+    }
+    if zones.is_empty() {
+        return body;
+    }
     let accent = cx.theme.accent;
     let mut overlay = div().absolute().inset_0().occlude();
-    for &zone in zones {
+    for zone in zones {
         let edge = relative(0.25);
         let band = relative(0.3);
         let z = div().absolute();
@@ -240,32 +408,23 @@ fn with_drop_zones(pane: PaneId, tab: TabId, body: AnyElement, cx: &Ctx) -> AnyE
             }
             Zone::Middle => z.left(edge).right(edge).top(band).bottom(band),
         };
-        let entity = cx.entity.clone();
+        let act = act.clone();
         overlay = overlay.child(
             z.id(("drop-zone", pane.0 * 8 + zone as u64))
                 .rounded(px(PANE_RADIUS))
-                .drag_over::<crate::tabs::DraggedTab>(move |st, _, _, _| {
+                .drag_over::<D>(move |st, _, _, _| {
                     st.bg(accent.opacity(0.22)).border_2().border_color(accent)
                 })
-                .on_drop(move |item: &crate::tabs::DraggedTab, window, cx| {
-                    cx.set_global(crate::tabs::TabDrag(None));
-                    let tab = item.tab;
-                    entity.update(cx, |w, cx| {
-                        let split = |dir, before| (dir, before);
-                        let (dir, before) = match zone {
-                            Zone::Middle => {
-                                w.move_entry(tab, pane);
-                                cx.notify();
-                                return;
-                            }
-                            Zone::Left => split(SplitDir::Horizontal, true),
-                            Zone::Right => split(SplitDir::Horizontal, false),
-                            Zone::Top => split(SplitDir::Vertical, true),
-                            Zone::Bottom => split(SplitDir::Vertical, false),
-                        };
-                        w.split_moving(tab, pane, dir, before);
-                        cx.notify();
-                    });
+                .on_drop(move |item: &D, window, cx| {
+                    cx.set_global(crate::tabs::TabDrag::None);
+                    let at = match zone {
+                        Zone::Middle => None,
+                        Zone::Left => Some((SplitDir::Horizontal, true)),
+                        Zone::Right => Some((SplitDir::Horizontal, false)),
+                        Zone::Top => Some((SplitDir::Vertical, true)),
+                        Zone::Bottom => Some((SplitDir::Vertical, false)),
+                    };
+                    act(item, at, cx);
                     window.refresh();
                 }),
         );
@@ -315,7 +474,7 @@ fn with_strip(body: AnyElement, active: Option<TabId>, cx: &Ctx) -> AnyElement {
 }
 
 /// A pane among several: a card with 8 px corners and a 24 px header (the
-/// shared keyboard badge, the tab's status and title, and ×). The focused
+/// shared keyboard badge, the pane's tabs, and fill the window). The focused
 /// pane has an accent border and a panel-coloured header; a pane in the
 /// shared keyboard group a warning-coloured border.
 fn pane_card(pane: PaneId, active: Option<TabId>, body: AnyElement, cx: &Ctx) -> AnyElement {
@@ -336,9 +495,9 @@ fn pane_card(pane: PaneId, active: Option<TabId>, body: AnyElement, cx: &Ctx) ->
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(6.0))
         .h(px(PANE_HEADER))
-        .px(px(12.0))
+        .pr(px(8.0))
         .bg(if focused { theme.bg_panel } else { theme.bg })
         .font_family(theme.ui_font.clone())
         .text_size(px(11.0))
@@ -359,6 +518,7 @@ fn pane_card(pane: PaneId, active: Option<TabId>, body: AnyElement, cx: &Ctx) ->
         head = head.child(
             div()
                 .id(("pane-shared", pane.0))
+                .pl(px(8.0))
                 .flex()
                 .flex_shrink_0()
                 .items_center()
@@ -379,61 +539,68 @@ fn pane_card(pane: PaneId, active: Option<TabId>, body: AnyElement, cx: &Ctx) ->
                 }),
         );
     }
-    if let Some(t) = tab.filter(|t| {
-        matches!(
-            t.kind,
-            TabKind::Local
-                | TabKind::Host(_)
-                | TabKind::Files(_)
-                | TabKind::Tmux(_)
-                | TabKind::Services(_)
-                | TabKind::Docker(_)
-        )
-    }) {
-        head = head.child(crate::chrome::status_dot(
-            crate::tabs::status_color(&t.status, theme),
-            6.0,
+    // The pane's own tabs (#135).
+    let mut tabs = div()
+        .flex()
+        .flex_row()
+        .flex_1()
+        .h_full()
+        .min_w_0()
+        .overflow_hidden();
+    for e in cx.wb.entries(pane) {
+        tabs = tabs.children(crate::tabs::entry_tab(
+            &e,
+            pane,
+            crate::tabs::TabPlace::Pane { focused },
+            cx.wb,
+            cx.entity,
             theme,
         ));
     }
-    head = head
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(SharedString::from(
-                    tab.map(|t| t.title.clone()).unwrap_or_default(),
-                )),
-        )
-        .child(div().flex_1());
-    if let Some(id) = active {
-        let entity = cx.entity.clone();
-        head = head.child(
-            div()
-                .id(("pane-close", pane.0))
-                .flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_center()
-                .size(px(16.0))
-                .rounded(px(3.0))
-                .text_size(px(12.0))
-                .text_color(theme.text_muted)
-                .hover(|s| s.text_color(theme.text))
-                .child("\u{00d7}")
-                .tooltip(crate::widgets::tooltip("Close tab"))
-                .on_click(move |_, _, cx| {
-                    cx.stop_propagation();
-                    // A tab with running forwards asks first (see Workbench).
-                    entity.update(cx, |w, cx| {
-                        w.request_close(id);
-                        cx.notify();
-                    });
-                }),
-        );
-    }
+    head = head.child(tabs);
+    let full = cx.full == Some(pane);
+    let entity = cx.entity.clone();
+    head = head.child(
+        div()
+            .id(("pane-full", pane.0))
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .size(px(16.0))
+            .rounded(px(3.0))
+            .hover(|s| s.bg(theme.bg_input))
+            .child(crate::icons::icon(
+                if full {
+                    crate::icons::UNFILL
+                } else {
+                    crate::icons::FILL
+                },
+                11.0,
+                if full { theme.accent } else { theme.text_muted },
+            ))
+            .tooltip(crate::widgets::tooltip(format!(
+                "{} ({})",
+                if full {
+                    "Back to the split"
+                } else {
+                    "Fill the window"
+                },
+                if cfg!(target_os = "macos") {
+                    "\u{21e7}\u{2318}\u{21a9}"
+                } else {
+                    "Ctrl+Shift+Enter"
+                }
+            )))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                entity.update(cx, |w, cx| {
+                    w.focus(pane);
+                    w.toggle_full();
+                    cx.notify();
+                });
+            }),
+    );
     let entity = cx.entity.clone();
     div()
         .id(("pane-card", pane.0))
@@ -471,9 +638,15 @@ pub(crate) fn live_terminal(wb: &Workbench) -> impl Fn(TabId) -> bool + 'static 
     move |t| live.contains(&t)
 }
 
-/// "Shared keyboard is on · typing goes to n panes", with Turn off.
-fn shared_strip(wb: &Workbench, entity: &Entity<Workbench>, theme: &Theme) -> gpui::Div {
-    let n = wb.shared_live_count();
+/// "Shared keyboard is on · typing goes to n panes", with Turn off; in a
+/// pane that is left out it says so, with Share this pane.
+fn shared_strip(
+    note: SharedNote,
+    pane: PaneId,
+    entity: &Entity<Workbench>,
+    theme: &Theme,
+) -> gpui::Div {
+    let include = entity.clone();
     let entity = entity.clone();
     div()
         .flex()
@@ -500,12 +673,26 @@ fn shared_strip(wb: &Workbench, entity: &Entity<Workbench>, theme: &Theme) -> gp
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .child(format!(
-                    "Shared keyboard is on \u{b7} typing goes to {n} {}",
-                    if n == 1 { "pane" } else { "panes" }
-                )),
+                .child(note.text()),
         )
         .child(div().flex_1())
+        .when(note == SharedNote::NotThisPane, |d| {
+            d.child(
+                div()
+                    .id("shared-include")
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .underline()
+                    .child("Share this pane")
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        include.update(cx, |w, cx| {
+                            w.toggle_shared_pane(pane);
+                            cx.notify();
+                        });
+                    }),
+            )
+        })
         .child(
             div()
                 .id("shared-off")
@@ -536,6 +723,9 @@ fn pane_body(pane: PaneId, active: Option<TabId>, cx: &Ctx) -> AnyElement {
         .and_then(|t| cx.content.services.get(&t))
         .cloned()
         .map(|v| v.into_any_element());
+    if let Some(view) = active.and_then(|t| cx.content.choosers.get(&t)).cloned() {
+        return view.into_any_element();
+    }
     let docker = active
         .and_then(|t| cx.content.docker.get(&t))
         .cloned()
@@ -755,12 +945,29 @@ impl RenderOnce for PaneView {
         let live = live_terminal(wb);
         // A tab drag that ended anywhere but a drop zone leaves no mark.
         let drag = if cx.has_active_drag() {
-            cx.try_global::<crate::tabs::TabDrag>().and_then(|d| d.0)
+            match cx.try_global::<crate::tabs::TabDrag>() {
+                Some(crate::tabs::TabDrag::Tab(t)) => Some(Dragging::Tab(*t)),
+                Some(crate::tabs::TabDrag::Host) => Some(Dragging::Host),
+                _ => None,
+            }
         } else {
             None
         };
+        // A tab or host being dragged can go to any pane: the split shows.
+        let full = wb.full_pane().filter(|_| drag.is_none());
+        let page = full.is_some() && wb.page_is_full();
+        let layout = match full.and_then(|p| Some((p, wb.pane(p)?))) {
+            Some((id, (tabs, active))) => Layout::Pane {
+                id,
+                tabs: tabs.to_vec(),
+                active,
+            },
+            None => wb.layout().clone(),
+        };
+        let measured = self.workbench.clone();
         let ctx = Ctx {
             drag,
+            full,
             wb,
             entity: &self.workbench,
             theme,
@@ -775,9 +982,13 @@ impl RenderOnce for PaneView {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .bg(if split { theme.bg_sidebar } else { theme.bg })
-            .when(wb.shared_on(), |d| {
-                d.child(shared_strip(wb, &self.workbench, theme))
+            .bg(if split && !page {
+                theme.bg_sidebar
+            } else {
+                theme.bg
+            })
+            .when_some(wb.shared_note().filter(|_| !page), |d, note| {
+                d.child(shared_strip(note, wb.focused(), &self.workbench, theme))
             })
             .child(
                 div()
@@ -785,8 +996,30 @@ impl RenderOnce for PaneView {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .when(split, |d| d.p(px(PANE_GAP)))
-                    .child(render_layout(wb.layout(), &ctx)),
+                    .when(split && !page, |d| d.p(px(PANE_GAP)))
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .size_full()
+                            .min_w_0()
+                            .min_h_0()
+                            // How large the area is decides where a split fits.
+                            .child(
+                                gpui::canvas(
+                                    move |b, _, cx| {
+                                        let (w, h) = (b.size.width, b.size.height);
+                                        measured.update(cx, |wb, _| {
+                                            wb.set_area(f32::from(w), f32::from(h))
+                                        });
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .size_full(),
+                            )
+                            .child(render_layout(&layout, &ctx)),
+                    ),
             )
     }
 }

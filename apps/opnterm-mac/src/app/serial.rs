@@ -33,6 +33,8 @@ struct SerialTab {
     /// Opened by plugging a cable in: its startup snippet is not typed into
     /// whatever device that is.
     by_itself: bool,
+    /// Follows how the open port's line is set.
+    _line: Option<Task<()>>,
     _bar_events: Subscription,
 }
 
@@ -384,6 +386,7 @@ impl Shell {
                 unplugged: false,
                 speed: None,
                 by_itself: false,
+                _line: None,
                 _bar_events: sub,
             }
         });
@@ -427,7 +430,9 @@ impl Shell {
                 move |result, cx| {
                     let _ = this.update(cx, |shell, cx| {
                         let result = result.map(|(port, s)| {
+                            let follow = shell.follow_line(tab, s.line, cx);
                             if let Some(t) = shell.serial.tabs.get_mut(&tab) {
+                                t._line = Some(follow);
                                 t.control = Some(s.control);
                                 t.unplugged = false;
                                 t.had = Some(port.clone());
@@ -464,24 +469,15 @@ impl Shell {
         match ev {
             SerialBarEvent::Break => self.serial_say(tab, SerialControl::Break),
             SerialBarEvent::Speed(speed) => {
-                let Some(t) = self.serial.tabs.get_mut(&tab) else {
+                let Some(t) = self.serial.tabs.get(&tab) else {
                     return;
                 };
-                t.speed = Some(*speed);
-                let line = t.bar.update(cx, |b, cx| {
-                    b.line.speed = *speed;
-                    cx.notify();
-                    b.line.clone()
-                });
-                self.serial_say(tab, SerialControl::SetLine(line.clone()));
-                // "Save as host" keeps the speed that works.
-                if let Some(h) = self
-                    .host_tabs
-                    .get(&tab)
-                    .and_then(|t| self.quick_hosts.get_mut(&t.host))
-                {
-                    h.settings.serial_line = Inheritable::Value(line);
-                }
+                let line = SerialLine {
+                    speed: *speed,
+                    ..t.bar.read(cx).line.clone()
+                };
+                // The bar shows it once the port took it (`line_is_set`).
+                self.serial_say(tab, SerialControl::SetLine(line));
             }
             SerialBarEvent::Close => {
                 if let Some(v) = self.content.terminals.get(&tab) {
@@ -496,6 +492,50 @@ impl Shell {
                     .map_or(INITIAL_SIZE, |v| v.read(cx).size());
                 self.start_remote(tab, size, cx);
             }
+        }
+    }
+
+    /// Hears from the port how its line is set after each change.
+    fn follow_line(
+        &self,
+        tab: TabId,
+        mut line: tokio::sync::watch::Receiver<SerialLine>,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while line.changed().await.is_ok() {
+                let now = line.borrow_and_update().clone();
+                if this
+                    .update(cx, |shell, cx| shell.line_is_set(tab, now, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
+    /// The port's line is `line` now: a speed it refused is not kept.
+    fn line_is_set(&mut self, tab: TabId, line: SerialLine, cx: &mut Context<Self>) {
+        let Some(t) = self.serial.tabs.get_mut(&tab) else {
+            return;
+        };
+        let before = t.bar.read(cx).line.clone();
+        if line == before {
+            return;
+        }
+        t.speed = Some(line.speed);
+        t.bar.update(cx, |b, cx| {
+            b.line = line.clone();
+            cx.notify();
+        });
+        // "Save as host" keeps the speed that works.
+        if let Some(h) = self
+            .host_tabs
+            .get(&tab)
+            .and_then(|t| self.quick_hosts.get_mut(&t.host))
+        {
+            h.settings.serial_line = Inheritable::Value(line);
         }
     }
 

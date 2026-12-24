@@ -126,6 +126,30 @@ pub enum SendTarget {
     All,
 }
 
+impl SendTarget {
+    /// What "Send to" is once the panes sharing the keyboard went from
+    /// `was` to `now`.
+    /// Turning the shared keyboard on takes snippets with it, turning it
+    /// off gives them back to this tab; in between a choice made by hand
+    /// stays.
+    pub fn with_sharing(self, was: usize, now: usize) -> SendTarget {
+        match (was, now) {
+            (0, 1..) => SendTarget::Shared,
+            (_, 0) if self == SendTarget::Shared => SendTarget::ThisTab,
+            _ => self,
+        }
+    }
+
+    /// Where typing in the active tab goes, for a snippet sent without
+    /// the panel's "Send to" (the palette).
+    pub fn like_typing(wb: &Workbench) -> SendTarget {
+        match wb.active_tab() {
+            Some(t) if wb.input_targets(t).len() > 1 => SendTarget::Shared,
+            _ => SendTarget::ThisTab,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendPlan {
     pub send_to: Vec<TabId>,
@@ -163,6 +187,7 @@ pub fn plan_send(
                     | TabKind::Tmux(_)
                     | TabKind::Services(_)
                     | TabKind::Docker(_)
+                    | TabKind::Choose
                     | TabKind::Dashboard
                     | TabKind::Metrics(_)
                     | TabKind::Discovery

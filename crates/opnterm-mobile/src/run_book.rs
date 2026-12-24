@@ -602,6 +602,9 @@ impl Core {
                 script_id: script.0.to_string(),
                 host_ids: ids(hosts),
             },
+            Some(Ok(AgainPlan::SaveConfigs { .. })) => RunAgain::Unavailable {
+                why: "Configs are saved from the desktop app or the web page.".into(),
+            },
             Some(Ok(AgainPlan::Snippet { snippet, hosts, .. })) => RunAgain::Snippet {
                 snippet_id: snippet.0.to_string(),
                 host_ids: ids(hosts),
@@ -740,7 +743,6 @@ mod tests {
                 private_key: None,
                 key_passphrase: None,
                 jump_host_id: None,
-                on_server: None,
                 about: None,
                 credential_id: None,
                 sections: None,

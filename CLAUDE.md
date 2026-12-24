@@ -30,8 +30,8 @@ even when a session is started on one: switch to `main` first
 2. Wait until CI on that commit is green.
 3. Run the **Release** workflow (`release.yml`) on `main` via `workflow_dispatch` with
    input `version` = `X.Y.Z`. It refuses a version that does not match `Cargo.toml`, an
-   existing tag, or a commit whose CI is not green; then it tags `vX.Y.Z`, builds the
-   dmg and publishes the GitHub Release.
+   existing tag, or a commit whose CI is not green; then it builds
+   everything, tags `vX.Y.Z` and publishes the GitHub Release.
 
 Cloud sessions cannot push tags themselves, so always release through the workflow.
 

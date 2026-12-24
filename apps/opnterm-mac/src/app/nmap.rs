@@ -61,6 +61,7 @@ impl Shell {
     /// given.
     pub(super) fn open_nmap(&mut self, target: Option<String>, cx: &mut Context<Self>) {
         let mut opened = None;
+        self.page_opens(cx);
         self.update(cx, |w| opened = Some(w.open_nmap()));
         let Some((tab, _)) = opened else { return };
         let view = match self.content.nmap.get(&tab) {

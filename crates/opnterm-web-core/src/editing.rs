@@ -7,10 +7,10 @@ use crate::view::WorkspaceView;
 use opnterm_core::credentials::{credential_usage, signs_in_with, used_by_label};
 use opnterm_core::ids::{CredentialId, FolderId, HostId};
 use opnterm_core::inherit::{
-    EffectiveSettings, ResolvedCredential, Sourced, folder_chain, resolve, source_label,
+    EffectiveSettings, ResolvedCredential, Source, Sourced, folder_chain, resolve, source_label,
 };
 use opnterm_core::jump::jump_chain;
-use opnterm_core::model::{Host, HostSettings, Protocol, Workspace};
+use opnterm_core::model::{Folder, Host, HostSettings, Protocol, Workspace};
 use opnterm_core::order::{NodeRef, OrderKey, natural_cmp, sorted_children};
 
 /// Where a setting is edited, for what it would inherit.
@@ -367,6 +367,56 @@ pub fn check_jump(ws: &WorkspaceView, host: &Host) -> Result<(), String> {
         .map_err(|e| format!("Connect through: {e}."))
 }
 
+/// [`check_jump`] for hosts saved together, against each other too.
+pub fn check_jumps(ws: &WorkspaceView, hosts: &[Host]) -> Result<(), String> {
+    let mut after = ws.clone();
+    for h in &mut after.hosts {
+        if let Some(new) = hosts.iter().find(|n| n.id == h.id) {
+            *h = new.clone();
+        }
+    }
+    hosts
+        .iter()
+        .try_for_each(|h| check_jump(&after, h).map_err(|e| format!("{}: {e}", h.name)))
+}
+
+/// [`check_jump`] for every host inside `folder`, as it would be saved.
+pub fn check_folder_jump(ws: &WorkspaceView, folder: &Folder) -> Result<(), String> {
+    let mut after = ws.clone();
+    match after.folders.iter_mut().find(|f| f.id == folder.id) {
+        Some(f) => *f = folder.clone(),
+        None => after.folders.push(folder.clone()),
+    }
+    let inside = hosts_inside(&after, folder.id);
+    check_jumps(&after, &inside)
+}
+
+/// The hosts in `folder` and the folders inside it.
+pub fn hosts_inside(ws: &WorkspaceView, folder: FolderId) -> Vec<Host> {
+    ws.hosts
+        .iter()
+        .filter(|h| {
+            folder_chain(&ws.folders, h.folder)
+                .iter()
+                .any(|f| f.id == folder)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Whose sudo password `at` uses without one of its own.
+pub fn sudo_above(ws: &WorkspaceView, at: Layer) -> Option<Source> {
+    match at {
+        Layer::Workspace => None,
+        Layer::Host { folder, .. } | Layer::Folder { parent: folder } => {
+            folder_chain(&ws.folders, folder)
+                .iter()
+                .find(|f| f.defaults.about.sudo_password.is_some())
+                .map(|f| Source::Folder(f.id))
+        }
+    }
+}
+
 /// What deleting a folder takes with it: (folders inside, hosts inside).
 pub fn folder_contents(ws: &WorkspaceView, folder: FolderId) -> (usize, usize) {
     let inside = |mut f: Option<FolderId>| {
@@ -455,6 +505,72 @@ mod tests {
             known_hosts: Vec::new(),
             snippets: Vec::new(),
         }
+    }
+
+    fn id(n: u128) -> FolderId {
+        FolderId(Uuid::from_u128(n))
+    }
+
+    #[test]
+    fn the_hosts_inside_a_folder_are_found_however_deep() {
+        let w = ws();
+        let names = |f| -> Vec<String> {
+            hosts_inside(&w, id(f))
+                .into_iter()
+                .map(|h| h.name)
+                .collect()
+        };
+        assert_eq!(names(1), ["nginx"]);
+        assert_eq!(names(2), ["nginx"]);
+        assert!(names(3).is_empty());
+    }
+
+    #[test]
+    fn a_folder_cannot_send_its_hosts_through_themselves() {
+        let w = ws();
+        let mut lab = w.folders[0].clone();
+        assert_eq!(check_folder_jump(&w, &lab), Ok(()));
+        // Not SSH, so nothing connects through it.
+        lab.defaults.jump_host = Inheritable::Value(Some(HostId(Uuid::from_u128(12))));
+        let e = check_folder_jump(&w, &lab).unwrap_err();
+        assert!(e.starts_with("nginx: Connect through:"), "{e}");
+        // A folder with no hosts has nothing to check.
+        let mut apps = w.folders[2].clone();
+        apps.defaults.jump_host = Inheritable::Value(Some(HostId(Uuid::from_u128(12))));
+        assert_eq!(check_folder_jump(&w, &apps), Ok(()));
+    }
+
+    #[test]
+    fn hosts_saved_together_are_checked_against_each_other() {
+        let w = ws();
+        let (mut a, mut b) = (w.hosts[0].clone(), w.hosts[1].clone());
+        a.settings.jump_host = Inheritable::Value(Some(b.id));
+        b.settings.jump_host = Inheritable::Value(None);
+        assert_eq!(check_jumps(&w, &[a.clone(), b.clone()]), Ok(()));
+        b.settings.jump_host = Inheritable::Value(Some(a.id));
+        assert!(check_jumps(&w, &[a, b]).is_err());
+    }
+
+    #[test]
+    fn the_nearest_folder_with_a_sudo_password_gives_it() {
+        let mut w = ws();
+        let inside = |n| Layer::Host {
+            id: HostId(Uuid::from_u128(11)),
+            folder: Some(id(n)),
+        };
+        assert_eq!(sudo_above(&w, inside(2)), None);
+        w.folders[0].defaults.about.sudo_password = Some("pw".into());
+        assert_eq!(sudo_above(&w, inside(2)), Some(Source::Folder(id(1))));
+        assert_eq!(
+            sudo_above(
+                &w,
+                Layer::Folder {
+                    parent: Some(id(1))
+                }
+            ),
+            Some(Source::Folder(id(1)))
+        );
+        assert_eq!(sudo_above(&w, Layer::Workspace), None);
     }
 
     #[test]

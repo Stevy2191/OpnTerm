@@ -123,10 +123,8 @@ impl SnippetsPanel {
             self.workspace = workspace;
             self.profile = profile;
             self.host = host;
+            self.target = self.target.with_sharing(self.shared, shared);
             self.shared = shared;
-            if shared == 0 && self.target == SendTarget::Shared {
-                self.target = SendTarget::ThisTab;
-            }
             cx.notify();
         }
     }

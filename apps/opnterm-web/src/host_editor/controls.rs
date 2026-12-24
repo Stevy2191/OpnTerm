@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Controls of the host editor, the folder editor and the workspace's Host
 //! defaults: every inheritable setting shows what it resolves to with
-//! "from X" beside it, and "Use inherited" puts it back. Nothing writes an
+//! "From X" beside it, and "Use the folder's" puts it back. Nothing writes an
 //! override until a value is picked.
 //!
 //! A setting is a `RwSignal<String>` holding "inherit" or the choice made;
@@ -13,20 +13,11 @@ use leptos::prelude::*;
 use opnterm_web_core::core::inherit::{EffectiveSettings, Source};
 use opnterm_web_core::core::model::Folder;
 use opnterm_web_core::editing::{Layer, effective_above};
-use opnterm_web_core::host_editor::from_text;
+use opnterm_web_core::host_editor::{back_text, from_text};
 
 /// What a layer resolves to with nothing set on it, and the folders (for
-/// "from X").
+/// "From X").
 pub(crate) type Above = Option<(EffectiveSettings, Vec<Folder>)>;
-
-/// The word an own value is called here.
-fn own_label(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Host { .. } => "set on this host",
-        Kind::Folder { .. } => "set on this folder",
-        Kind::Workspace => "set in Host defaults",
-    }
-}
 
 /// Where a form's inheritance comes from: the layer and what it resolves to.
 #[derive(Clone, Copy)]
@@ -50,7 +41,7 @@ impl Env {
         self.above.with(|a| a.as_ref().map(|(e, _)| f(e)))
     }
 
-    /// "from Lab", "from Host defaults" or "from app default".
+    /// "From folder Lab", "From Host defaults" or "App default".
     pub fn from(&self, source: Source) -> String {
         self.above.with(|a| match a {
             Some((_, folders)) => from_text(&source, folders),
@@ -58,8 +49,14 @@ impl Env {
         })
     }
 
+    /// "Use the folder's": the button that drops this layer's value, by
+    /// what it would then come from.
+    pub fn back(&self, source: Source) -> &'static str {
+        back_text(&source)
+    }
+
     pub fn own(&self) -> &'static str {
-        own_label(self.kind)
+        self.kind.target().own_text()
     }
 }
 
@@ -96,12 +93,15 @@ pub(crate) fn on_off(on: bool) -> String {
     if on { "on" } else { "off" }.to_string()
 }
 
-/// "from X", or "set on this host" with "Use inherited".
+/// "From X", or "Set on this host" with "Use the folder's". Several hosts
+/// have no one place: their rows say it.
 pub(crate) fn note(env: Env, c: Choice, reset: Callback<()>) -> impl IntoView {
     let own = env.own();
     view! {
         {move || {
-            if c.is_own() {
+            if env.kind.is_many() {
+                ().into_any()
+            } else if c.is_own() {
                 view! {
                     <span class="caption he-note">
                         {own}
@@ -111,7 +111,7 @@ pub(crate) fn note(env: Env, c: Choice, reset: Callback<()>) -> impl IntoView {
                             class="link use-inherited"
                             on:click=move |_| reset.run(())
                         >
-                            "Use inherited"
+                            {move || env.eff(|e| env.back((c.pick)(e).1))}
                         </button>
                     </span>
                 }
@@ -162,7 +162,7 @@ pub(crate) fn switch_ctl(
 
 /// A compact dropdown for an inheritable choice. `options` are
 /// `(value, label)` and include what the setting resolves to; the last item
-/// is "Use inherited". `pick` is called with the new value (or "inherit").
+/// is "Use the folder's". `pick` is called with the new value (or "inherit").
 pub(crate) fn select_ctl(
     env: Env,
     label: &'static str,
@@ -195,10 +195,10 @@ pub(crate) fn select_ctl(
                                     .into_any()
                             })
                             .collect();
-                        v.push(
-                            view! { <option value=USE_INHERITED>"Use inherited"</option> }
-                                .into_any(),
-                        );
+                        if !env.kind.is_many() {
+                            let back = env.eff(|e| env.back((c.pick)(e).1));
+                            v.push(view! { <option value=USE_INHERITED>{back}</option> }.into_any());
+                        }
                         v
                     }}
                 </select>
@@ -277,7 +277,9 @@ pub(crate) fn number_ctl(
             </label>
             {(!unit.is_empty()).then(|| view! { <span class="caption">{unit}</span> })}
             {move || {
-                if empty() {
+                if env.kind.is_many() {
+                    ().into_any()
+                } else if empty() {
                     let text = env.eff(|e| env.from(pick(e).1)).unwrap_or_default();
                     view! { <span class="caption he-note">{text}</span> }.into_any()
                 } else {
@@ -290,7 +292,7 @@ pub(crate) fn number_ctl(
                                 class="link use-inherited"
                                 on:click=move |_| sig.set(String::new())
                             >
-                                "Use inherited"
+                                {move || env.eff(|e| env.back(pick(e).1))}
                             </button>
                         </span>
                     }

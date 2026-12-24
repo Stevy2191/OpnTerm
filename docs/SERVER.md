@@ -45,6 +45,31 @@ free one), and only what the answer needs:
    `http://<this machine's LAN address>:8740`, plain HTTP, so use it only on a
    network you trust.
 
+**Host networking and firewalls.** If you answer yes to "Let discovery see this
+network fully?", the server listens on the machine itself, and the machine's firewall
+applies to it. Your other containers can work without a rule because Docker's
+published ports skip `ufw`; this one can't. The sign of a missing rule is a page that
+hangs for some seconds and then times out (a 502 or 504 from the proxy), while
+`http://localhost:8740/healthz` answers on the server itself. The installer prints the
+rule when it sees that `ufw` is on. With a proxy on another machine (its address here is
+`192.0.2.30`):
+
+```sh
+sudo ufw allow from 192.0.2.30 to any port 8740 proto tcp
+```
+
+- **A proxy in Docker on the same machine:** its requests come from its Docker network,
+  so allow that network (often `172.16.0.0/12`) instead.
+- **Only on your local network:** `sudo ufw allow 8740/tcp`. **Caddy set up here:**
+  `sudo ufw allow 80,443/tcp`.
+- **firewalld:** `sudo firewall-cmd --permanent --add-port=8740/tcp`, then
+  `sudo firewall-cmd --reload` (this opens the port to everyone who can reach the machine).
+- **What to forward to:** `http://<the machine's address>:8740`. The container name
+  `opnterm-server` does not work with host networking, and `localhost` inside the
+  proxy's container is that container.
+
+To go back to Docker's network, re-run the installer with `--discovery-network bridge`.
+
 If the port you enter is taken, it says what is using it, suggests the next free one
 and asks again. **Which proxy addresses to trust** for visitors' addresses is not asked
 unless you run it with `--advanced` (see
@@ -86,7 +111,7 @@ Options, for scripts or a second run:
 | `--port N` | Port on this machine (asked on a first install; default 8740, or the next free one) |
 | `--discovery-network host\|bridge` | Asked on a first install: "Let discovery see this network fully?" `host` runs the server (and the bundled Caddy) with host networking (Linux), so [network discovery](#network-discovery) finds MAC addresses, manufacturers and Bonjour names; `bridge` (the default) keeps Docker's own network. Kept on a re-run |
 | `--admin-user NAME`, `--admin-email ADDRESS` | The admin account, made once the server runs (asked on a first install). The user name is 1 to 32 letters, digits, `.`, `_` or `-`, starting with a letter or a digit. Without them and with `--yes`, the installer prints the setup link |
-| `--capture yes\|no` | With host networking, asked next: "Listen for devices passively?" `yes` lets the capture helper hear ARP and DHCP between scans; it needs the `NET_RAW` right (default `no`) |
+| `--capture yes\|no` | Never asked. With host networking, `yes` lets the capture helper hear ARP and DHCP between scans; it only adds to devices a scan already found, needs the `NET_RAW` right and gives up `no-new-privileges` for the container (default `no`; kept on a re-run) |
 | `--trusted-proxies LIST\|docker\|private` | Your own proxy's IPs or CIDRs, comma-separated (`OPNTERM_TRUSTED_PROXIES`); `docker`: the gateway of the server's Docker network; `private`: any private address (the server's default) |
 | `--advanced` | Also ask which proxy addresses to trust (and the port on an upgrade or with Caddy) |
 | `--reconfigure` | On an existing install, ask the questions again |
@@ -116,7 +141,7 @@ The installer puts a small command next to `compose.yml`
 | `opnterm-server ports` | Lists the published ports |
 | `opnterm-server status` | The server's address, ports and container state |
 | `opnterm-server reset-admin-password` | A new temporary password for the admin account the installer made, while it still waits for its first sign-in (good for 24 hours again). Printed here only, never logged |
-| `opnterm-server upgrade` | Runs the installer again with `--yes` (other options are passed on; with `--reconfigure` it asks) |
+| `opnterm-server upgrade` | Backs up, then runs the installer again with `--yes` (other options are passed on; with `--reconfigure` it asks) |
 | `opnterm-server apply-update` | Carries out an update an admin asked for on the web page (the `opnterm-update` systemd unit runs it; see [Upgrade](#upgrade-back-up-and-restore)) |
 | `opnterm-server rollback [FILE] [--yes]` | Goes back to the state before the last update (or `FILE`, an `opnterm-pre-update-*.tar.gz`) |
 
@@ -136,7 +161,7 @@ published ports.
 Only what Docker or the server needs before anyone can sign in is set in the
 terminal (by `install.sh`, recorded in `.env`). Everything else is set on the
 server's web page, signed in as the admin, under **Settings** (Users and invites,
-Features, Sessions, Backups, Recovery, Server and updates), and takes effect at once
+Push notifications, Activity & limits, Server & updates), and takes effect at once
 with no restart. In the desktop app, **Settings > Workspaces > your server workspace >
 Manage server…** opens that page. A server older than 0.3.1 has no admin area on its
 web page; the app keeps its own admin controls for it.
@@ -145,11 +170,11 @@ web page; the app keeps its own admin controls for it.
 |---|---|
 | Registration open or by invite, invite links | Install directory, public URL, port |
 | Requiring two-factor | How the server is reached (your own proxy, Caddy, local network), Caddy's domain, trusted proxies |
-| The web client on or off | Secret key and sessions key (generated once; never shown in the app) |
-| Server sessions and monitoring, on or off | Ports for published tunnels (`opnterm-server publish`, a Docker port mapping) |
-| Which accounts may use server sessions | Backup folder on this machine (`--backup-dir`) |
+| | Secret key and sessions key (generated once; never shown in the app) |
+| How many sessions each person may have open, and when an unused one ends | Ports for published tunnels (`opnterm-server publish`, a Docker port mapping) |
+| How long run history is kept | Backup folder on this machine (`--backup-dir`) |
 | Disabling and enabling accounts | Relay rules and limits, server sessions limits, tunnel port range (`.env` only, see below) |
-| Network discovery on or off, Shared inventory, Scheduled scans, who may scan | Host networking and passive capture for discovery (`install.sh`), discovery limits (`.env`) |
+| Push notifications (ntfy) | Host networking and passive capture for discovery (`install.sh`), discovery limits (`.env`) |
 | Backups: on or off, when, where (this machine's folder or an SFTP server), the backup key | Restoring a backup (`--restore`) |
 | Publishing and unpublishing tunnels | Changing the sessions key (`OPNTERM_SESSIONS_KEY_PREVIOUS`) |
 
@@ -164,7 +189,9 @@ proxy you already run (Nginx Proxy Manager, Traefik, Cloudflare Tunnel, …), an
 address everywhere:
 
 1. **Point the proxy at the server:** `http://<server-host>:8740` (the installer
-   prints the exact address at the end), with WebSockets on. For example:
+   prints the exact address at the end), with WebSockets on. If the server uses host
+   networking and the page hangs, see
+   [Host networking and firewalls](#install). For example:
    - **Cloudflare Tunnel:** in the Cloudflare dashboard (Zero Trust → Networks →
      Tunnels → your tunnel → Public Hostname, called "Published application routes"
      in newer dashboards), add a hostname such as `opnterm.example.net` with service
@@ -304,8 +331,13 @@ Account → User name**.
 - **Upgrade:** `opnterm-server upgrade`, or run the same one-liner again (it asks
   only to confirm; `--yes` for no questions). It keeps `data/`, `.env` (including the
   secret key) and the published tunnel ports, moves to the newest release (never
-  back to an older one), pulls its image and restarts the server. `--version X.Y.Z`
-  runs that release instead. With `minisign` installed on the host
+  back to an older one), pulls its image and restarts the server. You can go straight
+  to the newest release from any older one. `--version X.Y.Z` runs that release instead.
+  When the version changes, it first stops the server for a moment and backs up
+  `data/`, `.env` and `compose.yml` to `backups/opnterm-pre-update-…tar.gz` in the
+  install folder, as an update from the web page does: `opnterm-server rollback` goes
+  back to it. If that backup cannot be written, nothing is upgraded (`--no-backup`
+  upgrades without one). With `minisign` installed on the host
   (`apt install minisign`), the image is pinned to its signed digest. By hand:
   `docker compose pull && docker compose up -d` in `/opt/opnterm`.
   To stay on one version, set `OPNTERM_VERSION=X.Y.Z` in `.env` (the default is
@@ -344,8 +376,10 @@ Account → User name**.
   4. sets `OPNTERM_VERSION` and `OPNTERM_PINNED=ghcr.io/stevy2191/opnterm-server@sha256:…`
      in `.env` (so the server runs that exact image, not a tag that could be moved),
      pulls it and starts it. If the pull fails, the old version is started again;
-     if the new server does not answer, the backup stays and `opnterm-server
-     rollback` goes back (it restores the `.env` with the previous pin).
+     if the new server does not answer within 2 minutes, it goes back to the
+     version and the data from before by itself, and the page says so. A missing
+     `OPNTERM_SESSIONS_KEY` is made first (the server does not start without one
+     from 0.7.0 on).
 
   With `minisign` on the host, the updater checks the signature with it rather than
   with the running server, so a server from before 0.6.2 (which cannot check it)
@@ -358,11 +392,26 @@ Account → User name**.
   commit) after the image, with the release key, so it is not part of `SHA256SUMS`.
 
   The page shows the progress and reloads once the new server answers.
-  `opnterm-server rollback` goes back: it puts the newest pre-update backup's
-  `data/`, `.env` and `compose.yml` back (the current `data/` is kept aside as
-  `data.before-rollback-<time>`) and starts the version from before. Anything
-  changed since the update (accounts, synced items) is undone. Without systemd
-  (or with `OPNTERM_NO_UPDATER=1` while installing) there is no button; the page
+
+- **Undo an update:** **Go back to X.Y.Z** on the web page (from 0.7.2, Settings >
+  Server & updates), or `opnterm-server rollback` on the host, puts the server back
+  to how it was before the last update: the version **and** the data (`data/`, `.env` and
+  `compose.yml` from the backup made then). Anything changed since (accounts, synced
+  items) is undone; the data from after the update is kept aside as
+  `data.before-rollback-<time>`, so delete that once all is well. The host goes back only
+  to the backup it made itself: its checksum is in `.before-update` in the install
+  folder, which the server's container cannot write. The button needs the host's helper
+  from 0.7.2: run `opnterm-server upgrade` once if you came from an older version.
+
+  The devices follow. From 0.7.2 on, the desktop and Android apps notice that the server
+  was put back and ask first: **Use the server's data** undoes on that device what was
+  changed since, after keeping a copy (`before-rollback/` in OpnTerm's data folder, the
+  newest 3). With **Not now** the account does not sync, and nothing is sent, until you
+  choose. The web page follows by itself; Local workspaces are never touched. Update the
+  apps to 0.7.2 before you undo a server update: an older app does not ask, and its
+  newer items can stay out of step with the server. Some devices may have to sign in again.
+
+  Without systemd (or with `OPNTERM_NO_UPDATER=1` while installing) there is no button; the page
   says to run `opnterm-server upgrade`. Installs from before 0.4.0 get the updater
   by running the installer (or `opnterm-server upgrade`) once.
 - **Back up:** the server backs itself up. In OpnTerm, as an admin, open
@@ -415,6 +464,7 @@ Account → User name**.
   It stops the server, asks for the backup key, checks the whole backup before
   changing anything, replaces the database (the old one is kept next to it in
   `data/`), puts the backup's secret key into `.env` and starts the server again.
+  The apps ask before they follow, as after [undoing an update](#upgrade-back-up-and-restore).
 
   **On a new machine, put your saved `OPNTERM_SESSIONS_KEY` line back yourself.**
   The restore doesn't touch it (the backup doesn't have it), and the installer on a
@@ -454,8 +504,9 @@ if you don't want to wait.
   are combined. If both changed the same field, the later change wins and the other
   version is kept as a conflict notice in Settings > Workspaces, where **Restore** puts
   it back. An edit beats a delete.
-- **Workspaces:** an account can hold several workspaces (Home, Lab, ...). Use the
-  **+** next to an account in the sidebar (or **Add workspace**) for a new one, and a
+- **Workspaces:** an account can hold several workspaces (Home, Lab, ...). For a new
+  one, click the workspace's name at the top left and choose **+ New workspace** (or
+  **Add workspace…** in Settings > Workspaces), then **New workspace in** your account; use a
   workspace's menu to rename or delete it: that happens on every computer of the
   account. Local workspaces can be created, renamed and deleted the same way and never
   leave the computer. **Remove from this computer** in Settings > Workspaces takes an
@@ -493,10 +544,7 @@ by the server so the phone, the desktop app and the web page show the same list.
 ## Web client
 
 People can use OpnTerm in a browser at `https://<your server>/app/`. Connecting to
-hosts from it (**Browser terminals**, in the web page's Settings > Features or the
-app's Settings > Workspaces > your server workspace > **Web client**) is on for
-servers set up with 0.3.5 or later; a server set up before keeps what it had (off
-unless an admin turned it on). It is a preview: it can sign in, open SSH and Telnet
+hosts from it works for every account. It can sign in, open SSH and Telnet
 terminals side by side, send snippets, highlight terminal output, browse and copy
 files over SFTP, and add, change and delete hosts, folders, saved credentials,
 snippets and workspace defaults. From 0.4.2 a team can start and run OpnTerm from the
@@ -521,7 +569,7 @@ finds their way in the other:
   right-click (a long press on a touch screen) opens the app's menus: Open terminal,
   Open files, Open metrics, Edit, Copy (the address, username, password or private
   key), Rename and Delete, and New host and New folder on a folder or a workspace.
-- **Dialogs** are the app's: the host editor with its tabs, folder settings, saved
+- **Dialogs** are the app's: the editor of hosts and folders, saved
   credentials, snippets, and confirmations.
 - **Settings** (the gear, or Ctrl+Shift+comma) has the app's sections: **General**
   (lock after inactivity, Sync now, passkey, Plain wording, Backup), **Appearance** (skin,
@@ -544,7 +592,10 @@ finds their way in the other:
   stay signed in after the browser closes too, for as long as the admin allows (30
   days unless changed in **Settings → Users and invites**; 0 there turns it off, and
   a shorter period also applies to browsers already remembered). The vault still
-  opens only with the master password or the passkey.
+  opens only with the master password or the passkey. After unlocking, the page offers
+  the tabs and splits you had (**Open again**): sessions kept on the server and tmux
+  sessions go on, others connect anew. Before a reload or closing the page ends a
+  terminal, the browser asks.
 
 - **Encryption still happens in the browser.** The master password, the vault and the
   SSH keys exist only in the browser tab, and SSH sessions are encrypted from the tab
@@ -694,17 +745,25 @@ release's tag gives the same files.
 Any signed-in user can ask the server to connect somewhere, so by default it refuses
 addresses only the server itself can reach: loopback, link-local (which holds the
 cloud metadata service at 169.254.169.254), multicast and reserved ranges, the
-server's own addresses and, in Docker, the container's networks (and with them the
-Docker host's gateway address). An IPv6 address that carries an IPv4 one (NAT64,
+server's own addresses (except over SSH, below) and, in Docker, the container's
+networks (and with them the Docker host's gateway address). An IPv6 address that carries an IPv4 one (NAT64,
 6to4) is checked as that IPv4 address too. Everything else, your LAN included, is
-allowed: users can reach any machine the server can. **On a cloud server or a shared
+allowed: users can reach any machine the server can.
+
+The machine the server runs on can be a host like any other: its own address is
+reached on port 22, so you can add it, open a terminal on it and see its metrics. It
+still asks for a login. Its other ports stay refused, because a service that listens
+only for the machine itself may trust whoever reaches it. If its SSH is on another
+port, list its address in `OPNTERM_RELAY_ALLOW`.
+
+**On a cloud server or a shared
 network, set `OPNTERM_RELAY_ALLOW`** to the networks your hosts are on, so nobody can
 reach the provider's or your other internal services through it. Change these with
 lines in `/opt/opnterm/.env`, then `docker compose up -d` in `/opt/opnterm`:
 
 | Setting | Default | What it does |
 |---|---|---|
-| `OPNTERM_RELAY_ALLOW` | empty | Networks to allow, such as `192.168.1.0/24, 10.0.5.0/24`. When set, only these, and the built-in rules no longer apply (list a host on the server's own machine here to reach it). |
+| `OPNTERM_RELAY_ALLOW` | empty | Networks to allow, such as `192.168.1.0/24, 10.0.5.0/24`. When set, only these, and the built-in rules no longer apply (the server's own machine is then reached only if its address is listed). |
 | `OPNTERM_RELAY_DENY` | empty | Networks never to connect to; wins over the allow list. |
 | `OPNTERM_RELAY_PORTS` | any | Ports to allow, such as `22, 23, 2200-2299`. |
 | `OPNTERM_RELAY_TELNET` | `true` | `false` turns Telnet off in the browser. |
@@ -717,27 +776,21 @@ A host name is looked up by the server and every address it resolves to is check
 Each connection, and each refused attempt, goes into a log of metadata only (account,
 address, port, start and end, bytes), kept for 90 days and included in backups; an
 admin can read it through the server's API (`/v1/admin/relay-log`). A connection
-ends when its account is signed out, disabled or deleted, or when the web client is
-turned off.
+ends when its account is signed out, disabled or deleted.
 
 ### Server sessions
 
-One admin switch, **Server sessions** (the web page's Settings > Features), decides
-whether the server runs anything on hosts: sessions, tunnels, Dashboard checks and
-scheduled snippets. It is on for a new server. A server set up before keeps what it
-had. **New accounts may use server sessions** lets everyone who joins use them, and an
-admin can change it per account (Settings > Users: **Allow server sessions**). Turning
-it off, for the server or for an account, ends its sessions and tunnels at once and
-stops its checks and schedules. Nothing is deleted: turned on again, the tunnels and
-schedules go on.
+Every account has everything the server offers: sessions, tunnels, Dashboard checks,
+scheduled snippets and network discovery. There is nothing to turn on or allow. Each
+account sees only its own hosts, sessions, scans and switches; people share a workspace
+when they choose to. An admin sets how much may run at once and disables an account.
 
 An account's hosts run on the server once its workspaces are handed over. The first app
 to unlock after the update asks: "Hand your server workspaces to this server?" with the
 server's key. Until then the apps, the web page and the admin's user list say "Unlock
 once in the app to switch over.", and sync works as before.
 
-From then on the hosts of a server workspace **connect from the server** unless their
-**Connect from** says otherwise, so a session keeps running when the app or tab closes
+From then on the hosts of a server workspace **go through the server**, so a session keeps running when the app or tab closes
 and can be picked up from another device. The apps never depend on the server to
 connect: when it can't be reached, they connect directly.
 Read [The server and its workspaces](SECURITY-MODEL.md#the-server-and-its-workspaces)
@@ -793,8 +846,7 @@ project's own.
   | `OPNTERM_SESSIONS_IDLE_TMUX_HOURS` | `24` | the same for a terminal that runs tmux (Start in tmux) |
   | `OPNTERM_SESSIONS_SCROLLBACK` | `2000` | lines of scrollback kept per terminal |
 
-  An admin can change the first four on the web page, **Settings** > server features (under
-  **Server sessions**), without a restart; what is saved there wins over `.env` from
+  An admin can change the first four on the web page, **Settings** > **Activity & limits**, without a restart; what is saved there wins over `.env` from
   then on. Each person sees their own count ("4 of 20 running"). At the limit, a
   tab lists that person's sessions to end one (it doesn't connect from the device
   instead).
@@ -829,10 +881,8 @@ project's own.
   checked the host themselves in the last 3 minutes. A host's Metrics page fills
   the holes in its own history (time the app was closed) with the server's
   samples, for CPU, memory and disk. What needs attention is
-  shown in the apps as before. An admin can turn monitoring off on its own
-  (Settings, Features, **Monitoring**; on by default) and keep sessions,
-  tunnels and scheduled snippets. The Dashboard says why for each host the server does
-  not check: the account did not switch over, server sessions or monitoring off,
+  shown in the apps as before. The Dashboard says why for each host the server does
+  not check: the account did not switch over,
   refused by the relay's rules, a login the server can't use by itself (asked for when
   connecting, an SSH agent, a proxy command), or waiting for the first check.
 - **Scheduled snippets.** Up to 20 per account, each on an SSH host, every so
@@ -875,13 +925,8 @@ and **Unlock with the account**, which each person turns on again.
 ## Network discovery
 
 The web page's Discovery tab scans from the server, with the same scanner, device
-types and inventory as the apps' Discovery. It is on by default for admins; an admin
-allows it for others (**Allow discovery** on an account) and has three switches:
-**Network discovery** (off: nobody scans), **Shared inventory** (off: each account
-sees the networks its own scans found, admins see everyone's; on: everyone allowed
-sees and adds to all of them) and **Scheduled scans** (off: no schedule runs). The
-switches are in Settings > Features, and **Allow discovery** in Settings > Users and
-invites.
+types and inventory as the apps' Discovery. Every account can use it, and sees only
+what its own scans found and the switches it added; an admin too.
 
 **The Discovery tab** opens with **Scan network…** in a workspace's or a folder's
 menu (hosts added from it go there), for people allowed to scan:
@@ -917,8 +962,7 @@ menu (hosts added from it go there), for people allowed to scan:
   browser** for web ports, **Copy IP** and **Copy MAC**, **Wake** (a Wake-on-LAN
   packet sent by the server, to an address the relay may reach), and **Export CSV**
   or **Export JSON** of the network, made in the tab.
-- **Scheduled scans** are made, paused and removed in the tab, when an admin turned
-  them on.
+- **Scheduled scans** are made, paused and removed in the tab.
 - On Docker's network the tab says what scans can't find there (see below).
 
 **How a scan works.** It has two steps. First, **find**: every address is pinged and
@@ -946,8 +990,7 @@ keeps it until OpnTerm locks or the tab closes; it is never saved. The button ca
 
 `POST /v1/discovery/scans/{id}/snmp` with `{ "snmp_community": "…" }`
 
-- Only the scan's owner may call it; anyone else gets 404, an admin or a member who
-  sees the scan through Shared inventory included.
+- Only the scan's owner may call it; anyone else gets 404, an admin included.
 - It gets 400 while the scan is still running, and when the community is empty or
   over 64 characters.
 - It asks the server's own gateways, but only those the relay's address rules
@@ -960,12 +1003,12 @@ keeps it until OpnTerm locks or the tab closes; it is never saved. The button ca
 boxes, the links between them labelled with their ports, and each device under the
 port it is plugged into. Drawn in the page, in the skin's colours.
 
-- **An admin adds the switches** (**Add switch…** on the map): a name, the IP
+- **You add your switches** (**Add switch…** on the map): a name, the IP
   address and SNMP port, and SNMPv2c with a community or SNMPv3 with a user, SHA-1
   or SHA-256 authentication and AES-128 privacy (MD5 and DES are not offered). The
   address must be one the relay may reach.
 - **The server polls each switch** when it is saved, on **Poll now**, and every 15
-  minutes while Network discovery is on. It reads the LLDP and CDP neighbours and
+  minutes. It reads the LLDP and CDP neighbours and
   the forwarding table (Q-BRIDGE-MIB, else BRIDGE-MIB), and puts each address on a
   port that is not a link to another switch or router.
 - **Members see** the devices of the inventory they see, and only a count of the
@@ -997,8 +1040,8 @@ port it is plugged into. Drawn in the page, in the skin's colours.
   mark remembered devices as heard. The server then listens on `OPNTERM_PORT` of
   the machine itself (on 127.0.0.1 behind the bundled Caddy, which runs with host
   networking too), tunnels on the server listen on 127.0.0.1 only, and tunnels
-  can't be published. The relay then refuses only the machine's own addresses,
-  not the networks they are on.
+  can't be published. The relay then refuses only the machine's own addresses
+  (except its SSH, port 22), not the networks they are on.
 - **Passive capture** (`install.sh --capture yes`, host networking only): a small
   helper, `opnterm-capture`, hears ARP and DHCP requests (not in promiscuous
   mode), so devices are noticed between scans, with the hostname and vendor a DHCP
@@ -1007,9 +1050,7 @@ port it is plugged into. Drawn in the page, in the skin's colours.
   container and lifts `no-new-privileges` for the server's container (Caddy keeps
   it). The server itself runs without any capability. Without them the helper
   can't open its socket, the server logs why, and capture shows as off.
-- **Scheduled scans**, when an admin turned them on: up to 20 per account, every
-  15 minutes to once a day. A schedule whose account may no longer scan waits, and
-  runs again once it may.
+- **Scheduled scans**: up to 20 per account, every 15 minutes to once a day.
 - **The log.** Each scan (who, which range, when, how many devices found, how it
   ended, and whether a schedule ran it) is logged; never names, banners or what a
   device said. An admin reads it through the API (`/v1/admin/discovery/log`); it
@@ -1021,7 +1062,7 @@ port it is plugged into. Drawn in the page, in the skin's colours.
   | `OPNTERM_DISCOVERY_NETWORK` | `bridge` | `host` when the container has host networking |
   | `OPNTERM_DISCOVERY_CAPTURE` | `false` | run the passive ARP and DHCP capture (needs `host` and `NET_RAW`) |
   | `OPNTERM_DISCOVERY_MAX_ADDRESSES` | `1024` | the most addresses one scan covers (1 to 1024) |
-  | `OPNTERM_DISCOVERY` | `true` | `false` turns discovery off whatever the admin settings say |
+  | `OPNTERM_DISCOVERY` | `true` | `false` turns discovery off for everyone |
   | `OPNTERM_BIND` | all addresses | the address the server listens on (host networking: `OPNTERM_HTTP_BIND`) |
 
 ## Good to know

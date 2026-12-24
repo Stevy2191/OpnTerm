@@ -117,6 +117,36 @@ fn send_to_shared_counts_the_group() {
 }
 
 #[test]
+fn the_shared_keyboard_takes_snippets_with_it() {
+    use SendTarget::{All, Shared, ThisTab};
+    // Turned on: snippets go where typing goes, whatever was picked.
+    assert_eq!(ThisTab.with_sharing(0, 2), Shared);
+    assert_eq!(All.with_sharing(0, 3), Shared);
+    // Picked since: a pane joining or leaving does not undo it.
+    assert_eq!(ThisTab.with_sharing(2, 3), ThisTab);
+    assert_eq!(Shared.with_sharing(3, 2), Shared);
+    // Turned off: back to this pane.
+    assert_eq!(Shared.with_sharing(2, 0), ThisTab);
+    assert_eq!(All.with_sharing(2, 0), All);
+}
+
+#[test]
+fn a_snippet_from_the_palette_goes_where_typing_goes() {
+    let (mut wb, a, b, c, _) = split_bench();
+    assert_eq!(SendTarget::like_typing(&wb), SendTarget::ThisTab);
+    wb.set_shared(true, &|_| true);
+    assert_eq!(SendTarget::like_typing(&wb), SendTarget::Shared);
+    // A pane left out of the group types for itself.
+    let third = wb.split(wb.pane_of(b).unwrap(), SplitDir::Vertical);
+    wb.move_tab(c, third, 0);
+    wb.toggle_shared_pane(third);
+    wb.activate(c);
+    assert_eq!(SendTarget::like_typing(&wb), SendTarget::ThisTab);
+    wb.activate(a);
+    assert_eq!(SendTarget::like_typing(&wb), SendTarget::Shared);
+}
+
+#[test]
 fn the_nmap_page_gets_no_snippets() {
     let (mut wb, ..) = bench();
     let before = plan_send(&wb, SendTarget::All, &|_| true).send_to;

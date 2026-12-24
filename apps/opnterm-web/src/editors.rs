@@ -13,7 +13,7 @@
 
 use crate::app::Ctx;
 use crate::host_editor::controls::Env;
-use crate::host_editor::{Form, Kind, Props, editor_body, inheritance, sections};
+use crate::host_editor::{Form, Kind, Props, editor_body, inheritance};
 use crate::modal::{Ask, Dialog, Parts, Renaming, ask_then, modal, segments};
 use crate::text::{
     conflict_reason_text, delete_credential_text, delete_folder_text, delete_text, restore_label,
@@ -21,6 +21,7 @@ use crate::text::{
 use leptos::html;
 use leptos::prelude::*;
 use opnterm_web_core::browser;
+use opnterm_web_core::core::bulk_edit::BulkEdit;
 use opnterm_web_core::core::credentials::{CredentialDraft, SignInKind, private_key_label};
 use opnterm_web_core::core::ids::{CredentialId, FolderId, HostId, SnippetId, WorkspaceId};
 use opnterm_web_core::core::model::{
@@ -33,6 +34,7 @@ use opnterm_web_core::editing::{
     Layer, credential_choices, credential_rows, folder_contents, folder_paths, next_order_key,
     next_snippet_key,
 };
+use opnterm_web_core::editing::{check_folder_jump, hosts_inside};
 use opnterm_web_core::host_editor::Section;
 use opnterm_web_core::look;
 use std::rc::Rc;
@@ -68,6 +70,7 @@ pub(crate) fn dialog_view(d: Dialog) -> AnyView {
         Dialog::Host { id, folder } => {
             view! { <crate::host_editor::HostEditor id=id folder=folder /> }.into_any()
         }
+        Dialog::Chosen => view! { <crate::host_editor::ManyEditor /> }.into_any(),
         Dialog::Folder { id, parent } => view! { <FolderEditor id=id parent=parent /> }.into_any(),
         Dialog::InstallKey(id) => {
             view! { <crate::credentials::InstallKeyDialog id=id /> }.into_any()
@@ -516,7 +519,7 @@ fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView
     let about = crate::about::AboutForm::new(&defaults.about);
     let error = RwSignal::new(None::<String>);
     let saving = RwSignal::new(false);
-    let section = RwSignal::new(Section::Connection);
+    let section = RwSignal::new(crate::host_editor::first_section());
     let parent_now = Signal::derive(move || parse_id(&in_parent.get()).map(FolderId));
     let layer = Signal::derive(move || Layer::Folder {
         parent: parent_now.get(),
@@ -524,6 +527,13 @@ fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView
     let inh = inheritance(ctx, layer);
     let kind = Kind::Folder { parent: parent_now };
     let env = Env::new(ctx, kind, layer);
+    let props = Props {
+        name,
+        place: in_parent,
+        sort,
+        folder_id: Some(folder_id),
+        ..Props::bare(env, settings, about, inh, error)
+    };
     let save_base = base.clone();
     let save = move || {
         if saving.get_untracked() {
@@ -559,8 +569,22 @@ fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView
             order_key,
             defaults: d,
         };
+        if let Some(Err(e)) = ctx.with_ws(|w| check_folder_jump(w, &f)) {
+            return error.set(Some(e));
+        }
+        // Hosts inside that follow the folder from now on.
+        let inside = ctx
+            .with_ws(|w| hosts_inside(w, folder_id))
+            .unwrap_or_default();
+        let followed = match BulkEdit::following(props.back.get_untracked()).apply(&inside) {
+            Ok(h) => h,
+            Err(e) => return error.set(Some(e)),
+        };
+        let changes = std::iter::once(Change::Folder(Box::new(f)))
+            .chain(followed.into_iter().map(|h| Change::Host(Box::new(h))))
+            .collect();
         saving.set(true);
-        ctx.change(Change::Folder(Box::new(f)), move |r| {
+        ctx.change_all(changes, move |r| {
             let _ = saving.try_set(false);
             match r {
                 Ok(()) => {
@@ -611,13 +635,6 @@ fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView
             format!("in {at}")
         }
     });
-    let props = Props {
-        name,
-        place: in_parent,
-        sort,
-        folder_id: Some(folder_id),
-        ..Props::bare(env, settings, about, inh, error)
-    };
     let body = view! { <div class="he-body">{editor_body(props, section, false)}</div> };
     modal(Parts {
         title: Signal::derive(move || title.clone()),
@@ -1501,7 +1518,7 @@ pub(crate) fn WorkspaceSection() -> impl IntoView {
 
 /// Settings, Host defaults: the shown workspace's defaults, which every
 /// folder and host inherits unless it sets its own. The host editor's rows
-/// (Connection, Terminal, Monitoring, Routing, Security), saved to the
+/// that folders and hosts can inherit, saved to the
 /// workspace record with their own button, or on leaving the page.
 #[component]
 pub(crate) fn HostDefaults() -> impl IntoView {
@@ -1538,8 +1555,7 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
             .as_deref()
             .and_then(|k| k.strip_prefix("host-defaults."))
             .and_then(row_section)
-            .or_else(|| sections(Kind::Workspace).first().copied())
-            .unwrap_or(Section::Connection),
+            .unwrap_or(Section::Basics),
     );
     // What was sent and not yet answered, so leaving right after a save
     // does not send it twice.
@@ -1764,10 +1780,11 @@ fn SessionsKey() -> impl IntoView {
         };
         ask_then(
             Ask::new(
-                "Trust the new sessions key?",
+                "Trust the new server key?",
                 &format!(
-                    "The server now shows {fp}. Only trust it if your admin confirms they \
-                     changed the key. Whoever holds this key can open your server workspaces."
+                    "The server now shows {fp}. Trust it if the server was installed anew or its \
+                     key was replaced. If not, someone else may be answering in its place: they \
+                     could open your server workspaces."
                 ),
                 "Trust",
                 true,
@@ -1784,7 +1801,7 @@ fn SessionsKey() -> impl IntoView {
         None | Some(Ok(None)) => ().into_any(),
         Some(Err(e)) => view! {
             <div class="field-group">
-                <span class="caption-head">"Server sessions"</span>
+                <span class="caption-head">"Server key"</span>
                 <p class="err small">{e}</p>
             </div>
         }

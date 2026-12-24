@@ -310,7 +310,7 @@ with Browser(1300, 900) as a:
     assert a.js("window.__label('Name').querySelector('input').value") == "inline-made"
     assert a.js("window.__label('Address').querySelector('input').value") == "127.0.0.1"
     a.js("window.__tab('Security')")
-    a.js("window.__flip('Legacy algorithms')")
+    a.js("window.__flip('Allow old encryption')")
     a.js("window.__tab('Monitoring')")
     a.js("window.__asked = []")
     # On unless something says otherwise: off and on again sets it.
@@ -326,7 +326,7 @@ with Browser(1300, 900) as a:
     a.row_menu("inline-made", "Edit\u2026")
     heading(a, "inline-made", "the host editor again")
     a.js("window.__tab('Security')")
-    assert a.js("window.__switch('Legacy algorithms').checked") is True
+    assert a.js("window.__switch('Allow old encryption').checked") is True
     a.js("window.__tab('Monitoring')")
     assert a.js("window.__switch('Collect metrics').checked") is True
     a.cancel()
@@ -412,7 +412,7 @@ with Browser(1300, 900) as a:
     a.wait("!document.querySelector('#dash-view-menu')", "the View menu closed")
     print("12b the Dashboard grouped by folder, with counts; the View menu collapses, expands and ungroups")
 
-    # Add workspace, Rename and Delete workspace (#96), reaching the second tab.
+    # New workspace, Rename and Delete workspace (#96), reaching the second tab.
     WS_NAMES = "[...document.querySelectorAll('.ws-name')].map(n => n.textContent)"
 
     def has_ws(t, name, what, timeout=15, present=True):
@@ -422,7 +422,7 @@ with Browser(1300, 900) as a:
         while (name in t.workspaces()) != present:
             assert time.time() < end, "timed out waiting for " + what
             time.sleep(0.3)
-    a.js("document.querySelector('#add-workspace').click()")
+    a.new_workspace()
     heading(a, "New workspace", "the new workspace dialog")
     a.js("window.__set('Name', 'Lab space')")
     submit(a)

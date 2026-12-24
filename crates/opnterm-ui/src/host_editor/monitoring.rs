@@ -128,24 +128,25 @@ impl HostEditor {
             .update(cx, |f, cx| f.set_placeholder(hint, cx));
         let empty = self.main_mount.read(cx).text().trim().is_empty();
         let own = !matches!(self.form.settings.main_mount, Inheritable::Inherit) || !empty;
-        let note: AnyElement = if own {
+        let note: AnyElement = if ctx.target == Target::Many {
+            div().into_any_element()
+        } else if own {
             let clear = self.main_mount.clone();
             line()
                 .gap(px(8.0))
                 .child(small(ctx.own_label(), theme))
                 .child(
-                    div()
-                        .id("main_mount-use-inherited")
-                        .text_size(px(12.0))
-                        .text_color(theme.accent)
-                        .cursor_pointer()
-                        .child("Use inherited")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            clear.update(cx, |f, cx| f.set_text("", cx));
-                            this.form.settings.main_mount = Inheritable::Inherit;
-                            this.test = TestState::Idle;
-                            cx.notify();
-                        })),
+                    super::rows::use_inherited_text(
+                        "main_mount",
+                        back_text(&(a.pick)(&e).source),
+                        theme,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        clear.update(cx, |f, cx| f.set_text("", cx));
+                        this.form.settings.main_mount = Inheritable::Inherit;
+                        this.test = TestState::Idle;
+                        cx.notify();
+                    })),
                 )
                 .into_any_element()
         } else {

@@ -425,11 +425,7 @@ pub struct HostAbout {
     /// host. An older version sees only the first.
     #[serde(default)]
     pub then_through: Vec<HostId>,
-    /// Connect from: Automatic (#103). A device that reaches the host (or
-    /// its first jump host) connects by itself, and only one that can't
-    /// uses a session on the server. Off: as `HostSettings::route` says.
-    /// The web page, which reaches hosts through the server anyway, takes
-    /// it as This device (the relay, end to end).
+    /// Older versions' "Connect from: Automatic". Kept and not used.
     #[serde(default)]
     pub automatic: bool,
     /// The folder Files opens in on this host (#103); `None`: the home

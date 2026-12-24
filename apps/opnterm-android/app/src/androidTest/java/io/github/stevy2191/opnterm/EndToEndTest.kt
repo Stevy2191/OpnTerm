@@ -117,7 +117,8 @@ class EndToEndTest {
         // The section line says "N lines · ..."; the list behind has no such row.
         val terminal = hasText("Terminal") and hasText("lines", substring = true)
         waitFor { rule.onAllNodes(terminal).fetchSemanticsNodes().isNotEmpty() }
-        rule.onNode(terminal).performClick()
+        // Under More settings, below the basics.
+        rule.onNode(terminal).performScrollTo().performClick()
         waitForText("When the shell exits")
     }
 
@@ -147,6 +148,24 @@ class EndToEndTest {
      * scanner just closing), the app has no Compose screen yet and the
      * lookup throws: that counts as not there yet.
      */
+    /**
+     * Opens the session menu. The tap can miss: the keyboard slides up when
+     * the panel closes and moves the bar the button is on. It is tapped again
+     * only while the menu is not there.
+     */
+    private fun openSessionMenu() {
+        repeat(3) {
+            rule.onNodeWithContentDescription("Session menu").performClick()
+            try {
+                waitForText("Files", 5_000)
+                return
+            } catch (_: androidx.compose.ui.test.ComposeTimeoutException) {
+                rule.waitForIdle()
+            }
+        }
+        waitForText("Files")
+    }
+
     private fun waitForText(text: String, timeoutMs: Long = 30_000, substring: Boolean = false) =
         waitFor(timeoutMs) {
             try {
@@ -180,20 +199,17 @@ class EndToEndTest {
         // An empty vault shows the first-host screen with its New host button.
         waitForText("Add your first host")
         shot("0-empty")
-        // The editor opens on its list of sections; Connection holds the
-        // name, address and login, and Back returns to the list.
+        // The editor opens on the basics (name, address and login), with the
+        // other sections under More settings; Back returns there.
         tapUntilText("New host", "Search settings")
-        waitForText("Connection")
-        rule.onNodeWithText("Connection").performClick()
         enter("Name", "fixture")
         enter("Address", "10.0.2.2")
         enter("Port", "2222")
         enter("Username", "opnterm")
         enter("Password (optional)", "opnterm")
-        rule.onNodeWithContentDescription("Back to the sections").performClick()
         // Services on (page 6's Scheduled jobs live there; the Tools picker
         // lists only hosts that offer it).
-        rule.onNodeWithText("Look & features").performClick()
+        rule.onNodeWithText("Look & features").performScrollTo().performClick()
         rule.onNodeWithTag("feature-services").performScrollTo().performClick()
         rule.onNodeWithContentDescription("Back to the sections").performClick()
         rule.onNodeWithText("Save").performClick()
@@ -271,7 +287,7 @@ class EndToEndTest {
 
         // Files, from the session menu, lists the home folder.
         session.sendText("mkdir -p ~/phone-files-test\n")
-        rule.onNodeWithContentDescription("Session menu").performClick()
+        openSessionMenu()
         rule.onNodeWithText("Files").performClick()
         waitForText("phone-files-test")
         shot("3b-files")

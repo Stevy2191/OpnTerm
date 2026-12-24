@@ -273,3 +273,67 @@ async fn web_with(s: &Server) {
         ],
     );
 }
+
+/// The browser keeps no changes of its own: it follows a server that went
+/// back without asking.
+#[test]
+fn the_web_page_follows_a_server_that_went_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let older = tempfile::tempdir().unwrap();
+    let secret = random_secret();
+    let s = Server::start(dir.path(), &secret);
+    let rt = runtime();
+    let ws = WorkspaceId(Uuid::from_u128(0xabc));
+    let info = |name: &str| WorkspaceInfo { name: name.into() };
+    let (desk, stored, user) = rt.block_on(async {
+        let dc = connect(&s);
+        let tok = JoinToken::Setup(s.setup_token.clone().unwrap());
+        let out = create_account_with(&dc, "admin@example.com", PW, "Mac", Some(tok), client_kdf())
+            .await
+            .unwrap();
+        let SignInOutcome::SignedIn(me) = out.next else {
+            panic!("signed in")
+        };
+        let desk = Desktop {
+            client: dc,
+            shared: SharedSession::new(me.session.clone()),
+            vault: me.vault,
+            header: me.header,
+            ws,
+        };
+        desk.push(
+            workspace_info_id(ws),
+            1,
+            RecordKind::WorkspaceInfo,
+            &info("Before"),
+        )
+        .await;
+        let mut web = done(web_sign_in(&s, &connect(&s)).await);
+        web.sync().await.unwrap();
+        (desk, web.cache().to_json(), web.user().id)
+    });
+    let s = s.restart(dir.path(), &secret, || {
+        replace_data(dir.path(), older.path())
+    });
+    let stored = rt.block_on(async {
+        desk.push(
+            workspace_info_id(ws),
+            2,
+            RecordKind::WorkspaceInfo,
+            &info("Since"),
+        )
+        .await;
+        let mut web = done(web_sign_in(&s, &connect(&s)).await);
+        web.use_cache(ItemCache::from_json(&stored, user).unwrap());
+        web.sync().await.unwrap();
+        assert_eq!(web.view().workspaces[0].name(), "Since");
+        web.cache().to_json()
+    });
+    let s = s.restart(dir.path(), &secret, || put_back(older.path(), dir.path()));
+    rt.block_on(async {
+        let mut web = done(web_sign_in(&s, &connect(&s)).await);
+        web.use_cache(ItemCache::from_json(&stored, user).unwrap());
+        web.sync().await.unwrap();
+        assert_eq!(web.view().workspaces[0].name(), "Before");
+    });
+}

@@ -118,6 +118,9 @@ pub mod paths {
     /// `POST`: ask the host's updater to move the server to a newer release
     /// ([`crate::UpdateRequest`]).
     pub const ADMIN_UPDATE_RUN: &str = "/v1/admin/update/run";
+    /// POST (admins): go back to before the last update
+    /// ([`crate::UpdateRequest`] names the version offered).
+    pub const ADMIN_UPDATE_ROLLBACK: &str = "/v1/admin/update/rollback";
     pub const ADMIN_SETTINGS: &str = "/v1/admin/settings";
     pub const ADMIN_INVITES: &str = "/v1/admin/invites";
     pub const ADMIN_USERS: &str = "/v1/admin/users";
@@ -1181,12 +1184,25 @@ pub struct UpdateStatus {
     /// The last update the host's updater ran or is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateRun>,
+    /// What "Go back" goes back to: the host's backup from before the last
+    /// update (from 0.7.2). Absent when there is none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rollback: Option<RollbackPoint>,
+}
+
+/// The state of the server from before an update.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct RollbackPoint {
+    pub version: String,
+    /// When the backup was made (Unix seconds).
+    pub at: i64,
 }
 
 /// An update by the host's updater.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct UpdateRun {
-    /// `requested`, `running`, `done` or `failed`.
+    /// `requested`, `running`, `done` or `failed`; going back: `going_back`,
+    /// `rolled_back` or `failed`.
     pub state: String,
     pub version: String,
     /// Unix seconds.
@@ -1527,6 +1543,20 @@ pub struct PullResponse {
     pub server_revision: u64,
     /// More items follow: pull again with `since` = the last item's revision.
     pub has_more: bool,
+    /// The last time this server was put back to older data (a rollback of
+    /// an update, or a restored backup). Absent: never, or it predates this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolled_back: Option<RolledBack>,
+}
+
+/// One time a server was put back to older data. A device that has not
+/// settled this one asks before it follows the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RolledBack {
+    /// Random, one per rollback.
+    pub id: String,
+    /// Unix seconds.
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

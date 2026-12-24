@@ -100,6 +100,7 @@ pub async fn ticket(
     let r = state
         .live
         .get(&user.uid, id)
+        .filter(|r| !r.ending())
         .ok_or(AppError::code(ErrorCode::NotFound))?;
     match req.purpose {
         Purpose::Terminal if r.terminal.is_none() => {
@@ -298,8 +299,8 @@ async fn terminal(
         None => false,
     };
     let (snapshot, mut output, alternate) = {
-        let s = term.screen.lock().unwrap_or_else(|p| p.into_inner());
-        (s.snapshot(), term.output.subscribe(), s.alternate())
+        let mut s = term.screen.lock().unwrap_or_else(|p| p.into_inner());
+        (s.first_view(), term.output.subscribe(), s.alternate())
     };
     if !resized && alternate {
         term.nudge().await;
@@ -380,11 +381,7 @@ async fn terminal(
     };
     if let Out::Close(code, why) = out {
         if code == close::ENDED {
-            let _ = socket
-                .send(notice(&Notice::Ended {
-                    reason: why.clone(),
-                }))
-                .await;
+            let _ = socket.send(notice(&r.ended_notice(why.clone()))).await;
         }
         close_with(socket, code, &why).await;
     }

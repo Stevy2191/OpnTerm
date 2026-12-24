@@ -62,6 +62,16 @@ fn text(screen: &Screen) -> String {
 /// Answers questions the way `answers` says until the session connects.
 /// Returns the prompts seen.
 fn connect(session: &Session, events: &Receiver<Event>, password: Option<&str>) -> Vec<Prompt> {
+    connect_saving(session, events, password, "nothing")
+}
+
+/// [`connect`], the login typed saved for `save`.
+fn connect_saving(
+    session: &Session,
+    events: &Receiver<Event>,
+    password: Option<&str>,
+    save: &str,
+) -> Vec<Prompt> {
     let mut seen = Vec::new();
     loop {
         match events
@@ -78,6 +88,7 @@ fn connect(session: &Session, events: &Receiver<Event>, password: Option<&str>) 
                         *id,
                         "opnterm".into(),
                         password.expect("unexpected credentials prompt").into(),
+                        save.into(),
                     ),
                     Prompt::KeyboardInteractive { id, fields, .. } => session
                         .answer_keyboard_interactive(
@@ -125,7 +136,6 @@ fn host(core: &Core, password: Option<&str>) -> String {
         private_key: None,
         key_passphrase: None,
         jump_host_id: None,
-        on_server: None,
         about: None,
         credential_id: None,
         sections: None,
@@ -192,6 +202,32 @@ fn asks_for_the_password_when_none_is_saved() {
     session.send_text("echo asked-ok\n".into());
     wait_for(&session, &events, "asked-ok");
     session.disconnect();
+}
+
+#[test]
+#[ignore = "needs docker"]
+fn a_typed_login_can_be_saved_for_the_next_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
+    core.create_vault("correct horse".into()).unwrap();
+    let id = host(&core, None);
+
+    let (listener, events) = Listener::new();
+    let session = core.clone().connect(id.clone(), 80, 24, listener).unwrap();
+    let prompts = connect_saving(&session, &events, Some("opnterm"), "host");
+    let offered = prompts.iter().find_map(|p| match p {
+        Prompt::Credentials { save, .. } => {
+            Some(save.iter().map(|c| c.label.clone()).collect::<Vec<_>>())
+        }
+        _ => None,
+    });
+    assert_eq!(offered.unwrap(), ["This host", "Don\u{2019}t save"]);
+    session.disconnect();
+
+    let (listener, events) = Listener::new();
+    let again = core.clone().connect(id, 80, 24, listener).unwrap();
+    assert!(connect(&again, &events, None).is_empty(), "asked again");
+    again.disconnect();
 }
 
 #[test]
@@ -346,7 +382,6 @@ fn services_list_act_through_sudo_and_read_logs() {
         private_key: None,
         key_passphrase: None,
         jump_host_id: None,
-        on_server: None,
         about: None,
         credential_id: None,
         sections: None,
@@ -400,7 +435,6 @@ fn services_list_act_through_sudo_and_read_logs() {
         notes: String::new(),
         sudo_password: Some("opnterm".into()),
         then_through: vec![],
-        automatic: true,
         features: vec![FeatureSetting {
             key: "services".into(),
             on: Some(true),
@@ -609,7 +643,6 @@ fn signs_in_with_an_ssh_key_and_keeps_it_on_edit() {
         private_key,
         key_passphrase: None,
         jump_host_id: None,
-        on_server: None,
         about: None,
         credential_id: None,
         sections: None,
@@ -679,7 +712,6 @@ fn connects_through_a_jump_host() {
             private_key: None,
             key_passphrase: None,
             jump_host_id: Some(jump.clone()),
-            on_server: None,
             about: None,
             credential_id: None,
             sections: None,
@@ -720,7 +752,6 @@ fn connects_through_a_jump_host() {
         private_key: None,
         key_passphrase: None,
         jump_host_id: Some(target.clone()),
-        on_server: None,
         about: None,
         credential_id: None,
         sections: None,
@@ -795,7 +826,6 @@ fn docker_list_act_through_sudo_and_read() {
         private_key: None,
         key_passphrase: None,
         jump_host_id: None,
-        on_server: None,
         about: None,
         credential_id: None,
         sections: None,
@@ -821,7 +851,6 @@ fn docker_list_act_through_sudo_and_read() {
         notes: String::new(),
         sudo_password: Some("opnterm".into()),
         then_through: vec![],
-        automatic: true,
         features: vec![FeatureSetting {
             key: "docker".into(),
             on: Some(true),
@@ -1243,7 +1272,6 @@ fn a_tunnel_runs_the_hosts_forwards_and_stops() {
             private_key: None,
             key_passphrase: None,
             jump_host_id: None,
-            on_server: None,
             about: None,
             credential_id: None,
             sections: Some(opnterm_mobile::HostSectionsInput {

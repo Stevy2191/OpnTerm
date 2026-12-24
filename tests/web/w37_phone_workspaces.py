@@ -47,7 +47,9 @@ with Browser(390, 844, mobile=True, scale=3) as b:
     print("1 the drawer shows the first workspace")
 
     # A second workspace, and a host made in it from the drawer's foot.
-    b.js("document.querySelector('#add-workspace').click()")
+    b.js("document.querySelector('.ws-pick').click()")
+    b.wait("!!document.querySelector('.ws-new')", "New workspace in the drawer's list")
+    b.js("document.querySelector('.ws-new').click()")
     b.dialog("New workspace", "the new workspace dialog")
     b.js("window.__set('Name', 'Annex')")
     b.save()

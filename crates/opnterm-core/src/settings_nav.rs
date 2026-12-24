@@ -8,7 +8,7 @@
 //! Host defaults takes its rows from [`crate::host_editor`] instead, so the
 //! two never drift.
 
-use crate::host_editor::{self, RowId, Section};
+use crate::host_editor::{self, RowId};
 
 /// The three apps. Pages and rows differ a little between them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -152,8 +152,8 @@ impl SettingsPage {
             SettingsPage::Servers => "Servers",
             SettingsPage::Credentials => "Credentials",
             SettingsPage::UsersInvites => "Users & invites",
-            SettingsPage::Features => "Features",
-            SettingsPage::ServerSessions => "Server sessions",
+            SettingsPage::Features => "Push notifications",
+            SettingsPage::ServerSessions => "Activity & limits",
             SettingsPage::ServerUpdates => "Server & updates",
             SettingsPage::About => "About",
         }
@@ -336,24 +336,19 @@ pub fn nav(
 /// rows that inherit; host-only rows (name, address, forwards, host key)
 /// are not part of it.
 pub fn host_defaults_sections() -> Vec<(&'static str, Vec<RowId>)> {
-    [
-        Section::Connection,
-        Section::Terminal,
-        Section::Monitoring,
-        Section::Routing,
-        Section::Security,
-    ]
-    .into_iter()
-    .map(|s| {
-        (
-            s.label(),
-            host_editor::section_rows(s)
-                .filter(|r| r.field.is_some())
-                .map(|r| r.id)
-                .collect(),
-        )
-    })
-    .collect()
+    let target = host_editor::Target::Defaults;
+    host_editor::sections(target)
+        .into_iter()
+        .map(|s| {
+            (
+                s.label(),
+                host_editor::section_rows(s)
+                    .filter(|r| host_editor::applies(target, r.id))
+                    .map(|r| r.id)
+                    .collect(),
+            )
+        })
+        .collect()
 }
 
 /// One search hit: the page to open and the row to scroll to.
@@ -675,6 +670,13 @@ static INDEX: &[Entry] = &[
     ),
     e(
         P::Terminal,
+        "terminal.serial-plugged",
+        "When a serial adapter is plugged in",
+        "usb console cable switch router com port",
+        D,
+    ),
+    e(
+        P::Terminal,
         "terminal.close-server-tab",
         "When I close a server tab",
         "close detach end server session tab",
@@ -935,21 +937,7 @@ static INDEX: &[Entry] = &[
         "recover account reset password key",
         DW,
     ),
-    // Features
-    e(
-        P::Features,
-        "features.browser-terminals",
-        "Browser terminals",
-        "web relay ssh telnet",
-        DW,
-    ),
-    e(
-        P::Features,
-        "features.discovery",
-        "Network discovery",
-        "scan subnet find hosts",
-        DW,
-    ),
+    // Push notifications
     e(
         P::Features,
         "features.push",
@@ -957,7 +945,7 @@ static INDEX: &[Entry] = &[
         "push notifications ntfy server topic token",
         DW,
     ),
-    // Server sessions
+    // Activity & limits
     e(
         P::ServerSessions,
         "sessions.activity",
@@ -967,9 +955,9 @@ static INDEX: &[Entry] = &[
     ),
     e(
         P::ServerSessions,
-        "sessions.server-sessions",
-        "Server sessions",
-        "sessions run by server tunnels checks",
+        "sessions.limits",
+        "Limits",
+        "sessions open per person idle hours tmux",
         DW,
     ),
     e(
@@ -1049,11 +1037,7 @@ static INDEX: &[Entry] = &[
 /// How many index rows `client` has, Host defaults included (for tests and
 /// "N settings" counts).
 pub fn index_len(client: Client) -> usize {
-    INDEX.iter().filter(|r| r.clients.contains(&client)).count()
-        + host_defaults_sections()
-            .iter()
-            .map(|(_, r)| r.len())
-            .sum::<usize>()
+    INDEX.iter().filter(|r| r.clients.contains(&client)).count() + host_default_hits(client).len()
 }
 
 /// Every searchable row for `client`: (page, row key, label), Host defaults
@@ -1088,6 +1072,7 @@ fn host_default_hits(client: Client) -> Vec<SearchHit> {
     host_defaults_sections()
         .into_iter()
         .flat_map(|(_, ids)| ids)
+        .filter(|id| client == Client::Desktop || !host_editor::serial_only(*id))
         .filter_map(|id| host_editor::rows().iter().find(|r| r.id == id))
         .map(|r| SearchHit {
             page: SettingsPage::HostDefaults,

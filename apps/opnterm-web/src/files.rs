@@ -15,9 +15,10 @@ use opnterm_web_core::browser;
 use opnterm_web_core::connect::plan;
 use opnterm_web_core::core::archive::{self, Dest, Format};
 use opnterm_web_core::core::files::{
-    Direction, FileEntry, FileKind, History, SortBy, TransferRow, TransferState, breadcrumbs,
-    delete_question, items_text, mode_text, remote_join, remote_parent, remote_resolve,
-    shown_entries, size_text, transfers_summary,
+    ClickMode, Direction, FileEntry, FileKind, History, SortBy, TransferRow, TransferState,
+    all_chosen, breadcrumbs, click_selection, delete_question, download_name, items_text,
+    mode_text, remote_join, remote_parent, remote_resolve, selection_summary, shown_entries,
+    size_text, toggle_all, transfers_summary,
 };
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::filetree::{FolderTree, check_name, replace_question, replaced};
@@ -26,6 +27,7 @@ use opnterm_web_core::session::{self, Net, SftpConn};
 use opnterm_web_core::sync::server_run::fallback_note;
 use opnterm_web_core::transfer::{self, Saver};
 use wasm_bindgen::JsCast;
+use wasm_bindgen::prelude::Closure;
 
 use crate::app::Ctx;
 use crate::terminal::{Place, Tab, TabState, Terms, page_ask};
@@ -65,9 +67,25 @@ const EDIT_MAX: u64 = 1_000_000;
 
 /// Opens the files of `host` in a new tab, where `place` says.
 pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, place: Place) {
-    if !ctx.server.get_untracked().browser_terminals() {
-        ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
-        return;
+    leptos::task::spawn_local(async move {
+        open_files_now(ctx, terms, workspace, host, place).await;
+    });
+}
+
+/// A pane narrower than this (px) shows the server's list only.
+const NARROW: i32 = 820;
+
+/// [`open_files`]: the tab, unless it could not be opened.
+pub(crate) async fn open_files_now(
+    ctx: Ctx,
+    terms: Terms,
+    workspace: WorkspaceId,
+    host: HostId,
+    place: Place,
+) -> Option<u32> {
+    if !ctx.server.get_untracked().is_ready() {
+        ctx.error.set(Some(crate::text::NOT_READY.into()));
+        return None;
     }
     let name = ctx
         .with_workspace(workspace, |w| w.host(host).map(|h| h.name.clone()))
@@ -75,7 +93,7 @@ pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, 
     let Some(name) = name else {
         ctx.error
             .set(Some("The vault is busy. Try again in a moment.".into()));
-        return;
+        return None;
     };
     ctx.error.set(None);
     // A rule may hold opening Files until someone approves (#110).
@@ -85,12 +103,13 @@ pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, 
         opnterm_web_core::proto::approvals::ActionKind::Files,
         "Open Files",
     );
-    leptos::task::spawn_local(async move {
-        match crate::approvals::gate(ctx, vec![item]).await {
-            Ok(ids) => add_files_tab(terms, workspace, host, name, place, ids),
-            Err(why) => ctx.error.set(Some(why)),
+    match crate::approvals::gate(ctx, vec![item]).await {
+        Ok(ids) => Some(add_files_tab(terms, workspace, host, name, place, ids)),
+        Err(why) => {
+            ctx.error.set(Some(why));
+            None
         }
-    });
+    }
 }
 
 fn add_files_tab(
@@ -100,7 +119,7 @@ fn add_files_tab(
     name: String,
     place: Place,
     approved: Vec<uuid::Uuid>,
-) {
+) -> u32 {
     terms.add_tab(
         Tab {
             id: 0,
@@ -123,7 +142,7 @@ fn add_files_tab(
                 APPROVED.with(|m| m.borrow_mut().insert(id, approved));
             }
         },
-    );
+    )
 }
 
 /// What the tab's connection is doing.
@@ -139,8 +158,8 @@ enum Phase {
 enum Naming {
     NewFolder,
     Rename(String),
-    /// The name of the archive to make of this entry.
-    Compress(String),
+    /// The name of the archive to make of these entries.
+    Compress(Vec<String>),
 }
 
 /// A copy waiting for its turn.
@@ -152,6 +171,12 @@ enum Job {
     },
     Down {
         path: String,
+        saver: Saver,
+    },
+    /// Several items (or a folder) of `dir`, as one .zip.
+    DownZip {
+        dir: String,
+        items: Vec<FileEntry>,
         saver: Saver,
     },
 }
@@ -187,11 +212,14 @@ struct Fx {
     pumping: StoredValue<bool>,
     next_job: StoredValue<u64>,
     dropping: RwSignal<bool>,
-    /// The chosen entry (by name), as the app's selection.
-    selected: RwSignal<Option<String>>,
+    /// The chosen entries (by name), as the app's selection, and the one a
+    /// Shift-click chooses from.
+    selected: RwSignal<Vec<String>>,
+    anchor: RwSignal<Option<String>>,
     /// The search field's text.
     query: RwSignal<String>,
-    show_tree: RwSignal<bool>,
+    /// The person's choice; else the tree shows where there is room.
+    show_tree: RwSignal<Option<bool>>,
     /// The path is being typed instead of shown as breadcrumbs.
     editing_path: RwSignal<bool>,
     /// The right-click menu: where, and for which entry.
@@ -208,6 +236,8 @@ struct Fx {
     /// Both sides (this computer's picked files and the server's) or the
     /// server only.
     side_by_side: RwSignal<bool>,
+    /// The pane is too narrow for more than the server's list (#148).
+    narrow: RwSignal<bool>,
     /// Files picked or dropped on this computer's side, not yet sent.
     local: RwSignal<Vec<web_sys::File>>,
 }
@@ -241,9 +271,11 @@ impl Fx {
             pumping: StoredValue::new(false),
             next_job: StoredValue::new(1),
             dropping: RwSignal::new(false),
-            selected: RwSignal::new(None),
+            selected: RwSignal::new(Vec::new()),
+            anchor: RwSignal::new(None),
             query: RwSignal::new(String::new()),
-            show_tree: RwSignal::new(true),
+            show_tree: RwSignal::new(None),
+            narrow: RwSignal::new(false),
             editing_path: RwSignal::new(false),
             menu: RwSignal::new(None),
             archive_format: RwSignal::new(archive::COMPRESS[0]),
@@ -331,7 +363,7 @@ impl Fx {
             let opened = if p.on_server {
                 match server::open_sftp(&net, &p, ask.clone(), approval).await {
                     Ok(Ok(c)) => {
-                        self.note.set(Some("Runs on the server.".into()));
+                        self.note.set(None);
                         Ok(c)
                     }
                     Ok(Err(why)) => {
@@ -407,7 +439,7 @@ impl Fx {
                     self.path_text.set(path.clone());
                     self.error.set(None);
                     self.naming.set(None);
-                    self.selected.set(None);
+                    self.clear_selection();
                     self.editing_path.set(false);
                     let missing = self
                         .tree
@@ -508,7 +540,7 @@ impl Fx {
             Some(Naming::Compress(item)) => {
                 match archive::compress_command(
                     &cwd,
-                    std::slice::from_ref(&item),
+                    &item,
                     &name,
                     self.archive_format.get_untracked(),
                 ) {
@@ -520,22 +552,21 @@ impl Fx {
         }
     }
 
-    fn start_compress(self, e: &FileEntry) {
+    fn start_compress(self, items: &[FileEntry]) {
         let f = self.archive_format.get_untracked();
-        self.name_text
-            .set(archive::archive_name(std::slice::from_ref(&e.name), f));
+        let names: Vec<String> = items.iter().map(|e| e.name.clone()).collect();
+        self.name_text.set(archive::archive_name(&names, f));
         self.error.set(None);
-        self.naming.set(Some(Naming::Compress(e.name.clone())));
+        self.naming.set(Some(Naming::Compress(names)));
     }
 
     /// Another format chosen: the suggested name follows it, unless typed.
     fn set_format(self, f: Format) {
         let old = self.archive_format.get_untracked();
-        if let Some(Naming::Compress(item)) = self.naming.get_untracked() {
-            let item = std::slice::from_ref(&item);
-            if self.name_text.get_untracked() == archive::archive_name(item, old) {
-                self.name_text.set(archive::archive_name(item, f));
-            }
+        if let Some(Naming::Compress(item)) = self.naming.get_untracked()
+            && self.name_text.get_untracked() == archive::archive_name(&item, old)
+        {
+            self.name_text.set(archive::archive_name(&item, f));
         }
         self.archive_format.set(f);
     }
@@ -575,8 +606,8 @@ impl Fx {
             match why {
                 None => {
                     self.naming.set(None);
-                    if select.is_some() {
-                        self.selected.set(select);
+                    if let Some(name) = select {
+                        self.select_one(name);
                     }
                 }
                 // The name form stays open, to choose another name.
@@ -597,11 +628,54 @@ impl Fx {
         }
     }
 
-    /// The chosen entry, if it is still listed.
-    fn chosen(&self) -> Option<FileEntry> {
-        let name = self.selected.get()?;
+    /// Whether the folder tree shows: as chosen, else where there is room.
+    fn tree_open(self) -> bool {
+        self.show_tree.get().unwrap_or(!self.narrow.get())
+    }
+
+    /// The entries shown: without hidden ones (unless asked for) and those
+    /// the search leaves out, in the order chosen.
+    fn shown(&self) -> Vec<FileEntry> {
+        let (by, asc) = self.sort.get();
+        let q = self.query.get();
         self.entries
-            .with(|e| e.iter().find(|e| e.name == name).cloned())
+            .with(|e| shown_entries(e, self.hidden.get(), &q, by, asc))
+    }
+
+    /// The chosen entries. Only what the list shows counts, so nothing out
+    /// of sight is deleted.
+    fn chosen(&self) -> Vec<FileEntry> {
+        let mut shown = self.shown();
+        self.selected
+            .with(|s| shown.retain(|e| s.contains(&e.name)));
+        shown
+    }
+
+    /// The chosen entry, when it is the only one.
+    fn chosen_one(&self) -> Option<FileEntry> {
+        let mut c = self.chosen();
+        if c.len() == 1 { c.pop() } else { None }
+    }
+
+    fn select_one(&self, name: String) {
+        self.anchor.set(Some(name.clone()));
+        self.selected.set(vec![name]);
+    }
+
+    fn clear_selection(&self) {
+        self.anchor.set(None);
+        self.selected.set(Vec::new());
+    }
+
+    /// A click on `name`: alone, added or removed, or everything from the
+    /// last click to it.
+    fn click(&self, name: &str, mode: ClickMode) {
+        let names = |v: Vec<FileEntry>| v.into_iter().map(|e| e.name).collect::<Vec<_>>();
+        let (chosen, order) = (names(self.chosen()), names(self.shown()));
+        let anchor = self.anchor.get_untracked();
+        let (chosen, anchor) = click_selection(&chosen, anchor.as_deref(), &order, name, mode);
+        self.selected.set(chosen);
+        self.anchor.set(anchor);
     }
 
     /// Opens the server file `path` in the editor.
@@ -687,16 +761,91 @@ impl Fx {
         }
     }
 
-    fn delete(self, e: FileEntry) {
-        let folder = e.kind == FileKind::Folder && e.link_target.is_none();
-        let (title, body) = delete_question(std::slice::from_ref(&e.name), usize::from(folder));
-        let path = remote_join(&self.cwd.get_untracked(), &e.name);
+    /// Deletes `items` after asking once. One that can't be deleted doesn't
+    /// stop the others; what went wrong is shown.
+    fn delete(self, items: Vec<FileEntry>) {
+        if items.is_empty() {
+            return;
+        }
+        let names: Vec<String> = items.iter().map(|e| e.name.clone()).collect();
+        let is_folder = |e: &FileEntry| e.kind == FileKind::Folder && e.link_target.is_none();
+        let folders = items.iter().filter(|e| is_folder(e)).count();
+        let (title, body) = delete_question(&names, folders);
+        let cwd = self.cwd.get_untracked();
+        let targets: Vec<(String, bool)> = items
+            .iter()
+            .map(|e| (remote_join(&cwd, &e.name), is_folder(e)))
+            .collect();
         ask_then(Ask::new(&title, &body, "Delete", true), move || {
-            if !self.alive() {
+            let Some(c) = self.alive().then(|| self.conn()).flatten() else {
                 return;
+            };
+            self.error.set(None);
+            self.busy.set(Some("Deleting\u{2026}".into()));
+            leptos::task::spawn_local(async move {
+                let mut failed: Vec<String> = Vec::new();
+                for (path, folder) in &targets {
+                    let done = c.remote.remove(path, *folder).await;
+                    if !self.alive() {
+                        return;
+                    }
+                    match done {
+                        Ok(()) => self.tree.update(|t| t.forget(path)),
+                        Err(e) => {
+                            if self.check_lost(&c) {
+                                self.busy.set(None);
+                                return;
+                            }
+                            failed.push(e.0);
+                        }
+                    }
+                }
+                self.busy.set(None);
+                self.relist(&c).await;
+                if !self.alive() {
+                    return;
+                }
+                if let Some(first) = failed.first() {
+                    self.error.set(Some(match failed.len() {
+                        1 => first.clone(),
+                        n => format!("{n} items were not deleted. {first}"),
+                    }));
+                }
+            });
+        });
+    }
+
+    /// Saves `items` on this computer: one file as it is, a folder or
+    /// several items as one .zip.
+    fn download_all(self, items: Vec<FileEntry>) {
+        match items.as_slice() {
+            [] => return,
+            [one] if one.kind != FileKind::Folder => return self.download(one.clone()),
+            _ => {}
+        }
+        let dir = self.cwd.get_untracked();
+        let names: Vec<String> = items.iter().map(|e| e.name.clone()).collect();
+        let name = download_name(&dir, &names);
+        // The size is known when no folder is among them.
+        let total = items
+            .iter()
+            .map(|e| e.size.filter(|_| !e.is_folder()))
+            .sum::<Option<u64>>();
+        leptos::task::spawn_local(async move {
+            match Saver::choose(&name, total).await {
+                Ok(Some(saver)) => {
+                    if self.alive() {
+                        let job = Job::DownZip { dir, items, saver };
+                        self.queue(&name, Direction::Download, total, job);
+                    }
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    if self.alive() {
+                        self.error.set(Some(err));
+                    }
+                }
             }
-            self.tree.update(|t| t.forget(&path));
-            self.op(move |c| async move { c.remote.remove(&path, folder).await.map_err(|e| e.0) });
         });
     }
 
@@ -821,18 +970,23 @@ impl Fx {
                 let progress = move |n: u64| self.set_row(id, |r| r.done = n);
                 let c = conn(self.id);
                 let (result, refresh) = match (job, c) {
-                    (Job::Down { saver, .. }, _) if cancel.get() => {
+                    (Job::Down { saver, .. } | Job::DownZip { saver, .. }, _) if cancel.get() => {
                         saver.abort().await;
                         (Err("Cancelled".to_string()), None)
                     }
                     (_, _) if cancel.get() => (Err("Cancelled".to_string()), None),
-                    (Job::Down { saver, .. }, None) => {
+                    (Job::Down { saver, .. } | Job::DownZip { saver, .. }, None) => {
                         saver.abort().await;
                         (Err("Disconnected.".to_string()), None)
                     }
                     (Job::Up { .. }, None) => (Err("Disconnected.".to_string()), None),
                     (Job::Down { path, saver }, Some(c)) => (
                         transfer::download(&c.remote, &path, saver, &progress, &cancel).await,
+                        None,
+                    ),
+                    (Job::DownZip { dir, items, saver }, Some(c)) => (
+                        transfer::download_zip(&c.remote, &dir, &items, saver, &progress, &cancel)
+                            .await,
                         None,
                     ),
                     (Job::Up { file, path, dir }, Some(c)) => (
@@ -924,6 +1078,22 @@ fn modified_text(secs: Option<u64>) -> String {
         .unwrap_or_default()
 }
 
+fn names(entries: Vec<FileEntry>) -> Vec<String> {
+    entries.into_iter().map(|e| e.name).collect()
+}
+
+/// What a click does to the selection: Shift chooses a range, Ctrl or ⌘
+/// (and a tick box) adds or removes the row, else it is chosen alone.
+fn click_mode(ev: &web_sys::MouseEvent, tick_box: bool) -> ClickMode {
+    if ev.shift_key() {
+        ClickMode::Range
+    } else if tick_box || ev.ctrl_key() || ev.meta_key() {
+        ClickMode::Toggle
+    } else {
+        ClickMode::Single
+    }
+}
+
 /// "Name ↑", "Size ↓", as the app's sort menu.
 fn sort_label(by: SortBy, ascending: bool) -> String {
     format!(
@@ -955,6 +1125,30 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
             fx.edit(path);
         }
     });
+    // By the pane's width, not the window's.
+    let wrap: NodeRef<leptos::html::Div> = NodeRef::new();
+    let watching = StoredValue::new_local(None::<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>);
+    Effect::new(move || {
+        let Some(el) = wrap.get() else { return };
+        let on_size = Closure::<dyn FnMut()>::new(move || {
+            // 0 while another tab is in front.
+            let width = wrap.get_untracked().map_or(0, |w| w.offset_width());
+            let narrow = width < NARROW;
+            if width > 0 && fx.narrow.get_untracked() != narrow {
+                fx.narrow.set(narrow);
+                fx.show_tree.set(None);
+            }
+        });
+        if let Ok(o) = web_sys::ResizeObserver::new(on_size.as_ref().unchecked_ref()) {
+            o.observe(&el);
+            watching.set_value(Some((o, on_size)));
+        }
+    });
+    on_cleanup(move || {
+        if let Some((o, _)) = watching.try_update_value(Option::take).flatten() {
+            o.disconnect();
+        }
+    });
     let host_name = ctx
         .with_workspace(workspace, |w| w.host(host).map(|h| h.name.clone()))
         .flatten()
@@ -965,13 +1159,10 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
         _ => None,
     };
     let ready = move || fx.phase.get() == Phase::Ready;
-    let shown = move || {
-        let (by, asc) = fx.sort.get();
-        let q = fx.query.get();
-        fx.entries
-            .with(|e| shown_entries(e, fx.hidden.get(), &q, by, asc))
-    };
-    let has_one = move || fx.chosen().is_some();
+    let shown = move || fx.shown();
+    let none_chosen = move || fx.chosen().is_empty();
+    // The one file chosen, for what works on a single file.
+    let one_file = move || fx.chosen_one().filter(|e| e.kind == FileKind::File);
     let tool_upload = move |_| {
         if let Some(i) = picker.get() {
             i.click();
@@ -986,22 +1177,38 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
         };
         let selected = {
             let n = name.clone();
-            move || fx.selected.get().as_deref() == Some(n.as_str())
+            move || fx.selected.with(|s| s.contains(&n))
         };
-        let (pick, menu_pick, dbl, menu_e) = (name.clone(), name.clone(), e.clone(), e.clone());
+        let (pick, tick, menu_pick) = (name.clone(), name.clone(), name.clone());
+        let (dbl, menu_e, ticked) = (e.clone(), e.clone(), selected.clone());
+        let tick_label = format!("Select {name}");
         view! {
             <tr
                 class="frow"
                 class:selected=selected.clone()
                 aria-selected=move || selected().to_string()
-                on:click=move |_| fx.selected.set(Some(pick.clone()))
+                on:click=move |ev: web_sys::MouseEvent| fx.click(&pick, click_mode(&ev, false))
                 on:dblclick=move |_| fx.open(dbl.clone())
                 on:contextmenu=move |ev: web_sys::MouseEvent| {
                     ev.prevent_default();
-                    fx.selected.set(Some(menu_pick.clone()));
+                    // On one of several chosen, the menu is for all of them.
+                    if !fx.selected.with_untracked(|s| s.contains(&menu_pick)) {
+                        fx.select_one(menu_pick.clone());
+                    }
                     fx.menu.set(Some((f64::from(ev.client_x()), f64::from(ev.client_y()), menu_e.clone())));
                 }
             >
+                <td class="ftick" on:dblclick=move |ev| ev.stop_propagation()>
+                    <input
+                        type="checkbox"
+                        aria-label=tick_label
+                        prop:checked=ticked
+                        on:click=move |ev: web_sys::MouseEvent| {
+                            ev.stop_propagation();
+                            fx.click(&tick, click_mode(&ev, true));
+                        }
+                    />
+                </td>
                 <td class="fname">
                     <span class=if is_folder { "ficon folder" } else { "ficon file" } aria-hidden="true"></span>
                     <span class="fname-text">{label}</span>
@@ -1013,13 +1220,15 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
         }
     };
     // The right-click menu of an entry: Open, Download, Rename…, Delete….
+    // On several, only what works on all of them.
     let item_menu = move || {
         fx.menu.get().map(|(x, y, e)| {
+            let all = StoredValue::new(fx.chosen());
+            let single = all.with_value(|a| a.len() < 2);
             let close = move || fx.menu.set(None);
-            let (open_e, dl_e, ren_e, del_e) = (e.clone(), e.clone(), e.clone(), e.clone());
+            let (open_e, ren_e, here_e, into_e) = (e.clone(), e.clone(), e.clone(), e.clone());
             let is_file = e.kind == FileKind::File;
-            let (zip_e, here_e, into_e) = (e.clone(), e.clone(), e.clone());
-            let archive_file = is_file && Format::of(&e.name).is_some();
+            let archive_file = single && is_file && Format::of(&e.name).is_some();
             let folder = archive::folder_name(&e.name);
             let into_label = format!("Extract to \u{201c}{folder}\u{201d}");
             view! {
@@ -1028,25 +1237,27 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                     close();
                 }></div>
                 <div class="menu file-menu" role="menu" style:left=format!("{x}px") style:top=format!("{y}px")>
-                    <button type="button" role="menuitem" class="menu-item" on:click=move |_| {
-                        close();
-                        fx.open(open_e.clone());
-                    }>"Open"</button>
-                    {is_file.then(|| view! {
+                    {single.then(|| view! {
                         <button type="button" role="menuitem" class="menu-item" on:click=move |_| {
                             close();
-                            fx.download(dl_e.clone());
-                        }>"Download"</button>
+                            fx.open(open_e.clone());
+                        }>"Open"</button>
                     })}
                     <button type="button" role="menuitem" class="menu-item" on:click=move |_| {
                         close();
-                        fx.start_rename(&ren_e);
-                    }>"Rename\u{2026}"</button>
+                        fx.download_all(all.get_value());
+                    }>"Download"</button>
+                    {single.then(|| view! {
+                        <button type="button" role="menuitem" class="menu-item" on:click=move |_| {
+                            close();
+                            fx.start_rename(&ren_e);
+                        }>"Rename\u{2026}"</button>
+                    })}
                     {view! {
                         <div class="menu-line" role="separator"></div>
                         <button type="button" role="menuitem" class="menu-item" on:click=move |_| {
                             close();
-                            fx.start_compress(&zip_e);
+                            fx.start_compress(&all.get_value());
                         }>"Compress\u{2026}"</button>
                         {archive_file.then(|| {
                             let folder = folder.clone();
@@ -1067,7 +1278,7 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                     <div class="menu-line" role="separator"></div>
                     <button type="button" role="menuitem" class="menu-item danger" on:click=move |_| {
                         close();
-                        fx.delete(del_e.clone());
+                        fx.delete(all.get_value());
                     }>"Delete\u{2026}"</button>
                 </div>
             }
@@ -1120,7 +1331,7 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
         })
     };
     view! {
-        <div class="files-wrap">
+        <div class="files-wrap" class:files-narrow=move || fx.narrow.get() node_ref=wrap>
             {editor}
             <Show when=move || closed().is_some()>
                 <div class="term-bar" role="status">
@@ -1140,13 +1351,9 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                     <button
                         type="button"
                         class="secondary"
-                        title="Copy the selected server file to this computer"
-                        disabled=move || fx.chosen().is_none_or(|e| e.kind != FileKind::File)
-                        on:click=move |_| {
-                            if let Some(e) = fx.chosen() {
-                                fx.download(e);
-                            }
-                        }
+                        title="Copy what you selected to this computer. Several items, or a folder, come as one .zip"
+                        disabled=none_chosen
+                        on:click=move |_| fx.download_all(fx.chosen())
                     >
                         "Download"
                     </button>
@@ -1164,9 +1371,9 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                         type="button"
                         class="secondary file-edit-btn"
                         title="Edit the selected server file here"
-                        disabled=move || fx.chosen().is_none_or(|e| e.kind != FileKind::File)
+                        disabled=move || one_file().is_none()
                         on:click=move |_| {
-                            if let Some(e) = fx.chosen() {
+                            if let Some(e) = one_file() {
                                 fx.edit(remote_join(&fx.cwd.get_untracked(), &e.name));
                             }
                         }
@@ -1176,9 +1383,9 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                     <button
                         type="button"
                         class="secondary"
-                        disabled=move || !has_one()
+                        disabled=move || fx.chosen_one().is_none()
                         on:click=move |_| {
-                            if let Some(e) = fx.chosen() {
+                            if let Some(e) = fx.chosen_one() {
                                 fx.start_rename(&e);
                             }
                         }
@@ -1188,13 +1395,9 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                     <button
                         type="button"
                         class="secondary danger-text"
-                        title="Delete the selected server item"
-                        disabled=move || !has_one()
-                        on:click=move |_| {
-                            if let Some(e) = fx.chosen() {
-                                fx.delete(e);
-                            }
-                        }
+                        title="Delete what you selected on the server"
+                        disabled=none_chosen
+                        on:click=move |_| fx.delete(fx.chosen())
                     >
                         "Delete"
                     </button>
@@ -1209,7 +1412,12 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                         }
                     />
                     <span class="spacer"></span>
-                    <div class="segs files-layout" role="group" aria-label="Layout">
+                    <div
+                        class="segs files-layout"
+                        class:hidden=move || fx.narrow.get()
+                        role="group"
+                        aria-label="Layout"
+                    >
                         <button
                             type="button"
                             class="seg"
@@ -1250,10 +1458,10 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                     <button
                         type="button"
                         class="icon-btn tree-toggle"
-                        class:on=move || fx.show_tree.get()
+                        class:on=move || fx.tree_open()
                         title="Show or hide the folder tree"
-                        aria-pressed=move || fx.show_tree.get().to_string()
-                        on:click=move |_| fx.show_tree.update(|t| *t = !*t)
+                        aria-pressed=move || fx.tree_open().to_string()
+                        on:click=move |_| fx.show_tree.set(Some(!untrack(|| fx.tree_open())))
                     >
                         {crate::frame::sidebar_icon()}
                     </button>
@@ -1390,8 +1598,8 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                             .collect_view()}
                     </select>
                 </div>
-                <div class="files-main" class:no-tree=move || !fx.show_tree.get()>
-                    <Show when=move || fx.side_by_side.get() && !terms.phone.get()>
+                <div class="files-main" class:no-tree=move || !fx.tree_open()>
+                    <Show when=move || fx.side_by_side.get() && !fx.narrow.get() && !terms.phone.get()>
                         <section class="local-pane" aria-label="This computer">
                             <div class="local-head">
                                 <b>"This computer"</b>
@@ -1491,7 +1699,7 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                             </div>
                         </section>
                     </Show>
-                    <Show when=move || fx.show_tree.get()>
+                    <Show when=move || fx.tree_open()>
                         <nav class="tree" aria-label="Folders">
                             <span class="tree-head">"Folders"</span>
                             <For
@@ -1570,7 +1778,10 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                                 <label>
                                     {move || match fx.naming.get() {
                                         Some(Naming::Rename(old)) => format!("New name for \u{201c}{old}\u{201d}"),
-                                        Some(Naming::Compress(item)) => format!("Archive of \u{201c}{item}\u{201d}"),
+                                        Some(Naming::Compress(items)) => match items.as_slice() {
+                                            [one] => format!("Archive of \u{201c}{one}\u{201d}"),
+                                            many => format!("Archive of {} items", many.len()),
+                                        },
                                         _ => "New folder name".into(),
                                     }}
                                     <input
@@ -1642,6 +1853,23 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                         <table class="ftable">
                             <thead>
                                 <tr>
+                                    <th class="ftick">
+                                        <input
+                                            type="checkbox"
+                                            aria-label="Select everything"
+                                            title="Select everything"
+                                            prop:checked=move || all_chosen(&names(fx.chosen()), &names(shown()))
+                                            prop:indeterminate=move || {
+                                                let (c, s) = (names(fx.chosen()), names(shown()));
+                                                !c.is_empty() && !all_chosen(&c, &s)
+                                            }
+                                            on:click=move |_| {
+                                                let all = toggle_all(&names(fx.chosen()), &names(shown()));
+                                                fx.anchor.set(None);
+                                                fx.selected.set(all);
+                                            }
+                                        />
+                                    </th>
                                     <th>"Name"</th>
                                     <th class="num">"Size"</th>
                                     <th>"Modified"</th>
@@ -1653,6 +1881,18 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                     </div>
                 </div>
                 <div class="files-status small">
+                    <Show when=move || !none_chosen()>
+                        <span class="files-chosen" role="status">
+                            {move || {
+                                let c = fx.chosen();
+                                selection_summary(&c, &names(c.clone()))
+                                    .unwrap_or_else(|| "1 item selected".into())
+                            }}
+                            <button type="button" class="link files-clear" on:click=move |_| fx.clear_selection()>
+                                "Clear"
+                            </button>
+                        </span>
+                    </Show>
                     {move || {
                         if fx.loading.get() {
                             "Loading\u{2026}".to_string()

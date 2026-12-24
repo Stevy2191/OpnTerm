@@ -546,8 +546,9 @@ impl<T: Transport> WebAccount<T> {
     /// One sync round, as the apps run it: pull every item stored since
     /// the last one (merging into changes made here), then push those
     /// changes. While locked it only pulls, and not at all with changes
-    /// waiting (they need the key to merge). A server whose revision went
-    /// backwards (restored from a backup) is pulled again from the start.
+    /// waiting (they need the key to merge). A server that went back to
+    /// older data (an update undone, a backup restored) is followed without
+    /// asking: this page is that server's own, and keeps nothing it lacks.
     pub async fn sync(&mut self) -> Result<RoundReport, SyncError> {
         self.hand_over_first().await?;
         let known: Vec<uuid::Uuid> = (self.view.workspaces.iter().map(|w| w.id().0))
@@ -559,33 +560,26 @@ impl<T: Transport> WebAccount<T> {
             }
             return Ok(RoundReport::default());
         };
-        let mut started_over = false;
-        let report = 'again: loop {
-            let mut round = Round::new();
-            let mut live = Live {
-                cache: &mut self.cache,
-                vault,
-            };
-            while let Some(req) = round.next(&mut live, vault)? {
-                let resp = match req {
-                    NetRequest::Pull { since } => {
-                        let page = pull_items(&self.client, &self.shared, since).await?;
-                        if page.server_revision < since && !started_over {
-                            started_over = true;
-                            live.cache.items.clear();
-                            live.cache.revision = 0;
-                            continue 'again;
-                        }
-                        NetResponse::Pull(page)
-                    }
-                    NetRequest::Push(r) => {
-                        NetResponse::Push(push_items(&self.client, &self.shared, &r).await?)
-                    }
-                };
-                round.handle(&mut live, vault, resp)?;
-            }
-            break round.into_report();
+        let mut round = Round::new();
+        let mut live = Live {
+            cache: &mut self.cache,
+            vault,
         };
+        while let Some(req) = round.next(&mut live, vault)? {
+            let resp = match req {
+                NetRequest::Pull { since } => {
+                    NetResponse::Pull(pull_items(&self.client, &self.shared, since).await?)
+                }
+                NetRequest::Push(r) => {
+                    NetResponse::Push(push_items(&self.client, &self.shared, &r).await?)
+                }
+            };
+            match round.handle(&mut live, vault, resp) {
+                Err(SyncError::ServerWentBack { .. }) => round = Round::following(),
+                r => r?,
+            }
+        }
+        let report = round.into_report();
         self.remove_deleted(known).await;
         self.redecrypt();
         Ok(report)
@@ -594,15 +588,19 @@ impl<T: Transport> WebAccount<T> {
     /// Pulls without the key: only ciphertext changes.
     async fn pull_locked(&mut self) -> Result<(), SyncError> {
         let mut fresh = self.cache.clone();
-        let mut first = true;
         loop {
             let page = pull_items(&self.client, &self.shared, fresh.revision).await?;
-            if first && page.server_revision < fresh.revision {
+            let told = page.rolled_back.as_ref();
+            let back = page.server_revision < fresh.revision.max(fresh.rollback.seen)
+                || told.is_some_and(|r| fresh.rollback.is_new(&r.id, r.at));
+            if fresh.revision > 0 && back {
                 fresh = ItemCache::new(fresh.user);
-                first = false;
+                fresh.rollback.id = told.map(|r| r.id.clone());
                 continue;
             }
-            first = false;
+            if fresh.rollback.id.is_none() {
+                fresh.rollback.id = told.map(|r| r.id.clone());
+            }
             if !fresh.apply_page(&page)? {
                 break;
             }

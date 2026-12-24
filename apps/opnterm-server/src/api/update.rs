@@ -21,13 +21,18 @@
 //! [`crate::release`]) and refuses a release without one. The updater checks
 //! the same signature again on the host and pins the deployment to
 //! `ghcr.io/stevy2191/opnterm-server@sha256:...`, never to a tag.
+//!
+//! `POST /v1/admin/update/rollback`: going back to before the last update.
+//! The host names the backup it made in `update/rollback`; the server only
+//! asks for that one, and the host puts back only a backup whose checksum it
+//! kept itself.
 
 use super::admin::UPDATE_CHECK_SETTING;
 use super::{AdminUser, State};
 use crate::{db, error::AppError, now};
 use axum::Json;
 use axum::extract::{Query, State as S};
-use opnterm_proto::{Empty, ErrorCode, UpdateRequest, UpdateRun, UpdateStatus};
+use opnterm_proto::{Empty, ErrorCode, RollbackPoint, UpdateRequest, UpdateRun, UpdateStatus};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -44,6 +49,7 @@ const REFRESH_MIN: i64 = 30;
 /// A request or run older than this is taken as lost (the updater did not
 /// pick it up, or died): a new one may be made.
 const STALE: i64 = 15 * 60;
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
 
 /// The last check, kept in memory.
 #[derive(Default)]
@@ -90,6 +96,30 @@ impl Updates {
         self.dir.join("updater").is_file()
     }
 
+    /// The last time this server's data was put back to an older state.
+    pub(crate) async fn rolled_back(&self) -> Option<opnterm_proto::RolledBack> {
+        crate::rolled_back::read(self.dir.parent()?).await
+    }
+
+    /// What the host can go back to, unless this version is it.
+    async fn rollback(&self) -> Option<RollbackPoint> {
+        if !self.can_update() {
+            return None;
+        }
+        let b = tokio::fs::read(self.dir.join("rollback")).await.ok()?;
+        serde_json::from_slice::<RollbackPoint>(&b)
+            .ok()
+            .filter(|p| version(&p.version).is_some_and(|v| Some(v) != version(CURRENT)))
+    }
+
+    /// Whether the host is at work, or was just asked to be.
+    async fn busy(&self, t: i64) -> bool {
+        self.run().await.is_some_and(|run| {
+            matches!(run.state.as_str(), "requested" | "running" | "going_back")
+                && t - run.at < STALE
+        })
+    }
+
     /// The updater's last word, or the request it has not picked up yet.
     async fn run(&self) -> Option<UpdateRun> {
         let status = tokio::fs::read(self.dir.join("status"))
@@ -102,8 +132,14 @@ impl Updates {
             .and_then(|b| serde_json::from_slice::<Requested>(&b).ok());
         match (status, request) {
             (s, Some(r)) if s.as_ref().is_none_or(|s| s.at < r.at) => Some(UpdateRun {
-                state: "requested".into(),
-                version: r.version,
+                state: match r.what {
+                    Asked::Update { .. } => "requested".into(),
+                    Asked::Rollback { .. } => "going_back".into(),
+                },
+                version: match r.what {
+                    Asked::Update { version, .. } => version,
+                    Asked::Rollback { rollback } => rollback,
+                },
                 at: r.at,
                 message: None,
             }),
@@ -115,12 +151,24 @@ impl Updates {
 /// What `update/request` holds.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Requested {
-    version: String,
     at: i64,
-    /// The verified image digest (`sha256:...`). Informational: the host
-    /// updater verifies the release's signature itself and ignores this.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    digest: Option<String>,
+    #[serde(flatten)]
+    what: Asked,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum Asked {
+    Rollback {
+        rollback: String,
+    },
+    Update {
+        version: String,
+        /// The verified image digest (`sha256:...`). Informational: the host
+        /// updater verifies the release's signature itself and ignores this.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
+    },
 }
 
 #[derive(serde::Deserialize)]
@@ -138,12 +186,13 @@ pub async fn status(
         .db
         .call(|c| db::get_setting(c, UPDATE_CHECK_SETTING))
         .await?;
-    let current = env!("CARGO_PKG_VERSION").to_string();
+    let current = CURRENT.to_string();
     let mut out = UpdateStatus {
         current: current.clone(),
         check,
         can_update: state.updates.can_update(),
         update: state.updates.run().await,
+        rollback: state.updates.rollback().await,
         ..UpdateStatus::default()
     };
     if !check {
@@ -198,9 +247,8 @@ pub async fn run(
     }
     let want = req.version.trim().trim_start_matches('v').to_string();
     let found = u.last.lock().await.clone().and_then(|c| c.found.ok());
-    let current = env!("CARGO_PKG_VERSION");
     match found {
-        Some((tag, _)) if tag.trim().trim_start_matches('v') == want && is_newer(current, &tag) => {
+        Some((tag, _)) if tag.trim().trim_start_matches('v') == want && is_newer(CURRENT, &tag) => {
         }
         _ => {
             return Err(AppError::bad_request(
@@ -220,23 +268,49 @@ pub async fn run(
             )
         })?;
     let t = now();
-    if let Some(run) = u.run().await
-        && matches!(run.state.as_str(), "requested" | "running")
-        && t - run.at < STALE
-    {
+    if u.busy(t).await {
         return Err(AppError::code(ErrorCode::RateLimited));
     }
-    let body = serde_json::to_vec(&Requested {
+    let what = Asked::Update {
         version: want.clone(),
-        at: t,
         digest: Some(image.digest.clone()),
-    })
-    .map_err(|e| AppError::Internal(e.to_string()))?;
-    write_atomically(&u.dir, "request", &body)
-        .await
-        .map_err(|e| AppError::Internal(format!("cannot write the update request: {e}")))?;
+    };
+    ask(&u.dir, &Requested { at: t, what }).await?;
     tracing::info!("admin asked to update the server to {want} ({image})");
     Ok(Json(Empty {}))
+}
+
+/// Asks the host to go back to before the last update: only to the version
+/// it offered.
+pub async fn rollback(
+    S(state): S<State>,
+    _admin: AdminUser,
+    super::ApiJson(req): super::ApiJson<UpdateRequest>,
+) -> Result<Json<Empty>, AppError> {
+    let u = &state.updates;
+    let to = match u.rollback().await {
+        Some(p) if p.version == req.version => p.version,
+        _ => {
+            return Err(AppError::bad_request(
+                "there is no backup from before an update to that version: reload the page",
+            ));
+        }
+    };
+    let t = now();
+    if u.busy(t).await {
+        return Err(AppError::code(ErrorCode::RateLimited));
+    }
+    tracing::info!("admin asked to go back to {to}, as before the last update");
+    let what = Asked::Rollback { rollback: to };
+    ask(&u.dir, &Requested { at: t, what }).await?;
+    Ok(Json(Empty {}))
+}
+
+async fn ask(dir: &Path, r: &Requested) -> Result<(), AppError> {
+    let body = serde_json::to_vec(r).map_err(|e| AppError::Internal(e.to_string()))?;
+    write_atomically(dir, "request", &body)
+        .await
+        .map_err(|e| AppError::Internal(format!("cannot write the update request: {e}")))
 }
 
 /// The release's signed image manifest, downloaded and verified.

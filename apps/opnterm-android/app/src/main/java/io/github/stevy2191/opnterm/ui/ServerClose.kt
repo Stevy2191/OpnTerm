@@ -110,8 +110,8 @@ fun CloseServerTabDialog(current: String, onChoose: (String) -> Unit, onDismiss:
         text = {
             Column {
                 Text(
-                    "For a host that runs on the server. Kept running, a session can be attached to " +
-                        "again and counts toward your sessions there. One that runs tmux keeps running.",
+                    "For hosts of a server workspace: end the session, keep it running so you can come " +
+                        "back to it later, or ask each time. A session in tmux always keeps running.",
                     modifier = Modifier.padding(bottom = 8.dp),
                 )
                 closeServerTabChoices().forEach { (key, label) ->

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The host editor (mockups `page3/HostEditor*.dc.html`): a section nav with
+//! The editor of a host, a folder, the workspace's Host defaults or several
+//! hosts at once (`Target`): the same rows in the same order. (Mockups `page3/HostEditor*.dc.html`): a section nav with
 //! search on the left, rows of label, help and control on the right, and
 //! "Test connection" with its result, Cancel and Save in the footer. The
 //! sections and their rows come from `opnterm_core::host_editor`; each
 //! section's controls are in `host_editor/<section>.rs`. Form handling
 //! lives in `opnterm-state` (`HostForm`, `host_draft`, `forwards`).
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use gpui::{
@@ -13,25 +15,30 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
     Size, StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px, size,
 };
-use opnterm_core::host_editor::{Section, from_text, search, section_rows};
+use opnterm_core::bulk_edit::BulkEdit;
+use opnterm_core::destinations::{check_config_folder, check_config_name};
+use opnterm_core::host_editor::{
+    MORE_SETTINGS, RowId, Section, Target, back_text, from_text, search, section_rows,
+    sections_for, serial_only, shows,
+};
 use opnterm_core::ids::{CredentialId, FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::{EffectiveSettings, InheritField, clear_override};
 use opnterm_core::model::{
-    Credential, CredentialChoice, Folder, Host, HostSettings, Inheritable, Protocol, Workspace,
-    WorkspaceKind,
+    Credential, CredentialChoice, DEFAULT_CONFIG_NAME, Folder, Host, HostSettings, Inheritable,
+    Protocol, Workspace,
 };
 use opnterm_core::repo::WorkspaceSnapshot;
 use opnterm_state::{
     AppData, CredentialDraft, CredentialMode, DraftKind, FieldError, ForwardDraft, HostForm,
     ProxyMode, SignInKind, connect_plan, effective, finalize_host, folder_choices, folder_path,
-    inheritable_text, jump_preview, new_folder, parse_font_size, parse_forwards, parse_inheritable,
-    parse_proxy_command, parse_scrollback, preview_host,
+    inherit_summary, inheritable_text, jump_preview, new_folder, parse_font_size, parse_forwards,
+    parse_inheritable, parse_proxy_command, parse_scrollback, preview_host, subtree,
+    summary_header,
 };
 
 use crate::connector::ConnectorHandle;
 use crate::credentials::CredentialsDialog;
 use crate::dialogs::{ConfirmDialog, Dismissed, NameDialog};
-use crate::folder_panel::FolderPanel;
 use crate::modal::ModalLayer;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
@@ -130,6 +137,9 @@ pub struct HostEditor {
     forwards: Vec<ForwardFields>,
     proxy_mode: ProxyMode,
     proxy_command: Entity<TextField>,
+    /// Save configs to: the folder in the destination, and the file name.
+    config_folder: Entity<TextField>,
+    config_name: Entity<TextField>,
     /// About tab (#103): a new tag, the notes; General: the sudo password.
     tag_input: Entity<TextField>,
     notes: Entity<TextField>,
@@ -146,9 +156,16 @@ pub struct HostEditor {
     opened_defaults: Option<HostSettings>,
     test: TestState,
     test_started: Option<Instant>,
-    /// Editing the workspace's Host defaults (a page of Settings), not a
-    /// host: only the inheriting rows, no Test connection, no footer.
-    defaults: bool,
+    /// What is edited: a host, a folder, Host defaults or several hosts.
+    target: Target,
+    /// The folder being edited, as it was opened.
+    folder: Option<Folder>,
+    /// Rows of the folder that hosts inside with their own value follow
+    /// from now on.
+    follow: HashSet<RowId>,
+    /// The hosts being edited together, and the rows put back.
+    many: Vec<HostId>,
+    bulk: BulkEdit,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -300,6 +317,17 @@ impl HostEditor {
                 .mono()
                 .placeholder("cloudflared access ssh --hostname %h")
         });
+        let (folder_text, name_text) = match &form.settings.config_save {
+            Inheritable::Value(Some(c)) => (c.folder.clone(), c.name.clone()),
+            _ => Default::default(),
+        };
+        let config_folder =
+            cx.new(|cx| TextField::new(&folder_text, cx).placeholder("Switch Configs/ATS"));
+        let config_name = cx.new(|cx| {
+            TextField::new(&name_text, cx)
+                .mono()
+                .placeholder(DEFAULT_CONFIG_NAME)
+        });
         let tag_input =
             cx.new(|cx| TextField::new("", cx).placeholder("Type a tag and press Enter"));
         let notes = cx.new(|cx| {
@@ -372,6 +400,8 @@ impl HostEditor {
             &own_user,
             &own_password,
             &proxy_command,
+            &config_folder,
+            &config_name,
         ] {
             subs.push(cx.subscribe(f, |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Submit => this.save(cx),
@@ -401,7 +431,7 @@ impl HostEditor {
             base,
             own_sign_in: own.as_ref().map_or(SignInKind::Password, |d| d.sign_in),
             form,
-            section: Section::Connection,
+            section: Section::Basics,
             search,
             name,
             address,
@@ -423,6 +453,8 @@ impl HostEditor {
             forwards,
             proxy_mode,
             proxy_command,
+            config_folder,
+            config_name,
             tag_input,
             notes,
             files_path,
@@ -433,7 +465,11 @@ impl HostEditor {
             opened_defaults: None,
             test: TestState::Idle,
             test_started: None,
-            defaults: false,
+            target: Target::Host,
+            folder: None,
+            follow: HashSet::new(),
+            many: Vec::new(),
+            bulk: BulkEdit::default(),
             focus: cx.focus_handle(),
             _subs: subs,
         }
@@ -452,9 +488,80 @@ impl HostEditor {
             form.settings = w.defaults.clone();
         }
         let mut editor = Self::with_form(data, modals, workspace, None, form, cx);
-        editor.defaults = true;
+        editor.target = Target::Defaults;
         editor.opened_defaults = Some(editor.form.settings.clone());
         editor
+    }
+
+    /// Opens at `section`.
+    pub fn at(mut self, section: Section) -> Self {
+        self.section = section;
+        self
+    }
+
+    /// Opens the editor of `folder` in the modal layer.
+    pub fn show_folder(
+        data: Entity<AppData>,
+        modals: Entity<ModalLayer>,
+        workspace: WorkspaceId,
+        folder: FolderId,
+        cx: &mut App,
+    ) {
+        Self::show_folder_at(data, modals, workspace, folder, Section::Basics, cx)
+    }
+
+    /// [`HostEditor::show_folder`], at `section`.
+    pub fn show_folder_at(
+        data: Entity<AppData>,
+        modals: Entity<ModalLayer>,
+        workspace: WorkspaceId,
+        folder: FolderId,
+        section: Section,
+        cx: &mut App,
+    ) {
+        let found = data
+            .read(cx)
+            .snapshot(workspace)
+            .and_then(|s| s.folders.iter().find(|f| f.id == folder))
+            .cloned();
+        let Some(folder) = found else { return };
+        let layer = modals.clone();
+        let view = cx.new(|cx| {
+            let mut form = HostForm::new_in(folder.parent);
+            form.name = folder.name.clone();
+            form.settings = folder.defaults.clone();
+            let mut e = Self::with_form(data, modals, workspace, None, form, cx);
+            e.target = Target::Folder;
+            e.folder = Some(folder);
+            e.at(section)
+        });
+        layer.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// Opens the editor of several hosts: empty, and only what is changed
+    /// is saved, to all of them.
+    pub fn show_many(
+        data: Entity<AppData>,
+        modals: Entity<ModalLayer>,
+        workspace: WorkspaceId,
+        hosts: Vec<HostId>,
+        cx: &mut App,
+    ) {
+        // What they inherit shows only where they all inherit the same.
+        let folder = data.read(cx).snapshot(workspace).and_then(|s| {
+            let mut of = s.hosts.iter().filter(|h| hosts.contains(&h.id));
+            let first = of.next()?.folder;
+            of.all(|h| h.folder == first).then_some(first)?
+        });
+        let layer = modals.clone();
+        let view = cx.new(|cx| {
+            let form = HostForm::new_in(folder);
+            let mut e = Self::with_form(data, modals, workspace, None, form, cx);
+            e.target = Target::Many;
+            e.many = hosts;
+            e
+        });
+        layer.update(cx, |m, cx| m.show(view, cx));
     }
 
     /// The text fields of one forward row; their subscriptions go to `subs`.
@@ -621,6 +728,16 @@ impl HostEditor {
             Ok(v) => self.form.settings.proxy_command = v,
             Err(e) => errs.push(e),
         }
+        if let Inheritable::Value(Some(c)) = &mut self.form.settings.config_save {
+            match check_config_folder(self.config_folder.read(cx).text()) {
+                Ok(v) => c.folder = v,
+                Err(e) => errs.push(e),
+            }
+            match check_config_name(self.config_name.read(cx).text()) {
+                Ok(v) => c.name = v,
+                Err(e) => errs.push(e),
+            }
+        }
     }
 
     /// The Host defaults as they would be saved, or the problems to show.
@@ -699,9 +816,14 @@ impl HostEditor {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.defaults {
-            self.save_defaults(cx);
-            return;
+        match self.target {
+            Target::Defaults => {
+                self.save_defaults(cx);
+                return;
+            }
+            Target::Folder => return self.save_folder(cx),
+            Target::Many => return self.save_many(cx),
+            Target::Host => {}
         }
         match self.collect(cx) {
             Ok(host) if self.base.is_none() && !self.dup_ok && self.ask_if_elsewhere(&host, cx) => {
@@ -720,6 +842,218 @@ impl HostEditor {
             Err(e) => self.errors = e,
         }
         cx.notify();
+    }
+
+    /// The settings of a folder or of several hosts, checked.
+    fn collect_settings(&mut self, cx: &App) -> Vec<String> {
+        self.collect_about(cx);
+        let mut errs = Vec::new();
+        self.parse_text_settings(cx, &mut errs);
+        if let CredentialChoice::Saved(id) = &self.form.settings.credential
+            && let Some((_, snap)) = self.workspace(cx)
+            && !snap.credentials.iter().any(|c| c.id == *id)
+        {
+            errs.push("Choose a saved credential.".into());
+        }
+        errs
+    }
+
+    /// The folder as it would be saved, or the problems to show.
+    fn collect_folder(&mut self, cx: &App) -> Result<Folder, Vec<String>> {
+        self.sync_form(cx);
+        let mut errs = self.collect_settings(cx);
+        let Some(mut folder) = self.folder.clone() else {
+            return Err(vec!["The folder is gone.".into()]);
+        };
+        let Some((ws, snap)) = self.workspace(cx) else {
+            return Err(vec!["The workspace is locked.".into()]);
+        };
+        folder.name = self.form.name.trim().to_string();
+        if folder.name.is_empty() {
+            errs.push("Enter a name for the folder.".into());
+        }
+        if folder.parent != self.form.folder {
+            folder.parent = self.form.folder;
+            folder.order_key = opnterm_state::next_order_key(snap, folder.parent, true);
+        }
+        folder.defaults = self.form.settings.clone();
+        // A host inside that could not connect with this jump host (a
+        // circle, one that is not SSH, ...).
+        let mut tree = snap.clone();
+        if let Some(f) = tree.folders.iter_mut().find(|f| f.id == folder.id) {
+            *f = folder.clone();
+        }
+        let (_, inside) = subtree(&tree, folder.id);
+        if let Some(problem) = tree
+            .hosts
+            .iter()
+            .filter(|h| inside.contains(&h.id))
+            .find_map(|h| {
+                jump_preview(h, &tree, ws)
+                    .err()
+                    .map(|e| format!("Jump host: {} could not connect: {e}.", h.name))
+            })
+        {
+            errs.push(problem);
+        }
+        if errs.is_empty() {
+            Ok(folder)
+        } else {
+            Err(errs)
+        }
+    }
+
+    fn save_folder(&mut self, cx: &mut Context<Self>) {
+        let folder = match self.collect_folder(cx) {
+            Ok(f) => f,
+            Err(e) => {
+                self.errors = e;
+                cx.notify();
+                return;
+            }
+        };
+        let ws = self.workspace;
+        let follow = BulkEdit::following(self.follow.iter().copied());
+        let r = self.data.update(cx, |d, cx| {
+            let r = d
+                .save_folder(&folder)
+                .map_err(|e| e.to_string())
+                .and_then(|()| {
+                    let Some(snap) = d.snapshot(ws) else {
+                        return Ok(());
+                    };
+                    let (_, inside) = subtree(snap, folder.id);
+                    let hosts: Vec<Host> = snap
+                        .hosts
+                        .iter()
+                        .filter(|h| inside.contains(&h.id))
+                        .cloned()
+                        .collect();
+                    let changed = follow.apply(&hosts)?;
+                    d.save_hosts(ws, &changed).map_err(|e| e.to_string())
+                });
+            cx.notify();
+            r
+        });
+        match r {
+            Ok(()) => cx.emit(Dismissed),
+            Err(e) => self.errors = vec![format!("Could not save: {e}")],
+        }
+        cx.notify();
+    }
+
+    fn save_many(&mut self, cx: &mut Context<Self>) {
+        let mut errs = self.collect_settings(cx);
+        self.bulk.settings = self.form.settings.clone();
+        let Some((ws, snap)) = self.workspace(cx) else {
+            self.errors = vec!["The workspace is locked.".into()];
+            cx.notify();
+            return;
+        };
+        let hosts: Vec<Host> = snap
+            .hosts
+            .iter()
+            .filter(|h| self.many.contains(&h.id))
+            .cloned()
+            .collect();
+        let changed = self.bulk.apply(&hosts).unwrap_or_else(|e| {
+            errs.push(e);
+            Vec::new()
+        });
+        if self.bulk.changes(RowId::JumpHosts)
+            && let Some(e) = changed.iter().find_map(|h| {
+                jump_preview(h, snap, ws)
+                    .err()
+                    .map(|e| format!("Jump host: {} could not connect: {e}.", h.name))
+            })
+        {
+            errs.push(e);
+        }
+        if !errs.is_empty() {
+            self.errors = errs;
+            cx.notify();
+            return;
+        }
+        let ws = self.workspace;
+        let r = self.data.update(cx, |d, cx| {
+            let r = d.save_hosts(ws, &changed);
+            cx.notify();
+            r
+        });
+        match r {
+            Ok(()) => cx.emit(Dismissed),
+            Err(e) => self.errors = vec![format!("Could not save: {e}")],
+        }
+        cx.notify();
+    }
+
+    /// What the rows change now, text fields included (for "Will be
+    /// changed"; problems are told on Save).
+    fn sync_bulk(&mut self, cx: &App) {
+        // A typed speed that was cleared again.
+        if self.serial_speed.read(cx).text().trim().is_empty()
+            && let Inheritable::Value(l) = &mut self.form.settings.serial_line
+            && !opnterm_core::serial::SPEEDS.contains(&l.speed)
+        {
+            l.speed = opnterm_core::serial::SerialLine::default().speed;
+        }
+        self.parse_text_settings(cx, &mut Vec::new());
+        let mut s = self.form.settings.clone();
+        if !self.sudo.read(cx).text().is_empty() {
+            s.about.sudo_password = Some(self.sudo.read(cx).text().into());
+        }
+        if !self.files_path.read(cx).text().trim().is_empty() {
+            s.about.files_path = Some(self.files_path.read(cx).text().into());
+        }
+        if !self.tag_input.read(cx).text().trim().is_empty() {
+            s.about.tags.push(self.tag_input.read(cx).text().into());
+        }
+        self.bulk.settings = s;
+    }
+
+    /// Several hosts: row `id` leaves each host as it is, or (`back`) lets
+    /// every one follow its folder.
+    fn set_bulk_row(&mut self, id: RowId, back: bool, cx: &mut Context<Self>) {
+        let fields: &[&Entity<TextField>] = match id {
+            RowId::SudoPassword => &[&self.sudo],
+            RowId::Scrollback => &[&self.scrollback],
+            RowId::FontSize => &[&self.font_size],
+            RowId::SerialLine => &[&self.serial_speed],
+            RowId::Keepalive => &[&self.keepalive],
+            RowId::KeepaliveMaxMisses => &[&self.keepalive_misses],
+            RowId::MainDisk => &[&self.main_mount],
+            RowId::ProxyCommand => &[&self.proxy_command],
+            RowId::SaveConfigsTo => &[&self.config_folder, &self.config_name],
+            RowId::FilesOpenIn => &[&self.files_path],
+            RowId::Tags => &[&self.tag_input],
+            RowId::IgnoreMounts => &[&self.ignore_input],
+            _ => &[],
+        };
+        for f in fields {
+            f.update(cx, |f, cx| f.set_text("", cx));
+        }
+        if id == RowId::ProxyCommand {
+            self.proxy_mode = ProxyMode::Inherit;
+        }
+        self.bulk.settings = self.form.settings.clone();
+        if back {
+            self.bulk.reset(id);
+        } else {
+            self.bulk.leave(id);
+        }
+        self.form.settings = self.bulk.settings.clone();
+        cx.notify();
+    }
+
+    /// The hosts inside the folder being edited that set row `id`
+    /// themselves.
+    fn own_inside(&self, id: RowId, snap: &WorkspaceSnapshot) -> usize {
+        let Some(f) = &self.folder else { return 0 };
+        let (_, inside) = subtree(snap, f.id);
+        snap.hosts
+            .iter()
+            .filter(|h| inside.contains(&h.id) && BulkEdit::has_own(id, &h.settings))
+            .count()
     }
 
     /// A new host that is a machine already in another workspace (#89):
@@ -954,7 +1288,7 @@ impl HostEditor {
     fn ctx(&self, cx: &App) -> Option<rows::Ctx> {
         let (ws, snap) = self.workspace(cx)?;
         let mut ws = ws.clone();
-        if self.defaults {
+        if self.target == Target::Defaults {
             // The defaults inherit from the app alone: what a row falls back
             // to is what it is with nothing set here.
             ws.defaults = HostSettings::default();
@@ -963,7 +1297,7 @@ impl HostEditor {
             ws,
             snap: snap.clone(),
             preview: preview_host(&self.form, self.base.as_ref(), self.workspace),
-            defaults: self.defaults,
+            target: self.target,
         })
     }
 }
@@ -1000,14 +1334,19 @@ impl Editing for HostEditor {
 impl Render for HostEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
-        if self.defaults {
+        if self.target == Target::Many {
+            self.sync_bulk(cx);
+        }
+        if self.target == Target::Defaults {
             return self.defaults_page(&theme, cx).into_any_element();
         }
         let s = theme.strings.clone();
         let panel_size = modal_size(window.viewport_size());
-        let title = match &self.base {
-            Some(h) => h.name.clone(),
-            None => s.get("new_host", false).to_string(),
+        let title = match (self.target, &self.base, &self.folder) {
+            (Target::Many, ..) => BulkEdit::title(self.many.len()),
+            (_, _, Some(f)) => f.name.clone(),
+            (_, Some(h), _) => h.name.clone(),
+            _ => s.get("new_host", false).to_string(),
         };
         let shown_name = if self.form.name.trim().is_empty() {
             self.name.read(cx).text().to_string()
@@ -1021,6 +1360,19 @@ impl Render for HostEditor {
             .collect::<String>()
             .to_uppercase();
         let subtitle = self.workspace(cx).map(|(w, snap)| {
+            if let Some(f) = &self.folder {
+                let sum = inherit_summary(snap, f.id, InheritField::Credential);
+                return format!("Folder \u{b7} {}", summary_header(&sum));
+            }
+            if self.target == Target::Many {
+                let names: Vec<&str> = snap
+                    .hosts
+                    .iter()
+                    .filter(|h| self.many.contains(&h.id))
+                    .map(|h| h.name.as_str())
+                    .collect();
+                return names.join(", ");
+            }
             let path = folder_path(snap, &w.name, self.form.folder);
             let address = self.address.read(cx).text().trim().to_string();
             let proto = protocol_name(self.form.protocol);
@@ -1054,7 +1406,13 @@ impl Render for HostEditor {
                     .bg(theme.accent_soft)
                     .text_color(theme.accent)
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(initials),
+                    .child(match self.target {
+                        Target::Folder => {
+                            crate::sidebar::folder_glyph(theme.accent).into_any_element()
+                        }
+                        Target::Many => self.many.len().to_string().into_any_element(),
+                        _ => initials.into_any_element(),
+                    }),
             )
             .child(
                 div()
@@ -1093,6 +1451,7 @@ impl Render for HostEditor {
             );
 
         let searching = !self.search.read(cx).text().trim().is_empty();
+        let mut nav_more = true;
         let mut nav = div()
             .flex()
             .flex_col()
@@ -1103,8 +1462,21 @@ impl Render for HostEditor {
             .border_r_1()
             .border_color(theme.border)
             .child(div().pb(px(8.0)).child(self.search.clone()));
-        let sections = opnterm_core::host_editor::sections_for(self.form.protocol);
-        for sec in sections {
+        for sec in sections_for(self.target, self.form.protocol) {
+            // Basics stands alone; the rest is for when it is needed.
+            if nav_more && sec != Section::Basics {
+                nav_more = false;
+                nav = nav.child(
+                    div()
+                        .px(px(12.0))
+                        .pt(px(12.0))
+                        .pb(px(4.0))
+                        .text_size(px(11.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.text_muted)
+                        .child(MORE_SETTINGS.to_uppercase()),
+                );
+            }
             let active = self.section == sec && !searching;
             nav = nav.child(
                 div()
@@ -1134,9 +1506,11 @@ impl Render for HostEditor {
                 .px(px(12.0))
                 .text_size(px(12.0))
                 .text_color(theme.text_muted)
-                .child(
-                    "Settings marked \u{201c}from\u{201d} are inherited. Change one to override it for this host.",
-                ),
+                .child(match self.target {
+                    Target::Folder => "The hosts inside use these, unless they have their own.",
+                    Target::Many => "Only what you change is saved, to each of these hosts.",
+                    _ => "A value from the folder follows it. Change it to give this host its own.",
+                }),
         );
 
         let body_key = if searching {
@@ -1182,6 +1556,8 @@ impl Render for HostEditor {
             ),
         };
 
+        // A console has no connection to test: opening it shows what it does.
+        let testable = self.target == Target::Host && self.form.protocol != Protocol::Serial;
         let modal = crate::widgets::backdrop().child(
             div()
                 .flex()
@@ -1235,7 +1611,7 @@ impl Render for HostEditor {
                 })
                 .child(
                     modal_footer(&theme)
-                        .children((self.form.protocol != Protocol::Serial).then(|| {
+                        .children(testable.then(|| {
                             button(
                                 "test",
                                 s.get("test_connection", false).to_string(),

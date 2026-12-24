@@ -134,6 +134,11 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE sync_meta ADD COLUMN skipped TEXT;
 ",
+    // Which rollback of the server this device has settled (`RollbackNote`
+    // as JSON).
+    "
+    ALTER TABLE sync_meta ADD COLUMN rollback TEXT;
+",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -281,6 +286,35 @@ pub struct Store {
     pub(crate) compaction: std::sync::Mutex<crate::metrics_history::Compaction>,
 }
 
+/// A copy that is whole or not there: what the WAL holds is in it.
+#[cfg(feature = "sqlite")]
+fn copy_with(conn: &Connection, to: &Path) -> Result<(), StoreError> {
+    let io = |e: std::io::Error| StoreError::Corrupt(format!("cannot write {}: {e}", to.display()));
+    let mut part = to.as_os_str().to_owned();
+    part.push(".part");
+    let part = std::path::PathBuf::from(part);
+    let _ = std::fs::remove_file(&part);
+    let name = part
+        .to_str()
+        .ok_or_else(|| StoreError::Corrupt("the folder's name is not text".into()))?;
+    let made = conn
+        .execute("VACUUM INTO ?1", params![name])
+        .map_err(StoreError::from)
+        .and_then(|_| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o600))
+                    .map_err(io)?;
+            }
+            std::fs::rename(&part, to).map_err(io)
+        });
+    if made.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    made
+}
+
 #[cfg(feature = "sqlite")]
 impl Store {
     /// Opens (or creates) the database. A database from a newer OpnTerm is
@@ -328,6 +362,26 @@ impl Store {
             conn,
             compaction: Default::default(),
         })
+    }
+
+    /// The database file; `None` in memory.
+    pub fn path(&self) -> Option<std::path::PathBuf> {
+        self.conn
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(std::path::PathBuf::from)
+    }
+
+    /// Writes a whole copy of the database to `to`, which must not exist.
+    pub fn copy_to(&self, to: &Path) -> Result<(), StoreError> {
+        copy_with(&self.conn, to)
+    }
+
+    /// [`Self::copy_to`] for a database nobody has open, of any version:
+    /// nothing in it is changed or migrated.
+    pub fn copy_file(from: &Path, to: &Path) -> Result<(), StoreError> {
+        let conn = Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        copy_with(&conn, to)
     }
 
     /// Fold the WAL into the main database file.

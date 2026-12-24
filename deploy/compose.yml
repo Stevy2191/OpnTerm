@@ -3,7 +3,7 @@
 # OpnTerm server. install.sh writes this file and .env next to it; re-run
 # install.sh to upgrade (edits here are lost then). Settings live in .env (keep
 # it private: it holds OPNTERM_SECRET_KEY, which must never change once the
-# server has users); most are set in the app instead (Settings > Workspaces).
+# server has users); most are set in its Settings instead.
 services:
   opnterm-server:
     image: ${OPNTERM_IMAGE:-${OPNTERM_PINNED:-ghcr.io/stevy2191/opnterm-server:${OPNTERM_VERSION:-latest}}}

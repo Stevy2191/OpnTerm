@@ -55,7 +55,9 @@ with Browser(1300, 900) as b:
     if b.js("!!document.querySelector('.dialog')"):
         b.click(".dialog button", "Trust and connect")
     b.wait(F + "?.querySelector('.files-nav')?.dataset.path == '/home/opnterm'", "the home folder", 45)
-    assert "Runs on the server" in b.js(F + ".innerText"), "not on the server"
+    # The title bar's Server button counts it.
+    b.wait("document.querySelector('.server-toggle .server-count')?.innerText.trim() == '1'",
+           "the Files session on the server", 45)
     b.js("[..." + F + ".querySelectorAll('.ftable tbody tr')].find(r => r.innerText.includes('w36'))"
          ".dispatchEvent(new MouseEvent('dblclick', {bubbles: true}))")
     b.wait(F + ".querySelector('.files-nav').dataset.path == '/home/opnterm/w36'", "inside w36")

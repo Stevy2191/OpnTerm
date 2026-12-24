@@ -316,7 +316,7 @@ fn card_tone(r: &Row) -> &'static str {
 /// The buttons a host's card shows: its protocol's, as its Features
 /// switches and the browser allow, without More (the card's menu button).
 fn card_actions(ctx: Ctx, id: HostId) -> Vec<HostAction> {
-    let terminals = ctx.server.get().browser_terminals();
+    let terminals = ctx.server.get().is_ready();
     ctx.with_ws(|w| {
         w.host(id)
             .map(|h| view::card_buttons(h.protocol, &h.settings.about.features, true, terminals))
@@ -424,18 +424,22 @@ fn host_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
 /// network rules).
 fn unchecked_action(ctx: Ctx, id: HostId, why: &Unchecked) -> Option<AnyView> {
     match why {
-        Unchecked::Settings | Unchecked::Refused(_) => Some(
+        Unchecked::Settings | Unchecked::NoLogin | Unchecked::Refused(_) => Some(
             view! {
                 <button
                     type="button"
                     class="secondary small"
-                    title="Open the host editor at Collect metrics"
+                    title="Open the host's editor"
                     on:click=move |ev| {
                         ev.stop_propagation();
                         ctx.open(crate::modal::Dialog::Host { id: Some(id), folder: None })
                     }
                 >
-                    {if *why == Unchecked::Settings { "Set up\u{2026}" } else { "Edit\u{2026}" }}
+                    {match why {
+                        Unchecked::Settings => "Set up\u{2026}",
+                        Unchecked::NoLogin => "Save its login\u{2026}",
+                        _ => "Edit\u{2026}",
+                    }}
                 </button>
             }
             .into_any(),
@@ -539,7 +543,7 @@ fn urgent_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
     };
     let down = r.badge == Badge::Down;
     let checked = format!("Checked {}", age_text(browser::unix_ms() - r.at_ms));
-    let connectable = ctx.server.get().browser_terminals()
+    let connectable = ctx.server.get().is_ready()
         && ws.is_some()
         && ctx
             .with_ws(|w| w.host(id).map(|h| h.protocol))

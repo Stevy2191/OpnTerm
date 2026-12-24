@@ -164,6 +164,9 @@ class Page:
         assert b" 101 " in buf.split(b"\r\n")[0], buf
         self.id = 0
         self.events = []
+        # "Leave site?" questions seen, and whether to answer Stay.
+        self.asked_to_leave = 0
+        self.stay = False
 
     def _send(self, text):
         data = text.encode()
@@ -211,6 +214,12 @@ class Page:
                     raise RuntimeError(f"{method}: {m['error']}")
                 return m.get("result", {})
             self.events.append(m)
+            if m.get("method") == "Page.javascriptDialogOpening":
+                # "Leave site?": yes, unless a test wants to stay.
+                self.asked_to_leave += 1
+                self.id += 1
+                self._send(json.dumps({"id": self.id, "method": "Page.handleJavaScriptDialog",
+                                       "params": {"accept": not self.stay}}))
 
     def js(self, expr, await_promise=False):
         r = self.call("Runtime.evaluate", expression=expr, awaitPromise=await_promise,
@@ -271,6 +280,12 @@ class Page:
         self.js("document.querySelector('.menu-backdrop').click()")
         self.wait("!document.querySelector('.menu')", "the picker closed")
         return names
+
+    def new_workspace(self):
+        """Opens the New workspace dialog from the title bar's picker."""
+        self.js("document.querySelector('.ws-switch').click()")
+        self.wait("!!document.querySelector('.menu')", "the workspace picker")
+        self.js("[...document.querySelectorAll('.menu .menu-item')].find(x => x.innerText.includes('New workspace')).click()")
 
     def show_workspace(self, name):
         """Shows workspace `name` (the drawer lists one at a time) from the
@@ -350,9 +365,8 @@ class Page:
         section = {"Users": "Users & invites", "Invites": "Users & invites",
                    "Users and invites": "Users & invites", "Sign-in": "Users & invites",
                    "Sign-in and security": "Users & invites", "Recovery": "Users & invites",
-                   "Push notifications": "Features",
-                   "Logs": "Server sessions", "Tunnels": "Server sessions",
-                   "Sessions": "Server sessions", "Activity": "Server sessions",
+                   "Logs": "Activity & limits", "Tunnels": "Activity & limits",
+                   "Sessions": "Activity & limits", "Activity": "Activity & limits",
                    "Backups": "Server & updates", "Server backups": "Server & updates",
                    "Server": "Server & updates", "Server and updates": "Server & updates",
                    }.get(name, name)
@@ -444,6 +458,9 @@ class Page:
         bad = [e for e in self.events if e.get("method") == "Runtime.exceptionThrown"
                or (e.get("method") == "Log.entryAdded" and e["params"]["entry"]["level"] == "error")
                or (e.get("method") == "Runtime.consoleAPICalled" and e["params"]["type"] == "error")]
+        # A test's page was never clicked by a person: Chromium then leaves
+        # the "Leave site?" question out, and says so. Not a fault.
+        bad = [e for e in bad if "Blocked attempt to show a 'beforeunload'" not in json.dumps(e)]
         return csp, [json.dumps(e)[:4000] for e in bad]
 
     def assert_clean(self, step, expected=()):

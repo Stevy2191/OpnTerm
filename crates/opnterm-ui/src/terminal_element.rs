@@ -7,10 +7,11 @@
 //! drag listeners registered on the window), but no Zed code is copied.
 
 use gpui::{
-    App, Bounds, ContentMask, DispatchPhase, Element, ElementId, Entity, Font, FontFeatures,
-    FontStyle, FontWeight, GlobalElementId, Hsla, InspectorElementId, LayoutId, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ShapedLine, SharedString, Style, TextAlign, TextRun,
-    UnderlineStyle, Window, fill, outline, point, px, relative, size,
+    App, Bounds, ContentMask, DispatchPhase, Element, ElementId, ElementInputHandler, Entity,
+    Focusable, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId, Hsla,
+    InspectorElementId, LayoutId, MouseMoveEvent, MouseUpEvent, Pixels, Point, ShapedLine,
+    SharedString, Style, TextAlign, TextRun, UnderlineStyle, Window, fill, outline, point, px,
+    relative, size,
 };
 use opnterm_term::grid::{CellMetrics, grid_size, line_to_viewport, viewport_to_line};
 use opnterm_term::layout::{HighlightKind, TermColor, layout_row};
@@ -43,6 +44,8 @@ pub struct PrepaintState {
     rects: Vec<(Bounds<Pixels>, Hsla)>,
     lines: Vec<(Point<Pixels>, ShapedLine)>,
     cursor: Option<Cursor>,
+    /// Text still being composed, and where it starts.
+    composing: Option<(Point<Pixels>, ShapedLine)>,
     line_height: Pixels,
     bar: Option<ScrollBar>,
 }
@@ -268,6 +271,28 @@ impl Element for TerminalElement {
             None
         };
 
+        // Text still being composed, over the cells after the cursor.
+        let composing = cursor
+            .as_ref()
+            .filter(|_| self.focused && !v.composing.is_empty())
+            .map(|cur| {
+                let text = v.composing.clone();
+                let run = TextRun {
+                    len: text.len(),
+                    font: regular.clone(),
+                    color: theme.term.fg,
+                    background_color: None,
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(theme.term.fg),
+                        wavy: false,
+                    }),
+                    strikethrough: None,
+                };
+                let line = ts.shape_line(text.into(), font_size, &[run], None);
+                (cur.bounds.origin, line)
+            });
+
         let bar = scroll_bar(v, &theme);
 
         PrepaintState {
@@ -276,6 +301,7 @@ impl Element for TerminalElement {
             rects,
             lines,
             cursor,
+            composing,
             line_height: cell_h,
             bar,
         }
@@ -327,6 +353,18 @@ impl Element for TerminalElement {
                     window.paint_quad(outline(cur.bounds, text_color, gpui::BorderStyle::Solid));
                 }
             }
+            if let Some((origin, line)) = &state.composing {
+                let b = Bounds::new(*origin, size(line.width, state.line_height));
+                window.paint_quad(fill(b, state.background));
+                let _ = line.paint(
+                    *origin,
+                    state.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
+            }
             if let Some(bar) = &state.bar {
                 if let Some((b, c)) = bar.track {
                     window.paint_quad(fill(b, c).corner_radii(bar.radius));
@@ -339,6 +377,14 @@ impl Element for TerminalElement {
                 }
             }
         });
+
+        // Composed text and text other programs type (#146).
+        let focus = self.view.read(cx).focus_handle(cx);
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.view.clone()),
+            cx,
+        );
 
         // Drag selection keeps tracking outside the element's bounds.
         let view = self.view.clone();

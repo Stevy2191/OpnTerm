@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +35,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -216,129 +219,131 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
     fun keysOf(p: KeyPage) = open.session?.keyPage(p) ?: emptyList()
     val pageKeys = remember(revision, status, page, keyRows) { keysOf(page) }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
-        // The terminal fills the screen: no title bar.
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            AndroidView(factory = { view }, modifier = Modifier.fillMaxSize().clipToBounds().testTag("terminal"))
-            // Quick actions: small chips at the top right; one types its command and Enter.
-            val quick = behaviour?.quickActions.orEmpty()
-            if (quick.isNotEmpty() && status == SessionStatus.Connected) {
-                Row(
-                    Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp).widthIn(max = 260.dp).horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    quick.forEach { q ->
-                        Surface(
-                            Modifier.testTag("quick-action").clickable { open.session?.runQuickAction(q.command) },
-                            shape = RoundedCornerShape(6.dp),
-                            tonalElevation = 3.dp,
-                        ) {
-                            Text(q.label, Modifier.padding(horizontal = 8.dp, vertical = 3.dp), fontSize = 11.sp, maxLines = 1)
-                        }
-                    }
-                }
-            }
-            Box(Modifier.align(Alignment.TopEnd)) { SessionMenu(state, open, status, view, menu, { menu = it }, ::clipboardImages, pasteImage) }
-            if (status == SessionStatus.Connecting && prompts.isEmpty()) {
-                Surface(
-                    Modifier.align(Alignment.Center).padding(24.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    tonalElevation = 6.dp,
-                ) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).safeDrawingPadding().imePadding()) {
+        val short = keysOnly(maxHeight.value, plusOpen)
+        Column(Modifier.fillMaxSize()) {
+            // The terminal fills the screen: no title bar.
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                AndroidView(factory = { view }, modifier = Modifier.fillMaxSize().clipToBounds().testTag("terminal"))
+                // Quick actions: small chips at the top right; one types its command and Enter.
+                val quick = behaviour?.quickActions.orEmpty()
+                if (quick.isNotEmpty() && status == SessionStatus.Connected) {
                     Row(
-                        Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        Modifier.align(Alignment.TopEnd).padding(top = 6.dp, end = 6.dp).widthIn(max = 260.dp).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                        Column {
-                            Text("Connecting to ${open.host.name}\u2026", fontWeight = FontWeight.Medium)
-                            Text(
-                                open.host.address,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        quick.forEach { q ->
+                            Surface(
+                                Modifier.testTag("quick-action").clickable { open.session?.runQuickAction(q.command) },
+                                shape = RoundedCornerShape(6.dp),
+                                tonalElevation = 3.dp,
+                            ) {
+                                Text(q.label, Modifier.padding(horizontal = 8.dp, vertical = 3.dp), fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+                Box(Modifier.align(Alignment.TopEnd)) { SessionMenu(state, open, status, view, menu, { menu = it }, ::clipboardImages, pasteImage) }
+                if (status == SessionStatus.Connecting && prompts.isEmpty()) {
+                    Surface(
+                        Modifier.align(Alignment.Center).padding(24.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        tonalElevation = 6.dp,
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                            Column {
+                                Text("Connecting to ${open.host.name}\u2026", fontWeight = FontWeight.Medium)
+                                Text(
+                                    open.host.address,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+                // A sudo prompt on the cursor line: fill the host's sudo password (#103).
+                var sudoDone by remember(revision) { mutableStateOf(false) }
+                val sudoOffer = remember(revision, status) { status == SessionStatus.Connected && open.session?.sudoOffer() == true }
+                if (sudoOffer && !sudoDone) {
+                    Surface(
+                        Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        tonalElevation = 6.dp,
+                    ) {
+                        Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { open.session?.fillSudo(); sudoDone = true }) { Text("Fill the sudo password") }
+                            IconButton(onClick = { open.session?.dismissSudo(); sudoDone = true }) { Icon(Icons.Filled.Close, "Not now") }
+                        }
+                    }
+                }
+                if (status is SessionStatus.Closed && open.session?.atLimit() == true) {
+                    LimitBanner(state, open, Modifier.align(Alignment.BottomCenter))
+                } else if (status is SessionStatus.Closed) {
+                    Surface(
+                        Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        tonalElevation = 6.dp,
+                    ) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            val closed = status as SessionStatus.Closed
+                            val text = when {
+                                keptTab -> sessionEndedKeepText()
+                                else -> closed.reason
+                            }
+                            Text(text, modifier = Modifier.widthIn(max = 220.dp))
+                            Button(onClick = { reconnectNow() }) { Text("Reconnect") }
                         }
                     }
                 }
             }
-            // A sudo prompt on the cursor line: fill the host's sudo password (#103).
-            var sudoDone by remember(revision) { mutableStateOf(false) }
-            val sudoOffer = remember(revision, status) { status == SessionStatus.Connected && open.session?.sudoOffer() == true }
-            if (sudoOffer && !sudoDone) {
-                Surface(
-                    Modifier.align(Alignment.BottomEnd).padding(12.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    tonalElevation = 6.dp,
-                ) {
-                    Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { open.session?.fillSudo(); sudoDone = true }) { Text("Fill the sudo password") }
-                        IconButton(onClick = { open.session?.dismissSudo(); sudoDone = true }) { Icon(Icons.Filled.Close, "Not now") }
-                    }
+            if (!short) SessionBar(
+                state, open,
+                keyboardShown = keyboardShown,
+                onToggleKeyboard = {
+                    if (keyboardShown) view.hideKeyboard() else view.showKeyboard()
+                    keyboardShown = !keyboardShown
+                    if (keyboardShown) plusOpen = false
+                },
+                plusOpen = plusOpen,
+                onTogglePlus = {
+                    plusOpen = !plusOpen
+                    // The panel takes the keyboard's place.
+                    if (plusOpen) { view.hideKeyboard(); keyboardShown = false } else { view.showKeyboard(); keyboardShown = true }
+                },
+                onMenu = { menu = true },
+            )
+            if (plusOpen) {
+                // At most 360dp, and half the room, so the terminal keeps room in landscape.
+                BoxWithConstraints {
+                    PlusPanel(state, open, ::keysOf, handler, Modifier.height(minOf(360.dp, maxHeight * 0.5f)))
                 }
+            } else {
+                // The key row stays when the soft keyboard is hidden.
+                KeyRow(page, pageKeys, handler) { page = nextKeyPage(page) }
             }
-            if (status is SessionStatus.Closed && open.session?.atLimit() == true) {
-                LimitBanner(state, open, Modifier.align(Alignment.BottomCenter))
-            } else if (status is SessionStatus.Closed) {
-                Surface(
-                    Modifier.align(Alignment.BottomCenter).padding(12.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    tonalElevation = 6.dp,
-                ) {
-                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        val closed = status as SessionStatus.Closed
-                        val text = when {
-                            keptTab -> sessionEndedKeepText()
-                            else -> closed.reason
-                        }
-                        Text(text, modifier = Modifier.widthIn(max = 220.dp))
-                        Button(onClick = { reconnectNow() }) { Text("Reconnect") }
-                    }
-                }
-            }
+            if (!short) StatusBar(open, status, hostStats, grid)
         }
-        SessionBar(
-            state, open,
-            keyboardShown = keyboardShown,
-            onToggleKeyboard = {
-                if (keyboardShown) view.hideKeyboard() else view.showKeyboard()
-                keyboardShown = !keyboardShown
-                if (keyboardShown) plusOpen = false
-            },
-            plusOpen = plusOpen,
-            onTogglePlus = {
-                plusOpen = !plusOpen
-                // The panel takes the keyboard's place.
-                if (plusOpen) { view.hideKeyboard(); keyboardShown = false } else { view.showKeyboard(); keyboardShown = true }
-            },
-            onMenu = { menu = true },
-        )
-        if (plusOpen) {
-            // At most 360dp, and half the room, so the terminal keeps room in landscape.
-            BoxWithConstraints {
-                PlusPanel(state, open, ::keysOf, handler, Modifier.height(minOf(360.dp, maxHeight * 0.5f)))
-            }
-        } else {
-            // The key row stays when the soft keyboard is hidden.
-            KeyRow(page, pageKeys, handler) { page = nextKeyPage(page) }
-        }
-        StatusBar(open, status, hostStats, grid)
     }
 
     if (finding) FindDialog(open) { finding = false }
     prompts.firstOrNull()?.let { p -> PromptDialog(open, p) }
 }
 
+/** Too low for the bars (a phone on its side with the keyboard up): the terminal and the keys share what is left. */
+internal fun keysOnly(heightDp: Float, plusOpen: Boolean): Boolean = heightDp < 280f && !plusOpen
+
 /** The thin bar under the keys: protocol and host, what it is doing, the grid and encoding. */
 @Composable
 private fun StatusBar(open: OpenSession, status: SessionStatus, hostStats: String?, grid: Pair<Int, Int>?) {
     val note = when (val s = status) {
         SessionStatus.Connecting -> "Connecting\u2026"
-        // Runs on the server: it keeps going while the phone sleeps.
-        SessionStatus.Connected -> listOfNotNull(
-            if (open.session?.onServer() == true) "On the server" else null,
-            hostStats,
-        ).joinToString(" \u00b7 ").ifEmpty { null }
+        SessionStatus.Connected -> hostStats?.ifEmpty { null }
         is SessionStatus.Closed -> s.reason
     }
     Row(
@@ -455,7 +460,7 @@ private fun FindDialog(open: OpenSession, onDismiss: () -> Unit) {
     val found = remember(query) {
         if (query.isBlank()) emptyList() else lines.asReversed().filter { it.contains(query.trim(), ignoreCase = true) }.take(100)
     }
-    AlertDialog(
+    FormDialog(
         onDismissRequest = onDismiss,
         title = { Text("Find in the scrollback") },
         text = {
@@ -490,6 +495,7 @@ private fun FindDialog(open: OpenSession, onDismiss: () -> Unit) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PromptDialog(open: OpenSession, prompt: Prompt) {
     val session = open.session ?: return
@@ -523,19 +529,28 @@ internal fun PromptDialog(open: OpenSession, prompt: Prompt) {
         is Prompt.Credentials -> {
             var user by remember(prompt.id) { mutableStateOf(prompt.username ?: "") }
             var password by remember(prompt.id) { mutableStateOf("") }
-            AlertDialog(
+            var save by remember(prompt.id) { mutableStateOf(prompt.save.firstOrNull { it.start }?.key ?: "nothing") }
+            FormDialog(
                 onDismissRequest = {},
                 title = { Text("Sign in to ${open.host.name}") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true)
                         PasswordField(password, "Password", { password = it }) {
-                            session.answerCredentials(prompt.id, user, password); open.answered(prompt)
+                            session.answerCredentials(prompt.id, user, password, save); open.answered(prompt)
+                        }
+                        if (prompt.save.isNotEmpty()) {
+                            Text("Save this login for", style = MaterialTheme.typography.labelMedium)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                prompt.save.forEach { c ->
+                                    FilterChip(selected = save == c.key, onClick = { save = c.key }, label = { Text(c.label) })
+                                }
+                            }
                         }
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { session.answerCredentials(prompt.id, user, password); open.answered(prompt) }) { Text("Connect") }
+                    TextButton(onClick = { session.answerCredentials(prompt.id, user, password, save); open.answered(prompt) }) { Text("Connect") }
                 },
                 dismissButton = {
                     TextButton(onClick = { session.cancelPrompt(prompt.id); open.answered(prompt) }) { Text("Cancel") }
@@ -544,7 +559,7 @@ internal fun PromptDialog(open: OpenSession, prompt: Prompt) {
         }
         is Prompt.KeyboardInteractive -> {
             val answers = remember(prompt.id) { prompt.fields.map { mutableStateOf("") } }
-            AlertDialog(
+            FormDialog(
                 onDismissRequest = {},
                 title = { Text(prompt.name.ifBlank { open.host.name }) },
                 text = {

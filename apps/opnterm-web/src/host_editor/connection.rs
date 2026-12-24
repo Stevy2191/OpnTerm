@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The Connection section: protocol, name and folder, address, how to sign
-//! in, the SSH agent, sudo, device type, keepalive, agent forwarding and
-//! the environment.
+//! The Basics (protocol, name and folder, address, how to sign in, sudo)
+//! and the SSH agent, device type, keepalive, agent forwarding and the
+//! environment.
 
 use super::controls::{Choice, chip, number_ctl, select_ctl, switch_ctl};
 use super::form::{OWN_CREDENTIAL_NAME, device_value};
@@ -11,7 +11,7 @@ use crate::modal::{Dialog, segments};
 use leptos::prelude::*;
 use opnterm_web_core::core::ids::CredentialId;
 use opnterm_web_core::core::model::Protocol;
-use opnterm_web_core::editing::{credential_choices, parse_env};
+use opnterm_web_core::editing::{Layer, credential_choices, parse_env, sudo_above};
 use opnterm_web_core::host_editor::{AGENT_FORWARDING_NEEDS_AGENT, RowId};
 use opnterm_web_core::look;
 
@@ -40,7 +40,7 @@ pub(super) fn control(id: RowId, p: Props) -> AnyView {
         RowId::DeviceType => device(p).into_any(),
         RowId::Keepalive => number_ctl(
             p.env,
-            "Keepalive",
+            "Keep idle sessions open",
             p.form.keepalive,
             |e| (e.keepalive_secs.value.to_string(), e.keepalive_secs.source),
             "seconds",
@@ -73,8 +73,8 @@ fn with_hint(c: AnyView) -> AnyView {
     .into_any()
 }
 
-/// The agent forwarding switch (Connection, and again under Forwarding).
-pub(super) fn agent_forwarding(p: Props) -> impl IntoView {
+/// The agent forwarding switch.
+fn agent_forwarding(p: Props) -> impl IntoView {
     with_hint(
         switch_ctl(
             p.env,
@@ -219,7 +219,9 @@ fn credential(p: Props) -> impl IntoView {
                 "inherit".to_string(),
                 match kind {
                     Kind::Host { .. } => "Inherit from folder".to_string(),
-                    _ => kind.inherit_word().to_string(),
+                    Kind::Folder { .. } => "Inherit from folder".to_string(),
+                    Kind::Workspace => "Ask".to_string(),
+                    Kind::Many { .. } => "Leave as it is".to_string(),
                 },
             ),
             ("saved".to_string(), "Saved credential".to_string()),
@@ -248,7 +250,7 @@ fn credential(p: Props) -> impl IntoView {
     view! {
         <div class="field-group">
             {segments("Sign in as", s.cred, modes, &[], None, None)}
-            <Show when=move || s.cred.get() == "inherit">
+            <Show when=move || !kind.is_many() && s.cred.get() == "inherit">
                 <div class="inherit-card">
                     <div class="card-text">
                         <span class="card-title">{move || card().0}</span>
@@ -323,24 +325,76 @@ fn credential(p: Props) -> impl IntoView {
     }
 }
 
-/// The sudo password and whether sudo prompts are filled.
+/// The sudo password: this one, or the one from the folder. Without any,
+/// whether the login password is offered instead.
 fn sudo(p: Props) -> impl IntoView {
-    let fill = switch_ctl(
-        p.env,
-        "Fill sudo prompts",
-        super::terminal::sudo_choice(p),
-        Signal::stored(true),
-        None,
-    );
-    // A host's own, or a folder's for the hosts inside it; the workspace's
-    // Host defaults are not in the chain.
-    let has_password = !matches!(p.env.kind, super::Kind::Workspace);
+    let (env, kind, a) = (p.env, p.env.kind, p.about);
+    let folder = move || kind.above();
+    // Whose it would be without one here. Host defaults hold no password.
+    let above = Memo::new(move |_| {
+        let at = Layer::Folder { parent: folder() };
+        match kind {
+            Kind::Workspace => None,
+            _ => env.ctx.with_ws_tracked(|w| sudo_above(w, at)).flatten(),
+        }
+    });
+    let own = move || a.sudo_typed.get() || a.about.with(|a| a.sudo_password.is_some());
+    let choice = Choice::new(p.form.sudo, |e| {
+        (
+            super::controls::on_off(e.sudo_autofill.value),
+            e.sudo_autofill.source,
+        )
+    });
+    let has_password = !matches!(kind, Kind::Workspace);
+    let note = move || {
+        if kind.is_many() {
+            return ().into_any();
+        }
+        if own() {
+            let back = above.get().map_or("Remove", |s| env.back(s));
+            return view! {
+                <span class="caption he-note">
+                    {env.own()}
+                    <button
+                        type="button"
+                        class="link use-inherited"
+                        on:click=move |_| {
+                            a.about.update(|a| a.sudo_password = None);
+                            a.clear_secrets();
+                        }
+                    >
+                        {back}
+                    </button>
+                </span>
+            }
+            .into_any();
+        }
+        let from = above.get().map(|s| env.from(s)).unwrap_or_default();
+        view! { <span class="caption he-note">{from}</span> }.into_any()
+    };
     view! {
         <div class="he-stack">
             {has_password.then(|| view! {
-                <div class="inline-row">{crate::about::sudo_password_field(p.about)}</div>
+                <div class="he-line">
+                    {crate::about::sudo_password_field(
+                        a,
+                        Signal::derive(move || !kind.is_many() && above.get().is_some()),
+                    )}
+                    {note}
+                </div>
             })}
-            <div class="he-line"><span class="caption">"Fill sudo prompts"</span> {fill}</div>
+            // A password saved here is offered: nothing more to choose.
+            <Show when=move || !own()>
+                <div class="he-line">
+                    <span class="caption">
+                        {move || match above.get() {
+                            Some(_) => "Offer it when sudo asks",
+                            None => "Offer the login password when sudo asks",
+                        }}
+                    </span>
+                    {switch_ctl(env, "Offer it when sudo asks", choice, Signal::stored(true), None)}
+                </div>
+            </Show>
         </div>
     }
 }
@@ -404,7 +458,7 @@ fn environment(p: Props) -> impl IntoView {
     view! {
         <div class="he-stack">
             <div class="chips">{chips}</div>
-            {adder("Environment", "NAME=value", "+ Variable", f.env_input, add)}
+            {adder("Environment variables", "NAME=value", "+ Variable", f.env_input, add)}
         </div>
     }
 }

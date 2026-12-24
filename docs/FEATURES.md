@@ -4,6 +4,27 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 
 **Terminal**
 - Local shell tab (your login shell), tabs and split panes
+- **Tabs in a split**: each pane shows its own tabs in its header, so every tab is always in
+  sight; drag one onto another pane to move it, or right-click it for its menu. The tab row
+  at the top names the split (`web-01 · 2 panes`), and from a page it takes you back to it.
+  With one pane the tabs are in the top row.
+- **Panes** (desktop): drag the gap between two panes to resize them, and double-click it to
+  make them equal; a layout button puts every size back. A pane has a smallest size, and Split
+  only shows where there is room. The button in a pane's header makes it **fill the window**
+  and puts the split back. Settings, the Dashboard and the other pages fill the window over a
+  split; close the page or go back to a terminal and the split is as it was. To keep a page
+  beside a terminal, drag its tab onto a pane.
+- **Shared keyboard**: a pane split off a shared one shares too. The line over the panes says
+  so when the pane you are in is left out, with **Share this pane**. Files or another tool in
+  a shared pane does not end it: sharing waits until its terminal shows again.
+- **Accents and other scripts** (desktop): letters composed from several keys (`é`, `ñ`,
+  Chinese, Japanese) and text that other programs type for you go into terminals and text
+  fields as they are
+- **Splitting asks what goes in the new pane** (desktop): the same host again (press
+  Enter), a shell on this computer, an open tab, or any host or `user@host` you type. Esc
+  closes the pane. Skip the question with **Open in split: right / below** in a host's
+  menu, by dragging a host from the list onto the edge of a pane, or with ⌘Enter
+  (Ctrl+Enter on Linux and Windows) in **Go to**.
 - Scrollback (10,000 lines by default), search, selection, copy and paste with a
   confirmation for multi-line pastes, zoom, clickable URLs
 - Optional copy on select and right-click paste (Settings > Terminal); otherwise a
@@ -19,6 +40,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   open a terminal without saving a host first. The password is asked for, with the
   user filled in. **Save Tab as Host** (File menu; **Save as host...** in the tab's
   menu on the web page) keeps it.
+- **Save a login where you type it.** When a host has no saved login, the sign-in
+  question asks what to do with the one you type: **This host**, **All of** its folder
+  (every host in the folder then uses it) or **Don't save**. It is saved only once it
+  has signed in, so a mistyped password never is. In a server workspace that is all the
+  server needs to check the host and run its scripts, whichever app you added it from.
 - The **Server** tab (View > Server; the **Server** button on the web page) shows
   what runs on the OpnTerm server for you as three cards: **Running
   sessions** ("4 of 20 allowed", with a bar that turns amber one below the limit
@@ -55,8 +81,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   master password is listed with its own switch, and is added the next time you unlock it
   with its password. Each workspace's switch can leave it out. Turning the setting off, or
   changing a master password, removes the saved password. Anyone using your unlocked
-  computer can open the workspaces without the master password. If it can't unlock (macOS
-  may ask once to allow access after an update), the usual password prompt opens.
+  computer can open the workspaces without the master password. If it can't unlock, the
+  usual password prompt opens. After an update it asks for the master password once: macOS
+  lets only the version that saved the password read it, and OpnTerm saves it again then
+  instead of showing macOS's "wants to use your confidential information" question.
 - **On Android**, **Settings** > **Servers** > **Link a server** signs the phone in to your
   OpnTerm server (address, email or user name, password, two-factor code). Its
   workspaces appear as sections of the host list and sync both ways: on unlock, after
@@ -83,6 +111,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   you pinned (long-press a host, **Pin to top**; pins stay on the phone) and what
   needs a look: an update, the networks that are up, servers that are locked or
   offline.
+- With the phone on its side and the keyboard up, the session bar and the status line
+  make way, so the terminal keeps its room above the keys. They come back when the
+  keyboard goes.
 - The phone's **Tools** has two sections. **On a host**: Files, Docker, Services,
   **Host Metrics** and **Tunnels**,
   each opening on a host picked from a **Pick a host** sheet (search by name or
@@ -117,22 +148,18 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   whatever is shown, and a new host or snippet goes to the shown server.
 - **Hosts on Android** (#103): the top bar has the bell (the servers' alerts), Search,
   **Quick connect** (host, port, user, password or key; **Save to my hosts** keeps it,
-  otherwise nothing is saved), **+** and **⋮**: **Select hosts** (connect, move to a
-  folder or workspace, pin, tag or delete several), **Reorder hosts** (arrows on each
+  otherwise nothing is saved), **+** and **⋮**: **Select hosts** (connect, edit
+  several together, move to a folder or workspace, pin or delete them), **Reorder hosts** (arrows on each
   row, in your own order), **Customize list** (address, username, port, tags, feature
   pills, status dot), **Credentials** (saved passwords and keys, with the hosts that use
   them) and **Refresh**. Under it, a filter field with **Filter** (tags, protocol,
-  status, pinned, runs on the server) and **Sort** (name, address, last connected, my
+  status, pinned) and **Sort** (name, address, last connected, my
   order). Folders show as a tree with their colour and icon and, when the server
   monitors their hosts, online/total (`2/3`); a host's row shows its feature pills and
-  the server's status dot. The host editor is full screen: Host (folder or a host to
-  put it under, tags, pin, colour and icon, notes), Connect from (Automatic, This
-  phone, Server), Sign in with (Password, Key, a saved credential, or None), Sudo
-  password, Jump hosts, **Test connection** (connects and signs in, asking nothing: a
-  host key not trusted yet says so), Features, Terminal and keepalive (keepalive,
-  scrollback, font size, session logging, device profile, Start in tmux, Fill sudo
-  password, each inherited until set), Files, Tunnels (port forwards, start as a tunnel),
-  Metrics, Snippets and Network.
+  the server's status dot. The host editor is full screen: the basics first (name,
+  address, sign in, sudo password), then **More settings**, and **Test connection**
+  (connects and signs in, asking nothing: a host key not trusted yet says so). The
+  pencil on a folder's row opens the same editor for the folder.
 - **Search** (the magnifier on Home) finds open sessions, hosts (by name, address, user
   or folder) and snippets (by name or commands) in what the switcher shows: a session
   shows, a host connects, a snippet opens Snippets on it.
@@ -167,7 +194,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   terminal offers the host's **Sudo password** if it has one (set in the host editor,
   for hosts that sign in with a key), else the password it signs in with. Press Enter
   to fill it, or Esc (or just start typing) to enter it yourself. Off by default; works
-  inside tmux too. On the phone it shows as **Fill the sudo password** over the
+  inside tmux too. With the shared keyboard on, Enter fills every pane that asks, each
+  with its own host's password. On the phone it shows as **Fill the sudo password** over the
   terminal. A session the server runs offers only the host's own sudo password.
 - **A host's About** (desktop, web page and phone, synced): **tags** (type one and
   press Enter), a **colour** and an **icon** from a fixed set, **notes**, and **Listed
@@ -188,10 +216,17 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   on that host, e.g. `/var/log` or `~/logs`. Empty: the home folder.
 - **Jump hosts:** after the first (Connect through), more can follow in order (up to
   three in all), each connecting through the one before.
-- **Connect from: Automatic** (hosts of a server workspace): the app checks for 1.5
-  seconds whether it reaches the host (or its first jump host) itself and then
-  connects directly; only otherwise does the server run the session. A browser can't
-  check that, so on the web page such a host connects from the tab.
+- **One editor for hosts and folders** (desktop, web page and Android): the basics come
+  first (name, address, sign in, sudo password); everything else is under **More
+  settings**, with a search. A setting shows the value in force and where it comes from
+  ("From folder Lab"), and one button puts back the folder's.
+- **A folder's settings reach its hosts.** Save a sudo password, a login, a jump host or
+  any other setting on the folder and every host in it uses it, unless the host has its
+  own. The editor says how many hosts inside have their own, and **Use the folder's there
+  too** makes them follow.
+- **Several hosts at once:** pick hosts with Ctrl-click (⌘-click on a Mac), Shift-click or
+  the tick boxes (Android: **⋮** > **Select hosts**) and choose **Edit**. The editor opens
+  empty, and only what you change is saved, to every one of them.
 - Five built-in skins: Default Dark and Default Light (or follow macOS) in the logo's
   iron, copper and patina, Classic (the original cyan look), Copper Circuit (gold
   traces, solder-pad lights and connector tabs on copper brown, an ammeter for traffic)
@@ -231,6 +266,23 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 - Settings > Appearance & highlighting has an editor with a live preview: rules,
   patterns, colours, bold/italic/underline, whole-line rules, new profiles, import and
   export (see [Customizing](CUSTOMIZING.md#highlighting-profiles))
+
+**Undoing an update** (from 0.7.2)
+- **Desktop:** at the first start of another version, OpnTerm first copies its data
+  (hosts, settings, highlighting profiles, skins) to `before-update/` in its data folder;
+  the newest 3 copies stay. **Settings > General > Go back to X.Y.Z** installs that
+  release again, checked against its signature like an update, and puts the copy back.
+  The data from before going back is kept in `before-going-back/`. Updates are then no
+  longer installed by themselves. The first version you can go back to is 0.7.2.
+- **Server:** see [Upgrade, back up and restore](SERVER.md#upgrade-back-up-and-restore).
+  The apps ask before they follow a server that was put back, and keep a copy first.
+- **Android** has no way back: the system refuses an older version over a newer one.
+
+**Network discovery**
+- Each device gets a type and, when the scan can tell, the system it runs. A **Virtual
+  machine** runs on another machine, whatever its system (Linux, Windows); a
+  **Hypervisor** (Proxmox, VMware ESXi) is what runs them. Change a type that is wrong in
+  the device's details.
 
 **Nmap** (desktop)
 - The **Nmap** icon in the bar on the left, or **Scan with nmap** in the right-click menu
@@ -286,7 +338,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   and not checked, and how many need attention) and then a card per host (or a table
   that scrolls sideways, the host column pinned). A host that needs attention says why
   on its own card, and its dot in the sidebar turns orange. Hosts the server can't
-  check yet say why.
+  check yet say why; one with no saved login has a button to save it.
 - Every host gets a quick up/down check (30 s by default). SSH hosts also run one
   read-only command every 60 s that reads CPU, memory, disks and Docker containers;
   it never uses sudo and changes nothing. Turn this off per host or folder (host
@@ -367,7 +419,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 **Snippets**
 - A Snippets panel on the right (⌥⌘S, or View > Snippets) with the commands you send
   often. Send to this pane, to the panes the **Shared keyboard** button in the tab row is sharing
-  with (**Shared (n)**), or to all tabs; sending to
+  with (**Shared (n)**, picked for you while the shared keyboard is on), or to all tabs; sending to
   several tabs asks first, and disconnected tabs are skipped and reported
   ("Sent to 2 of 3 tabs (1 disconnected)")
 - `{name}` in a snippet asks for a value before sending (`int {port}`). Other braces,
@@ -507,8 +559,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   `today`) and a search. When the user may not read the whole system journal, the log
   is read through sudo with the host's sudo password. **Unit file** shows `systemctl
   cat`, read only.
-- It runs over SSH with nothing installed on the host, from the device or from the
-  server as the host's **Connect from** says (the sudo password then passes through the
+- It runs over SSH with nothing installed on the host, from the device, or from the
+  server for a host of a server workspace (the sudo password then passes through the
   server, which does not keep it). A host without systemd says so.
 
 **Docker** (#106)
@@ -532,8 +584,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 - **Images**, **Volumes** and **Networks**: each with its size (images and volumes)
   and the containers that use it; unused ones are marked, and **Prune unused** removes
   them (asks first).
-- It runs over SSH with the `docker` command, from the device or from the server as
-  the host's **Connect from** says. A user who may not use Docker is told so; with the
+- It runs over SSH with the `docker` command, from the device, or from the server
+  for a host of a server workspace. A user who may not use Docker is told so; with the
   host's **Sudo password** saved, it runs `docker` through sudo instead (the password
   is given to sudo on its input; in Shell, sudo asks for it in the terminal). A host
   without Docker says so.
@@ -578,7 +630,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   included: `send("show running-config")` types a command into a terminal session and
   returns its output once the prompt is back (pages are turned, a changed prompt such
   as `(config)#` is followed); `write_file(name, text)` saves a file; `print` adds to
-  the log; `host.name`, `host.address` and `params.<name>` are there. Rhai here has
+  the log; `host.name`, `host.address` and `params.<name>` are there. `enable()` goes
+  to the switch's privileged mode with the host's saved sudo password, and `config()`
+  returns its whole config by its device type, without pages and lines that change
+  each time (#161). Rhai here has
   functions (`fn`) but no closures, `import` or clock, and its integers are 64-bit.
   The files go in
   `~/OpnTerm Runs/<script> <date>/` on the desktop, are offered as downloads on the
@@ -593,6 +648,31 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   them: `run-history.json` in the data folder on the desktop and the phone, sealed
   with the account key in the browser. Runs on hosts of a server workspace also go to
   the account's run history (#108, below).
+
+**Save switch configs** (#161)
+- **Save config** in a switch's menu, or **Save configs…** in a folder's for every
+  switch in it and in the folders inside, reads each one's running config and saves it
+  where you chose (desktop and web page). It runs like any script, so **Runs** shows
+  each switch's result, and **Run again** saves them again. The first time, it leads
+  you to the setting below.
+- **Save configs to** in a host's or a folder's settings, under Terminal: a backup
+  destination, a folder in it and a file name, such as `Switch Configs/ATS` and
+  `{host} {date}.cfg` (`{host}`, `{folder}`, `{date}`, `{time}`; the example under it
+  shows the result). Set on a folder, it works for every switch in it.
+- A switch that needs an **enable password** uses the host's or the folder's **Sudo
+  password**.
+- A config that is the same as the last one saved is not saved again: the run says
+  "Unchanged since" and when. Times and counters that change on every read are left
+  out of the file.
+- Works for **Cisco IOS** and **UniFi EdgeSwitch**. A folder saves the hosts whose
+  **Device type** is set to one of those, on the host or on a folder; on a single host
+  it works with Auto-detect too. A config that comes back incomplete, or as an error,
+  is never saved.
+- The config and the passwords are not shown in the run and not kept in its history.
+  The files themselves are plain text and hold password hashes and community names, so
+  keep them somewhere private.
+- The web page saves to SFTP destinations; for a share or a folder on a computer it
+  offers each config as a download.
 
 **Backup destinations** (#21)
 - A place that **Send and save output** and **Runs** save files to (on the phone,
@@ -747,11 +827,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   with **Import file** or **Paste** (OpenSSH, PEM or PKCS#8, with its passphrase). The
   key is kept in your vault with the host, and syncs like its password. Editing the host
   keeps its key (one made on the desktop or the web too) unless you choose Password.
-- **Hosts of a server workspace** run on the server unless **Connect from** says
-  otherwise (desktop, web page and Android): the session runs on the server, which keeps it
+- **Hosts of a server workspace** go through the server (desktop, web page and
+  Android): the session runs on the server, which keeps it
   going while the phone sleeps or changes network, and connecting again (Reconnect)
-  attaches to it. The terminal's title says **On the server**. When the server can't
-  run it (sessions off there, a password asked every time), the phone connects itself
+  attaches to it. **When the shell exits** and **When the connection drops** work as for
+  any other host. When the server can't
+  run it (it is out of reach, or a password is asked every time), the phone connects itself
   and says why.
 - **Closing a tab that runs on the server** (desktop, web page and Android): Settings >
   Terminal > **When I close a server tab** is **End the session** (the default),
@@ -778,7 +859,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   (files). The Files tab is a file manager for the server: a folder tree, Back /
   Forward / Up, a clickable path (or type one), search, sort by name, size or date,
   a grid of icons or a list (links show where they point), and a right-click menu.
-  Select several items with ⌘-click or Shift-click (Ctrl-click on Linux), and drag
+  Select several items by dragging a box around them, with ⌘-click or Shift-click
+  (Ctrl-click on Linux and Windows), or with Ctrl+A, then right-click to act on all of
+  them. Drag
   files or folders from Finder onto the server pane, or onto a folder in it, to upload
   them. Upload and download files or whole folders with progress, new folder or file,
   rename, delete (with a confirmation), hidden files. Upload picks files with the
@@ -786,7 +869,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   side-by-side view with your Mac's folders (remembered).
 - **Compress and Extract** on the server side, on the desktop, the web page and the
   phone (right-click, or long-press on the phone): **Compress...** packs the selected
-  items into a .zip or .tar.gz (one item at a time on the web page); on an archive,
+  items into a .zip or .tar.gz; on an archive,
   **Extract here** or **Extract to "<name>"** unpacks .zip, .tar, .tar.gz, .tar.bz2,
   .tar.xz, .gz, and .7z or .rar when the host has 7z or unrar. They use the host's own
   tools (tar, gzip, zip, unzip, 7z, unrar) and never overwrite: an existing archive or
@@ -951,6 +1034,10 @@ side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side
 | New local tab / close tab | ⌘T / ⌘W |
 | Previous / next tab | ⇧⌘[ / ⇧⌘] |
 | Split right / split down | ⌘D / ⇧⌘D |
+| Go to the pane on that side | ⌥⌘ + arrows |
+| Pane fills the window, and back | ⇧⌘↩ |
+| Shared keyboard on / off | ⌥⌘K |
+| Go to tab 1 to 9 | ⌘1 to ⌘9 |
 | Go to: hosts, tabs, snippets, pages (command palette) | ⌘K |
 | Find in terminal | ⌘F |
 | Open files here (SSH tab) | ⇧⌘O |
@@ -966,6 +1053,9 @@ side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side
 
 On Linux, app shortcuts use Ctrl+Shift (Ctrl+Shift+T new tab, Ctrl+Shift+K go to,
 Ctrl+Shift+0 Dashboard, Ctrl+Shift+, settings) so plain Ctrl keys reach the terminal.
+On Linux and Windows: Ctrl+Shift+arrows go to the pane on that side, Ctrl+Shift+Enter
+makes a pane fill the window, Ctrl+Alt+K turns the shared keyboard on or off, and
+Ctrl+Alt+1 to 9 goes to that tab.
 
 ## Bitwarden SSH agent
 

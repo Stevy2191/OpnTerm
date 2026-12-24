@@ -4,8 +4,8 @@ use crate::algorithms::AlgorithmPolicy;
 use crate::ids::SnippetId;
 use crate::ids::{CredentialId, FolderId, HostId, NetworkId};
 use crate::model::{
-    Credential, CredentialChoice, CredentialKind, DeviceProfile, Folder, Host, HostSettings,
-    Inheritable, OnDrop, OnExit, Route, Workspace, WorkspaceKind,
+    ConfigSave, Credential, CredentialChoice, CredentialKind, DeviceProfile, Folder, Host,
+    HostSettings, Inheritable, OnDrop, OnExit, Route, Workspace, WorkspaceKind,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +59,7 @@ pub struct EffectiveSettings {
     pub on_drop: Sourced<OnDrop>,
     pub on_exit: Sourced<OnExit>,
     pub startup_snippet: Sourced<Option<SnippetId>>,
+    pub config_save: Sourced<Option<ConfigSave>>,
     pub su_autofill: Sourced<bool>,
     pub status_check_secs: Sourced<Option<u32>>,
     pub main_mount: Sourced<Option<String>>,
@@ -91,6 +92,7 @@ pub enum InheritField {
     OnDrop,
     OnExit,
     StartupSnippet,
+    ConfigSave,
     SuAutofill,
     StatusCheckSecs,
     MainMount,
@@ -129,6 +131,23 @@ fn pick<T: Clone>(
         }
     }
     // The last layer is always the app defaults, which set every field.
+    unreachable!("app defaults set every inheritable field")
+}
+
+/// Whether a password is offered when sudo asks: the nearest layer that
+/// says anything decides. One with a saved sudo password offers it.
+fn offer_sudo(layers: &[(&HostSettings, Source)]) -> Sourced<bool> {
+    for (s, source) in layers {
+        let value = match &s.sudo_autofill {
+            _ if s.about.sudo_password.is_some() => true,
+            Inheritable::Value(v) => *v,
+            Inheritable::Inherit => continue,
+        };
+        return Sourced {
+            value,
+            source: *source,
+        };
+    }
     unreachable!("app defaults set every inheritable field")
 }
 
@@ -175,7 +194,10 @@ pub fn resolve(
         credential: resolve_credential(&layers, credentials),
         device_profile: pick(&layers, |s| &s.device_profile),
         route: match workspace.kind {
-            WorkspaceKind::Server { .. } => pick(&layers, |s| &s.route),
+            WorkspaceKind::Server { .. } => Sourced {
+                value: Route::ViaServer,
+                source: Source::App,
+            },
             // No server to go through.
             WorkspaceKind::Local => Sourced {
                 value: Route::Direct,
@@ -188,7 +210,7 @@ pub fn resolve(
         font_size: pick(&layers, |s| &s.font_size),
         log_session: pick(&layers, |s| &s.log_session),
         tmux: pick(&layers, |s| &s.tmux),
-        sudo_autofill: pick(&layers, |s| &s.sudo_autofill),
+        sudo_autofill: offer_sudo(&layers),
         metrics: pick(&layers, |s| &s.metrics),
         jump_host: pick(&layers, |s| &s.jump_host),
         proxy_command: pick(&layers, |s| &s.proxy_command),
@@ -201,6 +223,7 @@ pub fn resolve(
         on_drop: pick(&layers, |s| &s.on_drop),
         on_exit: pick(&layers, |s| &s.on_exit),
         startup_snippet: pick(&layers, |s| &s.startup_snippet),
+        config_save: pick(&layers, |s| &s.config_save),
         su_autofill: pick(&layers, |s| &s.su_autofill),
         status_check_secs: pick(&layers, |s| &s.status_check_secs),
         main_mount: pick(&layers, |s| &s.main_mount),
@@ -210,13 +233,11 @@ pub fn resolve(
     }
 }
 
-/// Whether `host` connects from the server (its Connect from): always, or
-/// (Automatic) when the device can't reach it by itself. `e`: from
-/// [`resolve`]. What the server can't run connects from the device anyway:
+/// Whether the hosts of `workspace` connect through its server. What the
+/// server can't run connects from the device anyway:
 /// [`crate::hub_target::server_runs`].
-pub fn through_server(host: &Host, e: &EffectiveSettings, workspace: &Workspace) -> bool {
+pub fn through_server(workspace: &Workspace) -> bool {
     matches!(workspace.kind, WorkspaceKind::Server { .. })
-        && (host.settings.about.automatic || e.route.value == Route::ViaServer)
 }
 
 /// The mounts and filesystem types `host` never alerts on: its own list,
@@ -284,6 +305,13 @@ pub fn sudo_password(host: &Host, chain: &[&Folder]) -> Option<crate::secret::Se
         .find_map(|s| s.about.sudo_password.clone())
 }
 
+/// Whose sudo password [`sudo_password`] gives: the host's or a folder's.
+pub fn sudo_password_source(host: &Host, chain: &[&Folder]) -> Option<Source> {
+    std::iter::once((&host.settings, Source::Host))
+        .chain(chain.iter().map(|f| (&f.defaults, Source::Folder(f.id))))
+        .find_map(|(s, source)| s.about.sudo_password.is_some().then_some(source))
+}
+
 /// [`sudo_password`] for a host among all of its workspace's `folders`.
 pub fn sudo_password_in(host: &Host, folders: &[Folder]) -> Option<crate::secret::Secret> {
     sudo_password(host, &folder_chain(folders, host.folder))
@@ -326,6 +354,7 @@ pub fn clear_override(host: &mut Host, field: InheritField) {
         InheritField::OnDrop => s.on_drop = Inheritable::Inherit,
         InheritField::OnExit => s.on_exit = Inheritable::Inherit,
         InheritField::StartupSnippet => s.startup_snippet = Inheritable::Inherit,
+        InheritField::ConfigSave => s.config_save = Inheritable::Inherit,
         InheritField::SuAutofill => s.su_autofill = Inheritable::Inherit,
         InheritField::StatusCheckSecs => s.status_check_secs = Inheritable::Inherit,
         InheritField::MainMount => s.main_mount = Inheritable::Inherit,

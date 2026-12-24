@@ -118,6 +118,8 @@ pub(crate) struct AboutForm {
     /// "Files open in" (#103).
     pub files_path: RwSignal<String>,
     pub sudo: NodeRef<html::Input>,
+    /// Something is typed in it.
+    pub sudo_typed: RwSignal<bool>,
 }
 
 impl AboutForm {
@@ -128,6 +130,7 @@ impl AboutForm {
             notes: RwSignal::new(about.notes.clone()),
             files_path: RwSignal::new(about.files_path.clone().unwrap_or_default()),
             sudo: NodeRef::new(),
+            sudo_typed: RwSignal::new(false),
         }
     }
 
@@ -166,6 +169,7 @@ impl AboutForm {
         if let Some(i) = self.sudo.try_get_untracked().flatten() {
             i.set_value("");
         }
+        let _ = self.sudo_typed.try_set(false);
     }
 }
 
@@ -388,30 +392,30 @@ pub(crate) fn notes_row(f: AboutForm) -> impl IntoView {
     }
 }
 
-/// The sudo password field and its Remove.
-pub(crate) fn sudo_password_field(f: AboutForm) -> impl IntoView {
+/// The sudo password field. `above`: a folder has one, used until another
+/// is typed.
+pub(crate) fn sudo_password_field(f: AboutForm, above: Signal<bool>) -> impl IntoView {
     let saved = move || f.about.with(|a| a.sudo_password.is_some());
     view! {
         <label class="bare">
             <span class="sr-only">"Sudo password"</span>
             <input
                 type="password"
+                class="he-wide"
                 autocomplete="new-password"
                 node_ref=f.sudo
+                on:input=move |ev| f.sudo_typed.set(!event_target_value(&ev).is_empty())
                 placeholder=move || {
-                    if saved() { "Leave empty to keep the saved one" } else { "Sudo password" }
+                    if saved() {
+                        "Saved. Type to replace it."
+                    } else if above.get() {
+                        "From the folder. Type to change."
+                    } else {
+                        "Sudo password"
+                    }
                 }
             />
         </label>
-        <Show when=saved>
-            <button
-                type="button"
-                class="secondary"
-                on:click=move |_| f.about.update(|a| a.sudo_password = None)
-            >
-                "Remove"
-            </button>
-        </Show>
     }
 }
 

@@ -50,7 +50,13 @@ pub struct Policy {
     allow: Vec<Cidr>,
     deny: Vec<Cidr>,
     built_in: Vec<Cidr>,
+    /// This server's own addresses (never the networks they are on).
+    own: Vec<Cidr>,
 }
+
+/// The one port of the server's own machine it connects to: its SSH, which
+/// asks for a login. Anything else there may trust its own machine.
+const OWN_SSH: u16 = 22;
 
 impl Policy {
     /// `own`: this server's addresses and (in a container) networks.
@@ -59,17 +65,30 @@ impl Policy {
             .iter()
             .map(|s| Cidr::parse(s).expect("valid built-in CIDR"))
             .collect();
-        built_in.extend(own);
+        let full = |c: &Cidr| c.prefix == if c.addr.is_ipv4() { 32 } else { 128 };
+        let (own, networks): (Vec<Cidr>, Vec<Cidr>) = own.into_iter().partition(full);
+        built_in.extend(networks);
         Policy {
             allow: config.allow.clone(),
             deny: config.deny.clone(),
             built_in,
+            own,
         }
+    }
+
+    /// [`Policy::refuses`], for a connection to `port`: a host that is the
+    /// server's own machine can be signed in to over SSH.
+    pub fn refuses_at(&self, ip: IpAddr, port: u16) -> Option<String> {
+        self.check(ip, port == OWN_SSH)
     }
 
     /// `None` if the relay may connect to `ip`, else why not (shown to the
     /// user, so it names only the address they asked for).
     pub fn refuses(&self, ip: IpAddr) -> Option<String> {
+        self.check(ip, false)
+    }
+
+    fn check(&self, ip: IpAddr, own_ssh: bool) -> Option<String> {
         let ip = match ip {
             IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
             v4 => v4,
@@ -90,8 +109,14 @@ impl Policy {
             return (!self.allow.iter().any(|c| c.contains(ip)))
                 .then(|| format!("the server's admin allows connections only to some networks, and {ip} is not in them"));
         }
-        hits(&self.built_in)
-            .then(|| format!("{ip} is the server itself or a network only the server can reach"))
+        if hits(&self.built_in) {
+            return Some(format!(
+                "{ip} is the server itself or a network only the server can reach"
+            ));
+        }
+        (hits(&self.own) && !own_ssh).then(|| {
+            format!("{ip} is the server itself, which it connects to over SSH on port 22 only")
+        })
     }
 }
 
@@ -214,6 +239,39 @@ mod tests {
         ] {
             assert_eq!(p.refuses(ip(ok)), None, "{ok}");
         }
+    }
+
+    #[test]
+    fn the_servers_own_machine_is_reached_over_ssh_only() {
+        // Its address, and as in a container the network it is on.
+        let own = ["192.168.1.5/32", "172.18.0.5/32", "172.18.0.0/16"]
+            .map(|s| Cidr::parse(s).unwrap())
+            .to_vec();
+        let p = Policy::new(&RelayConfig::default(), own.clone());
+        assert_eq!(p.refuses_at(ip("192.168.1.5"), 22), None);
+        assert_eq!(p.refuses_at(ip("::ffff:192.168.1.5"), 22), None);
+        for port in [23, 80, 443, 2375, 8740] {
+            assert!(
+                p.refuses_at(ip("192.168.1.5"), port).is_some(),
+                "port {port}"
+            );
+        }
+        // Scans and anything without a port still leave it alone.
+        assert!(p.refuses(ip("192.168.1.5")).is_some());
+        // A container's private network and loopback stay closed.
+        for bad in ["172.18.0.5", "172.18.0.1", "127.0.0.1", "::1"] {
+            assert!(p.refuses_at(ip(bad), 22).is_some(), "{bad}");
+        }
+        // The admin's lists still win.
+        let cfg = RelayConfig {
+            deny: vec![Cidr::parse("192.168.1.5").unwrap()],
+            ..RelayConfig::default()
+        };
+        assert!(
+            Policy::new(&cfg, own)
+                .refuses_at(ip("192.168.1.5"), 22)
+                .is_some()
+        );
     }
 
     #[test]

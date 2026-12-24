@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use opnterm_core::serial::{DataBits, FlowControl, Parity, SerialControl, SerialLine, StopBits};
 use opnterm_core::session::{CloseReason, SessionEvent, SessionHandle, SessionInput};
-use tokio::sync::mpsc::{self, error::TryRecvError};
+use tokio::sync::{
+    mpsc::{self, error::TryRecvError},
+    watch,
+};
 
 /// How long one read waits: also the longest a key press waits.
 const READ_WAIT: Duration = Duration::from_millis(10);
@@ -30,6 +33,9 @@ pub struct SerialSession {
     pub session: SessionHandle,
     /// Send Break and the line's settings, while the session runs.
     pub control: mpsc::Sender<SerialControl>,
+    /// How the line is set. Told after every [`SerialControl::SetLine`],
+    /// also when the port refused it and kept the line it had.
+    pub line: watch::Receiver<SerialLine>,
 }
 
 /// Why a port did not open, in words for the user.
@@ -168,15 +174,17 @@ fn start(port: impl Port + 'static, line: SerialLine) -> io::Result<SerialSessio
     let (event_tx, events) = mpsc::channel(256);
     let (input, input_rx) = mpsc::channel(64);
     let (control, control_rx) = mpsc::channel(8);
+    let (line_tx, line_rx) = watch::channel(line.clone());
     std::thread::Builder::new()
         .name("serial".into())
         .spawn(move || {
-            let reason = run(port, line, &event_tx, input_rx, control_rx);
+            let reason = run(port, line, &event_tx, input_rx, control_rx, &line_tx);
             let _ = event_tx.blocking_send(SessionEvent::Closed { reason });
         })?;
     Ok(SerialSession {
         session: SessionHandle { events, input },
         control,
+        line: line_rx,
     })
 }
 
@@ -186,6 +194,7 @@ fn run(
     events: &mpsc::Sender<SessionEvent>,
     mut input: mpsc::Receiver<SessionInput>,
     mut control: mpsc::Receiver<SerialControl>,
+    set: &watch::Sender<SerialLine>,
 ) -> CloseReason {
     // What is typed, cut after each Enter, as it goes out.
     let mut waiting: VecDeque<Outgoing> = VecDeque::new();
@@ -226,16 +235,16 @@ fn run(
         while let Ok(c) = control.try_recv() {
             let done = match c {
                 SerialControl::Break => send_break(&mut port),
-                SerialControl::SetLine(new) => match port.set_line(&new) {
-                    Ok(()) => {
+                SerialControl::SetLine(new) => {
+                    let done = port.set_line(&new);
+                    if done.is_ok() {
                         line = new;
-                        Ok(())
-                    }
-                    Err(e) => {
+                    } else {
                         let _ = port.set_line(&line);
-                        Err(e)
                     }
-                },
+                    set.send_replace(line.clone());
+                    done
+                }
             };
             if let Err(e) = done {
                 let said = format!("\r\n[The serial port refused: {e}]\r\n");
@@ -502,6 +511,9 @@ mod tests {
             panic!("closed");
         };
         assert!(String::from_utf8_lossy(&said).contains("no such speed"));
+        // Whoever asked hears which speed it has.
+        assert!(s.line.has_changed().unwrap());
+        assert_eq!(s.line.borrow_and_update().speed, 115_200);
         // Back on the line that worked.
         until("put back", || {
             port.did.lock().unwrap().last().map(|d| d.1.clone()) == Some(Did::Line(115_200))

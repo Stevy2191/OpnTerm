@@ -126,6 +126,7 @@ pub fn router(state: State) -> Router {
         )
         .route(paths::ADMIN_UPDATE, get(update::status))
         .route(paths::ADMIN_UPDATE_RUN, post(update::run))
+        .route(paths::ADMIN_UPDATE_ROLLBACK, post(update::rollback))
         .route(
             paths::ADMIN_BACKUP,
             get(backup::status).put(backup::set_settings),
@@ -195,10 +196,6 @@ pub fn router(state: State) -> Router {
         )
         .route(paths::METRICS, get(sessions::monitor::latest))
         .route("/v1/metrics/{host}", get(sessions::monitor::history))
-        .route(
-            "/v1/admin/users/{id}/server-sessions",
-            axum::routing::put(sessions::set_allowed),
-        )
         // Network discovery.
         .route(paths::DISCOVERY, get(discovery::status))
         .route(
@@ -253,10 +250,6 @@ pub fn router(state: State) -> Router {
             get(discovery::switches::topology),
         )
         .route(paths::ADMIN_DISCOVERY_LOG, get(discovery::read_log))
-        .route(
-            "/v1/admin/users/{id}/discovery",
-            put(discovery::set_allowed),
-        )
         .route(
             paths::SYNC_ITEMS,
             get(sync::pull)

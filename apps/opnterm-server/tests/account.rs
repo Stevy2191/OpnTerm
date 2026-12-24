@@ -320,8 +320,12 @@ async fn admin_with(s: &Server) {
                 update_check: Some(false),
                 // A new server lets new accounts use server sessions.
                 server_sessions_new_accounts: Some(true),
-                // And discovery's switches (on, not shared, no schedules).
-                discovery: Some(Default::default()),
+                // And discovery's switches, as an older app shows them.
+                discovery: Some(opnterm_proto::discovery::Settings {
+                    enabled: true,
+                    shared_inventory: false,
+                    scheduled_scans: true,
+                }),
                 // And how long "Remember me" lasts (the default).
                 remember_days: Some(opnterm_proto::REMEMBER_DAYS_DEFAULT),
                 // And monitoring (on unless an admin turned it off).

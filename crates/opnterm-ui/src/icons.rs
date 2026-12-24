@@ -58,6 +58,9 @@ pub fn credential_kind(k: &opnterm_core::model::CredentialKind) -> &'static [u8]
 }
 
 /// The shared keyboard (the tab row's button and the pane badges).
+/// A pane filling the window, and back.
+pub const FILL: &[u8] = include_bytes!("../assets/icons/layout/fill.svg");
+pub const UNFILL: &[u8] = include_bytes!("../assets/icons/layout/unfill.svg");
 pub const KEYBOARD: &[u8] = include_bytes!("../assets/icons/keyboard.svg");
 
 /// The padlock of the Dashboard's locked state.

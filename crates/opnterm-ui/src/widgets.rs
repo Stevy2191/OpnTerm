@@ -408,10 +408,32 @@ pub fn dropdown(
 }
 
 /// A hover tooltip with one or more lines of text.
-pub struct Tooltip(Vec<SharedString>);
+pub struct Tooltip {
+    lines: Vec<SharedString>,
+    /// When it was made and where the pointer was, for [`crate::tips`].
+    built: std::time::Instant,
+    pointer: (f32, f32),
+}
+
+impl Tooltip {
+    fn view(lines: Vec<SharedString>, window: &Window, cx: &mut App) -> gpui::AnyView {
+        crate::tips::made(cx);
+        let at = window.mouse_position();
+        let tip = Tooltip {
+            lines,
+            built: std::time::Instant::now(),
+            pointer: (f32::from(at.x), f32::from(at.y)),
+        };
+        gpui::AppContext::new(cx, |_| tip).into()
+    }
+}
 
 impl gpui::Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        // Not over what a click or a shortcut just opened (#141).
+        if !crate::tips::may_show(crate::tips::last(cx), self.built, self.pointer) {
+            return div();
+        }
         let theme = Theme::get(cx);
         div()
             .px(px(8.0))
@@ -425,18 +447,18 @@ impl gpui::Render for Tooltip {
             .text_size(px(12.0))
             .flex()
             .flex_col()
-            .children(self.0.iter().cloned().map(|l| div().child(l)))
+            .children(self.lines.iter().cloned().map(|l| div().child(l)))
     }
 }
 
 /// For `.tooltip(...)`: shows `text` on hover.
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
     let text = text.into();
-    move |_, cx| gpui::AppContext::new(cx, |_| Tooltip(vec![text.clone()])).into()
+    move |window, cx| Tooltip::view(vec![text.clone()], window, cx)
 }
 
 /// [`tooltip`] with each of `lines` on a line of its own.
 pub fn tooltip_lines(lines: Vec<String>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView {
     let lines: Vec<SharedString> = lines.into_iter().map(SharedString::from).collect();
-    move |_, cx| gpui::AppContext::new(cx, |_| Tooltip(lines.clone())).into()
+    move |window, cx| Tooltip::view(lines.clone(), window, cx)
 }

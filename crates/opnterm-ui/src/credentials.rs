@@ -29,7 +29,6 @@ use opnterm_state::{
 
 use crate::connector::ConnectorHandle;
 use crate::dialogs::{ConfirmDialog, Dismissed};
-use crate::folder_panel::FolderPanel;
 use crate::host_editor::HostEditor;
 use crate::icons::{credential_kind, icon};
 use crate::modal::ModalLayer;
@@ -393,7 +392,8 @@ impl Render for CredentialsView {
             .border_color(theme.border)
             .child(header);
         if workspaces.len() > 1 {
-            let mut switcher = segments(&theme);
+            // Names as long as an email address go on a line of their own.
+            let mut switcher = segments(&theme).flex_wrap();
             for (i, (id, name, unlocked)) in workspaces.iter().enumerate() {
                 let id = *id;
                 let seg = segment(
@@ -402,7 +402,12 @@ impl Render for CredentialsView {
                     id == self.workspace,
                     *unlocked,
                     &theme,
-                );
+                )
+                .flex_auto()
+                .min_w_0()
+                .max_w_full()
+                .overflow_hidden()
+                .text_ellipsis();
                 switcher = switcher.child(if *unlocked {
                     seg.on_click(cx.listener(move |this, _, _, cx| this.set_workspace(id, cx)))
                 } else {
@@ -518,18 +523,8 @@ impl Render for CredentialsView {
             list = list.child(caption("No credential matches.", &theme).px(px(4.0)));
         }
         let left = left
-            .child(
-                div()
-                    .h(px(32.0))
-                    .flex()
-                    .items_center()
-                    .px(px(10.0))
-                    .rounded(px(8.0))
-                    .bg(theme.bg_input)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(div().flex_1().min_w_0().child(self.search.clone())),
-            )
+            // The field draws its own box.
+            .child(self.search.clone())
             .child(chips)
             .child(list)
             .child(help("Synced to all your devices, encrypted. Your server can read them to connect for you.", &theme).px(px(4.0)));
@@ -716,7 +711,7 @@ impl Render for CredentialsView {
                                 chip.cursor_pointer()
                                     .hover(|s| s.bg(theme.bg_panel))
                                     .on_click(move |_, _, cx| {
-                                        FolderPanel::show(data.clone(), modals.clone(), w, f, cx)
+                                        HostEditor::show_folder(data.clone(), modals.clone(), w, f, cx)
                                     })
                             }
                             DefaultFor::Workspace => chip,
@@ -1443,19 +1438,6 @@ fn form_row(label: &str, control: impl IntoElement, theme: &Theme) -> gpui::Div 
     detail_row(label, theme).child(div().flex_1().min_w_0().child(control))
 }
 
-fn text_box(field: &Entity<TextField>, theme: &Theme) -> gpui::Div {
-    div()
-        .flex()
-        .items_center()
-        .min_h(px(32.0))
-        .px(px(10.0))
-        .rounded(px(8.0))
-        .bg(theme.bg_input)
-        .border_1()
-        .border_color(theme.border)
-        .child(div().flex_1().min_w_0().child(field.clone()))
-}
-
 impl Render for CredentialDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
@@ -1481,7 +1463,7 @@ impl Render for CredentialDialog {
         let secret: gpui::Div = match self.sign_in {
             SignInKind::Password => div().child(form_row(
                 "Password",
-                text_box(&self.password, &theme),
+                self.password.clone(),
                 &theme,
             )),
             SignInKind::Key => div()
@@ -1492,7 +1474,7 @@ impl Render for CredentialDialog {
                 ))
                 .child(form_row(
                     "Passphrase",
-                    text_box(&self.key_passphrase, &theme),
+                    self.key_passphrase.clone(),
                     &theme,
                 )),
             SignInKind::Agent => div()
@@ -1503,14 +1485,14 @@ impl Render for CredentialDialog {
                         .flex_row()
                         .items_center()
                         .gap(px(8.0))
-                        .child(div().flex_1().child(text_box(&self.socket, &theme)))
+                        .child(div().flex_1().child(self.socket.clone()))
                         .child(
                             button("detect", "Detect Bitwarden agent", ButtonKind::Secondary, &theme)
                                 .on_click(cx.listener(|this, _, _, cx| this.detect(cx))),
                         ),
                     &theme,
                 ))
-                .child(form_row("Key", text_box(&self.key_hint, &theme), &theme))
+                .child(form_row("Key", self.key_hint.clone(), &theme))
                 .children(self.message.clone().map(|(ok, m)| {
                     div().pt(px(8.0)).child(if ok {
                         div().text_size(px(12.0)).text_color(theme.success).child(m)
@@ -1550,27 +1532,20 @@ impl Render for CredentialDialog {
                         .pb(px(12.0))
                         .max_h(px(520.0))
                         .overflow_y_scroll()
-                        .child(form_row("Name", text_box(&self.name, &theme), &theme))
+                        .child(form_row("Name", self.name.clone(), &theme))
                         .child(form_row(
                             "Username",
                             div()
                                 .flex()
                                 .flex_col()
-                                .child(text_box(&self.username, &theme))
+                                .child(self.username.clone())
                                 .child(help("Add a domain for Windows hosts.", &theme).mt(px(4.0))),
                             &theme,
                         ))
-                        .child(form_row("Domain", text_box(&self.domain, &theme), &theme))
+                        .child(form_row("Domain", self.domain.clone(), &theme))
                         .child(form_row("Signs in with", kinds, &theme))
                         .child(secret)
-                        .child(form_row(
-                            "Notes",
-                            text_box(&self.notes, &theme)
-                                .h(px(64.0))
-                                .items_start()
-                                .py(px(6.0)),
-                            &theme,
-                        ))
+                        .child(form_row("Notes", self.notes.clone(), &theme))
                         .children(
                             self.errors
                                 .iter()

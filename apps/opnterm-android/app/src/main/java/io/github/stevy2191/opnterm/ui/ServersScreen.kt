@@ -142,6 +142,7 @@ fun ServersScreen(state: AppState) {
                     onSignOut = { state.signOutServer(s.id) },
                     onRemove = { removing = s },
                     onHandOver = { state.askHandOverAgain(s.id) },
+                    onFollow = { state.askWentBackAgain(s.id) },
                 )
             }
         }
@@ -196,6 +197,7 @@ private fun ServerCard(
     onSignOut: () -> Unit,
     onRemove: () -> Unit,
     onHandOver: () -> Unit,
+    onFollow: () -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -232,6 +234,7 @@ private fun ServerCard(
                 )
             }
             s.error?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            if (s.canFollow) TextButton(onClick = onFollow) { Text("Choose\u2026") }
             s.handOverNote?.let {
                 Text(
                     it,
@@ -300,7 +303,7 @@ private fun LinkDialog(state: AppState, startUrl: String, startLogin: String, on
         code = ""
         if (linked) onClose() else stage = LinkStage.Code
     }
-    AlertDialog(
+    FormDialog(
         onDismissRequest = close,
         title = {
             Text(
@@ -428,7 +431,7 @@ private fun UnlockServerDialog(state: AppState, s: ServerInfo, onClose: () -> Un
     val error by state.error.collectAsStateWithLifecycle()
     var password by remember { mutableStateOf("") }
     val go = { state.unlockServer(s.id, password) { onClose() } }
-    AlertDialog(
+    FormDialog(
         onDismissRequest = { state.clearError(); onClose() },
         title = { Text("Unlock ${s.email}") },
         text = {

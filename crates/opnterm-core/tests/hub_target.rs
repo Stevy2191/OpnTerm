@@ -182,7 +182,7 @@ fn hosts_the_server_cant_run_say_why() {
         s.credentials[0].kind = kind;
         why(&h, &s)
     };
-    let asks = "web asks for its login when connecting";
+    let asks = "web has no saved login";
     assert!(with(CredentialKind::AskEveryTime).contains(asks));
     let mut lone = h.clone();
     lone.settings.credential = CredentialChoice::Inherit;

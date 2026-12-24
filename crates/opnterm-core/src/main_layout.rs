@@ -11,6 +11,9 @@ pub const DRAWER: f32 = 280.0;
 pub const TAB_ROW: f32 = 36.0;
 pub const STATUS_BAR: f32 = 24.0;
 pub const PANE_GAP: f32 = 6.0;
+/// The smallest a pane can be made, and be split into.
+pub const PANE_MIN_W: f32 = 220.0;
+pub const PANE_MIN_H: f32 = 110.0;
 pub const PANE_RADIUS: f32 = 8.0;
 pub const PANE_HEADER: f32 = 24.0;
 
@@ -56,6 +59,23 @@ impl Drawer {
 
     pub fn on_terminal_focus(&mut self) {
         self.open = false;
+    }
+
+    /// A page opens (a shortcut, a menu, the rail): the drawer would cover
+    /// it. Returns whether it was open.
+    pub fn on_page(&mut self) -> bool {
+        std::mem::take(&mut self.open)
+    }
+
+    /// Escape: `busy` when something in the drawer took it (a menu, a
+    /// selection, a search), else it closes the drawer. Returns whether the
+    /// key was the drawer's.
+    pub fn on_escape(&mut self, busy: bool) -> bool {
+        let was = self.open;
+        if !busy {
+            self.open = false;
+        }
+        was
     }
 
     /// Hosts toggles the drawer; any other rail item closes it.

@@ -3,7 +3,7 @@ use opnterm_core::host_editor::*;
 use opnterm_core::inherit::{InheritField, Source, folder_chain, resolve};
 use opnterm_core::model::{Folder, Host, Workspace};
 
-const ALL_FIELDS: [InheritField; 28] = [
+const ALL_FIELDS: [InheritField; 29] = [
     InheritField::Credential,
     InheritField::DeviceProfile,
     InheritField::Route,
@@ -26,6 +26,7 @@ const ALL_FIELDS: [InheritField; 28] = [
     InheritField::OnDrop,
     InheritField::OnExit,
     InheritField::StartupSnippet,
+    InheritField::ConfigSave,
     InheritField::SuAutofill,
     InheritField::StatusCheckSecs,
     InheritField::MainMount,
@@ -72,6 +73,7 @@ fn every_inherit_field_has_a_row() {
             | InheritField::OnDrop
             | InheritField::OnExit
             | InheritField::StartupSnippet
+            | InheritField::ConfigSave
             | InheritField::SuAutofill
             | InheritField::StatusCheckSecs
             | InheritField::MainMount
@@ -80,7 +82,10 @@ fn every_inherit_field_has_a_row() {
             | InheritField::SerialLine => {}
         }
         let n = rows().iter().filter(|r| r.field == Some(f)).count();
-        assert_eq!(n, 1, "{f:?} is on {n} rows");
+        // Where a connection starts is not a setting any more: a server
+        // workspace's hosts go through the server, the others do not.
+        let want = usize::from(f != InheritField::Route);
+        assert_eq!(n, want, "{f:?} is on {n} rows");
     }
 }
 
@@ -101,20 +106,91 @@ fn rows_are_unique_and_grouped_in_section_order() {
 }
 
 #[test]
-fn section_labels() {
+fn the_basics_come_first_and_are_few() {
     let l: Vec<_> = Section::ALL.iter().map(|s| s.label()).collect();
     assert_eq!(
         l,
         [
-            "Connection",
+            "Basics",
             "Look & features",
             "Terminal",
-            "Monitoring",
+            "Connection",
             "Forwarding",
-            "Routing",
+            "Monitoring",
             "Security"
         ]
     );
+    let basics: Vec<_> = section_rows(Section::Basics).map(|r| r.id).collect();
+    assert_eq!(
+        basics,
+        [
+            RowId::Protocol,
+            RowId::NameFolder,
+            RowId::Address,
+            RowId::SignInAs,
+            RowId::SudoPassword,
+            RowId::JumpHosts,
+            RowId::SerialDevice,
+            RowId::SerialLine,
+            RowId::SerialAutoOpen,
+        ]
+    );
+}
+
+#[test]
+fn no_setting_is_shown_twice() {
+    for (i, a) in rows().iter().enumerate() {
+        for b in &rows()[i + 1..] {
+            assert_ne!(a.label, b.label);
+        }
+    }
+}
+
+#[test]
+fn a_folder_shows_the_hosts_rows_in_the_hosts_order() {
+    let ids = |t: Target| -> Vec<RowId> {
+        rows()
+            .iter()
+            .map(|r| r.id)
+            .filter(|r| applies(t, *r))
+            .collect()
+    };
+    assert_eq!(ids(Target::Host).len(), rows().len());
+    // Everything a folder can pass down, plus its own name and look.
+    for r in rows().iter().filter(|r| r.field.is_some()) {
+        for t in [Target::Folder, Target::Defaults, Target::Many] {
+            assert!(applies(t, r.id), "{:?} is missing for {t:?}", r.id);
+        }
+    }
+    for id in [RowId::NameFolder, RowId::ColourIcon, RowId::SudoPassword] {
+        assert!(ids(Target::Folder).contains(&id), "{id:?}");
+    }
+    for id in [
+        RowId::Address,
+        RowId::Protocol,
+        RowId::HostKey,
+        RowId::Notes,
+    ] {
+        assert!(!ids(Target::Folder).contains(&id), "{id:?}");
+        assert!(!ids(Target::Many).contains(&id), "{id:?}");
+    }
+    // Several hosts keep their own names, and can get a tag together.
+    assert!(!ids(Target::Many).contains(&RowId::NameFolder));
+    assert!(ids(Target::Many).contains(&RowId::Tags));
+    assert_eq!(sections(Target::Host), Section::ALL.to_vec());
+}
+
+#[test]
+fn a_value_says_whose_it_is() {
+    assert_eq!(Target::Host.own_text(), "Set on this host");
+    assert_eq!(Target::Folder.own_text(), "Set on this folder");
+    let (_, folders, _) = fixture();
+    assert_eq!(
+        back_text(&Source::Folder(folders[0].id)),
+        "Use the folder\u{2019}s"
+    );
+    assert_eq!(back_text(&Source::Workspace), "Use Host defaults");
+    assert_eq!(back_text(&Source::App), "Use the app default");
 }
 
 #[test]
@@ -134,19 +210,22 @@ fn search_matches_label_and_help() {
 fn from_text_names_the_folder() {
     let (_, folders, _) = fixture();
     let f = &folders[0];
-    assert_eq!(from_text(&Source::Folder(f.id), &folders), "from Linux");
+    assert_eq!(
+        from_text(&Source::Folder(f.id), &folders),
+        "From folder Linux"
+    );
     assert_eq!(
         from_text(&Source::Workspace, &folders),
-        "from Host defaults"
+        "From Host defaults"
     );
-    assert_eq!(from_text(&Source::App, &folders), "from app default");
-    assert_eq!(from_text(&Source::Host, &folders), "set on this host");
+    assert_eq!(from_text(&Source::App, &folders), "App default");
+    assert_eq!(from_text(&Source::Host, &folders), "Set on this host");
     assert_eq!(
         from_text(
             &Source::Folder(opnterm_core::ids::FolderId::new()),
             &folders
         ),
-        "from folder"
+        "From its folder"
     );
 }
 
@@ -165,27 +244,34 @@ fn summaries_for_fixture() {
             "SSH · h · asks each time",
             "No tags",
             "10000 lines · reconnects on its own · tmux off",
-            "Metrics on · ignores /boot",
+            "Keepalive 30 s",
             "No forwards · agent forwarding off",
-            "Direct",
-            "Legacy algorithms off",
+            "Metrics on · ignores /boot",
+            "Old encryption off",
         ]
     );
 }
 
 #[test]
-fn nothing_offers_server_sessions_per_host() {
-    // The rows are named by their ids' debug text here: an id has no text
-    // of its own.
+fn nothing_asks_where_a_host_runs() {
     for r in rows() {
-        assert_ne!(format!("{:?}", r.id), "ServerSessions");
-        assert_ne!(r.label, "Server sessions");
+        let t = format!("{} {}", r.label, r.help).to_lowercase();
+        for no in [
+            "server session",
+            "connect from",
+            "runs on the server",
+            "admin",
+        ] {
+            assert!(!t.contains(no), "{:?} says {no}", r.id);
+        }
     }
-    assert!(
-        rows()
-            .iter()
-            .any(|r| r.field == Some(InheritField::Route) && r.label == "Connect from")
-    );
+}
+
+#[test]
+fn a_telnet_switch_can_have_its_enable_password() {
+    // Save config on a switch uses the sudo password as its enable password.
+    assert!(!opnterm_core::host_editor::ssh_only(RowId::SudoPassword));
+    assert!(row(RowId::SudoPassword).help.contains("enable password"));
 }
 
 #[test]
@@ -211,9 +297,14 @@ fn a_serial_host_has_a_device_and_a_line_and_nothing_of_a_network() {
         assert!(!serial(id) && row_applies(id, Protocol::Ssh), "{id:?}");
     }
     assert_eq!(
-        sections_for(Protocol::Serial),
-        [Section::Connection, Section::Look, Section::Terminal]
+        sections_for(Target::Host, Protocol::Serial),
+        [Section::Basics, Section::Look, Section::Terminal]
     );
-    assert_eq!(sections_for(Protocol::Ssh), Section::ALL);
+    assert_eq!(sections_for(Target::Host, Protocol::Ssh), Section::ALL);
     assert!(!row_applies(RowId::Keepalive, Protocol::Telnet));
+    // A folder passes the line down, but no port.
+    for t in [Target::Folder, Target::Defaults, Target::Many] {
+        assert!(shows(t, Protocol::Ssh, RowId::SerialLine), "{t:?}");
+        assert!(!shows(t, Protocol::Ssh, RowId::SerialDevice), "{t:?}");
+    }
 }

@@ -16,8 +16,8 @@ use opnterm_proto::hub::{
 };
 use opnterm_proto::server_sessions::public_key;
 use opnterm_proto::{
-    B64, ErrorCode, PullResponse, PushItem, PushRequest, PushResponse, PushResult, Seal, SyncItem,
-    paths, sync_limits::MAX_ITEM_BYTES,
+    B64, ErrorCode, PullResponse, PushItem, PushRequest, PushResponse, PushResult, RolledBack,
+    Seal, SyncItem, paths, sync_limits::MAX_ITEM_BYTES,
 };
 use opnterm_sync::testing::Recorded;
 use opnterm_sync::{Method, SyncError, Transport};
@@ -59,6 +59,22 @@ pub struct ServerState {
     /// Answer 401 once this many more requests were served.
     pub revoke_after: Option<usize>,
     pub requests: Vec<Recorded>,
+    /// What a server that went back tells (`data/rolled-back`).
+    pub rolled_back: Option<RolledBack>,
+}
+
+/// What a backup of the server holds.
+pub struct Backup {
+    items: BTreeMap<Uuid, Stored>,
+    workspaces: BTreeMap<Uuid, Registered>,
+    moved: bool,
+    revision: u64,
+}
+
+impl Backup {
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
 }
 
 pub struct SyncServer(Mutex<ServerState>);
@@ -76,7 +92,28 @@ impl SyncServer {
             offline: false,
             revoke_after: None,
             requests: Vec::new(),
+            rolled_back: None,
         }))
+    }
+
+    pub fn backup(&self) -> Backup {
+        let s = self.state();
+        Backup {
+            items: s.items.clone(),
+            workspaces: s.workspaces.clone(),
+            moved: s.moved,
+            revision: s.revision,
+        }
+    }
+
+    /// The server goes back to `b`. `id`: what a server from 0.7.1 on tells.
+    pub fn go_back(&self, b: &Backup, id: Option<&str>, at: i64) {
+        let mut s = self.state();
+        s.items = b.items.clone();
+        s.workspaces = b.workspaces.clone();
+        s.moved = b.moved;
+        s.revision = b.revision;
+        s.rolled_back = id.map(|id| RolledBack { id: id.into(), at });
     }
 
     pub fn state(&self) -> std::sync::MutexGuard<'_, ServerState> {
@@ -196,6 +233,7 @@ impl ServerState {
             items,
             server_revision: self.revision,
             has_more,
+            rolled_back: self.rolled_back.clone(),
         }
     }
 

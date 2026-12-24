@@ -19,7 +19,7 @@ use opnterm_core::model::{Credential, CredentialChoice, Folder, Host, HostSettin
 use opnterm_core::network::Network;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::store::{RECORD_FORMAT, RecordKind, StoreError};
-use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord, SkippedKinds};
+use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord, RollbackNote, SkippedKinds};
 use opnterm_proto::B64;
 use opnterm_sync::engine::SyncStore;
 use opnterm_sync::{Envelope, SyncError, envelope};
@@ -110,6 +110,38 @@ impl SyncStore for Live<'_> {
     fn set_skipped(&mut self, skipped: Option<&SkippedKinds>) -> Result<(), StoreError> {
         self.cache.skipped = skipped.filter(|s| !s.kinds.is_empty()).cloned();
         Ok(())
+    }
+
+    fn rollback_note(&self) -> Result<RollbackNote, StoreError> {
+        Ok(self.cache.rollback.clone())
+    }
+
+    fn set_rollback_note(&mut self, note: &RollbackNote) -> Result<(), StoreError> {
+        self.cache.rollback = note.clone();
+        Ok(())
+    }
+
+    fn follow(
+        &mut self,
+        batch: &[Applied],
+        server_revision: u64,
+        note: &RollbackNote,
+    ) -> Result<Vec<WorkspaceId>, StoreError> {
+        let before: std::collections::BTreeSet<Uuid> = self
+            .cache
+            .items
+            .values()
+            .filter_map(|i| i.workspace)
+            .collect();
+        self.cache.items.clear();
+        self.cache.pending.clear();
+        self.apply(batch, Some(server_revision))?;
+        self.cache.rollback = note.clone();
+        Ok(before
+            .into_iter()
+            .map(WorkspaceId)
+            .filter(|ws| !batch.iter().any(|a| a.record.workspace == *ws))
+            .collect())
     }
 
     fn dirty(&self) -> Result<Vec<LocalRecord>, StoreError> {
@@ -650,6 +682,7 @@ mod tests {
                         items,
                         server_revision: self.revision,
                         has_more: false,
+                        rolled_back: None,
                     })
                 }
                 NetRequest::Push(PushRequest { items }) => {
@@ -1243,6 +1276,7 @@ mod tests {
                 items: vec![],
                 server_revision: 1,
                 has_more: false,
+                rolled_back: None,
             };
             round
                 .handle(&mut live, &v, NetResponse::Pull(page))

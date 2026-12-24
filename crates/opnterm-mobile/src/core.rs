@@ -96,13 +96,8 @@ pub struct HostInput {
     /// leaves the setting, `Some("")` connects directly.
     #[uniffi(default = None)]
     pub jump_host_id: Option<String>,
-    /// Run the host's sessions on its server (a synced workspace): `None`
-    /// leaves the setting.
-    #[uniffi(default = None)]
-    pub on_server: Option<bool>,
     /// Its folder, tags, colour and icon, parent, Features, notes, sudo
-    /// password, further jump hosts and Connect from (#103): `None` leaves
-    /// them.
+    /// password and further jump hosts (#103): `None` leaves them.
     #[uniffi(default = None)]
     pub about: Option<crate::hosts_about::HostAboutInput>,
     /// Sign in with a saved credential of the workspace (SSH): its id, or
@@ -570,18 +565,6 @@ impl Core {
         if let Some(on) = input.tmux {
             host.settings.tmux = opnterm_core::model::Inheritable::Value(on);
         }
-        if let Some(on) = input.on_server {
-            if on && data.account_of(ws).is_none() {
-                return Err(MobileError::Invalid(
-                    "Sessions run on a server for hosts in a server's workspace.".into(),
-                ));
-            }
-            host.settings.route = opnterm_core::model::Inheritable::Value(if on {
-                opnterm_core::model::Route::ViaServer
-            } else {
-                opnterm_core::model::Route::Direct
-            });
-        }
         if let Some(j) = &input.jump_host_id {
             host.settings.jump_host = opnterm_core::model::Inheritable::Value(if j.is_empty() {
                 None
@@ -993,7 +976,6 @@ impl Core {
             unsent: None,
             command: command.filter(|_| host.protocol == Protocol::Ssh),
             attached,
-            automatic: opnterm_state::server_route::automatic_check(&plan),
             // An approved request for this terminal (#110), when a rule
             // held it.
             approval: if files {
@@ -1159,7 +1141,6 @@ mod tests {
             private_key: None,
             key_passphrase: None,
             jump_host_id: None,
-            on_server: None,
             about: None,
             credential_id: None,
             sections: None,
@@ -1229,37 +1210,8 @@ mod tests {
         let ws = core.hosts().unwrap()[0].workspace_id.clone();
         let info = core.workspace_defaults(ws.clone()).unwrap();
         assert!(info.scrollback.own.is_empty());
-        assert_eq!(info.scrollback.inherited, "10000 lines (from app default)");
-        let same = HostSectionsInput {
-            keepalive: info.keepalive.own.clone(),
-            scrollback: info.scrollback.own.clone(),
-            font_size: info.font_size.own.clone(),
-            log_session: info.log_session.own,
-            device_profile: info.device_profile.own.clone(),
-            sudo_autofill: info.sudo_autofill.own,
-            metrics: info.metrics.own,
-            forwards: info.forwards.clone(),
-            start_tunnels: info.start_tunnels,
-            tmux: info.tmux.own,
-            use_agent: info.use_agent.own,
-            agent_forwarding: info.agent_forwarding.own,
-            command_history: info.command_history.own,
-            su_autofill: info.su_autofill.own,
-            container_alerts: info.container_alerts.own,
-            job_alerts: info.job_alerts.own,
-            keepalive_max_misses: info.keepalive_max_misses.own.clone(),
-            on_drop: info.on_drop.own.clone(),
-            on_exit: info.on_exit.own.clone(),
-            status_checks: info.status_checks.own.clone(),
-            startup_snippet: info.startup_snippet.own.clone(),
-            main_mount: info.main_mount.own.clone(),
-            proxy_command: info.proxy_command.own.clone(),
-            ignore_mounts: info.ignore_mounts.own.clone(),
-            watch_paths: info.watch_paths.clone(),
-            env: info.env.clone(),
-            quick_actions: info.quick_actions.clone(),
-            legacy_algorithms: info.legacy_algorithms.own,
-        };
+        assert_eq!(info.scrollback.inherited, "10000 lines \u{b7} App default");
+        let same = crate::host_sections::unchanged(&info);
         // No change writes nothing.
         assert!(
             !core
@@ -1292,7 +1244,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             sections.scrollback.inherited,
-            "5000 lines (from Host defaults)"
+            "5000 lines \u{b7} From Host defaults"
         );
         // Back to inherited.
         assert!(core.save_workspace_defaults(ws.clone(), same).unwrap());
@@ -1324,7 +1276,6 @@ mod tests {
             notes: "rack 4\n".into(),
             sudo_password: Some("s3cret".into()),
             then_through: vec![pve.clone()],
-            automatic: true,
             files_path: None,
             terminal_theme: None,
             features: vec![FeatureSetting {
@@ -1346,7 +1297,7 @@ mod tests {
         assert!(a.icon_path.as_deref().is_some_and(|p| p.starts_with('M')));
         assert_eq!(a.parent_id.as_deref(), Some(pve.as_str()));
         assert_eq!(a.notes, "rack 4");
-        assert!(a.has_sudo_password && a.automatic);
+        assert!(a.has_sudo_password);
         assert_eq!(a.then_through, [pve.as_str()]);
         let files = a.features.iter().find(|f| f.key == "files").unwrap();
         assert!(!files.on && files.set);
@@ -1500,7 +1451,6 @@ mod tests {
             notes: String::new(),
             sudo_password: None,
             then_through: Vec::new(),
-            automatic: false,
             files_path: None,
             terminal_theme: None,
             features: Vec::new(),

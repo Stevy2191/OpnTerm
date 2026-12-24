@@ -19,6 +19,9 @@ pub struct LineEdit {
     /// lines: `(cursor after that move, column)`. Stale once the cursor
     /// moves any other way.
     goal: Option<(usize, usize)>,
+    /// Text still being composed (an accent waiting for its letter,
+    /// Chinese, Japanese), as `start..end` in chars: replaced until done.
+    composing: Option<(usize, usize)>,
 }
 
 impl LineEdit {
@@ -98,6 +101,62 @@ impl LineEdit {
         self.text = clean(text, self.multiline, self.tabs);
         self.cursor = self.len();
         self.anchor = None;
+        self.composing = None;
+    }
+
+    /// The text being composed, as `start..end` in chars.
+    pub fn composing(&self) -> Option<(usize, usize)> {
+        self.composing
+    }
+
+    /// Shows `s` as the text being composed, in place of what was composed
+    /// so far (or the selection). An empty `s` gives it up.
+    pub fn compose(&mut self, s: &str) {
+        self.select_composed();
+        self.insert(s);
+        let n = clean(s, self.multiline, self.tabs).chars().count();
+        self.composing = (n > 0).then(|| (self.cursor - n, self.cursor));
+    }
+
+    /// Composing is done: `s` takes the composed text's place.
+    pub fn finish_composing(&mut self, s: &str) {
+        self.select_composed();
+        self.insert(s);
+    }
+
+    /// Chars `a..b` counted in UTF-16.
+    pub fn utf16_of(&self, a: usize, b: usize) -> std::ops::Range<usize> {
+        let upto = |n: usize| self.text.chars().take(n).map(char::len_utf16).sum();
+        upto(a)..upto(b)
+    }
+
+    /// The chars (`start`, `end`) of a range counted in UTF-16, within the
+    /// text.
+    pub fn chars_of(&self, r: &std::ops::Range<usize>) -> (usize, usize) {
+        let upto = |n: usize| {
+            let mut seen = 0;
+            self.text
+                .chars()
+                .take_while(|c| {
+                    seen += c.len_utf16();
+                    seen <= n
+                })
+                .count()
+        };
+        let a = upto(r.start);
+        (a, upto(r.end).max(a))
+    }
+
+    /// Composing ends with the text as it stands.
+    pub fn keep_composed(&mut self) {
+        self.composing = None;
+    }
+
+    fn select_composed(&mut self) {
+        if let Some((a, b)) = self.composing.take() {
+            self.anchor = Some(a);
+            self.cursor = b;
+        }
     }
 
     /// Removes the selected text; returns whether there was any.
@@ -117,6 +176,7 @@ impl LineEdit {
     /// buffer line breaks and tabs become spaces; other control characters
     /// are dropped.
     pub fn insert(&mut self, s: &str) {
+        self.composing = None;
         self.delete_selection();
         let s = clean(s, self.multiline, self.tabs);
         let at = self.byte(self.cursor);
@@ -126,6 +186,7 @@ impl LineEdit {
 
     /// Deletes the selection, or the char before the cursor.
     pub fn backspace(&mut self) {
+        self.composing = None;
         if self.delete_selection() || self.cursor == 0 {
             return;
         }
@@ -136,6 +197,7 @@ impl LineEdit {
 
     /// Deletes the selection, or the char after the cursor.
     pub fn delete(&mut self) {
+        self.composing = None;
         if self.delete_selection() || self.cursor >= self.len() {
             return;
         }
@@ -162,6 +224,7 @@ impl LineEdit {
     /// Moves the cursor to `pos` (clamped). With `extend` the selection
     /// grows or shrinks to it; without, the selection is cleared.
     pub fn move_to(&mut self, pos: usize, extend: bool) {
+        self.composing = None;
         let pos = pos.min(self.len());
         if extend {
             self.anchor.get_or_insert(self.cursor);

@@ -123,7 +123,7 @@ with Browser(1300, 900) as b:
     b.shot("w17-1-deleted-credential.png")
     b.js("document.querySelector('.banner.err .fix').click()")
     b.dialog("cred-gone", "the host editor")
-    assert b.js("window.__top().querySelector('.modal-tab.current').innerText.trim()") == "Connection"
+    assert b.js("window.__top().querySelector('.modal-tab.current').innerText.trim()") == "Basics"
     assert not b.js("!!document.querySelector('.banner.err')")
     b.js("window.__seg('Sign in as', 'Saved credential')")
     b.wait("!!window.__label('Saved credential')", "the credential choice")
@@ -185,26 +185,25 @@ with Browser(1300, 900) as b:
     b.save()
     b.wait("window.__top().querySelector('.err')?.innerText.startsWith('Scrollback must be')", "a bad number")
     b.js("window.__set('Scrollback', '4000'); window.__set('Font size', '15')")
-    assert b.js("window.__switch('Fill sudo').checked") is False, "filling sudo is off by default"
-    b.js("window.__flip('Session logging'); window.__flip('Fill sudo')")
+    assert b.js("window.__switch('Sudo password').checked") is False, "filling sudo is off by default"
+    b.js("window.__flip('Save terminal output'); window.__flip('Sudo password')")
     b.save()
     closed(b, "the terminal settings saved")
     edit(b, "old-key", "Terminal")
     assert b.js("window.__label('Scrollback').querySelector('input').value") == "4000"
     assert b.js("window.__label('Font size').querySelector('input').value") == "15"
-    assert b.js("window.__switch('Session logging').checked") is True
+    assert b.js("window.__switch('Save terminal output').checked") is True
     # Filling sudo prompts is off by default, so the flip turned it on.
-    assert b.js("window.__switch('Fill sudo').checked") is True
+    assert b.js("window.__switch('Sudo password').checked") is True
     b.shot("w17-4-terminal.png")
     b.cancel()
     closed(b, "the editor closed")
     print("5 scrollback, font size, logging and sudo filling edited in the browser")
 
     # Nothing to set for it: hosts connect from the server.
-    edit(b, "cred-gone", "Routing")
-    assert "Server sessions" not in b.js("window.__top().innerText"), "the old setting"
-    assert b.js("[...window.__top().querySelectorAll('[aria-label=\"Connect from\"] .segment')]"
-                ".find(x => x.getAttribute('aria-checked') == 'true').innerText") == "Through a server"
+    edit(b, "cred-gone", "Connection")
+    text = b.js("window.__top().innerText")
+    assert "Server sessions" not in text and "Connect from" not in text, "the old setting"
     b.cancel()
     closed(b, "the editor closed")
     # The server's sessions key was pinned at sign-in (#75): the session runs
@@ -322,7 +321,22 @@ with Browser(1300, 900) as b:
          "s.dispatchEvent(new Event('change', {bubbles: true})) })()" % form.format("Runs on"))
     assert b.js(form.format("Snippet") + ".selectedOptions[0].text") == "said"
     b.shot("w17-7-schedule.png")
+    # Saved while a sync runs (one that waits for the server here): it is
+    # done after the sync, not dropped.
+    b.js("""(() => { const real = window.fetch; let go; const gate = new Promise(r => go = r);
+        window.__held = 0; window.__go = () => { window.fetch = real; go(); };
+        window.fetch = (r, ...x) => String(r.url || r).includes('/v1/sync')
+            ? (window.__held++, gate.then(() => real(r, ...x))) : real(r, ...x); })()""")
+    b.js("document.querySelector('aside.snippets .new-snippet').click()")
+    b.dialog("New snippet", "the snippet editor")
+    b.js("window.__set('Name', 'later')")
+    b.js("window.__set('Commands', 'true')")
+    b.save()
+    closed(b, "the snippet saved")
+    b.wait("window.__held > 0", "a sync that waits")
     b.click(".schedule-form button", "Save")
+    b.wait("!document.querySelector('.schedule-form')", "the form closed")
+    b.js("window.__go()")
     b.wait(f"document.querySelector('{scheduled} ul')?.innerText.includes('on cred-gone')", "the schedule", 30)
     b.click(scheduled.replace('"', "'") + " button", "Run now")
     b.wait(f"document.querySelector('{scheduled} ul')?.innerText.includes('last: exit 0')", "the run", 45)

@@ -29,7 +29,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Sell
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -140,7 +140,9 @@ fun HostsScreen(state: AppState) {
     var selected by rememberSaveable { mutableStateOf(setOf<String>()) }
     var reordering by rememberSaveable { mutableStateOf(false) }
     var moving by remember { mutableStateOf(false) }
-    var tagging by remember { mutableStateOf(false) }
+    // A folder's editor, and the one of the chosen hosts together.
+    var editingFolder by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingMany by rememberSaveable { mutableStateOf(false) }
     // The server's view of each host, kept fresh while the list shows.
     LaunchedEffect(servers.map { it.id to it.status }) {
         while (true) {
@@ -190,7 +192,9 @@ fun HostsScreen(state: AppState) {
                             val on = chosen.any { it.id !in pinned }
                             chosen.forEach { state.setPinned(it.id, on) }
                         }) { Icon(Icons.Filled.PushPin, "Pin or unpin") }
-                        IconButton(enabled = chosen.isNotEmpty(), onClick = { tagging = true }) { Icon(Icons.Filled.Sell, "Add a tag") }
+                        IconButton(enabled = chosen.isNotEmpty(), onClick = {
+                            if (chosen.size == 1) { editingId = chosen[0].id; endSelect() } else editingMany = true
+                        }) { Icon(Icons.Filled.Edit, "Edit the chosen hosts") }
                         IconButton(enabled = chosen.isNotEmpty(), onClick = { deleting = chosen }) { Icon(Icons.Filled.Delete, "Delete") }
                     },
                 )
@@ -297,7 +301,7 @@ fun HostsScreen(state: AppState) {
             items(rows, key = { it.key }) { row ->
                 when (row) {
                     is ListRow.Workspace -> Section(row.label)
-                    is ListRow.Folder -> FolderRow(row) {
+                    is ListRow.Folder -> FolderRow(row, onEdit = { editingFolder = row.id }) {
                         collapsed = if (row.key in collapsed) collapsed - row.key else collapsed + row.key
                     }
                     is ListRow.Host -> {
@@ -430,28 +434,17 @@ fun HostsScreen(state: AppState) {
             state.moveHosts(chosen.map { it.id }, ws, folder) { moving = false; endSelect() }
         }
     }
-    if (tagging) {
-        var tag by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { tagging = false },
-            title = { Text("Add a tag") },
-            text = {
-                OutlinedTextField(tag, { tag = it }, label = { Text("Tag") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            },
-            confirmButton = {
-                TextButton(enabled = tag.isNotBlank(), onClick = {
-                    state.tagHosts(chosen.map { it.id }, tag.trim())
-                    tagging = false
-                    endSelect()
-                }) { Text("Add") }
-            },
-            dismissButton = { TextButton(onClick = { tagging = false }) { Text("Cancel") } },
-        )
+    if (editingFolder != null || editingMany) {
+        SharedEditor(state, editingFolder, if (editingFolder == null) chosen.map { it.id } else emptyList()) {
+            if (editingMany) endSelect()
+            editingFolder = null
+            editingMany = false
+        }
     }
     if (quick) QuickConnectSheet(state) { quick = false }
 }
 
-/** Filter by tag, protocol, the server's status, pinned and running on the server. */
+/** Filter by tag, protocol, the server's status and pinned. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HostFilterDialog(hosts: List<HostInfo>, filter: HostFilter, onChange: (HostFilter) -> Unit, onDismiss: () -> Unit) {
@@ -495,7 +488,6 @@ private fun HostFilterDialog(hosts: List<HostInfo>, filter: HostFilter, onChange
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(selected = filter.pinned, onClick = { onChange(filter.copy(pinned = !filter.pinned)) }, label = { Text("Pinned") })
-                    FilterChip(selected = filter.onServer, onClick = { onChange(filter.copy(onServer = !filter.onServer)) }, label = { Text("Runs on the server") })
                 }
             }
         },

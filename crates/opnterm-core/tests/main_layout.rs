@@ -258,3 +258,25 @@ fn the_tool_strip_is_the_host_buttons_that_apply_in_the_strips_order() {
     }
     assert_eq!(ToolKind::of_action(HostAction::More), None);
 }
+
+#[test]
+fn opening_a_page_closes_the_drawer_however_it_was_opened() {
+    let mut d = Drawer { open: true };
+    assert!(d.on_page(), "it was open");
+    assert!(!d.open);
+    // Already closed: nothing changed, and it does not come back.
+    assert!(!d.on_page());
+    assert!(!d.open);
+}
+
+#[test]
+fn escape_closes_the_drawer_once_nothing_in_it_needs_it() {
+    // A menu, a selection or a search in the drawer goes first.
+    let mut d = Drawer { open: true };
+    assert!(d.on_escape(true));
+    assert!(d.open);
+    assert!(d.on_escape(false));
+    assert!(!d.open);
+    // Closed: Escape is the terminal's.
+    assert!(!d.on_escape(false));
+}

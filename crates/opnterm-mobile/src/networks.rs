@@ -207,7 +207,7 @@ fn parse_network_id(id: &str) -> Result<NetworkId, MobileError> {
         .map_err(|_| MobileError::NotFound)
 }
 
-fn choice_of(setting: &Inheritable<Option<NetworkId>>) -> NetworkChoice {
+pub(crate) fn choice_of(setting: &Inheritable<Option<NetworkId>>) -> NetworkChoice {
     match setting {
         Inheritable::Inherit => NetworkChoice::Inherit,
         Inheritable::Value(None) => NetworkChoice::Direct,
@@ -767,7 +767,6 @@ mod tests {
             private_key: None,
             key_passphrase: None,
             jump_host_id: None,
-            on_server: None,
             about: None,
             credential_id: None,
             sections: None,

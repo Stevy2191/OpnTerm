@@ -109,8 +109,8 @@ fn act(ctx: Ctx, title: String, ws: WorkspaceId, host: HostId, again: Again) {
         });
         return;
     }
-    if !ctx.server.get_untracked().browser_terminals() {
-        ctx.error.set(Some(crate::text::TERMINALS_OFF.into()));
+    if !ctx.server.get_untracked().is_ready() {
+        ctx.error.set(Some(crate::text::NOT_READY.into()));
         return;
     }
     let kind = match again {
@@ -215,9 +215,11 @@ fn finish(ctx: Ctx, mut entry: RunEntry, r: Result<(String, Option<u32>), String
 
 /// Run now on a scheduled snippet.
 pub(crate) fn run_schedule(ctx: Ctx, schedule: uuid::Uuid) {
-    let Some(n) = net(ctx) else { return };
     leptos::task::spawn_local(async move {
-        let r = opnterm_web_core::server::run_schedule(&n, schedule).await;
+        let r = match crate::server_page::net_when_free(ctx).await {
+            Some(n) => opnterm_web_core::server::run_schedule(&n, schedule).await,
+            None => Err(crate::server_page::BUSY.to_string()),
+        };
         ctx.note.set(Some(match r {
             Ok(()) => "The scheduled snippet is running on the server.".into(),
             Err(e) => e,

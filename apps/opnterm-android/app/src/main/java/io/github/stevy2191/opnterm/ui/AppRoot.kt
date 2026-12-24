@@ -45,6 +45,7 @@ private fun Screens(state: AppState, screen: Screen, activity: FragmentActivity)
     ServerCloseDialogs(state)
     ReattachDialog(state)
     HandOverDialog(state)
+    WentBackDialog(state)
     // The tab a session was opened from keeps its place (scroll, search)
     // while the session shows; another tab or the lock forgets it.
     val kept = androidx.compose.runtime.saveable.rememberSaveableStateHolder()

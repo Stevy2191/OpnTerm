@@ -5,13 +5,15 @@
 //! Editing logic is [`LineEdit`] in `opnterm-state`.
 
 use std::cell::RefCell;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, EventEmitter, FocusHandle, Focusable,
-    HighlightStyle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, ParentElement, Pixels, Point, Render, SharedString, Styled, StyledText,
-    TextLayout, Window, canvas, div, fill, point, prelude::*, px, size,
+    App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
+    EventEmitter, FocusHandle, Focusable, HighlightStyle, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point,
+    Render, SharedString, Styled, StyledText, TextLayout, UTF16Selection, Window, canvas, div,
+    fill, point, prelude::*, px, size,
 };
 use opnterm_state::LineEdit;
 
@@ -104,7 +106,8 @@ impl TextField {
     }
 
     /// A multi-line, monospace field for code: keeps tabs and colours
-    /// the text with `colors`.
+    /// the text with `colors`. It draws no box and grows with its text: it
+    /// belongs in a box that scrolls.
     pub fn code(mut self, colors: Colors) -> Self {
         self.multiline = true;
         self.mono = true;
@@ -236,7 +239,9 @@ impl TextField {
         if !self.enabled {
             return;
         }
-        let k = &e.keystroke;
+        let Some(k) = crate::typed_key::meant(&e.keystroke) else {
+            return;
+        };
         let m = &k.modifiers;
         let shift = m.shift;
         // ⌘ on macOS, Ctrl elsewhere.
@@ -313,7 +318,8 @@ impl TextField {
             }
             _ => match k.key_char.as_deref() {
                 Some(t) if !t.is_empty() && !t.chars().any(char::is_control) => {
-                    self.edit.insert(t);
+                    // In place of an accent that waited for it, if any.
+                    self.edit.finish_composing(t);
                     self.changed(cx);
                 }
                 _ => return,
@@ -321,6 +327,114 @@ impl TextField {
         }
         cx.stop_propagation();
         cx.notify();
+    }
+}
+
+/// Text the system hands over apart from key presses (#146). Positions are
+/// counted in UTF-16, as the systems do.
+impl EntityInputHandler for TextField {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
+        if self.masked {
+            return None;
+        }
+        let (a, b) = self.edit.chars_of(&range);
+        *adjusted = Some(self.edit.utf16_of(a, b));
+        let text = self.edit.text().chars();
+        Some(text.skip(a).take(b - a).collect())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let at = self.edit.cursor();
+        let (a, b) = self.edit.selection().unwrap_or((at, at));
+        Some(UTF16Selection {
+            range: self.edit.utf16_of(a, b),
+            reversed: a < b && at == a,
+        })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.edit.composing().map(|(a, b)| self.edit.utf16_of(a, b))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.edit.composing().is_some() {
+            self.edit.keep_composed();
+            self.changed(cx);
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.enabled {
+            return;
+        }
+        let text = crate::typed_key::handed_over(text).unwrap_or_default();
+        if self.edit.composing().is_some() {
+            self.edit.finish_composing(text);
+        } else {
+            if let Some(r) = range {
+                let (a, b) = self.edit.chars_of(&r);
+                self.edit.move_to(a, false);
+                self.edit.move_to(b, true);
+            } else if text.is_empty() {
+                return;
+            }
+            self.edit.insert(text);
+        }
+        self.changed(cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.enabled {
+            self.edit.compose(text);
+            cx.notify();
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        element: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
+        self.enabled
     }
 }
 
@@ -489,6 +603,17 @@ impl Render for TextField {
             row
         };
         *self.shown.borrow_mut() = runs;
+        let code = self.colors.is_some();
+        // Composed text and text other programs type (#146).
+        let (field, focus) = (cx.entity(), self.focus.clone());
+        let input = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, field), cx);
+            },
+        )
+        .absolute()
+        .inset_0();
 
         div()
             .id("text-field")
@@ -509,19 +634,26 @@ impl Render for TextField {
             .flex()
             .w_full()
             .min_w_0()
-            .when(self.multiline, |d| d.h(px(96.0)).items_start().py(px(6.0)))
+            .when(code, |d| d.min_h_full().items_start())
+            .when(self.multiline && !code, |d| {
+                d.h(px(96.0)).items_start().py(px(6.0))
+            })
             .when(!self.multiline, |d| d.h(px(34.0)).items_center())
             .overflow_hidden()
-            .px(px(10.0))
-            .rounded(px(7.0))
-            .bg(theme.bg_input)
-            .border_1()
-            .border_color(if focused { theme.accent } else { theme.border })
+            .when(!code, |d| {
+                d.px(px(10.0))
+                    .rounded(px(7.0))
+                    .bg(theme.bg_input)
+                    .border_1()
+                    .border_color(if focused { theme.accent } else { theme.border })
+            })
             .text_color(theme.text)
             .when(self.mono, |d| {
                 d.font_family(theme.mono_font.clone()).text_size(px(12.5))
             })
             .when(!self.enabled, |d| d.opacity(0.5))
+            .relative()
+            .child(input)
             .child(content)
     }
 }

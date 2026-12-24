@@ -26,7 +26,7 @@ use opnterm_web_core::browser;
 use opnterm_web_core::core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_web_core::core::model::Protocol;
 use opnterm_web_core::discovery::{
-    self as disc, BRIDGE_NOTE, COLUMNS, Column, ConnectKind, Item, Network, NetworkMode,
+    self as disc, BRIDGE_NOTE, Column, ConnectKind, DiscoveryPrefs, Item, Network, NetworkMode,
     PortPreset, ScanInfo, ScanRequest, ScanState, Schedule, ScheduleRequest, Square, Status,
     Switch, Topology, browser_urls, can_wake, known_hosts,
 };
@@ -43,7 +43,20 @@ use wasm_bindgen::JsCast;
 
 use crate::app::{Ctx, Pane};
 use crate::modal::{Ask, Dialog, Parts, ask_then, modal, segments};
+use crate::server_page::net_when_free;
 use crate::terminal::Place;
+
+/// The columns shown and their order, in this browser's storage.
+const COLUMNS_KEY: &str = "opnterm.discovery-columns";
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window().and_then(|w| w.local_storage().ok().flatten())
+}
+
+fn stored_columns() -> DiscoveryPrefs {
+    let text = storage().and_then(|s| s.get_item(COLUMNS_KEY).ok().flatten());
+    disc::columns_from_text(text.as_deref())
+}
 
 /// How often a running scan is asked for news.
 const FOLLOW_MS: u32 = 700;
@@ -102,6 +115,10 @@ pub(crate) struct Disc {
     options: RwSignal<bool>,
     /// The Export menu is open.
     export_open: RwSignal<bool>,
+    /// The list of columns is open.
+    columns_open: RwSignal<bool>,
+    /// The columns shown and their order, kept in this browser.
+    prefs: RwSignal<DiscoveryPrefs>,
     /// Asking for the community to ask the router with.
     ask_open: RwSignal<bool>,
     /// The list of networks under the network box is open.
@@ -158,6 +175,8 @@ impl Disc {
             snmp: RwSignal::new(String::new()),
             options: RwSignal::new(false),
             export_open: RwSignal::new(false),
+            columns_open: RwSignal::new(false),
+            prefs: RwSignal::new(stored_columns()),
             ask_open: RwSignal::new(false),
             nets_open: RwSignal::new(false),
             nets_active: RwSignal::new(None),
@@ -201,6 +220,7 @@ impl Disc {
         self.snmp.set(String::new());
         self.options.set(false);
         self.export_open.set(false);
+        self.columns_open.set(false);
         self.ask_open.set(false);
         self.nets_open.set(false);
         self.nets_active.set(None);
@@ -235,17 +255,6 @@ fn net(ctx: Ctx) -> Option<Net> {
         client: Rc::new(crate::app::client()),
         shared,
     })
-}
-
-/// The account, once a sync has given it back.
-pub(crate) async fn net_when_free(ctx: Ctx) -> Option<Net> {
-    for _ in 0..100 {
-        if let Some(n) = net(ctx) {
-            return Some(n);
-        }
-        browser::sleep_ms(100).await;
-    }
-    None
 }
 
 /// Asks the server what this account may do, once the vault shows (the
@@ -673,7 +682,7 @@ fn export(ctx: Ctx, json: bool) {
         if json {
             disc::export_json(&devs, &rows)
         } else {
-            disc::export_csv(&devs, &rows, &COLUMNS)
+            disc::export_csv(&devs, &rows, &d.prefs.with_untracked(disc::menu_columns))
         }
     });
     let name = disc::export_name(if json { "json" } else { "csv" }, &browser::local_date());
@@ -912,9 +921,11 @@ pub(crate) fn DiscoveryPage() -> impl IntoView {
         Some(Ok(_)) if d.view.get() == "map" => view! { <crate::topology::MapView /> }.into_any(),
         Some(Ok(s)) => view! {
             <ScanBar status=s.clone() />
-            <AddressMap />
-            <Chips />
-            <Inventory />
+            <div class="disc-overview">
+                <AddressMap />
+                <Chips />
+                <Inventory />
+            </div>
             <div class="disc-main" class:open=move || d.selected.with(Option::is_some)>
                 <section class="card disc-table-card">
                     <DeviceTable />
@@ -1038,16 +1049,13 @@ fn ScanBar(status: Status) -> impl IntoView {
         out
     });
     view! {
-        <section class="card disc-scan">
-            {bridge.then(|| view! { <p class="banner warn small bridge-note">{BRIDGE_NOTE}</p> })}
+        <section class="disc-scan">
+            <div class="disc-bar">
             <form class="disc-scan-form" on:submit=move |ev| {
                 ev.prevent_default();
                 start_scan(ctx);
             }>
                 <div class="field disc-targets">
-                    <label for="disc-targets" class="caption">
-                        {format!("Network (at most {max} addresses a scan)")}
-                    </label>
                     <input
                         id="disc-targets"
                         type="text"
@@ -1061,6 +1069,8 @@ fn ScanBar(status: Status) -> impl IntoView {
                                 .map(|i| format!("disc-net-{i}"))
                         }
                         placeholder="192.168.1.0/24, 10.0.0.5-20"
+                        aria-label="Network"
+                        title=format!("Type any network, range or address, then press Return. At most {max} addresses a scan.")
                         autocomplete="off"
                         prop:value=move || d.targets.get()
                         on:input=move |ev| {
@@ -1182,12 +1192,6 @@ fn ScanBar(status: Status) -> impl IntoView {
                     </button>
                 </div>
             </form>
-            <p class="muted small disc-net-hint">
-                "Or type any network, range or address, then press Return."
-            </p>
-            <Show when=move || d.options.get()>
-                <Options />
-            </Show>
             {move || progress().map(|(text, bar)| view! {
                 <div class="disc-progress" role="status">
                     {bar.map(|pct| view! {
@@ -1196,6 +1200,13 @@ fn ScanBar(status: Status) -> impl IntoView {
                     <span class="small" id="disc-progress-text">{text}</span>
                 </div>
             })}
+            <span class="spacer"></span>
+            <Tools />
+            </div>
+            <Show when=move || d.options.get()>
+                <Options />
+            </Show>
+            {bridge.then(|| view! { <p class="muted small bridge-note">{BRIDGE_NOTE}</p> })}
             {move || away().map(|t| view! {
                 <p class="muted small disc-away" id="disc-away">{t}</p>
             })}
@@ -1249,7 +1260,7 @@ fn Options() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let d = ctx.disc;
     view! {
-        <div class="disc-options" id="disc-options-panel">
+        <div class="card disc-options" id="disc-options-panel">
             <div class="field disc-presets" role="group" aria-label="What to look for on each device">
                 <span class="caption">"What to look for on each device"</span>
                 <div class="segs">
@@ -1435,8 +1446,7 @@ fn AddressMap() -> impl IntoView {
     };
     view! {
         {move || body().map(|b| view! {
-            <section class="card disc-squares" id="disc-squares">
-                <h2>"Addresses"</h2>
+            <section class="disc-squares" id="disc-squares" aria-label="Addresses">
                 {b}
             </section>
         })}
@@ -1489,7 +1499,7 @@ fn Chips() -> impl IntoView {
     }
 }
 
-/// The remembered networks, the filter and Export.
+/// The remembered networks: which one the table shows.
 #[component]
 fn Inventory() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -1503,17 +1513,18 @@ fn Inventory() -> impl IntoView {
         Shown::Scan => None,
     };
     view! {
-        <section
-            class="card disc-inventory"
+        <div
+            class="disc-inventory"
             data-shown=move || match d.shown.get() {
                 Shown::Scan => "scan".to_string(),
                 Shown::Network(id) => id.to_string(),
             }
         >
-            <label class="field">
-                <span class="caption">"Show"</span>
+            <Show when=move || !d.networks.with(Vec::is_empty)>
                 <select
                     id="disc-show"
+                    aria-label="Show"
+                    title="Show the last scan, or a network the server remembers"
                     prop:value=shown_value
                     on:change=move |ev| {
                         match event_target_value(&ev).parse::<i64>() {
@@ -1548,24 +1559,33 @@ fn Inventory() -> impl IntoView {
                             .collect_view()
                     }}
                 </select>
-            </label>
+            </Show>
             {move || network().map(|id| view! {
                 <div class="actions">
                     <button type="button" class="secondary" on:click=move |_| rename_network(ctx, id)>"Rename\u{2026}"</button>
                     <button type="button" class="secondary danger" on:click=move |_| forget_network(ctx, id)>"Forget network\u{2026}"</button>
                 </div>
             })}
-            <span class="spacer"></span>
-            <label class="field disc-filter">
-                <span class="caption">"Filter"</span>
-                <input
-                    id="disc-filter"
-                    type="search"
-                    placeholder="Name, address, type, port\u{2026}"
-                    prop:value=move || d.filter.get()
-                    on:input=move |ev| d.filter.set(event_target_value(&ev))
-                />
-            </label>
+        </div>
+    }
+}
+
+/// The filter, Columns and Export, at the end of the first line.
+#[component]
+fn Tools() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let d = ctx.disc;
+    view! {
+        <div class="disc-tools">
+            <input
+                id="disc-filter"
+                type="search"
+                aria-label="Filter"
+                placeholder="Filter by name, address, type\u{2026}"
+                prop:value=move || d.filter.get()
+                on:input=move |ev| d.filter.set(event_target_value(&ev))
+            />
+            <ColumnsMenu />
             <div class="disc-export">
                 <button
                     type="button"
@@ -1573,9 +1593,12 @@ fn Inventory() -> impl IntoView {
                     id="disc-export"
                     aria-haspopup="true"
                     aria-expanded=move || d.export_open.get().to_string()
-                    on:click=move |_| d.export_open.update(|o| *o = !*o)
+                    on:click=move |_| {
+                        d.columns_open.set(false);
+                        d.export_open.update(|o| *o = !*o);
+                    }
                 >
-                    "Export\u{2026}"
+                    "Export \u{25be}"
                 </button>
                 <Show when=move || d.export_open.get()>
                     <div class="disc-export-menu" role="menu">
@@ -1590,7 +1613,74 @@ fn Inventory() -> impl IntoView {
                     </div>
                 </Show>
             </div>
-        </section>
+        </div>
+    }
+}
+
+/// "Columns" and, when open, a tick to show or hide each and arrows to
+/// move it, as in the app.
+#[component]
+fn ColumnsMenu() -> impl IntoView {
+    let d = expect_context::<Ctx>().disc;
+    let change = move |f: &dyn Fn(&mut DiscoveryPrefs)| {
+        d.prefs.update(|p| f(p));
+        if let Some(s) = storage() {
+            let _ = s.set_item(COLUMNS_KEY, &d.prefs.with(disc::columns_to_text));
+        }
+    };
+    let list = move || {
+        let p = d.prefs.get();
+        disc::menu_columns(&p)
+            .into_iter()
+            .map(|c| {
+                let label = if c.can_hide() {
+                    c.title().to_string()
+                } else {
+                    format!("{} (always)", c.title())
+                };
+                let arrow = move |text: &'static str, name: &'static str, by: i32| {
+                    view! {
+                        <button type="button" class="link" aria-label=format!("Move {} {name}", c.title())
+                            on:click=move |_| change(&|p| disc::move_column(p, c, by))>{text}</button>
+                    }
+                };
+                view! {
+                    <div class="disc-column">
+                        <label class="check">
+                            <input
+                                type="checkbox"
+                                data-column=c.key()
+                                disabled=!c.can_hide()
+                                prop:checked=p.is_shown(c)
+                                on:change=move |_| change(&|p| p.toggle(c))
+                            />
+                            <span>{label}</span>
+                        </label>
+                        {arrow("\u{2191}", "earlier", -1)}
+                        {arrow("\u{2193}", "later", 1)}
+                    </div>
+                }
+            })
+            .collect_view()
+    };
+    view! {
+        <div class="disc-export">
+            <button
+                type="button"
+                class="secondary"
+                id="disc-columns"
+                aria-expanded=move || d.columns_open.get().to_string()
+                on:click=move |_| {
+                    d.export_open.set(false);
+                    d.columns_open.update(|o| *o = !*o);
+                }
+            >
+                "Columns \u{25be}"
+            </button>
+            <Show when=move || d.columns_open.get()>
+                <div class="disc-export-menu disc-columns-menu">{list}</div>
+            </Show>
+        </div>
     }
 }
 
@@ -1634,13 +1724,9 @@ fn cell(ctx: Ctx, item: &Item, c: Column, running: bool) -> AnyView {
     match c {
         Column::Status => {
             let dot = if dev.answering { "dot ok" } else { "dot off" };
-            let badge = disc::badge(&item.wire);
             view! {
                 <td class="col-status">
                     <span class=dot title=if dev.answering { "Answering" } else { "No answer" }></span>
-                    {badge.map(|(class, text, title)| view! {
-                        <span class=format!("pill disc-badge {class}") title=title>{text}</span>
-                    })}
                 </td>
             }
             .into_any()
@@ -1651,10 +1737,14 @@ fn cell(ctx: Ctx, item: &Item, c: Column, running: bool) -> AnyView {
         }
         Column::Name => {
             let known = ctx.with_vault(|v| known_hosts(v, dev)).unwrap_or_default();
+            let badge = disc::badge(&item.wire);
             let saved = known.first().map(|k| format!("Saved as {}", k.name));
             view! {
                 <td class="col-name">
                     <span class="disc-title">{dev.display_name().unwrap_or_default().to_string()}</span>
+                    {badge.map(|(class, text, title)| view! {
+                        <span class=format!("pill disc-badge {class}") title=title>{text}</span>
+                    })}
                     {(dev.smb1 == Some(true)).then(|| view! {
                         <span class="pill disc-badge old" title="Old file sharing (SMBv1) is on">"Old file sharing"</span>
                     })}
@@ -1739,9 +1829,10 @@ fn DeviceTable() -> impl IntoView {
             let running = d
                 .scan
                 .with(|s| s.as_ref().is_some_and(|s| s.state == ScanState::Running));
+            let shown = d.prefs.with(disc::visible_columns);
             let cols = d.items.with(|items| {
                 let devs: Vec<_> = items.iter().map(|i| i.dev.clone()).collect();
-                disc::page::shown_columns(&COLUMNS, &devs)
+                disc::page::shown_columns(&shown, &devs)
             });
             let cols_n = cols.len();
             view! {

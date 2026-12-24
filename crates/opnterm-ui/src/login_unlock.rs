@@ -12,9 +12,8 @@ use opnterm_vault::VaultError;
 
 use crate::offload::offload;
 
-/// Unlocks `ws` from its keychain item (the read may show the system's
-/// one-time "allow access" prompt; the key derivation runs off the main
-/// thread). `done(cx, ok)` runs afterwards: `ok` is true when `ws` is
+/// Unlocks `ws` from its keychain item (never with a system prompt; the key
+/// derivation runs off the main thread). `done(cx, ok)` runs afterwards: `ok` is true when `ws` is
 /// unlocked. A password that no longer fits is forgotten; nothing is shown
 /// or logged with the secret.
 pub fn try_unlock(
@@ -73,8 +72,9 @@ pub fn forget_all(data: &Entity<AppData>, cx: &App) {
 
 /// After `ws` unlocked with the master password `pw`: keeps it for the
 /// computer-login unlock when the setting is on, the workspace is not left
-/// out and has no item yet (a workspace added after the setting was turned
-/// on, or one whose item went stale). Nothing is shown if the keychain
+/// out and has no item it can read (a workspace added after the setting was
+/// turned on, one whose item went stale, or the first unlock after an
+/// update). Nothing is shown if the keychain
 /// refuses: the password keeps working.
 pub fn remember_after_unlock(data: &Entity<AppData>, ws: WorkspaceId, pw: &Secret, cx: &App) {
     let s = crate::AppSettings::get(cx);
@@ -82,7 +82,12 @@ pub fn remember_after_unlock(data: &Entity<AppData>, ws: WorkspaceId, pw: &Secre
         return;
     }
     let key = data.read(cx).login_unlock_key(ws);
-    if s.login_unlock_skip.contains(&key) || opnterm_vault::login_unlock::has(key.0) {
+    if !opnterm_state::login_unlock::keep_password(
+        s.login_unlock,
+        s.login_unlock_skip.contains(&key),
+        opnterm_vault::login_unlock::has(key.0),
+        opnterm_vault::login_unlock::was_refused(key.0),
+    ) {
         return;
     }
     if let Err(e) = opnterm_vault::login_unlock::store(key.0, pw.expose()) {

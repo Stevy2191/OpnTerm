@@ -65,11 +65,15 @@ mod passkey;
 #[cfg(target_arch = "wasm32")]
 mod recover;
 #[cfg(target_arch = "wasm32")]
+mod reopen;
+#[cfg(target_arch = "wasm32")]
 mod run_book;
 #[cfg(target_arch = "wasm32")]
 mod running;
 #[cfg(target_arch = "wasm32")]
 mod runs;
+#[cfg(target_arch = "wasm32")]
+mod save_config;
 #[cfg(target_arch = "wasm32")]
 mod schedules;
 #[cfg(target_arch = "wasm32")]
