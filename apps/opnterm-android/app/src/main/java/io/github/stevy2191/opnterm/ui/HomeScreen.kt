@@ -232,17 +232,14 @@ fun HomeScreen(state: AppState) {
     val listed = pins.ifEmpty { homeHosts(inScope, lastConnected) }
     val shownCards = servers.filter { scope == AppState.SCOPE_ALL || scope == it.id }.mapNotNull { cards[it.id] }
     val alerts = shownCards.flatMap { it.alerts }
+    // The bell comes with the first status card, a moment after Home shows.
+    val bellToCome = shownCards.isEmpty() && servers.any { scope == AppState.SCOPE_ALL || scope == it.id }
     val connectedHosts = open.filter { it.status.value == SessionStatus.Connected }.map { it.host.id }.toSet()
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        AppMark()
-                        Text("OpnTerm", fontWeight = FontWeight.SemiBold)
-                    }
-                },
+                title = { AppTitle(iconsToCome = if (bellToCome) 1 else 0) },
                 actions = {
                     ScopeSwitch(state)
                     IconButton(onClick = { state.go(Screen.Search) }) { Icon(Icons.Filled.Search, "Search") }

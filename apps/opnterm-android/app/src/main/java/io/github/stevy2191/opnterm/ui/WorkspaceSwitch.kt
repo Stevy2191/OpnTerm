@@ -69,7 +69,7 @@ fun WorkspaceTitle(state: AppState, title: String) {
     }
     val name = workspaces.firstOrNull { it.id == shown }?.name
     if (name == null) {
-        Text(title)
+        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
         return
     }
     var open by remember { mutableStateOf(false) }
@@ -79,7 +79,7 @@ fun WorkspaceTitle(state: AppState, title: String) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.widthIn(max = 200.dp)) {
-                Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Icon(Icons.Filled.ArrowDropDown, "Pick a workspace")
