@@ -18,7 +18,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
@@ -114,21 +114,16 @@ fun AppMark(size: Dp = 30.dp) {
 fun AppTitle(iconsToCome: Int = 0) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         AppMark()
-        Text(
-            "OpnTerm",
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.layout { measurable, constraints ->
-                val name = measurable.measure(Constraints())
-                val room = constraints.maxWidth - (BAR_ICON * iconsToCome).roundToPx()
-                if (name.width <= room) {
-                    layout(name.width, name.height) { name.placeRelative(0, 0) }
-                } else {
-                    layout(0, 0) {}
-                }
-            },
-        )
+        Layout(content = { Text("OpnTerm", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }) { texts, constraints ->
+            val name = texts.single().measure(Constraints())
+            val room = constraints.maxWidth - (BAR_ICON * iconsToCome).roundToPx()
+            if (name.width <= room) {
+                layout(name.width, name.height) { name.placeRelative(0, 0) }
+            } else {
+                // Not placed: neither drawn nor read out.
+                layout(0, 0) {}
+            }
+        }
     }
 }
 

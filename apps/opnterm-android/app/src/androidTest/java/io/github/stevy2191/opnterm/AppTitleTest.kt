@@ -20,9 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.Dp
@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.services.storage.TestStorage
 import io.github.stevy2191.opnterm.ui.AppTitle
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -58,11 +57,6 @@ class AppTitleTest {
         )
     }
 
-    private fun assertNoName() {
-        val names = rule.onAllNodesWithText("OpnTerm").fetchSemanticsNodes()
-        assertTrue("the name shows", names.all { it.size.width == 0 })
-    }
-
     private fun shot(name: String) {
         val bmp = rule.onNodeWithTag("bar").captureToImage().asAndroidBitmap()
         TestStorage().openOutputFile("screens/$name.png").use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -73,18 +67,18 @@ class AppTitleTest {
         // The room left for the name is about half its width, as on a phone
         // with a server's long name beside it.
         showBar(width = 360.dp, scope = 165.dp)
-        assertNoName()
         shot("title-narrow-before-bell")
+        rule.onNodeWithText("OpnTerm").assertIsNotDisplayed()
         bell = true
-        assertNoName()
+        rule.onNodeWithText("OpnTerm").assertIsNotDisplayed()
     }
 
     @Test
     fun aNameThatFitsOnlyUntilTheBellComesNeverShows() {
         showBar(width = 360.dp, scope = 100.dp)
-        assertNoName()
+        rule.onNodeWithText("OpnTerm").assertIsNotDisplayed()
         bell = true
-        assertNoName()
+        rule.onNodeWithText("OpnTerm").assertIsNotDisplayed()
     }
 
     @Test
