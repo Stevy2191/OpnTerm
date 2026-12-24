@@ -26,7 +26,7 @@ pub use opnterm_ssh::client::{ExecOutput, SshClient as Client, StreamEnd};
 use opnterm_ssh::forward::{ForwardStream, Forwards};
 use opnterm_ssh::known_hosts::HostKeyStatus;
 use opnterm_ssh::options::SshExtras;
-pub use opnterm_ssh::sftp::{Sftp, SftpError};
+pub use opnterm_ssh::sftp::{self, Sftp, SftpError};
 
 mod away;
 pub mod dest;

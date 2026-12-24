@@ -249,6 +249,166 @@ impl Render for ConfirmDialog {
     }
 }
 
+type Act = Box<dyn FnOnce(&mut App)>;
+
+/// One answer in a [`ChoiceDialog`].
+pub struct Choice {
+    label: SharedString,
+    kind: ButtonKind,
+    act: Act,
+}
+
+impl Choice {
+    pub fn new(
+        label: impl Into<SharedString>,
+        kind: ButtonKind,
+        act: impl FnOnce(&mut App) + 'static,
+    ) -> Choice {
+        Choice {
+            label: label.into(),
+            kind,
+            act: Box::new(act),
+        }
+    }
+}
+
+/// A question with more answers than one, and Cancel. Enter gives the last
+/// answer when it is the primary one.
+pub struct ChoiceDialog {
+    title: SharedString,
+    body: SharedString,
+    /// Left of Cancel.
+    first: Option<Choice>,
+    rest: Vec<Choice>,
+    on_cancel: Option<Act>,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<Dismissed> for ChoiceDialog {}
+
+impl Focusable for ChoiceDialog {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl ChoiceDialog {
+    pub fn new(
+        title: impl Into<SharedString>,
+        body: impl Into<SharedString>,
+        rest: Vec<Choice>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        ChoiceDialog {
+            title: title.into(),
+            body: body.into(),
+            first: None,
+            rest,
+            on_cancel: None,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// An answer left of Cancel ("Don't save").
+    pub fn first(mut self, c: Choice) -> Self {
+        self.first = Some(c);
+        self
+    }
+
+    pub fn on_cancel(mut self, f: impl FnOnce(&mut App) + 'static) -> Self {
+        self.on_cancel = Some(Box::new(f));
+        self
+    }
+
+    /// Closes, then answers: the answer may show another question.
+    fn answer(&mut self, act: Option<Act>, cx: &mut Context<Self>) {
+        cx.emit(Dismissed);
+        if let Some(act) = act {
+            cx.defer(act);
+        }
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        let act = self.on_cancel.take();
+        self.answer(act, cx);
+    }
+
+    fn pick(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.rest.len() {
+            let c = self.rest.remove(i);
+            self.answer(Some(c.act), cx);
+        }
+    }
+}
+
+impl Render for ChoiceDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = Theme::get(cx).clone();
+        let cancel = theme.strings.get("cancel", false).to_string();
+        let first = self
+            .first
+            .as_ref()
+            .map(|c| button("choice-first", c.label.clone(), c.kind, &theme));
+        let rest: Vec<_> = self
+            .rest
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                button(("choice", i), c.label.clone(), c.kind, &theme)
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick(i, cx)))
+            })
+            .collect();
+        backdrop().child(
+            modal_panel(430.0, &theme)
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                    match e.keystroke.key.as_str() {
+                        "escape" => this.cancel(cx),
+                        "enter"
+                            if this
+                                .rest
+                                .last()
+                                .is_some_and(|c| c.kind == ButtonKind::Primary) =>
+                        {
+                            this.pick(this.rest.len() - 1, cx)
+                        }
+                        _ => {}
+                    }
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .p(px(20.0))
+                        .child(
+                            div()
+                                .text_size(px(16.0))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(self.title.clone()),
+                        )
+                        .child(div().text_color(theme.text_muted).child(self.body.clone())),
+                )
+                .child(
+                    modal_footer(&theme)
+                        .children(first.map(|b| {
+                            b.on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(c) = this.first.take() {
+                                    this.answer(Some(c.act), cx);
+                                }
+                            }))
+                        }))
+                        .child(div().flex_1())
+                        .child(
+                            button("cancel", cancel, ButtonKind::Secondary, &theme)
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                        )
+                        .children(rest),
+                ),
+        )
+    }
+}
+
 // ----- connection prompts -----
 
 /// A question a connection asks the user. The reply channel is answered

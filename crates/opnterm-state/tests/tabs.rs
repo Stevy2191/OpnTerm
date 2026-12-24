@@ -818,3 +818,26 @@ fn a_second_terminal_tab_of_a_host_has_no_tools_of_its_own() {
     assert_eq!(entries[0].members, vec![a, f]);
     assert_eq!(entries[1].members, vec![b]);
 }
+
+#[test]
+fn an_editor_is_a_tab_of_its_own_and_asks_before_it_loses_changes() {
+    let mut w = Workbench::new();
+    let host = HostId::new();
+    let files = w.open(TabKind::Files(host), "web".into());
+    let a = w.open(TabKind::Editor(host), "a.conf \u{b7} web".into());
+    let b = w.open(TabKind::Editor(host), "b.conf \u{b7} web".into());
+    let entries = w.entries(w.focused());
+    let leads: Vec<_> = entries.iter().map(|e| e.lead).collect();
+    assert_eq!(leads, [files, a, b]);
+    assert!(entries.iter().all(|e| e.members.len() == 1));
+
+    assert!(w.set_unsaved(a, true));
+    assert!(!w.set_unsaved(a, true), "nothing new");
+    assert!(!w.request_close_entry(a));
+    assert_eq!(w.take_close_request(), Some(a));
+    assert!(w.tab(a).is_some());
+    assert!(w.request_close_entry(b));
+    w.set_unsaved(a, false);
+    assert!(w.request_close(a));
+    assert!(w.tab(files).is_some());
+}

@@ -71,7 +71,7 @@ host once you're in.
 - Jump hosts, proxy commands, port forwarding and tunnels that reconnect by themselves.
 - A sudo password saved on a host or a whole folder, typed in for you when `sudo` asks.
 - tmux sessions that survive a dropped connection, and a session browser.
-- Telnet for switches and routers, and an SFTP file manager with **Edit on my Mac**.
+- Telnet for switches and routers, and an SFTP file manager with a built-in **file editor**.
 - Save the configs of a whole folder of switches to a NAS, an SFTP server or a folder
   in one click.
 

@@ -156,6 +156,25 @@ pub fn quit_confirm_text(tunnels: &[&str], tabs: usize) -> Option<(String, Strin
     ))
 }
 
+/// The question asked before quitting or restarting (`what`) with files
+/// open that are not saved; `None` when there are none.
+pub fn unsaved_confirm_text(files: &[String], what: &str) -> Option<(String, String)> {
+    let names: Vec<String> = files
+        .iter()
+        .map(|f| format!("\u{201c}{f}\u{201d}"))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let has = match names.len() {
+        0 => return None,
+        1 => "has changes that are not saved. They are lost.",
+        _ => "have changes that are not saved. They are lost.",
+    };
+    Some((
+        format!("{what} without saving?"),
+        format!("{} {has}", join_and(&names)),
+    ))
+}
+
 /// "a, b and c".
 fn join_and(items: &[&str]) -> String {
     match items {
@@ -205,6 +224,19 @@ mod tests {
             reason: "could not connect: refused".into(),
             delay_secs: 5,
         }
+    }
+
+    #[test]
+    fn unsaved_files_are_named() {
+        assert_eq!(unsaved_confirm_text(&[], "Quit"), None);
+        let (title, body) = unsaved_confirm_text(&["a.conf".into()], "Quit").unwrap();
+        assert_eq!(title, "Quit without saving?");
+        assert_eq!(
+            body,
+            "\u{201c}a.conf\u{201d} has changes that are not saved. They are lost."
+        );
+        let (_, body) = unsaved_confirm_text(&["a".into(), "b".into()], "Restart").unwrap();
+        assert!(body.starts_with("\u{201c}a\u{201d} and \u{201c}b\u{201d} have"));
     }
 
     #[test]

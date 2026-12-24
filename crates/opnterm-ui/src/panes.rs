@@ -26,6 +26,8 @@ use crate::theme::Theme;
 pub struct PaneContent {
     pub terminals: HashMap<TabId, Entity<TerminalView>>,
     pub files: HashMap<TabId, Entity<FilesView>>,
+    /// Editor tabs (#157).
+    pub editors: HashMap<TabId, Entity<crate::editor_view::EditorView>>,
     /// Pickers of new panes (#133).
     pub choosers: HashMap<TabId, Entity<crate::palette::Palette>>,
     /// A host dropped from the list on a pane: opens there.
@@ -87,6 +89,7 @@ impl PaneContent {
         self.files
             .get(&t)
             .map(|v| v.focus_handle(cx))
+            .or_else(|| self.editors.get(&t).map(|v| v.focus_handle(cx)))
             .or_else(|| self.choosers.get(&t).map(|v| v.focus_handle(cx)))
             .or_else(|| self.metrics.get(&t).map(|v| v.focus_handle(cx)))
             .or_else(|| self.discovery.get(&t).map(|v| v.focus_handle(cx)))
@@ -808,6 +811,17 @@ fn pane_body(pane: PaneId, active: Option<TabId>, cx: &Ctx) -> AnyElement {
                             .child(view),
                     ),
             )
+            .into_any_element();
+    }
+    if let Some(view) = active.and_then(|t| cx.content.editors.get(&t)).cloned() {
+        return pane_div
+            .min_w_0()
+            .min_h_0()
+            .items_stretch()
+            .justify_start()
+            .font_family(theme.ui_font.clone())
+            .text_size(theme.ui_size)
+            .child(view)
             .into_any_element();
     }
     if let Some(view) = active.and_then(|t| cx.content.scripts.get(&t)).cloned() {

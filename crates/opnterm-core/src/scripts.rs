@@ -248,17 +248,22 @@ pub fn decode(bytes: &[u8]) -> Result<(String, ScriptEncoding), ScriptError> {
 
 /// The file's bytes, encoded as it was imported.
 pub fn encode(s: &Script) -> Vec<u8> {
-    match s.encoding {
-        ScriptEncoding::Utf8 => s.body.as_bytes().to_vec(),
-        ScriptEncoding::Utf8Bom => [&[0xEF, 0xBB, 0xBF][..], s.body.as_bytes()].concat(),
+    encode_text(&s.body, s.encoding)
+}
+
+/// `text` as a file's bytes (what [`decode`] read).
+pub fn encode_text(text: &str, encoding: ScriptEncoding) -> Vec<u8> {
+    match encoding {
+        ScriptEncoding::Utf8 => text.as_bytes().to_vec(),
+        ScriptEncoding::Utf8Bom => [&[0xEF, 0xBB, 0xBF][..], text.as_bytes()].concat(),
         ScriptEncoding::Utf16Le => {
             let mut out = vec![0xFF, 0xFE];
-            out.extend(s.body.encode_utf16().flat_map(u16::to_le_bytes));
+            out.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
             out
         }
         ScriptEncoding::Utf16Be => {
             let mut out = vec![0xFE, 0xFF];
-            out.extend(s.body.encode_utf16().flat_map(u16::to_be_bytes));
+            out.extend(text.encode_utf16().flat_map(u16::to_be_bytes));
             out
         }
     }
