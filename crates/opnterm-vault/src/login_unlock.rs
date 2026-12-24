@@ -130,11 +130,9 @@ pub fn forget(workspace: Uuid) {
 #[cfg(target_os = "macos")]
 mod imp {
     use super::{LoginError, classify};
-    use security_framework::item::{ItemClass, ItemSearchOptions};
+    use security_framework::item::{ItemClass, ItemSearchOptions, Limit, Reference, SearchResult};
     use security_framework::os::macos::keychain::SecKeychain;
-    use security_framework::passwords::{
-        PasswordOptions, delete_generic_password, generic_password, set_generic_password,
-    };
+    use security_framework::passwords::{PasswordOptions, generic_password, set_generic_password};
     use std::sync::Mutex;
     use zeroize::Zeroizing;
 
@@ -155,8 +153,9 @@ mod imp {
     }
 
     fn add(service: &str, account: &str, password: &str) -> Result<(), LoginError> {
-        // Changed in place, an item would stay the earlier version's.
-        let _ = delete_generic_password(service, account);
+        // Changed in place, an item would stay the earlier version's: saved,
+        // but still refused. So the old one has to be gone first.
+        remove(service, account)?;
         set_generic_password(service, account, password.as_bytes()).map_err(|e| classify(e.code()))
     }
 
@@ -183,10 +182,30 @@ mod imp {
     }
 
     pub fn forget(service: &str, account: &str) {
-        let _ = quietly(|| {
-            let _ = delete_generic_password(service, account);
-            Ok(())
-        });
+        let _ = quietly(|| remove(service, account));
+    }
+
+    /// Deletes the item, whichever build made it. macOS refuses to delete
+    /// another build's item by its name (`SecItemDelete`), but not the item
+    /// itself, found by its attributes.
+    fn remove(service: &str, account: &str) -> Result<(), LoginError> {
+        let found = ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .service(service)
+            .account(account)
+            .load_refs(true)
+            .limit(Limit::All)
+            .search();
+        for item in found.unwrap_or_default() {
+            if let SearchResult::Ref(Reference::KeychainItem(item)) = item {
+                item.delete();
+            }
+        }
+        // The delete above does not say how it went.
+        if has(service, account) {
+            return Err(LoginError::Refused);
+        }
+        Ok(())
     }
 }
 
@@ -319,28 +338,36 @@ mod tests {
     #[ignore = "uses the real login keychain"]
     fn another_programs_item_is_refused_without_a_prompt_and_can_be_replaced() {
         const TEST: &str = "io.github.stevy2191.opnterm.test.login";
+        let others = |id: &str| {
+            let made = std::process::Command::new("/usr/bin/security")
+                .args(["add-generic-password", "-s", TEST, "-a", id])
+                .args(["-w", "made-up", "-T", "/usr/bin/security"])
+                .status()
+                .unwrap();
+            assert!(made.success(), "could not make the test item");
+            assert!(imp::has(TEST, id));
+        };
+        // This build's own item: kept, read, changed, read.
+        let own = Uuid::new_v4().to_string();
+        for text in ["one", "two"] {
+            assert_eq!(imp::store(TEST, &own, text), Ok(()), "own item");
+            assert_eq!(imp::read(TEST, &own).as_deref(), Ok(&text.to_string()));
+        }
+        imp::forget(TEST, &own);
+        assert!(!imp::has(TEST, &own), "own item still there");
+        // Another build's: refused, then replaced.
         let id = Uuid::new_v4().to_string();
-        let made = std::process::Command::new("/usr/bin/security")
-            .args([
-                "add-generic-password",
-                "-s",
-                TEST,
-                "-a",
-                &id,
-                "-w",
-                "made-up",
-            ])
-            .args(["-T", "/usr/bin/security"])
-            .status()
-            .unwrap();
-        assert!(made.success(), "could not make the test item");
-        assert!(imp::has(TEST, &id));
+        others(&id);
         assert_eq!(imp::read(TEST, &id).err(), Some(LoginError::Refused));
-        imp::store(TEST, &id, "made-up-too").unwrap();
+        assert_eq!(imp::store(TEST, &id, "made-up-too"), Ok(()), "replace");
         let read = imp::read(TEST, &id);
+        assert_eq!(read.as_deref(), Ok(&"made-up-too".to_string()));
         imp::forget(TEST, &id);
-        assert_eq!(&*read.unwrap(), "made-up-too");
-        assert!(!imp::has(TEST, &id));
+        assert!(!imp::has(TEST, &id), "replaced item still there");
+        // The setting turned off right after an update.
+        others(&id);
+        imp::forget(TEST, &id);
+        assert!(!imp::has(TEST, &id), "the other build's item still there");
     }
 
     #[cfg(not(target_os = "macos"))]
