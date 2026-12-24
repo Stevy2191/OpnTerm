@@ -115,7 +115,7 @@ fn average(at_ms: i64, ps: &[&HistoryPoint]) -> HistoryPoint {
             n += 1;
         }
         (n > 0)
-            .then(|| (sum / n as f64) as f32)
+            .then_some((sum / n as f64) as f32)
             .filter(|c| c.is_finite())
     };
     HistoryPoint {
