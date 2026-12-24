@@ -565,6 +565,10 @@ button:disabled { opacity: 0.6; cursor: default; }
   margin: 4px -22px -22px; padding: 14px 22px; border-top: 1px solid var(--border);
 }
 .screen-brand { text-align: center; }
+/* While the page asks whether this browser is still signed in: said only
+   when that takes a while. */
+.starting { text-align: center; opacity: 0; animation: starting 0.2s 0.7s forwards; }
+@keyframes starting { to { opacity: 1; } }
 .screen-brand .brand { font-size: calc(22px * var(--z)); }
 .screen-note { text-align: center; margin: 0; }
 

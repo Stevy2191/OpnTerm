@@ -92,6 +92,12 @@ with Browser(1300, 900) as b:
     # Refreshed, and the server's info comes after the session: the lock
     # screen waits for it, it does not take "not known yet" for "off".
     slow = b.call("Page.addScriptToEvaluateOnNewDocument", source="""(() => {
+        // Every screen shown on the way.
+        window.__titles = [];
+        new MutationObserver(() => {
+            const t = document.querySelector('.screen h1')?.innerText;
+            if (t && window.__titles.at(-1) != t) { window.__titles.push(t); }
+        }).observe(document, {childList: true, subtree: true});
         const f = window.fetch;
         window.fetch = async (...a) => {
             const url = a[0]?.url ?? String(a[0]);
@@ -104,13 +110,17 @@ with Browser(1300, 900) as b:
     b.open()
     b.wait(H1 + " == 'Locked'", "locked after a refresh", 30)
     assert b.js("window.__slow === true"), "the server's info was not held back"
+    # Still signed in: the sign-in screen, with its passkey button, must not
+    # flash by first.
+    titles = b.js("window.__titles")
+    assert titles == ["Locked"], "screens shown on the way: %s" % titles
     assert not b.js("!!document.querySelector('.passkey-hint')"), "a hint before it is known"
     b.wait("!!document.querySelector('.account-unlock')", "the passkey button after a refresh", 15)
     b.call("Page.removeScriptToEvaluateOnNewDocument", identifier=slow["identifier"])
     b.shot("w27-2-locked.png")
     b.js("document.querySelector('.account-unlock').click()")
     b.wait(HOSTS, "unlocked with the passkey after a refresh", 30)
-    print("6 after a refresh too, also when the server's info comes late")
+    print("6 after a refresh too, also when the server's info comes late; no sign-in screen flashes by")
 
     b.open_settings("Account")
     b.wait("!!document.querySelector('.account-unlock-off')", "the row, on")

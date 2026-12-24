@@ -81,15 +81,22 @@ fn remember_days(server: &ServerState) -> u32 {
 /// and the page was not opened from an invitation.
 async fn resume(ctx: Ctx) {
     if ctx.join.get_untracked().is_some() {
+        ctx.starting.set(false);
         return;
     }
-    // Sign-in waits ("Signing in…") until this is known, so nobody types
-    // into a form the lock screen is about to replace.
+    // Neither screen shows until this is known, or sign-in, with its
+    // passkey button, would flash by before the lock screen. A server that
+    // takes long gets the sign-in screen, still waiting ("Signing in…").
+    leptos::task::spawn_local(async move {
+        browser::sleep_ms(8_000).await;
+        ctx.starting.set(false);
+    });
     ctx.busy.set(true);
     let res = opnterm_web_core::account::resume(&client(), client, &browser::origin()).await;
     if let Ok(Some(a)) = res {
         ctx.resumed(a).await;
     }
+    ctx.starting.set(false);
     ctx.busy.set(false);
 }
 
@@ -165,6 +172,9 @@ pub(crate) struct Ctx {
     /// Sign out as soon as the account is back.
     sign_out_when_back: StoredValue<bool>,
     pub(crate) screen: RwSignal<Screen>,
+    /// The page has just opened and it is not known yet whether this
+    /// browser is still signed in.
+    starting: RwSignal<bool>,
     pub(crate) busy: RwSignal<bool>,
     pub(crate) error: RwSignal<Option<String>>,
     /// A button for the error showing now (the text it belongs to, so a
@@ -306,6 +316,7 @@ impl Ctx {
             lock_when_back: StoredValue::new(false),
             sign_out_when_back: StoredValue::new(false),
             screen: RwSignal::new(Screen::SignIn),
+            starting: RwSignal::new(true),
             busy: RwSignal::new(false),
             error: RwSignal::new(None),
             error_fix: RwSignal::new(None),
@@ -1063,6 +1074,11 @@ pub fn App() -> impl IntoView {
                         <p class="banner err" role="alert">{move || ctx.error.get()}</p>
                     </Show>
                     {move || match ctx.screen.get() {
+                        Screen::SignIn if ctx.starting.get() => view! {
+                            // Shows only when it takes a while (style.css).
+                            <p class="muted starting" role="status">"Connecting\u{2026}"</p>
+                        }
+                        .into_any(),
                         Screen::SignIn => view! { <SignIn /> }.into_any(),
                         Screen::Forgot => view! { <crate::recover::ForgotPassword /> }.into_any(),
                         Screen::Create => view! { <crate::join::CreateAccount /> }.into_any(),
