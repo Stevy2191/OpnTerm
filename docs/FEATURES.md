@@ -81,8 +81,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   master password is listed with its own switch, and is added the next time you unlock it
   with its password. Each workspace's switch can leave it out. Turning the setting off, or
   changing a master password, removes the saved password. Anyone using your unlocked
-  computer can open the workspaces without the master password. If it can't unlock (macOS
-  may ask once to allow access after an update), the usual password prompt opens.
+  computer can open the workspaces without the master password. If it can't unlock, the
+  usual password prompt opens. After an update it asks for the master password once: macOS
+  lets only the version that saved the password read it, and OpnTerm saves it again then
+  instead of showing macOS's "wants to use your confidential information" question.
 - **On Android**, **Settings** > **Servers** > **Link a server** signs the phone in to your
   OpnTerm server (address, email or user name, password, two-factor code). Its
   workspaces appear as sections of the host list and sync both ways: on unlock, after

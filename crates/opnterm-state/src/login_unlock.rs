@@ -14,6 +14,11 @@ use crate::appdata::AppData;
 pub const FALLBACK_NOTE: &str =
     "Could not unlock with your computer login. Enter your master password.";
 
+/// Shown there after an update: macOS lets only the version that kept the
+/// password read it, so it is asked once and kept again.
+pub const UPDATED_NOTE: &str = "OpnTerm was updated. Enter your master password once; after that \
+     your computer login unlocks it again.";
+
 /// What the computer did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ComputerEvent {
@@ -91,9 +96,17 @@ pub fn unlock_at_start(login_unlock: bool, has_item: bool) -> bool {
 }
 
 /// What to do at start when the setting is on and the read failed: ask for
-/// the password and say why. The setting stays on.
-pub fn start_note(login_unlock: bool, read_failed: bool) -> Option<&'static str> {
-    (login_unlock && read_failed).then_some(FALLBACK_NOTE)
+/// the password and say why (`refused`: macOS did not let this version read
+/// it). The setting stays on.
+pub fn start_note(login_unlock: bool, read_failed: bool, refused: bool) -> Option<&'static str> {
+    (login_unlock && read_failed).then_some(if refused { UPDATED_NOTE } else { FALLBACK_NOTE })
+}
+
+/// Whether to keep the master password just typed, for the next time: the
+/// setting is on, the workspace is not left out, and there is no item yet or
+/// macOS `refused` it.
+pub fn keep_password(login_unlock: bool, left_out: bool, has_item: bool, refused: bool) -> bool {
+    login_unlock && !left_out && (!has_item || refused)
 }
 
 impl AppData {
@@ -200,9 +213,22 @@ mod tests {
 
     #[test]
     fn a_failed_read_shows_a_note_and_never_without_the_setting() {
-        assert_eq!(start_note(true, true), Some(FALLBACK_NOTE));
-        assert_eq!(start_note(true, false), None);
-        assert_eq!(start_note(false, true), None);
+        assert_eq!(start_note(true, true, false), Some(FALLBACK_NOTE));
+        assert_eq!(start_note(true, false, false), None);
+        assert_eq!(start_note(false, true, false), None);
         assert!(!FALLBACK_NOTE.contains("Mac"));
+        // After an update the password is asked once, and the note says so.
+        assert_eq!(start_note(true, true, true), Some(UPDATED_NOTE));
+        assert_eq!(start_note(false, true, true), None);
+    }
+
+    #[test]
+    fn the_password_is_kept_when_there_is_none_or_it_was_refused() {
+        // (setting on, left out, has an item, the item was refused)
+        assert!(keep_password(true, false, false, false));
+        assert!(!keep_password(true, false, true, false));
+        assert!(keep_password(true, false, true, true));
+        assert!(!keep_password(true, true, true, true));
+        assert!(!keep_password(false, false, false, true));
     }
 }

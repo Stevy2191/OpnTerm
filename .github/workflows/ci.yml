@@ -53,6 +53,10 @@ jobs:
       # "Update now" against a real release: download, checksum, mount, swap.
       - name: Updater install test
         run: cargo test -p opnterm-mac -- --ignored install
+      # The login keychain never asks: a prompt would hang this step.
+      - name: Keychain test
+        timeout-minutes: 10
+        run: cargo test -p opnterm-vault --lib -- --ignored another_programs_item
 
   # The desktop app on Windows: builds (GPUI's shaders need the Windows SDK),
   # lints and runs the app's own tests there.

@@ -1268,13 +1268,14 @@ impl Shell {
                 .contains(&key);
         let has = on && opnterm_vault::login_unlock::has(key.0);
         if !login_unlock::unlock_at_start(on, has) {
-            return self.show_unlock_with(ws, login_unlock::start_note(on, true), cx);
+            return self.show_unlock_with(ws, login_unlock::start_note(on, true, false), cx);
         }
         let data = self.data.clone();
         let this = cx.weak_entity();
         opnterm_ui::login_unlock::try_unlock(&data, key, cx, move |cx, ok| {
             if !ok {
-                let note = login_unlock::start_note(true, true);
+                let refused = opnterm_vault::login_unlock::was_refused(key.0);
+                let note = login_unlock::start_note(true, true, refused);
                 let _ = this.update(cx, |shell, cx| shell.show_unlock_with(ws, note, cx));
             }
         });
