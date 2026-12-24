@@ -5,7 +5,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.ui.res.painterResource
 import io.github.stevy2191.opnterm.R
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -16,8 +18,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,3 +103,29 @@ fun AppMark(size: Dp = 30.dp) {
         modifier = Modifier.size(size),
     )
 }
+
+/**
+ * Home's title: the logo and the app's name. The name shows whole or not at
+ * all, never wrapped or cut off. `iconsToCome` is how many icons the bar will
+ * still get: their room is kept, so the name does not show only to vanish
+ * when they arrive.
+ */
+@Composable
+fun AppTitle(iconsToCome: Int = 0) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        AppMark()
+        Layout(content = { Text("OpnTerm", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false) }) { texts, constraints ->
+            val name = texts.single().measure(Constraints())
+            val room = constraints.maxWidth - (BAR_ICON * iconsToCome).roundToPx()
+            if (name.width <= room) {
+                layout(name.width, name.height) { name.placeRelative(0, 0) }
+            } else {
+                // Not placed: neither drawn nor read out.
+                layout(0, 0) {}
+            }
+        }
+    }
+}
+
+/** The width an icon button takes in a top bar. */
+private val BAR_ICON = 48.dp
