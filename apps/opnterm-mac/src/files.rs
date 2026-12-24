@@ -8,10 +8,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use gpui::{App, AsyncApp};
-use opnterm_connect::Sftp;
-use opnterm_core::files::FileEntry;
+use opnterm_connect::{Sftp, sftp};
+use opnterm_core::files::{FileEntry, FileKind};
+use opnterm_core::root_file;
+use opnterm_core::secret::Secret;
 use opnterm_state::Direction;
-use opnterm_ui::{FsDone, FsProgress, RemoteFs, TransferJob};
+use opnterm_ui::{FsDone, FsProgress, OpenedFile, RemoteFs, SavedFile, TransferJob};
 
 use crate::host_stats::ServerExec;
 use crate::runtime::Runtime;
@@ -21,7 +23,12 @@ pub struct AppRemoteFs {
     pub sftp: Arc<Sftp>,
     /// Where Compress and Extract run their commands.
     pub exec: Exec,
+    /// The host's saved sudo password as it is now, for files only root may
+    /// read or change.
+    pub sudo: SudoPassword,
 }
+
+pub type SudoPassword = Box<dyn Fn(&App) -> Option<Secret>>;
 
 /// How a Files tab runs a command on its host.
 pub enum Exec {
@@ -29,6 +36,92 @@ pub enum Exec {
     Direct,
     /// Through the server session the tab's SFTP runs over.
     Server(ServerExec),
+}
+
+/// What the editor needs for a file only root may use.
+struct AsRoot {
+    sftp: Arc<Sftp>,
+    /// Over the server session, when the tab's SFTP runs over one.
+    server: Option<ServerExec>,
+    password: Option<Secret>,
+}
+
+impl AsRoot {
+    /// Runs a short command; its output, or why it failed.
+    async fn run(&self, command: &str) -> Result<(), String> {
+        let (ok, out) = match &self.server {
+            None => {
+                let o = tokio::time::timeout(ROOT_LIMIT, self.sftp.exec_output(command))
+                    .await
+                    .map_err(|_| "The host did not answer in time.".to_string())?
+                    .map_err(|e| e.0)?;
+                (
+                    o.status == Some(0),
+                    String::from_utf8_lossy(&o.stdout).into_owned(),
+                )
+            }
+            Some(on) => {
+                let o =
+                    opnterm_sync::server_session_exec(&on.client, &on.shared, on.session, command)
+                        .await
+                        .map_err(|e| e.user_message())?;
+                (o.status == Some(0), o.stdout)
+            }
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(root_file::error_text(&out, self.password.is_some()))
+        }
+    }
+
+    fn password(&self) -> Option<&str> {
+        self.password.as_ref().map(|p| p.expose())
+    }
+
+    async fn read(&self, path: &str, max: u64) -> Result<Vec<u8>, String> {
+        let dir = root_file::folder(uuid::Uuid::new_v4());
+        self.run(&root_file::make_folder(&dir)).await?;
+        let r = async {
+            self.run(&root_file::read_command(path, &dir, max, self.password()))
+                .await?;
+            read_all(&self.sftp, &root_file::copy_in(&dir), max).await
+        }
+        .await;
+        let _ = self.run(&root_file::remove_folder(&dir)).await;
+        r
+    }
+
+    async fn write(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        let dir = root_file::folder(uuid::Uuid::new_v4());
+        self.run(&root_file::make_folder(&dir)).await?;
+        let r = async {
+            self.sftp
+                .put(&root_file::copy_in(&dir), bytes)
+                .await
+                .map_err(|e| e.0)?;
+            self.run(&root_file::write_command(path, &dir, self.password()))
+                .await
+        }
+        .await;
+        let _ = self.run(&root_file::remove_folder(&dir)).await;
+        r
+    }
+}
+
+/// How long one command for the editor may take.
+const ROOT_LIMIT: Duration = Duration::from_secs(30);
+
+/// The bytes of the file `path`, at most `max`.
+async fn read_all(on: &Sftp, path: &str, max: u64) -> Result<Vec<u8>, String> {
+    use tokio::io::AsyncReadExt;
+    let f = on.open_read(path).await.map_err(|e| e.0)?;
+    let mut out = Vec::new();
+    f.take(max)
+        .read_to_end(&mut out)
+        .await
+        .map_err(|e| sftp::err("Could not read", path, e).0)?;
+    Ok(out)
 }
 
 /// How long Compress or Extract may run before the tab stops waiting.
@@ -40,6 +133,21 @@ const POLL_TRIES: u32 = 5;
 const TOO_LONG: &str = "It took longer than an hour; the tab stopped waiting.";
 
 impl AppRemoteFs {
+    fn as_root(&self, cx: &App) -> AsRoot {
+        AsRoot {
+            sftp: self.sftp.clone(),
+            server: match &self.exec {
+                Exec::Direct => None,
+                Exec::Server(on) => Some(ServerExec {
+                    client: on.client.clone(),
+                    shared: on.shared.clone(),
+                    session: on.session,
+                }),
+            },
+            password: (self.sudo)(cx),
+        }
+    }
+
     fn run<T, F>(&self, cx: &mut App, f: impl FnOnce(Arc<Sftp>) -> F, done: FsDone<T>)
     where
         T: Send + 'static,
@@ -167,6 +275,58 @@ impl RemoteFs for AppRemoteFs {
         cx.global::<Runtime>()
             .spawn_bridged(cx, fut, move |r, cx| done(r, cx))
             .detach();
+    }
+
+    fn read_file(&self, path: String, max: u64, cx: &mut App, done: FsDone<OpenedFile>) {
+        let root = self.as_root(cx);
+        self.run(
+            cx,
+            move |s| async move {
+                let mut entry = s.stat(&path).await.map_err(|e| e.0)?;
+                match entry.kind {
+                    FileKind::Folder => return Err("it is a folder".into()),
+                    // Reading a device or a pipe may never end.
+                    FileKind::Other => return Err("it is not a file".into()),
+                    _ => {}
+                }
+                // One byte more shows that the file is longer.
+                let (bytes, sudo) = match read_all(&s, &path, max + 1).await {
+                    Err(e) if root_file::is_denied(&e) => (root.read(&path, max + 1).await?, true),
+                    r => (r?, false),
+                };
+                entry.name = sftp::file_name(&path);
+                Ok(OpenedFile {
+                    path,
+                    bytes,
+                    entry,
+                    sudo,
+                })
+            },
+            done,
+        );
+    }
+
+    fn write_file(&self, path: String, bytes: Vec<u8>, cx: &mut App, done: FsDone<SavedFile>) {
+        let root = self.as_root(cx);
+        self.run(
+            cx,
+            move |s| async move {
+                // Refused when the file is opened, before it is emptied.
+                let sudo = match s.put(&path, &bytes).await {
+                    Err(e) if root_file::is_denied(&e.0) => {
+                        root.write(&path, &bytes).await?;
+                        true
+                    }
+                    r => {
+                        r.map_err(|e| e.0)?;
+                        false
+                    }
+                };
+                let entry = s.stat(&path).await.map_err(|e| e.0)?;
+                Ok(SavedFile { entry, sudo })
+            },
+            done,
+        );
     }
 
     fn close(&self, cx: &mut App) {

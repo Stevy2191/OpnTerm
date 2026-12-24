@@ -23,6 +23,8 @@ pub enum TabKind {
     Services(HostId),
     /// The Docker tool of an SSH host (#106).
     Docker(HostId),
+    /// The editor, with one file of a host (#157); a host may have many.
+    Editor(HostId),
     /// A new pane's picker (#133): what is picked takes its place.
     Choose,
     /// The Dashboard (one per window).
@@ -59,7 +61,8 @@ impl TabKind {
             | TabKind::Tmux(h)
             | TabKind::Services(h)
             | TabKind::Docker(h)
-            | TabKind::Metrics(h) => Some(*h),
+            | TabKind::Metrics(h)
+            | TabKind::Editor(h) => Some(*h),
             _ => None,
         }
     }
@@ -146,8 +149,16 @@ pub struct Tab {
     /// The session runs on the OpnTerm server (server sessions): closing
     /// the tab leaves it running there.
     pub on_server: bool,
+    /// Its file has changes that are not saved (an editor).
+    pub unsaved: bool,
 }
 impl Tab {
+    /// Closing it asks first: it runs port forwards, or its changes would
+    /// be lost.
+    fn asks_to_close(&self) -> bool {
+        self.forwards.running() || self.unsaved
+    }
+
     /// A terminal (a local shell or a host session) that has not ended:
     /// what the shared keyboard types into.
     pub fn is_live_terminal(&self) -> bool {
@@ -628,6 +639,7 @@ impl Workbench {
                 status: TabStatus::Connecting,
                 forwards: ForwardMark::None,
                 on_server: false,
+                unsaved: false,
             },
         );
         id
@@ -887,11 +899,7 @@ impl Workbench {
         let Some(entry) = self.entry_of(lead) else {
             return self.request_close(lead);
         };
-        if self
-            .tabs
-            .get(&entry.lead)
-            .is_some_and(|t| t.forwards.running())
-        {
+        if self.tabs.get(&entry.lead).is_some_and(Tab::asks_to_close) {
             return self.request_close(entry.lead);
         }
         self.close_entry(entry.lead);
@@ -1590,12 +1598,12 @@ impl Workbench {
     }
 
     /// What the user closing a tab does: a tab whose port forwards are
-    /// running is not closed but remembered, for the window to confirm
-    /// first (closing it stops the tunnels). Returns whether it closed.
+    /// running, or with unsaved changes, is not closed but remembered, for
+    /// the window to confirm first. Returns whether it closed.
     pub fn request_close(&mut self, tab: TabId) -> bool {
         match self.tabs.get(&tab) {
             None => false,
-            Some(t) if t.forwards.running() => {
+            Some(t) if t.asks_to_close() => {
                 self.close_request = Some(tab);
                 false
             }
@@ -1622,6 +1630,14 @@ impl Workbench {
         if let Some(t) = self.tabs.get_mut(&id) {
             t.forwards = mark;
         }
+    }
+
+    /// Marks an editor tab with changes that are not saved; returns whether
+    /// that is new.
+    pub fn set_unsaved(&mut self, id: TabId, on: bool) -> bool {
+        self.tabs
+            .get_mut(&id)
+            .is_some_and(|t| std::mem::replace(&mut t.unsaved, on) != on)
     }
 
     /// Marks a tab whose session runs on the OpnTerm server.

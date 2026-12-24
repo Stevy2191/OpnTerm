@@ -880,11 +880,21 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   here too). Tap a folder to open it and a file to save it on the phone; long-press for
   Rename and Delete; **Upload** copies a file from the phone into the folder shown, and
   **New folder** makes one. Copies show their progress and can be cancelled.
-- **Edit on my Mac**: double-click a server file (or right-click it) to open it in its
-  Mac app. Every save uploads it back to the server, and if someone changed the file on
-  the server since you opened it, OpnTerm asks before replacing their change. The Mac
-  copy lives in a private temporary folder and is removed when you stop editing or
-  close the tab.
+- **Edit files in OpnTerm** (desktop): double-click a server file, or select it and press
+  **Edit**, to open it in an editor tab. The tab moves, splits and sits beside a terminal
+  like any other. It has line numbers, colours for scripts and config files, undo and
+  redo, find (⌘F, ⌘G; Ctrl on Windows and Linux) and an indent that follows the file; ⌘S
+  saves. The file keeps its owner, permissions, encoding and line ends. If someone
+  changed it on the host since you opened it, OpnTerm asks before replacing their change.
+  Closing the tab, quitting or restarting for an update asks first when changes are not
+  saved. A file only root may read or change is opened and saved with sudo, using the
+  host's saved sudo password (About), or none if sudo asks for none. Files over 5 MB,
+  files that are not text and lines over 20,000 characters are not edited here: OpnTerm
+  offers to open them in another app or download them.
+- **Open in another app**: right-click a server file to open it in its app on your
+  computer instead. Every save uploads it back to the server, with the same question when
+  someone else changed it. The copy lives in a private temporary folder and is removed
+  when you stop editing or close the tab.
 - **Open files here**: in an SSH terminal, right-click (or ⇧⌘O) to open the Files
   tab at the folder the shell is in, for example after `cd /opt/stacks/app`. It reads
   the folder from the shell's OSC 7 report, the window title (set by Ubuntu's and

@@ -207,11 +207,11 @@ fn is_path(s: &str) -> bool {
     !s.is_empty() && (s.starts_with('/') || s == "~" || s.starts_with("~/"))
 }
 
-/// Files larger than this are not opened with "Edit on my Mac" by a
-/// double-click (they would be downloaded first); Download is offered.
+/// Files larger than this are not opened with "Open in another app" (they
+/// would be downloaded first); Download is offered.
 pub const EDIT_MAX_BYTES: u64 = 50 * 1000 * 1000;
 
-/// Where "Edit on my Mac" keeps its copy of the server file `remote`: its
+/// Where "Open in another app" keeps its copy of the server file `remote`: its
 /// own folder (`id`) under `base`, named like the server file.
 pub fn edit_copy_path(base: &Path, id: u64, remote: &str) -> PathBuf {
     let name = remote

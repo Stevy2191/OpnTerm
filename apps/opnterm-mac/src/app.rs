@@ -63,6 +63,7 @@ use crate::connect::{
 use crate::install;
 use crate::menus;
 
+mod editor;
 mod nmap;
 mod run_again;
 mod serial;
@@ -748,6 +749,8 @@ struct Shell {
     /// The quick-connect tab whose "Save as host" offer is showing.
     save_offer: Option<TabId>,
     files_tabs: HashMap<TabId, FilesTab>,
+    /// Editor tabs (#157), by tab.
+    editor_tabs: HashMap<TabId, FilesTab>,
     /// tmux session browser tabs (same shape as Files tabs).
     tmux_tabs: HashMap<TabId, FilesTab>,
     /// Services tabs (#107), by tab.
@@ -1097,6 +1100,7 @@ impl Shell {
             save_offered: std::collections::HashSet::new(),
             save_offer: None,
             files_tabs: HashMap::new(),
+            editor_tabs: HashMap::new(),
             tmux_tabs: HashMap::new(),
             services_tabs: HashMap::new(),
             docker_tabs: HashMap::new(),
@@ -2836,6 +2840,44 @@ impl Shell {
         back: Option<Kept>,
         cx: &mut Context<Self>,
     ) {
+        let unsaved = self.unsaved_files(cx);
+        let Some((title, body)) = opnterm_state::unsaved_confirm_text(&unsaved, "Restart") else {
+            return self.apply_update_now(prepared, back, cx);
+        };
+        let going_back = back.is_some();
+        let (go, stop) = (cx.weak_entity(), cx.weak_entity());
+        let view = cx.new(|cx| {
+            opnterm_ui::ChoiceDialog::new(
+                title,
+                body,
+                vec![opnterm_ui::Choice::new(
+                    "Restart without saving",
+                    opnterm_ui::widgets::ButtonKind::Danger,
+                    move |cx| {
+                        let _ = go.update(cx, |s, cx| s.apply_update_now(prepared, back, cx));
+                    },
+                )],
+                cx,
+            )
+            .on_cancel(move |cx| {
+                let _ = stop.update(cx, |s, cx| {
+                    if going_back {
+                        s.going_back_failed("some files are not saved", cx);
+                    } else {
+                        s.set_update_phase(UpdatePhase::Available, cx);
+                    }
+                });
+            })
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn apply_update_now(
+        &mut self,
+        prepared: install::Prepared,
+        back: Option<Kept>,
+        cx: &mut Context<Self>,
+    ) {
         let dir = data_dir();
         let going_back = back.is_some();
         // Before it is installed: the installed version looks for it.
@@ -2845,6 +2887,7 @@ impl Shell {
             return self.going_back_failed(&format!("cannot write in {}: {e}", dir.display()), cx);
         }
         self.set_update_phase(UpdatePhase::Installing, cx);
+        let asked = self.unsaved_files(cx);
         let done = cx.global::<Runtime>().spawn_channel(async move {
             tokio::task::spawn_blocking(move || install::apply(prepared, going_back))
                 .await
@@ -2859,7 +2902,12 @@ impl Shell {
                 match result.and_then(|app| install::restart_after_exit(&app)) {
                     Ok(()) => {
                         shell.set_update_phase(UpdatePhase::Restarting, cx);
-                        cx.quit();
+                        // Something typed since it was asked: asks again.
+                        if shell.unsaved_files(cx) == asked {
+                            cx.quit();
+                        } else {
+                            shell.request_quit(cx);
+                        }
                     }
                     Err(e) if going_back => {
                         if let Some(dir) = &dir {
@@ -2929,6 +2977,10 @@ impl Shell {
             .and_then(|s| opnterm_state::host_stats_label(&s));
         if self.files_tabs.contains_key(&tab) {
             line.connection = "SFTP".into();
+            line.size = String::new();
+        }
+        if self.editor_tabs.contains_key(&tab) {
+            line.connection = "Editor".into();
             line.size = String::new();
         }
         if self.tmux_tabs.contains_key(&tab) {
@@ -3195,6 +3247,9 @@ impl Shell {
         let Some(tab) = self.workbench.update(cx, |w, _| w.take_close_request()) else {
             return;
         };
+        if let Some(view) = self.content.editors.get(&tab).cloned() {
+            return self.confirm_close_editor(tab, view, cx);
+        }
         let title = self
             .workbench
             .read(cx)
@@ -3268,9 +3323,17 @@ impl Shell {
             .filter(|(t, _)| !open.contains(t))
             .map(|(_, v)| v.clone())
             .collect();
+        let closed_editors: Vec<_> = self
+            .content
+            .editors
+            .iter()
+            .filter(|(t, _)| !open.contains(t))
+            .map(|(_, v)| v.clone())
+            .collect();
         if self.content.terminals.keys().any(|t| !open.contains(t))
             || self.content.messages.keys().any(|t| !open.contains(t))
             || !closed_files.is_empty()
+            || !closed_editors.is_empty()
             || !closed_tmux.is_empty()
             || !closed_services.is_empty()
             || !closed_docker.is_empty()
@@ -3288,6 +3351,7 @@ impl Shell {
             content.terminals.retain(|t, _| open.contains(t));
             content.messages.retain(|t, _| open.contains(t));
             content.files.retain(|t, _| open.contains(t));
+            content.editors.retain(|t, _| open.contains(t));
             content.choosers.retain(|t, _| open.contains(t));
             content.tmux.retain(|t, _| open.contains(t));
             content.services.retain(|t, _| open.contains(t));
@@ -3329,6 +3393,10 @@ impl Shell {
         for v in closed_files {
             v.update(cx, |v, cx| v.close(cx));
         }
+        for v in closed_editors {
+            v.update(cx, |v, cx| v.close(cx));
+        }
+        self.editor_tabs.retain(|t, _| open.contains(t));
         // A connected tab closed: "disconnected" for the Dashboard.
         let closed: Vec<TabId> = self
             .connected_tabs
@@ -3907,6 +3975,13 @@ impl Shell {
                     .flat_map(|p| wb.entries(p)),
             ) {
                 let Some(host_id) = e.host else { continue };
+                // An editor is a file's tab, not the host's tools.
+                if wb
+                    .tab(e.lead)
+                    .is_some_and(|t| matches!(t.kind, TabKind::Editor(_)))
+                {
+                    continue;
+                }
                 let found = self
                     .quick_hosts
                     .get(&host_id)
@@ -4789,6 +4864,10 @@ impl Shell {
             &view,
             move |this: &mut Shell, _, ev: &FilesEvent, cx| match ev {
                 FilesEvent::Reconnect => this.start_files(tab, cx),
+                FilesEvent::WantEdit(entry, path) => {
+                    this.want_edit(tab, entry.clone(), path.clone(), cx)
+                }
+                FilesEvent::Edit(file) => this.open_editor(tab, file.clone(), cx),
                 FilesEvent::TransferDone => {
                     // The Dashboard's Recent activity: the host only.
                     if let Some(f) = this.files_tabs.get(&tab).copied() {
@@ -4816,13 +4895,36 @@ impl Shell {
             return;
         };
         self.set_status(tab, TabStatus::Connecting, cx);
+        self.sign_in_files(
+            tab,
+            ft,
+            move |shell, result, cx| match result {
+                Ok(fs) => {
+                    view.update(cx, |v, cx| v.connected(fs, cx));
+                    shell.set_status(tab, TabStatus::Connected, cx);
+                }
+                Err(text) => {
+                    view.update(cx, |v, cx| v.failed(text.clone(), cx));
+                    shell.set_status(tab, TabStatus::Disconnected(text), cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Signs in to a host for its files and hands over the connection, or
+    /// why it failed; nothing once `tab` is closed.
+    fn sign_in_files(
+        &mut self,
+        tab: TabId,
+        ft: FilesTab,
+        done: impl FnOnce(&mut Shell, Result<Rc<dyn opnterm_ui::RemoteFs>, String>, &mut Context<Shell>)
+        + 'static,
+        cx: &mut Context<Self>,
+    ) {
         let plan = match self.plan_for(ft.workspace, ft.host, cx) {
             Ok(p) => p,
-            Err(e) => {
-                view.update(cx, |v, cx| v.failed(e.clone(), cx));
-                self.set_status(tab, TabStatus::Disconnected(e), cx);
-                return;
-            }
+            Err(e) => return done(self, Err(e), cx),
         };
         let prompter = Arc::new(GpuiPrompter::new(
             self.prompts.clone(),
@@ -4878,15 +4980,11 @@ impl Shell {
                                 let fs = Rc::new(crate::files::AppRemoteFs {
                                     sftp: Arc::new(sftp),
                                     exec,
+                                    sudo: shell.sudo_password_of(ft),
                                 });
-                                view.update(cx, |v, cx| v.connected(fs, cx));
-                                shell.set_status(tab, TabStatus::Connected, cx);
+                                done(shell, Ok(fs), cx);
                             }
-                            Err(e) => {
-                                let text = error_text(&e);
-                                view.update(cx, |v, cx| v.failed(text.clone(), cx));
-                                shell.set_status(tab, TabStatus::Disconnected(text), cx);
-                            }
+                            Err(e) => done(shell, Err(error_text(&e)), cx),
                         }
                     });
                 },
@@ -5531,6 +5629,8 @@ impl Shell {
                 | TabKind::Services(h)
                 | TabKind::Docker(h)
                 | TabKind::Metrics(h) => hosts.contains(&h),
+                // Unsaved changes stay, to copy from.
+                TabKind::Editor(h) => hosts.contains(&h) && !t.unsaved,
                 TabKind::Local
                 | TabKind::Choose
                 | TabKind::Dashboard

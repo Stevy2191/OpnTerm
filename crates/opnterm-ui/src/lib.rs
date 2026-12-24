@@ -20,6 +20,7 @@ pub mod device_icons;
 pub mod dialogs;
 pub mod discovery;
 pub mod docker_view;
+pub mod editor_view;
 pub mod files;
 pub mod forwards_dialog;
 pub mod gauges;
@@ -88,9 +89,15 @@ pub use backup_restore::{
 pub use connector::{Connector, ConnectorHandle, ExecDone, ExecResult, TestDone};
 pub use credentials::{CredentialDialog, CredentialsDialog, CredentialsView, InstallDialog};
 pub use dashboard::{DashboardEvent, DashboardView};
-pub use dialogs::{ConfirmDialog, Dismissed, HostKeyChangedDialog, PromptDialog, PromptRequest};
+pub use dialogs::{
+    Choice, ChoiceDialog, ConfirmDialog, Dismissed, HostKeyChangedDialog, PromptDialog,
+    PromptRequest,
+};
 pub use discovery::DiscoveryView;
-pub use files::{FilesEvent, FilesView, FsDone, FsProgress, RemoteFs, TransferJob};
+pub use editor_view::{EditorEvent, EditorView};
+pub use files::{
+    FilesEvent, FilesView, FsDone, FsProgress, OpenedFile, RemoteFs, SavedFile, TransferJob,
+};
 pub use forwards_dialog::ForwardsDialog;
 pub use host_editor::HostEditor;
 pub use metrics_page::MetricsView;
@@ -112,7 +119,7 @@ pub use sidebar::{SidebarEvent, SidebarView, TunnelMark};
 pub use snippets_panel::{SnippetsEvent, SnippetsPanel};
 pub use ssh_config_dialog::SshConfigDialog;
 pub use status_bar::{skinned_status_bar, status_bar};
-pub use tabs::{TabStrip, toggle_shared};
+pub use tabs::{EDITOR_TITLE_GAP, TabStrip, toggle_shared};
 pub use terminal_view::{RemoteExec, TabBehaviour, TerminalEvent, TerminalView, Throughput};
 pub use text_field::{TextField, TextFieldEvent};
 pub use theme::Theme;

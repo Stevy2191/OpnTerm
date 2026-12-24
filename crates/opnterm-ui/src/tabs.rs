@@ -19,6 +19,9 @@ use crate::NewLocalTab;
 use crate::theme::{Theme, metrics as m};
 
 /// The Discovery tab's mark (a target: devices found around you).
+/// Between the file and the host in an editor tab's title.
+pub const EDITOR_TITLE_GAP: &str = " \u{b7} ";
+
 const DISCOVERY_GLYPH: &str = "\u{25ce}";
 /// The Server tab's mark: stacked boxes.
 const SERVER_GLYPH: &str = "\u{2630}";
@@ -327,6 +330,13 @@ fn tab_element(
             12.0,
             ink(theme.text_muted),
         )),
+        TabKind::Editor(_) => el.child(
+            div()
+                .flex_shrink_0()
+                .text_size(px(12.0))
+                .text_color(ink(theme.accent))
+                .child("\u{2261}"),
+        ),
         TabKind::Dashboard => el.child(
             div()
                 .flex_shrink_0()
@@ -390,13 +400,36 @@ fn tab_element(
             el.child(if gold_finger { on_chip(dot) } else { dot })
         }
     };
-    el = el.child(
-        div()
-            .min_w_0()
-            .overflow_hidden()
-            .text_ellipsis()
-            .child(SharedString::from(tab.title.clone())),
-    );
+    // An editor's title is its file, then its host, more quietly.
+    let (title, host) = match (tab.kind, tab.title.rsplit_once(EDITOR_TITLE_GAP)) {
+        (TabKind::Editor(_), Some((file, host))) => (file.to_string(), Some(host.to_string())),
+        _ => (tab.title.clone(), None),
+    };
+    el = el
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .child(SharedString::from(title)),
+        )
+        .children(host.map(|h| {
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .text_size(px(11.0))
+                .text_color(ink(theme.text_muted))
+                .child(h)
+        }));
+    if tab.unsaved {
+        let mark = div()
+            .flex_shrink_0()
+            .size(px(7.0))
+            .rounded_full()
+            .bg(theme.warning);
+        el = el.child(if gold_finger { on_chip(mark) } else { mark });
+    }
     // Port forwards: running, or one could not start (the status bar and
     // the forwards list say why).
     match tab.forwards {

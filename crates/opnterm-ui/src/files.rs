@@ -18,6 +18,7 @@ use gpui::{
     anchored, deferred, div, prelude::*, px, relative, uniform_list,
 };
 use opnterm_core::archive::{self, Dest, Format};
+use opnterm_core::code_text::{CodeText, EDITOR_MAX_BYTES, NotEditable};
 use opnterm_core::files::{FileEntry, FileKind};
 use opnterm_core::words::{FILE_MANAGER, THIS_COMPUTER, THIS_COMPUTER_TITLE};
 use opnterm_state::{
@@ -28,7 +29,7 @@ use opnterm_state::{
     size_text, stamp_of, tile_subtitle, toggle_all, transfers_summary, visible_entries,
 };
 
-use crate::dialogs::{ConfirmDialog, NameDialog};
+use crate::dialogs::{Choice, ChoiceDialog, ConfirmDialog, NameDialog};
 use crate::modal::ModalLayer;
 use crate::settings::AppSettings;
 use crate::text_field::{TextField, TextFieldEvent};
@@ -37,12 +38,9 @@ use crate::widgets::{
     ButtonKind, DropdownItem, button, checkbox, disabled, dropdown, segment, segments, tooltip,
 };
 
-/// The file menu item that opens a server file in a local editor.
-const EDIT_HERE: &str = if cfg!(target_os = "macos") {
-    "Edit on my Mac"
-} else {
-    "Edit on this computer"
-};
+/// The file menu item that opens a server file in a program of this
+/// computer; saving there uploads it again.
+const OPEN_ELSEWHERE: &str = "Open in another app";
 
 /// Called once with an operation's outcome (or an error sentence).
 pub type FsDone<T> = Box<dyn FnOnce(Result<T, String>, &mut App)>;
@@ -59,11 +57,28 @@ pub struct TransferJob {
     pub folder: bool,
 }
 
+/// A server file read for the editor.
+#[derive(Clone, Debug)]
+pub struct OpenedFile {
+    pub path: String,
+    pub bytes: Vec<u8>,
+    pub entry: FileEntry,
+    /// Only root may read it: read with sudo.
+    pub sudo: bool,
+}
+
+/// A file the editor saved, as it is on the server now.
+#[derive(Clone, Debug)]
+pub struct SavedFile {
+    pub entry: FileEntry,
+    pub sudo: bool,
+}
+
 /// The server side of a Files tab, run by the app on its async runtime.
 pub trait RemoteFs {
     /// The folder SFTP starts in (normally home).
     fn home(&self, cx: &mut App, done: FsDone<String>);
-    /// The entry at `path` (for "Edit on my Mac": did it change?).
+    /// The entry at `path` (did an edited file change?).
     fn stat(&self, path: String, cx: &mut App, done: FsDone<FileEntry>);
     /// The absolute path of `path` and its entries.
     fn list(&self, path: String, cx: &mut App, done: FsDone<(String, Vec<FileEntry>)>);
@@ -80,6 +95,12 @@ pub trait RemoteFs {
         progress: FsProgress,
         done: FsDone<u64>,
     ) -> Arc<AtomicBool>;
+    /// Reads the file `path` for the editor, at most `max` bytes and one
+    /// more (so a longer one shows); with sudo when only root may.
+    fn read_file(&self, path: String, max: u64, cx: &mut App, done: FsDone<OpenedFile>);
+    /// Writes `bytes` into the file `path`, which keeps its owner and
+    /// permissions; with sudo when only root may.
+    fn write_file(&self, path: String, bytes: Vec<u8>, cx: &mut App, done: FsDone<SavedFile>);
     /// Ends the session (the tab closed).
     fn close(&self, cx: &mut App);
     /// Whether [`Self::exec`] can run commands on the host (Compress and
@@ -95,7 +116,7 @@ pub trait RemoteFs {
     }
 }
 
-/// A server file open in a Mac app ("Edit on my Mac"): saves upload back.
+/// A server file open in another app: saves there upload back.
 struct EditSession {
     id: u64,
     name: String,
@@ -111,9 +132,22 @@ struct EditSession {
     last_saved: Option<String>,
 }
 
+/// Ends the connection `fs` unless another tab still uses it (Files and the
+/// editors opened from it share one).
+pub fn close_if_last(fs: Rc<dyn RemoteFs>, cx: &mut App) {
+    if Rc::strong_count(&fs) == 1 {
+        fs.close(cx);
+    }
+}
+
 /// What the Files tab asks of the window.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum FilesEvent {
+    /// Show this file in an editor tab.
+    Edit(OpenedFile),
+    /// Is this file open in an editor? Then show that; else read it and
+    /// call [`FilesView::read_for_editor`].
+    WantEdit(FileEntry, String),
     /// Reconnect (the connection failed or dropped).
     Reconnect,
     /// A transfer finished (for the Dashboard's activity; no names).
@@ -230,6 +264,8 @@ pub struct FilesView {
     /// Server files open in Mac apps.
     edits: Vec<EditSession>,
     next_edit: u64,
+    /// The file being read for the editor.
+    opening: Option<String>,
     /// Checks the open copies for saves while there are any.
     edit_poll: Option<gpui::Task<()>>,
     /// Edit sessions whose copy is being uploaded right now.
@@ -349,6 +385,7 @@ impl FilesView {
             note_after: None,
             edits: Vec::new(),
             next_edit: 1,
+            opening: None,
             edit_poll: None,
             uploading: HashSet::new(),
             local_field,
@@ -422,8 +459,13 @@ impl FilesView {
         }
         self.edit_poll = None;
         if let Some(r) = self.remote.take() {
-            r.close(cx);
+            close_if_last(r, cx);
         }
+    }
+
+    /// The connection, for an editor opened from this tab.
+    pub fn remote(&self) -> Option<Rc<dyn RemoteFs>> {
+        self.remote.clone()
     }
 
     fn open_local(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -624,14 +666,98 @@ impl FilesView {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
-    /// "Edit on my Mac": downloads the server file to a private folder,
-    /// opens it in its Mac app, and uploads it again on every save.
-    fn edit_on_mac(&mut self, entry: FileEntry, cx: &mut Context<Self>) {
+    /// Opens a server file in the editor.
+    fn edit(&mut self, entry: &FileEntry, cx: &mut Context<Self>) {
+        if !entry.is_folder() && self.remote.is_some() {
+            let path = remote_join(&self.server.path, &entry.name);
+            cx.emit(FilesEvent::WantEdit(entry.clone(), path));
+        }
+    }
+
+    /// Reads the file at `path` and hands it to the window for an editor
+    /// tab, or says why it can't be edited here.
+    pub fn read_for_editor(&mut self, entry: FileEntry, path: String, cx: &mut Context<Self>) {
+        let Some(fs) = self.remote.clone() else {
+            return;
+        };
+        if self.opening.is_some() {
+            return;
+        }
+        // A link's own size says nothing about the file's.
+        if entry.kind == FileKind::File && entry.size.unwrap_or(0) > EDITOR_MAX_BYTES {
+            self.not_editable(NotEditable::TooLarge, entry, path, cx);
+            return;
+        }
+        self.opening = Some(path.clone());
+        self.server.note = Some(format!("Opening {}\u{2026}", entry.name));
+        cx.notify();
+        let this = cx.weak_entity();
+        fs.read_file(
+            path.clone(),
+            EDITOR_MAX_BYTES,
+            cx,
+            Box::new(move |r, cx| {
+                let _ = this.update(cx, |v, cx| {
+                    v.opening = None;
+                    v.server.note = None;
+                    match r {
+                        Ok(f) => match CodeText::from_bytes(&f.bytes) {
+                            Ok(_) => cx.emit(FilesEvent::Edit(f)),
+                            Err(why) => v.not_editable(why, entry, path, cx),
+                        },
+                        Err(e) => {
+                            v.server.note = Some(format!("Could not open {}: {e}", entry.name));
+                        }
+                    }
+                    cx.notify();
+                });
+            }),
+        );
+    }
+
+    /// Asks what to do with a file the editor can't show.
+    fn not_editable(
+        &mut self,
+        why: NotEditable,
+        entry: FileEntry,
+        path: String,
+        cx: &mut Context<Self>,
+    ) {
+        let (title, body) = why.text(&entry.name);
+        let (open, get) = (cx.weak_entity(), cx.weak_entity());
+        let (file, name) = (entry.clone(), entry.name.clone());
+        let mut choices = Vec::new();
+        if entry.size.unwrap_or(0) <= EDIT_MAX_BYTES {
+            let path = path.clone();
+            choices.push(Choice::new(
+                OPEN_ELSEWHERE,
+                ButtonKind::Secondary,
+                move |cx| {
+                    let _ = open.update(cx, |v, cx| v.open_elsewhere(file, path, cx));
+                },
+            ));
+        }
+        choices.push(Choice::new("Download", ButtonKind::Primary, move |cx| {
+            let _ = get.update(cx, |v, cx| {
+                // The list may show another folder by now.
+                if remote_join(&v.server.path, &name) == path {
+                    v.server.select_one(Some(name));
+                    v.download(cx);
+                }
+            });
+        }));
+        let view = cx.new(|cx| ChoiceDialog::new(title, body, choices, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// "Open in another app": downloads the server file to a private
+    /// folder, opens it in this computer's program for it, and uploads it
+    /// again on every save.
+    fn open_elsewhere(&mut self, entry: FileEntry, remote: String, cx: &mut Context<Self>) {
         if entry.is_folder() {
             return;
         }
-        let remote = remote_join(&self.server.path, &entry.name);
-        // Already open: just bring the Mac app back.
+        // Already open: just bring that app back.
         if let Some(s) = self.edits.iter().find(|s| s.remote == remote) {
             cx.open_with_system(&s.local);
             return;
@@ -1011,17 +1137,8 @@ impl FilesView {
 
     fn activate(&mut self, side: Side, entry: &FileEntry, cx: &mut Context<Self>) {
         if !entry.is_folder() {
-            // A server file opens in its Mac app (unless it is very large).
             if side == Side::Remote {
-                if entry.size.unwrap_or(0) <= EDIT_MAX_BYTES {
-                    self.edit_on_mac(entry.clone(), cx);
-                } else {
-                    self.server.note = Some(format!(
-                        "{} is too large to open for editing; use Download.",
-                        entry.name
-                    ));
-                    cx.notify();
-                }
+                self.edit(entry, cx);
             }
             return;
         }
@@ -1051,11 +1168,11 @@ impl FilesView {
         }
     }
 
-    /// The toolbar's Edit: the one selected server file opens in a local app.
+    /// The toolbar's Edit: the one selected server file.
     fn edit_selected(&mut self, cx: &mut Context<Self>) {
         let chosen = self.server.chosen_entries();
         if let [entry] = chosen.as_slice() {
-            self.edit_on_mac(entry.clone(), cx);
+            self.edit(&entry.clone(), cx);
         }
     }
 
@@ -1557,6 +1674,15 @@ impl FilesView {
                 });
             }),
         );
+    }
+
+    /// The editor saved the file `path`: its folder, if shown, lists its
+    /// new size and time.
+    pub fn file_saved(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.conn == Conn::Ready && remote_parent(path) == self.server.path {
+            self.select_after = self.server.selected.clone();
+            self.after_remote_change(Ok(()), cx);
+        }
     }
 
     fn after_remote_change(&mut self, r: Result<(), String>, cx: &mut Context<Self>) {
@@ -2283,13 +2409,24 @@ impl FilesView {
             )));
         }
         if !entry.is_folder() {
-            let file = entry.clone();
-            list = list.child(item("im-edit", EDIT_HERE, false).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.item_menu = None;
-                    this.edit_on_mac(file.clone(), cx);
-                },
-            )));
+            let (file, other, at) = (entry.clone(), entry.clone(), path.clone());
+            list = list
+                .child(item("im-edit", "Edit", false).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.item_menu = None;
+                        this.edit(&file, cx);
+                    },
+                )))
+                .when(entry.size.unwrap_or(0) <= EDIT_MAX_BYTES, |l| {
+                    l.child(
+                        item("im-other", OPEN_ELSEWHERE, false).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.item_menu = None;
+                                this.open_elsewhere(other.clone(), at.clone(), cx);
+                            },
+                        )),
+                    )
+                });
         }
         list = list
             .child(item("im-download", "Download", false).on_click(cx.listener(
@@ -2781,9 +2918,7 @@ impl Render for FilesView {
                     ButtonKind::Secondary,
                 );
                 (
-                    b.tooltip(tooltip(format!(
-                        "Open the selected server file in an app on {THIS_COMPUTER}; saving uploads it again"
-                    ))),
+                    b.tooltip(tooltip("Edit the selected server file in a tab")),
                     e,
                     FilesView::edit_selected,
                 )

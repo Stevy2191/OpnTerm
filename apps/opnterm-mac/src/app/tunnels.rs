@@ -16,7 +16,7 @@ use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
 use opnterm_state::{
     ForwardsLine, TabId, forward_mark, quit_confirm_text, tunnel_blocked_text, tunnel_entry,
-    tunnel_holds_ports, tunnel_mark, tunnels_line,
+    tunnel_holds_ports, tunnel_mark, tunnels_line, unsaved_confirm_text,
 };
 use opnterm_ui::{ConfirmDialog, TunnelMark, TunnelsDialog, TunnelsEvent};
 use tokio::sync::oneshot;
@@ -486,7 +486,7 @@ impl Shell {
     }
 
     /// What quitting would stop, as a confirmation; `None` when nothing.
-    fn quit_question(&self) -> Option<(String, String)> {
+    fn quit_question(&self, cx: &gpui::App) -> Option<(String, String)> {
         let mut names: Vec<&str> = self
             .tunnels
             .runs
@@ -500,7 +500,17 @@ impl Shell {
             .values()
             .filter(|r| forward_mark(&r.statuses).running())
             .count();
-        quit_confirm_text(&names, tabs)
+        let stops = quit_confirm_text(&names, tabs);
+        match unsaved_confirm_text(&self.unsaved_files(cx), "Quit") {
+            None => stops,
+            Some((title, body)) => Some((
+                title,
+                match stops {
+                    Some((_, more)) => format!("{body} {more}"),
+                    None => body,
+                },
+            )),
+        }
     }
 
     /// Saves the Host defaults of every open Settings view, so quitting or
@@ -514,10 +524,16 @@ impl Shell {
         }
     }
 
-    /// Quit (menu, shortcut): asks first while forwards run.
+    /// Something changed since quitting was confirmed: it asks again.
+    pub(super) fn ask_again_before_quit(&mut self) {
+        self.tunnels.quit_confirmed = false;
+    }
+
+    /// Quit (menu, shortcut): asks first while forwards run or a file is
+    /// not saved.
     pub(super) fn request_quit(&mut self, cx: &mut Context<Self>) {
         self.flush_settings(cx);
-        match self.quit_question() {
+        match self.quit_question(cx) {
             Some(q) if !self.tunnels.quit_confirmed => self.confirm_quit(q, cx),
             _ => self.quit_now(cx),
         }
@@ -527,7 +543,7 @@ impl Shell {
     /// asking first.
     pub(super) fn window_closing(&mut self, cx: &mut Context<Self>) -> bool {
         self.flush_settings(cx);
-        match self.quit_question() {
+        match self.quit_question(cx) {
             Some(q) if !self.tunnels.quit_confirmed => {
                 self.confirm_quit(q, cx);
                 false
