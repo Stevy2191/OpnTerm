@@ -100,6 +100,9 @@ extern "C" {
     /// leaves them to the browser.
     #[wasm_bindgen(method, js_name = setImageHandler)]
     fn set_image_handler(this: &Term, f: &JsValue);
+    /// `f()` runs after each write once xterm.js has parsed it.
+    #[wasm_bindgen(method, js_name = setWrittenHandler)]
+    fn set_written_handler(this: &Term, f: &JsValue);
     /// A short message over the terminal.
     #[wasm_bindgen(method)]
     fn notice(this: &Term, text: &str);
@@ -191,6 +194,7 @@ type OnData = Closure<dyn FnMut(js_sys::Uint8Array)>;
 type OnResize = Closure<dyn FnMut(u16, u16)>;
 type OnStyle = Closure<dyn FnMut(f64, String) -> js_sys::Float64Array>;
 type OnImages = Closure<dyn FnMut(js_sys::Array)>;
+type OnWritten = Closure<dyn FnMut()>;
 
 /// What a tab holds besides what the page shows.
 struct Live {
@@ -203,7 +207,7 @@ struct Live {
     /// The host's own terminal theme (#112), set when it connects.
     own_theme: Rc<RefCell<Option<String>>>,
     /// The terminal's callbacks: kept as long as it is.
-    _callbacks: (OnData, OnResize, OnStyle, OnImages),
+    _callbacks: (OnData, OnResize, OnStyle, OnImages, OnWritten),
 }
 
 /// A command whose output is being saved (#17).
@@ -564,7 +568,7 @@ impl Terms {
     }
 
     /// Shows or hides the sudo fill offer for tab `id`'s cursor line, a
-    /// moment after output arrives (once xterm has parsed it).
+    /// moment after output is on the screen (xterm has parsed it).
     fn check_sudo(&self, id: u32) {
         if !self.has_sudo(id) {
             return;
@@ -675,7 +679,7 @@ impl Terms {
     }
 
     /// Types the startup snippet once a prompt shows (looked for a moment
-    /// after output arrives, once xterm has parsed it).
+    /// after output is on the screen, when xterm has parsed it).
     fn check_startup(&self, id: u32) {
         let wanted = self
             .behaviour
@@ -1948,8 +1952,6 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
             terms.with_term(id, |t| t.print(&d));
             terms.record_output(id, &d);
             terms.capture_feed(id, &d);
-            terms.check_startup(id);
-            terms.check_sudo(id);
         }
         Event::Closed(why, reason) => {
             terms.capture_finish(id, None);
@@ -2788,6 +2790,11 @@ fn TerminalView(id: u32) -> impl IntoView {
             paste_images(ctx, terms, look, id, images_from_js(&list));
         });
         term.set_image_handler(on_images.as_ref());
+        let on_written = OnWritten::new(move || {
+            terms.check_startup(id);
+            terms.check_sudo(id);
+        });
+        term.set_written_handler(on_written.as_ref());
         term.focus();
         terms.live.update_value(|l| {
             l.insert(
@@ -2798,7 +2805,7 @@ fn TerminalView(id: u32) -> impl IntoView {
                     bar: Default::default(),
                     lines,
                     own_theme: Rc::default(),
-                    _callbacks: (on_data, on_resize, on_style, on_images),
+                    _callbacks: (on_data, on_resize, on_style, on_images, on_written),
                 },
             );
         });

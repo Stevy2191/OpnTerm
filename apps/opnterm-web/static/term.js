@@ -611,8 +611,12 @@ globalThis.opntermTerm = {
       }).catch(() => {});
     };
     useFont(theme && theme.font);
+    let onWritten = null;
     return {
-      write(bytes) { term.write(bytes, () => hl.written()); },
+      write(bytes) { term.write(bytes, () => { hl.written(); onWritten?.(); }); },
+      // `fn()` after each write is on the screen (a busy computer takes a
+      // while); not after dispose, when queued writes still come through.
+      setWrittenHandler(fn) { onWritten = fn; },
       setTheme(t) {
         term.options.theme = xtermTheme(t);
         useFont(t && t.font);
@@ -670,7 +674,7 @@ globalThis.opntermTerm = {
       focus() { term.focus(); },
       cols() { return term.cols; },
       rows() { return term.rows; },
-      dispose() { hl.stop(); closeMenu(); el.__notice?.remove(); observer.disconnect(); term.dispose(); },
+      dispose() { onWritten = null; hl.stop(); closeMenu(); el.__notice?.remove(); observer.disconnect(); term.dispose(); },
     };
   },
 };

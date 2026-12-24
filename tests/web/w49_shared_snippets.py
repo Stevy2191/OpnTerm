@@ -61,7 +61,7 @@ with Browser(1500, 950) as b:
     b.js("document.querySelector('.snippets-toggle').click()")
     b.wait("!!document.querySelector('aside.snippets .new-snippet')", "the snippets panel")
     snippets = [("hello", "echo hello-$((1+1))"), ("palette hello", "echo palette-$((1+1))")]
-    snippets += [("ask " + t, ASK.replace("{tag}", t)) for t in ("enter", "esc")]
+    snippets += [("ask " + t, ASK.replace("{tag}", t)) for t in ("enter", "esc", "slow")]
     for name, body in snippets:
         b.js("document.querySelector('aside.snippets .new-snippet').click()")
         b.dialog("New snippet", "the snippet editor")
@@ -112,6 +112,19 @@ with Browser(1500, 950) as b:
     b.type("hand", term=0)
     both(b, "esc-hand-2", "the typed password in both panes")
     print("4 Esc puts both offers away; typing goes to both")
+
+    # On a busy computer the terminal draws its output later than the page
+    # used to look for the prompt: both must still offer.
+    time.sleep(0.5)
+    b.js("window.__timeout = window.setTimeout;"
+         "window.setTimeout = (f, ms, ...a) => window.__timeout.call(window, f, (ms || 0) < 5 ? 400 : ms, ...a); 1")
+    send(b, "ask slow")
+    b.wait(OFFERS + " == 2", "both panes offering when drawing is slow", 15)
+    b.js("window.setTimeout = window.__timeout; 1")
+    in_first(b)
+    b.key("Enter", "\r", 13)
+    both(b, "slow-mine-2", "the password filled in both after slow drawing")
+    print("4b a prompt drawn late is still offered")
 
     pick_in_palette(b, "palette hello")
     both(b, "palette-2", "the palette's snippet in both panes")
