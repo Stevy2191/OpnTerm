@@ -377,6 +377,25 @@ impl SidebarView {
 
     /// Opens or closes the account switcher, or the workspace picker with
     /// one workspace at a time (⌘⇧A).
+    /// Escape in the host list: closes its menu, else drops the chosen
+    /// hosts, else clears the search. False when there was nothing to do.
+    pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        let took = if self.menu.take().is_some()
+            || std::mem::take(&mut self.scope_menu)
+            || self.chosen.take().is_some()
+        {
+            true
+        } else {
+            let searching = !self.search.read(cx).text().is_empty();
+            if searching {
+                self.search.update(cx, |f, cx| f.set_text("", cx));
+            }
+            searching
+        };
+        cx.notify();
+        took
+    }
+
     pub fn toggle_scope_menu(&mut self, cx: &mut Context<Self>) {
         self.scope_menu = !self.scope_menu;
         self.menu = None;

@@ -767,6 +767,9 @@ struct Shell {
     subscriptions: HashMap<TabId, Subscription>,
     /// The tab whose terminal was last given keyboard focus.
     focused_tab: Option<TabId>,
+    /// The keyboard goes back to the active tab's page when next drawn:
+    /// what had it went away (the host drawer).
+    refocus: bool,
     prefs: TerminalPrefs,
     auto_lock: AutoLock,
     /// Since when a lock waits for server work to finish (see `lock`).
@@ -1120,6 +1123,7 @@ impl Shell {
             auto_attempts: HashSet::new(),
             subscriptions: HashMap::new(),
             focused_tab: None,
+            refocus: false,
             prefs: settings.terminal_prefs(),
             auto_lock: AutoLock::new(settings.auto_lock()),
             lock_pending: None,
@@ -2505,6 +2509,7 @@ impl Shell {
     /// from the status bar); else where it was left.
     fn open_settings(&mut self, page: Option<SettingsPage>, cx: &mut Context<Self>) {
         let mut opened = None;
+        self.page_opens(cx);
         self.update(cx, |w| opened = Some(w.open_settings()));
         let Some((tab, _)) = opened else { return };
         let view = match self.content.settings.get(&tab) {
@@ -3373,8 +3378,40 @@ impl Shell {
             .retain(|t, owner| open.contains(t) && open.contains(owner));
         self.tunnels.deferring_tabs.retain(|t| open.contains(t));
         for tab in new_local {
-            self.start_local(tab, INITIAL_SIZE, cx);
+            self.start_new_local(tab, cx);
         }
+    }
+
+    /// A new local shell, started at its pane's real size: one started at
+    /// another size and resized at once leaves zsh's "%" above the first
+    /// prompt (#138).
+    fn start_new_local(&mut self, tab: TabId, cx: &mut Context<Self>) {
+        let view = TerminalView::waiting(self.prefs.scrollback, self.prefs.clone(), cx);
+        // A Mac's own shell highlights as macOS even with a prompt
+        // auto-detect does not know.
+        if cfg!(target_os = "macos") {
+            view.update(cx, |v, cx| v.set_fallback_profile(Some("macos".into()), cx));
+        }
+        self.add_view(tab, view.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            // Drawn within a frame or two; a tab that is not in front is
+            // not drawn and starts at the usual size.
+            for _ in 0..20 {
+                if view.read_with(cx, |v, _| v.is_laid_out()) {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(15))
+                    .await;
+            }
+            let size = view.read_with(cx, |v, _| v.size());
+            let _ = this.update(cx, |shell, cx| {
+                if shell.workbench.read(cx).tab(tab).is_some() {
+                    shell.start_local(tab, size, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn start_local(&mut self, tab: TabId, size: TermSize, cx: &mut Context<Self>) {
@@ -3410,7 +3447,11 @@ impl Shell {
         match result {
             Ok(session) => {
                 if let Some(view) = self.content.terminals.get(&tab).cloned() {
+                    let first = !view.read(cx).had_session();
                     view.update(cx, |v, cx| v.attach(session, cx));
+                    if first {
+                        self.type_waiting(tab, cx);
+                    }
                 } else {
                     let view = TerminalView::new(
                         session,
@@ -3431,9 +3472,14 @@ impl Shell {
             }
             Err(e) => {
                 let msg = format!("Could not start the shell: {e}");
-                Rc::make_mut(&mut self.content)
-                    .messages
-                    .insert(tab, msg.clone());
+                let content = Rc::make_mut(&mut self.content);
+                // Never started: the message shows in the terminal's place.
+                if let Some(v) = content.terminals.get(&tab)
+                    && !v.read(cx).had_session()
+                {
+                    content.terminals.remove(&tab);
+                }
+                content.messages.insert(tab, msg.clone());
                 self.set_status(tab, TabStatus::Disconnected(msg), cx);
             }
         }
@@ -3564,6 +3610,33 @@ impl Shell {
             RailItem::Credentials => self.sidebar.update(cx, |s, cx| s.credentials_current(cx)),
             RailItem::Settings => self.open_settings(None, cx),
         }
+        cx.notify();
+    }
+
+    /// A page opens, however it was asked for: the host drawer would cover
+    /// it (#142).
+    fn page_opens(&mut self, cx: &mut Context<Self>) {
+        if self.drawer.on_page() {
+            self.refocus = true;
+            cx.notify();
+        }
+    }
+
+    /// Escape while the host drawer is open: its menu, selection or search
+    /// goes first, then the drawer; the terminal has the keyboard again.
+    fn drawer_escape(&mut self, e: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if !self.drawer.open
+            || k.key != "escape"
+            || k.modifiers.modified()
+            || self.modals.read(cx).is_open()
+        {
+            return;
+        }
+        let busy = self.sidebar.update(cx, |s, cx| s.escape(cx));
+        self.drawer.on_escape(busy);
+        self.refocus = !busy;
+        cx.stop_propagation();
         cx.notify();
     }
 
@@ -3880,6 +3953,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let mut opened = None;
+        self.page_opens(cx);
         self.update(cx, |w| opened = Some(w.open_discovery()));
         let Some((tab, _)) = opened else { return };
         let view = match self.content.discovery.get(&tab) {
@@ -3921,6 +3995,7 @@ impl Shell {
     ) {
         let ws = self.snippet_workspace(cx);
         let mut opened = None;
+        self.page_opens(cx);
         self.update(cx, |w| opened = Some(w.open_scripts()));
         let Some((tab, fresh)) = opened else { return };
         if !self.content.scripts.contains_key(&tab) {
@@ -3950,6 +4025,7 @@ impl Shell {
     /// Shows the Credentials tab (one per window) on `ws`.
     fn open_credentials(&mut self, ws: WorkspaceId, cx: &mut Context<Self>) {
         let mut opened = None;
+        self.page_opens(cx);
         self.update(cx, |w| opened = Some(w.open_credentials()));
         let Some((tab, _)) = opened else { return };
         match self.content.credentials.get(&tab) {
@@ -3975,6 +4051,7 @@ impl Shell {
     /// on the servers of the signed-in accounts.
     fn open_server(&mut self, cx: &mut Context<Self>) {
         let mut opened = None;
+        self.page_opens(cx);
         self.update(cx, |w| opened = Some(w.open_server()));
         let Some((tab, _)) = opened else { return };
         if !self.content.server.contains_key(&tab) {
@@ -5376,7 +5453,8 @@ impl Shell {
             Some(f) if page.as_ref().is_some_and(|p| p.contains(f, window)) => KeyboardAt::InPage,
             Some(_) => KeyboardAt::Elsewhere,
         };
-        if moves_to_page(active != self.focused_tab, at) {
+        let back = std::mem::take(&mut self.refocus);
+        if moves_to_page(back || active != self.focused_tab, at) {
             target.focus(window, cx);
         }
         self.focused_tab = active;
@@ -5462,10 +5540,15 @@ impl Shell {
     }
 
     fn update(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Workbench)) {
-        self.workbench.update(cx, |w, cx| {
+        let moved = self.workbench.update(cx, |w, cx| {
+            let before = w.active_tab();
             f(w);
             cx.notify();
+            w.active_tab() != before
         });
+        if moved {
+            self.page_opens(cx);
+        }
     }
 }
 
@@ -5509,7 +5592,11 @@ impl Render for Shell {
             .map(|_| save_offer_banner(&theme, cx));
         let root = div()
             .track_focus(&self.focus)
-            .capture_key_down(cx.listener(|this, _, _, _| this.touch()))
+            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                this.touch();
+                opnterm_ui::tips::key_pressed(e, window, cx);
+                this.drawer_escape(e, cx);
+            }))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
             .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(false, cx)))
             .on_action(cx.listener(|this, _: &opnterm_ui::AddWorkspace, _, cx| {
@@ -5644,6 +5731,7 @@ impl Render for Shell {
                 this.save_tab_as_host(cx);
             }))
             .on_action(cx.listener(|this, _: &OpenDashboard, _, cx| {
+                this.page_opens(cx);
                 this.update(cx, |w| {
                     w.open_dashboard();
                 });
@@ -5733,6 +5821,7 @@ impl Render for Shell {
             .text_color(theme.text)
             .font_family(theme.ui_font.clone())
             .text_size(theme.ui_size)
+            .child(opnterm_ui::tips::watch())
             .child(TitleBar::new(picker))
             .child(
                 div()

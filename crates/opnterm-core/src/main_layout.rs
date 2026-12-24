@@ -61,6 +61,23 @@ impl Drawer {
         self.open = false;
     }
 
+    /// A page opens (a shortcut, a menu, the rail): the drawer would cover
+    /// it. Returns whether it was open.
+    pub fn on_page(&mut self) -> bool {
+        std::mem::take(&mut self.open)
+    }
+
+    /// Escape: `busy` when something in the drawer took it (a menu, a
+    /// selection, a search), else it closes the drawer. Returns whether the
+    /// key was the drawer's.
+    pub fn on_escape(&mut self, busy: bool) -> bool {
+        let was = self.open;
+        if !busy {
+            self.open = false;
+        }
+        was
+    }
+
     /// Hosts toggles the drawer; any other rail item closes it.
     pub fn on_rail(&mut self, item: RailItem) {
         match item {

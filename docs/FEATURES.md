@@ -17,6 +17,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 - **Shared keyboard**: a pane split off a shared one shares too. The line over the panes says
   so when the pane you are in is left out, with **Share this pane**. Files or another tool in
   a shared pane does not end it: sharing waits until its terminal shows again.
+- **Accents and other scripts** (desktop): letters composed from several keys (`é`, `ñ`,
+  Chinese, Japanese) and text that other programs type for you go into terminals and text
+  fields as they are
 - **Splitting asks what goes in the new pane** (desktop): the same host again (press
   Enter), a shell on this computer, an open tab, or any host or `user@host` you type. Esc
   closes the pane. Skip the question with **Open in split: right / below** in a host's

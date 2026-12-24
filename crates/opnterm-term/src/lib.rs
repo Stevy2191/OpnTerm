@@ -18,7 +18,7 @@ pub use opnterm_core::sudo;
 pub mod urls;
 
 pub use highlight_cache::HighlightCache;
-pub use input::{Key, KeyInput, Modifiers, encode_key, encode_keystroke};
+pub use input::{Key, KeyInput, Modifiers, Typed, encode_key, encode_keystroke, typed};
 pub use log::{LogWriter, SessionLog};
 pub use model::{CellSnapshot, Rgb, RowSnapshot, TermMode, TerminalModel};
 pub use paste::{bracket_paste, paste_bytes, paste_line_count, paste_needs_warning};

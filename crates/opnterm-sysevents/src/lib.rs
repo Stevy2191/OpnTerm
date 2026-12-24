@@ -55,6 +55,9 @@ mod imp {
     pub fn open_url_behind(_: &str) -> bool {
         false
     }
+    pub fn key_event_text() -> Option<String> {
+        None
+    }
 }
 
 /// Keeps the notifications coming while it is alive.
@@ -92,4 +95,12 @@ pub fn reduce_motion() -> Option<bool> {
 /// - Linux: false (`xdg-open` does not raise every browser window).
 pub fn open_url_behind(url: &str) -> bool {
     imp::open_url_behind(url)
+}
+
+/// The text the key press being handled right now carries, on macOS: ""
+/// for a dead key. Programs that type for you send text this way, with a
+/// key number that means nothing. `None` elsewhere, off the main thread, or
+/// when no key press is being handled.
+pub fn key_event_text() -> Option<String> {
+    imp::key_event_text()
 }
