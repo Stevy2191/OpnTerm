@@ -561,7 +561,7 @@ pub fn buckets(
         }
     }
     sums.into_iter()
-        .map(|(s, n)| (n > 0).then(|| s / n as f64))
+        .map(|(s, n)| (n > 0).then_some(s / n as f64))
         .collect()
 }
 
