@@ -14,7 +14,7 @@ Back to the [README](../README.md).
 | **1c** | RDP | Later (Microsoft's Windows App, the Remote Desktop client, covers it for now) |
 | **1d** | Serial console (USB console cables) in the desktop app | Done (0.8.0) |
 | **5** | VNC | Planned |
-| **6** | Working together: shared workspaces with members and roles, and sharing one host without its login | Built, in the next release; terminal sharing next |
+| **6** | Working together: shared workspaces with members and roles, and sharing one host without its login | Shared workspaces done (0.8.0); terminal sharing next |
 | **7** | Automation scripts | Planned |
 | **W** | Windows app: the desktop app on Windows 10 and 11, with an installer and in-app updates | x86-64 done (0.6.3); Arm later |
 | **A** | Android app: vault with fingerprint unlock, hosts, SSH/Telnet terminal with an extra-keys row, background sessions, WireGuard networks, signed APK updates (Obtainium works too); link a server and sync its hosts (0.4.6); QR pairing and passkey sign-in next | In progress |
