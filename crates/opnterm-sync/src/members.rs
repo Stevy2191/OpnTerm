@@ -172,11 +172,27 @@ pub fn role_text(role: Role) -> &'static str {
 /// "ada invites you to “Lab” as Editor".
 pub fn invitation_title(i: &Invitation) -> String {
     let from = server_text(&i.from);
+    if i.one_host {
+        return match i.name.as_deref().map(server_text) {
+            Some(n) if !n.is_empty() => format!("{from} shares \u{201c}{n}\u{201d} with you"),
+            _ => format!("{from} shares a host with you"),
+        };
+    }
     let what = match i.name.as_deref().map(server_text) {
         Some(n) if !n.is_empty() => format!("\u{201c}{n}\u{201d}"),
         _ => "a shared workspace".into(),
     };
     format!("{from} invites you to {what} as {}", i.role.label())
+}
+
+/// What an invitation is to, in a line.
+pub fn invitation_text(i: &Invitation) -> &'static str {
+    if i.one_host {
+        "You open its terminals, files, containers and services through the server. You find it \
+         in Shared with me."
+    } else {
+        role_text(i.role)
+    }
 }
 
 /// The question before someone is removed, title and body.
@@ -232,6 +248,8 @@ pub fn log_line(e: &LogEntry) -> String {
         "joined" => format!("{by} joined as {what}"),
         "declined" => format!("{by} declined the invitation"),
         "role changed" => format!("{by} changed a role: {what}"),
+        "shared one host" => format!("{by} shared a host with {what}"),
+        "one host no longer shared" => format!("{by} ended sharing a host with {what}"),
         "left" => format!("{by} left"),
         "removed" => format!("{by} removed {what}"),
         // A newer server.
@@ -276,6 +294,7 @@ mod tests {
             role: Role::Editor,
             from: "ada".into(),
             at: 0,
+            one_host: false,
         };
         assert_eq!(
             invitation_title(&i),
@@ -285,6 +304,13 @@ mod tests {
         assert_eq!(
             invitation_title(&i),
             "ada invites you to a shared workspace as Editor"
+        );
+        i.one_host = true;
+        assert_eq!(invitation_title(&i), "ada shares a host with you");
+        i.name = Some("web".into());
+        assert_eq!(
+            invitation_title(&i),
+            "ada shares \u{201c}web\u{201d} with you"
         );
         let mut e = LogEntry {
             at: 0,

@@ -27,6 +27,7 @@ pub mod gauges;
 pub mod highlight_editor;
 pub mod history_panel;
 pub mod host_editor;
+pub mod host_shares;
 pub mod icons;
 pub mod library_view;
 pub mod login_unlock;

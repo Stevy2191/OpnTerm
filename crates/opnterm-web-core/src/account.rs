@@ -666,9 +666,14 @@ impl<T: Transport> WebAccount<T> {
 
     /// Which shared workspaces there are, and what is gone, before a round.
     async fn list_shared(&mut self, follow: bool) -> Result<Vec<SharedRow>, SyncError> {
+        let had: Vec<_> = self.cache.shared.keys().copied().collect();
         let rows = self
             .with_shared(async |env| opnterm_sync::shared::listed(env, follow).await)
             .await?;
+        // What is gone must not look like a workspace of its own to hand over.
+        if had.iter().any(|ws| !self.cache.shared.contains_key(ws)) {
+            self.redecrypt();
+        }
         Ok(rows.unwrap_or_default())
     }
 

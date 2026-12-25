@@ -25,7 +25,7 @@ if [ "${1:-}" = "--web" ]; then
 fi
 TESTS=("$@")
 if [ ${#TESTS[@]} -eq 0 ]; then
-  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin w11_window w12_dialogs w13_tabs w14_skins w15_import w16_backup w16_hub_move w17_dead_ends w18_discovery w19_topology w20_remember w21_metrics w22_installer_admin w23_signin_passkey w24_quick_connect w25_palette w26_clipboard w27_account_unlock w28_services w29_docker w30_scripts w31_runs w32_destinations w33_history w34_notifications w35_approvals w36_files_server w37_phone_workspaces w38_history w39_host_sections w40_credentials w41_settings_page w42_jobs w43_go_back w44_editor w45_refresh w46_sizes w47_save_login w48_save_config w49_shared_snippets w50_file_editor)
+  TESTS=(w2_vault w3_terminals w4_editing w5_files w6_panes w7_phone w7_passkey w8_setup w9_signin_animation w10_admin w11_window w12_dialogs w13_tabs w14_skins w15_import w16_backup w16_hub_move w17_dead_ends w18_discovery w19_topology w20_remember w21_metrics w22_installer_admin w23_signin_passkey w24_quick_connect w25_palette w26_clipboard w27_account_unlock w28_services w29_docker w30_scripts w31_runs w32_destinations w33_history w34_notifications w35_approvals w36_files_server w37_phone_workspaces w38_history w39_host_sections w40_credentials w41_settings_page w42_jobs w43_go_back w44_editor w45_refresh w46_sizes w47_save_login w48_save_config w49_shared_snippets w50_file_editor w51_sharing)
 fi
 export OPNTERM_OUT="${OPNTERM_OUT:-$WORK/out}"
 mkdir -p "$OPNTERM_OUT"
@@ -96,6 +96,9 @@ for t in "${TESTS[@]}"; do
   elif [ "$t" = w17_dead_ends ] || [ "$t" = w21_metrics ] || [ "$t" = w36_files_server ]; then
     # Tunnels and monitoring need server sessions, off in the other tests.
     OPNTERM_SEED_SERVER_SESSIONS=1 "$SEED" "http://127.0.0.1:$port" "$token" "$KEY"
+  elif [ "$t" = w51_sharing ]; then
+    # Two people: a shared host runs on the server only (#131).
+    OPNTERM_SEED_SERVER_SESSIONS=1 OPNTERM_SEED_FRIEND=1 "$SEED" "http://127.0.0.1:$port" "$token" "$KEY"
   elif [ "$t" = w16_hub_move ]; then
     # The other tests' account has handed its workspaces over already.
     OPNTERM_SEED_UNMOVED=1 "$SEED" "http://127.0.0.1:$port" "$token" "$KEY"

@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use opnterm_core::forward::{ForwardStatus, PortForward};
+use opnterm_core::hub_target::{SERVER_ONLY, server_only};
 use opnterm_core::ids::HostId;
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential};
 use opnterm_core::jump::{JumpError, JumpHop};
@@ -177,6 +178,8 @@ pub enum ConnectError {
         host: String,
         error: Box<ConnectError>,
     },
+    /// Someone else's host, shared with the person: no device connects to it.
+    ServerOnly,
     /// The proxy command was not approved on this computer.
     CommandNotApproved,
     /// The proxy command cannot be used or could not start (why).
@@ -203,6 +206,7 @@ impl std::fmt::Display for ConnectError {
             ConnectError::Ssh(e) => e.fmt(f),
             ConnectError::Io(e) => f.write_str(e),
             ConnectError::Jump { host, error } => write!(f, "{error} (at {host})"),
+            ConnectError::ServerOnly => f.write_str(SERVER_ONLY),
             ConnectError::CommandNotApproved => {
                 f.write_str("the proxy command was not approved on this computer")
             }
@@ -247,6 +251,14 @@ pub fn worth_retrying(e: &ConnectError) -> bool {
                 | opnterm_wg::WgError::Stopped(_)
         ),
         _ => false,
+    }
+}
+
+/// Refuses a host only the server connects to.
+fn ours(host: &Host) -> Result<(), ConnectError> {
+    match server_only(host.workspace) {
+        true => Err(ConnectError::ServerOnly),
+        false => Ok(()),
     }
 }
 
@@ -503,6 +515,7 @@ async fn connect_telnet(
     dialer: &Dialer,
     prompter: Arc<dyn CredentialPrompter>,
 ) -> Result<(SessionHandle, Option<String>), ConnectError> {
+    ours(host)?;
     let port = host
         .effective_port()
         .ok_or_else(|| ConnectError::Io("no port".into()))?;
@@ -641,6 +654,7 @@ async fn connect_ssh_keep_password(
     dialer: &Dialer,
     prompter: Arc<dyn CredentialPrompter>,
 ) -> Result<SignedIn, ConnectError> {
+    ours(host)?;
     if jumps.is_empty() {
         return sign_in(host, settings, known_hosts, None, dialer, prompter).await;
     }

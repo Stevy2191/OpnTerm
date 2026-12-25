@@ -11,10 +11,11 @@
 
 use axum::Json;
 use axum::extract::{Path, State as S};
+use opnterm_core::about::HostAbout;
 use opnterm_core::hub_target::{TargetUse, effective, target_for};
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::inherit::monitor_scope;
-use opnterm_core::model::{Host, HostSettings, Inheritable};
+use opnterm_core::model::{Host, HostSettings, Inheritable, Protocol};
 use opnterm_core::order::OrderKey;
 use opnterm_core::repo::{WorkspaceInfo, workspace_info_id};
 use opnterm_core::store::{RECORD_FORMAT, RecordKind};
@@ -44,8 +45,10 @@ use crate::{notify, now};
 /// it can't be reached: the reason may be about what they can't see.
 pub(crate) const CLOSED: &str =
     "The server can\u{2019}t connect to this host right now. Ask who shared it with you.";
-const NEW_KEY: &str = "The server doesn\u{2019}t trust this host\u{2019}s key. Who shared it with \
-                       you has to connect to it once and check the key.";
+/// The same after the server tried, following "could not connect: ".
+const NO_ANSWER: &str = "it can\u{2019}t be reached right now. Ask who shared it with you.";
+const NEW_KEY: &str = "its key isn\u{2019}t trusted. Who shared it with you has to connect to it \
+                       and check the key.";
 
 /// An error on the way to a shared host, as the person may read it.
 pub(crate) fn closed(e: AppError) -> AppError {
@@ -60,7 +63,7 @@ pub(crate) fn failure(f: Failure) -> Failure {
     Failure::Failed(
         match f {
             Failure::HostKeyUnknown { .. } | Failure::HostKeyChanged { .. } => NEW_KEY,
-            Failure::SignIn(_) | Failure::Failed(_) => CLOSED,
+            Failure::SignIn(_) | Failure::Failed(_) => NO_ANSWER,
         }
         .into(),
     )
@@ -242,6 +245,13 @@ pub(crate) fn decline(c: &Connection, uid: &str, id: Uuid) -> Result<bool, AppEr
 /// in a terminal, and whether it is monitored.
 fn shown(h: &Host, w: &OpenedWorkspace, id: Uuid, ws: Uuid, order_key: OrderKey) -> Host {
     let scope = monitor_scope(h, &w.snap.folders, &w.workspace.defaults);
+    // What the apps offer on it. They can't turn Services and Docker on
+    // themselves, so these are on unless the original has them off.
+    let mut features = h.settings.about.features.clone();
+    if h.protocol == Protocol::Ssh {
+        features.services = features.services.or(Some(true));
+        features.docker = features.docker.or(Some(true));
+    }
     Host {
         id: HostId(id),
         workspace: WorkspaceId(ws),
@@ -256,6 +266,10 @@ fn shown(h: &Host, w: &OpenedWorkspace, id: Uuid, ws: Uuid, order_key: OrderKey)
                 effective(h, &w.snap, &w.workspace).device_profile.value,
             ),
             metrics: Inheritable::Value(scope.metrics),
+            about: HostAbout {
+                features,
+                ..HostAbout::default()
+            },
             ..HostSettings::default()
         },
     }

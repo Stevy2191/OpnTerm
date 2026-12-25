@@ -323,6 +323,8 @@ pub enum Unchecked {
     MonitoringOff,
     /// No login is saved for it, so nothing can sign in with nobody there.
     NoLogin,
+    /// Someone else's host (#131), with its checks off.
+    Theirs,
     /// The server can't connect to it by itself (its network rules, a
     /// login it can't use): a sentence without its full stop.
     Refused(String),
@@ -350,6 +352,7 @@ impl Unchecked {
             Unchecked::NoLogin => "No login is saved for this host, so the server can't check it. \
                 Save one here, or open a terminal and save it when it asks."
                 .into(),
+            Unchecked::Theirs => "Who shared this host has its checks turned off.".into(),
             Unchecked::Refused(why) => {
                 let mut c = why.chars();
                 let first: String = c.next().into_iter().flat_map(char::to_uppercase).collect();
@@ -364,7 +367,12 @@ impl Unchecked {
 
 /// Why the server has no figures for `host`, from what it says in `m`.
 pub fn why_unchecked(ws: &WorkspaceView, m: &ServerMetrics, host: &Host) -> Unchecked {
+    // The server knows its login and network rules, not this page.
+    let theirs = opnterm_core::hub_target::server_only(host.workspace);
     if !crate::connect::wants_monitoring(ws, host) {
+        if theirs {
+            return Unchecked::Theirs;
+        }
         return Unchecked::Settings;
     }
     if !matches!(host.protocol, Protocol::Ssh | Protocol::Telnet) {
@@ -375,6 +383,9 @@ pub fn why_unchecked(ws: &WorkspaceView, m: &ServerMetrics, host: &Host) -> Unch
     }
     if m.monitoring_off {
         return Unchecked::MonitoringOff;
+    }
+    if theirs {
+        return Unchecked::FirstCheck;
     }
     // Known here already, without waiting for the server to try.
     if crate::connect::no_login(ws, host) {

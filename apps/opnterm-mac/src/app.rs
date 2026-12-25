@@ -57,8 +57,8 @@ use opnterm_ui::{Rail, RailEvent};
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
 
 use crate::connect::{
-    LogAction, ServerRoute, auto_retry_text, error_text, log_action, log_dir, mismatch_of, target,
-    with_forwards, with_note,
+    LogAction, ServerRoute, auto_retry_text, error_text, from_here, log_action, log_dir,
+    mismatch_of, target, with_forwards, with_note,
 };
 use crate::install;
 use crate::menus;
@@ -4349,6 +4349,7 @@ impl Shell {
         let server = plan
             .on_server
             .then(|| self.server_route_for_files(&plan, cx));
+        let asked = plan.clone();
         let this = cx.weak_entity();
         let verified = prompter.clone();
         cx.global::<Runtime>()
@@ -4375,6 +4376,9 @@ impl Shell {
                             }
                         }
                     };
+                    if let Err(e) = from_here(&asked, why.clone()) {
+                        return TmuxOpened::Direct(Err(e), None);
+                    }
                     TmuxOpened::Direct(opnterm_connect::open_client(&target, prompter).await, why)
                 },
                 move |opened, cx| {
@@ -4723,7 +4727,8 @@ impl Shell {
                     let sftp = match server {
                         Ok(Some(route)) => match crate::connect::open_files(route).await {
                             Ok((s, _)) => s,
-                            Err(_) => {
+                            Err(why) => {
+                                from_here(&plan, Some(why)).map_err(|e| error_text(&e))?;
                                 opnterm_connect::open_sftp(&target, prompter)
                                     .await
                                     .map_err(|e| error_text(&e))?
@@ -4948,11 +4953,17 @@ impl Shell {
                 async move {
                     // Over a server session, Compress and Extract run their
                     // commands through it.
-                    if let Ok(Some(route)) = server
-                        && let Ok((sftp, on)) = crate::connect::open_files(route).await
-                    {
-                        return Ok((sftp, crate::files::Exec::Server(on)));
-                    }
+                    let why = match server {
+                        Ok(Some(route)) => match crate::connect::open_files(route).await {
+                            Ok((sftp, on)) => {
+                                return Ok((sftp, crate::files::Exec::Server(on)));
+                            }
+                            Err(why) => Some(why),
+                        },
+                        Ok(None) => None,
+                        Err(why) => Some(why),
+                    };
+                    from_here(&plan, why)?;
                     opnterm_connect::open_sftp(&target, prompter)
                         .await
                         .map(|(sftp, _)| (sftp, crate::files::Exec::Direct))
@@ -5086,6 +5097,7 @@ impl Shell {
             .filter(|_| plan.sudo_autofill || plan.settings.su_autofill.value);
         let this = cx.weak_entity();
         let verified = prompter.clone();
+        let asked = plan.clone();
         cx.global::<Runtime>()
             .spawn_bridged(
                 cx,
@@ -5120,6 +5132,9 @@ impl Shell {
                             (_, Err(RouteError::Direct)) => None,
                         },
                     };
+                    if let Err(e) = from_here(&asked, note.clone()) {
+                        return (Err(e), None, None);
+                    }
                     let opened = opnterm_connect::open(&target, size, prompter).await;
                     let opened = opened.map(|mut o| {
                         if let Some(why) = note {

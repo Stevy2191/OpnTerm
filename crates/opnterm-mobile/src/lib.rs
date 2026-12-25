@@ -16,6 +16,7 @@ mod editing;
 mod error;
 mod files;
 mod host_sections;
+mod host_shares;
 mod hosts_about;
 mod key_row;
 mod keys;

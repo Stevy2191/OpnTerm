@@ -809,8 +809,9 @@ fn an_unmoved_account_runs_nothing() {
 }
 
 /// The credentials servers kept before migration 27, and none of what
-/// migration 28 makes.
+/// migrations 28 and 30 make.
 const KEPT: &str = "
+    DROP TABLE host_shares;
     DROP TABLE workspace_log; DROP TABLE workspace_gone; DROP TABLE workspace_invites;
     DROP TABLE workspace_members; DROP TABLE shared_items; DROP TABLE shared_workspaces;
     CREATE TABLE stored_credentials (

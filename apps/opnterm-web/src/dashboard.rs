@@ -423,6 +423,14 @@ fn host_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
 /// What a host the server doesn't check offers: its editor (settings or
 /// network rules).
 fn unchecked_action(ctx: Ctx, id: HostId, why: &Unchecked) -> Option<AnyView> {
+    let may = ctx.with_vault(|v| {
+        (v.workspaces.iter())
+            .find(|w| w.host(id).is_some())
+            .is_some_and(|w| v.can_edit(w.id()))
+    });
+    if may != Some(true) {
+        return None;
+    }
     match why {
         Unchecked::Settings | Unchecked::NoLogin | Unchecked::Refused(_) => Some(
             view! {
@@ -447,6 +455,7 @@ fn unchecked_action(ctx: Ctx, id: HostId, why: &Unchecked) -> Option<AnyView> {
         Unchecked::Protocol
         | Unchecked::Server(_)
         | Unchecked::MonitoringOff
+        | Unchecked::Theirs
         | Unchecked::FirstCheck => None,
     }
 }

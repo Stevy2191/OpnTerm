@@ -52,6 +52,8 @@ import uniffi.opnterm_mobile.HostAction
 import uniffi.opnterm_mobile.fitActions
 import uniffi.opnterm_mobile.hostActions
 import uniffi.opnterm_mobile.hostMoreMenu
+import uniffi.opnterm_mobile.leaveHostLabel
+import uniffi.opnterm_mobile.shareHostLabel
 import uniffi.opnterm_mobile.FolderInfo
 import uniffi.opnterm_mobile.HostInfo
 
@@ -371,9 +373,11 @@ internal fun HostRow(
     reorder: Pair<(() -> Unit)?, (() -> Unit)?>? = null,
     onMove: (() -> Unit)? = null,
     onNew: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
 ) {
     var menu by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
+    val share = onShare?.let { run -> shareEntry(h)?.let { it to run } }
     val shape = RoundedCornerShape(10.dp)
     Box(Modifier.padding(horizontal = 8.dp, vertical = 3.dp)) {
         Column(
@@ -450,7 +454,7 @@ internal fun HostRow(
                             if (a == HostAction.MORE) {
                                 Box {
                                     HostButton(a) { more = true }
-                                    HostMoreMenu(more, h.canEdit, { more = false }, pinned, onPin, onEdit, onDelete, onMove, onNew)
+                                    HostMoreMenu(more, h.canEdit, { more = false }, pinned, onPin, onEdit, onDelete, onMove, onNew, share)
                                 }
                             } else {
                                 HostButton(a) { onFeature(hostActionKey(a)) }
@@ -470,6 +474,7 @@ internal fun HostRow(
                 DropdownMenuItem(text = { Text("Docker") }, onClick = { menu = false; onFeature("docker") })
             }
             DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin to top") }, onClick = { menu = false; onPin() })
+            share?.let { (label, run) -> DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; run() }) }
             // Not for a User of a shared workspace (#131).
             if (h.canEdit) {
                 DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
@@ -477,6 +482,13 @@ internal fun HostRow(
             }
         }
     }
+}
+
+/** Share host\u2026 for its Owners, or its end for who it is shared with (#131). */
+private fun shareEntry(h: HostInfo): String? = when {
+    h.guest -> leaveHostLabel()
+    h.canShare -> shareHostLabel()
+    else -> null
 }
 
 /**
@@ -495,6 +507,7 @@ private fun HostMoreMenu(
     onDelete: () -> Unit,
     onMove: (() -> Unit)?,
     onNew: (() -> Unit)?,
+    share: Pair<String, () -> Unit>?,
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         for (label in hostMoreMenu()) {
@@ -508,6 +521,7 @@ private fun HostMoreMenu(
             if (run != null) DropdownMenuItem(text = { Text(label) }, onClick = { onDismiss(); run() })
         }
         HorizontalDivider()
+        share?.let { (label, run) -> DropdownMenuItem(text = { Text(label) }, onClick = { onDismiss(); run() }) }
         DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin to top") }, onClick = { onDismiss(); onPin() })
     }
 }

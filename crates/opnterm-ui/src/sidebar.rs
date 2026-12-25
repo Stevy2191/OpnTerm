@@ -17,6 +17,7 @@ use gpui::{
 };
 use opnterm_core::bulk_edit::BulkEdit;
 use opnterm_core::files::{ClickMode, click_selection};
+use opnterm_core::hub_target::server_only;
 use opnterm_core::ids::{AccountId, FolderId, HostId, WorkspaceId};
 use opnterm_core::main_layout::{
     CardHas, DRAWER, HostAction, LOCAL_LABEL, card_actions, fit_actions,
@@ -30,6 +31,7 @@ use opnterm_state::{
     menu_pick, new_folder, plan_move, same_account_workspace, shown_workspace, sidebar_views,
     sort_label, subtree, target_workspace, toggled_sort, workspace_groups, workspace_menu,
 };
+use opnterm_sync::host_shares;
 
 use crate::dialogs::{ConfirmDialog, NameDialog};
 use crate::host_editor::HostEditor;
@@ -1278,6 +1280,12 @@ impl SidebarView {
             (MenuItem::Members, MenuTarget::Workspace(w)) => {
                 crate::members::show_members(&self.data, &self.modals, w, cx)
             }
+            (MenuItem::ShareHost, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                crate::host_shares::show_host_shares(&self.data, &self.modals, w, h, cx)
+            }
+            (MenuItem::LeaveHost, MenuTarget::Node(w, NodeRef::Host(h))) => {
+                crate::host_shares::ask_leave_host(&self.data, &self.modals, w, h, cx)
+            }
             (MenuItem::AddWorkspace, _) => cx.emit(SidebarEvent::AddWorkspace),
             (MenuItem::RenameWorkspace, MenuTarget::Workspace(w)) => self.rename_workspace(w, cx),
             (MenuItem::DeleteWorkspace, MenuTarget::Workspace(w)) => self.delete_workspace(w, cx),
@@ -2211,8 +2219,9 @@ impl SidebarView {
         (h.protocol != Protocol::Serial && !address.is_empty()).then(|| address.to_string())
     }
 
-    /// `items` without what does not go for workspace `w`: Members for a
-    /// Local one, what the person's role can't do in a shared one, and
+    /// `items` without what does not go for workspace `w`: Members and
+    /// sharing a host for a Local one, what no device can do with a host
+    /// someone else shared, what the person's role can't do in a shared one, and
     /// deleting that, which Members has.
     fn allowed(
         &self,
@@ -2224,10 +2233,16 @@ impl SidebarView {
         let server = d.account_of(w).is_some();
         let shared = d.shared_mark(w).is_some();
         let edit = d.can_edit(w);
+        let manage = server && d.role(w).can_manage();
+        let guest = server_only(w);
         items
             .into_iter()
             .filter(|(i, _)| match i {
-                MenuItem::Members => server,
+                MenuItem::Members => server && !guest,
+                MenuItem::ShareHost => manage,
+                MenuItem::LeaveHost => guest,
+                MenuItem::RunScript | MenuItem::SaveConfig | MenuItem::Export => !guest,
+                MenuItem::ExportWorkspace => !guest,
                 MenuItem::DeleteWorkspace => !shared,
                 i => edit || !i.edits(),
             })
@@ -2471,6 +2486,10 @@ enum MenuItem {
     Credentials,
     /// "Members…" of a server workspace (#131).
     Members,
+    /// "Share host…" on a host of one, and its end on a host someone else
+    /// shared.
+    ShareHost,
+    LeaveHost,
     AddWorkspace,
     RenameWorkspace,
     DeleteWorkspace,
@@ -2870,6 +2889,8 @@ fn host_menu_rest(s: &opnterm_skin::Strings) -> Vec<(MenuItem, String)> {
         (MenuItem::Select, "Select".into()),
         (MenuItem::Duplicate, "Duplicate\u{2026}".into()),
         (MenuItem::MoveTo, "Move to workspace\u{2026}".into()),
+        (MenuItem::ShareHost, host_shares::MENU.into()),
+        (MenuItem::LeaveHost, host_shares::LEAVE_MENU.into()),
         (MenuItem::NewHost, s.get("new_host", false).into()),
         (
             MenuItem::Rename,
@@ -2933,13 +2954,19 @@ mod tests {
     }
 
     /// The menu has what the shared list says, in its order, besides
-    /// Select, which only this list has.
+    /// Select, which only this list has, and sharing a host (#131), which
+    /// shows for its Owners or for who it is shared with.
     #[test]
     fn a_cards_more_menu_follows_the_shared_list() {
         let theme = opnterm_skin::Strings::default();
         let names: Vec<String> = host_menu_rest(&theme)
             .into_iter()
-            .filter(|(i, _)| *i != MenuItem::Select)
+            .filter(|(i, _)| {
+                !matches!(
+                    i,
+                    MenuItem::Select | MenuItem::ShareHost | MenuItem::LeaveHost
+                )
+            })
             .map(|(_, t)| t)
             .collect();
         let shared = opnterm_core::main_layout::MORE_MENU;

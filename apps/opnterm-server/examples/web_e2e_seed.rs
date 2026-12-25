@@ -291,6 +291,20 @@ async fn main() {
         .await
         .expect("the items stored");
     println!("seeded {} items", r.results.len());
+    // OPNTERM_SEED_FRIEND=1: someone else on the server, to share with
+    // (#131).
+    if std::env::var_os("OPNTERM_SEED_FRIEND").is_some() {
+        let invite = admin_create_invite(&c, &shared).await.expect("an invite");
+        create_account(
+            &c,
+            "friend@example.com",
+            PASSWORD,
+            "web e2e seed",
+            Some(JoinToken::Invite(invite.token)),
+        )
+        .await
+        .expect("the friend's account");
+    }
     // OPNTERM_SEED_UNMOVED=1: the account has not handed its workspaces to
     // the server (#131), nor has a second one.
     if std::env::var_os("OPNTERM_SEED_UNMOVED").is_some() {

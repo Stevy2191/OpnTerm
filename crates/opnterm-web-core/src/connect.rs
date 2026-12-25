@@ -83,6 +83,9 @@ pub struct ConnectPlan {
     /// Whether the server makes this host's connections (Connect from), so
     /// its terminals and files run there.
     pub on_server: bool,
+    /// Someone else's host, shared with the person (#131): only the server
+    /// connects to it, and the browser never does by itself.
+    pub server_only: bool,
     /// The host's own terminal theme (#112); `None`: the page's.
     pub terminal_theme: Option<String>,
     /// What the host's terminal does on its own (page 3, Terminal).
@@ -394,6 +397,7 @@ pub fn plan(
         // Connect from Automatic (#103): the browser reaches hosts through
         // the server's relay, end to end, so it takes it as This device.
         on_server: on_server(ws, host, &eff),
+        server_only: opnterm_core::hub_target::server_only(host.workspace),
         terminal_theme: host.settings.about.terminal_theme.clone(),
         terminal,
     })

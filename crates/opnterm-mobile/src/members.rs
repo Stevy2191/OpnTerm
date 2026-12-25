@@ -111,7 +111,7 @@ fn role(label: &str) -> Result<Role, MobileError> {
         .ok_or(MobileError::NotFound)
 }
 
-fn uuid(id: &str) -> Result<Uuid, MobileError> {
+pub(crate) fn uuid(id: &str) -> Result<Uuid, MobileError> {
     Uuid::parse_str(id).map_err(|_| MobileError::NotFound)
 }
 
@@ -202,7 +202,7 @@ impl Core {
 
     /// Runs `f` with the account's session, and keeps the refresh token
     /// that may have changed.
-    fn members_call<R>(
+    pub(crate) fn members_call<R>(
         &self,
         a: AccountId,
         f: impl AsyncFnOnce(
@@ -275,6 +275,12 @@ impl Core {
     ) -> Result<MembersDone, MobileError> {
         let (ws, a) = self.server_workspace(&workspace_id)?;
         let todo = act_of(&act, a)?;
+        // The server counts the workspaces it has: one made just now, to
+        // stay private, goes first.
+        let first = matches!(todo, Act::Invite { .. }) && self.data().shared_mark(ws).is_none();
+        if first {
+            self.sync_servers();
+        }
         let page = self.members_call(a, async |c, s| members::act(c, s, ws.0, a.0, todo).await)?;
         let note = match act {
             MembersAct::Invite { .. } => Some(members::INVITED.to_string()),
@@ -301,7 +307,7 @@ impl Core {
                 id: i.id.to_string(),
                 server_id: a.0.to_string(),
                 title: members::invitation_title(i),
-                text: members::role_text(i.role).into(),
+                text: members::invitation_text(i).into(),
             })
             .collect()
     }

@@ -22,6 +22,7 @@ mod error;
 mod flows;
 pub mod hand_over;
 pub mod history;
+pub mod host_shares;
 pub mod hub_move;
 pub mod hub_work;
 pub mod members;

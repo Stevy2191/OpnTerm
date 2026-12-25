@@ -16,6 +16,7 @@ use crate::text::{
 use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::core::files::{ClickMode, click_selection};
+use opnterm_web_core::core::hub_target::server_only;
 use opnterm_web_core::core::ids::{FolderId, HostId, SnippetId, WorkspaceId};
 use opnterm_web_core::core::main_layout::{HostAction, RailItem, ToolKind, fit_actions};
 use opnterm_web_core::core::tabs::{PaneId, SplitDir, TabId};
@@ -23,6 +24,7 @@ use opnterm_web_core::edit::Change;
 use opnterm_web_core::metrics;
 use opnterm_web_core::panes;
 use opnterm_web_core::settings_page::SettingsPage;
+use opnterm_web_core::sync::host_shares;
 use opnterm_web_core::view::{self, CopyWhat, Row};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -133,37 +135,39 @@ fn select_target(ctx: Ctx, target: Target) {
 /// A starting point when a workspace has no hosts: New host, Import SSH
 /// config and, when this account may scan, Discover on the server.
 pub(crate) fn getting_started(ctx: Ctx, ws: WorkspaceId) -> impl IntoView {
-    view! {
-        <div class="getting-started">
-            <button
-                type="button"
-                id="start-new-host"
-                on:click=move |_| {
-                    open_in(ctx, ws, Dialog::Host { id: None, folder: None })
-                }
-            >
-                {word_now("new_host")}
-            </button>
-            <button
-                type="button"
-                class="secondary"
-                id="start-import-ssh"
-                on:click=move |_| open_in(ctx, ws, Dialog::ImportSsh(None))
-            >
-                "Import SSH config\u{2026}"
-            </button>
-            {ctx.disc.allowed().then(|| view! {
+    ctx.can_edit(ws).then(|| {
+        view! {
+            <div class="getting-started">
+                <button
+                    type="button"
+                    id="start-new-host"
+                    on:click=move |_| {
+                        open_in(ctx, ws, Dialog::Host { id: None, folder: None })
+                    }
+                >
+                    {word_now("new_host")}
+                </button>
                 <button
                     type="button"
                     class="secondary"
-                    id="start-discover"
-                    on:click=move |_| crate::discovery::open(ctx, ws, None)
+                    id="start-import-ssh"
+                    on:click=move |_| open_in(ctx, ws, Dialog::ImportSsh(None))
                 >
-                    "Discovery\u{2026}"
+                    "Import SSH config\u{2026}"
                 </button>
-            })}
-        </div>
-    }
+                {ctx.disc.allowed().then(|| view! {
+                    <button
+                        type="button"
+                        class="secondary"
+                        id="start-discover"
+                        on:click=move |_| crate::discovery::open(ctx, ws, None)
+                    >
+                        "Discovery\u{2026}"
+                    </button>
+                })}
+            </div>
+        }
+    })
 }
 
 pub(crate) fn open_in(ctx: Ctx, ws: WorkspaceId, d: Dialog) {
@@ -671,6 +675,7 @@ fn all_items(ctx: Ctx, target: Target) -> Vec<Item> {
                 }));
             }
             if terminals
+                && !server_only(ws)
                 && ctx.with_workspace(ws, |w| crate::save_config::offered(w, h)) == Some(true)
             {
                 out.push(act("Save config", move || {
@@ -715,11 +720,21 @@ fn all_items(ctx: Ctx, target: Target) -> Vec<Item> {
                     ctx.copy(h, CopyWhat::PrivateKey)
                 }));
             }
+            if ctx.with_vault(|v| v.role(ws).can_manage()) == Some(true) {
+                out.push(act(host_shares::MENU, move || {
+                    open_in(ctx, ws, Dialog::ShareHost(ws, h))
+                }));
+            }
             out.push(Item::Line);
             out.push(edit("Rename\u{2026}", move || {
                 open_in(ctx, ws, Dialog::Rename(Renaming::Host(ws, h)))
             }));
             out.push(danger("Delete\u{2026}", move || delete_host(ctx, ws, h)));
+            if server_only(ws) {
+                out.push(act(host_shares::LEAVE_MENU, move || {
+                    crate::host_shares::ask_leave(ctx, ws, h)
+                }));
+            }
             out
         }
         Target::Folder(ws, f) => {
@@ -783,6 +798,10 @@ fn all_items(ctx: Ctx, target: Target) -> Vec<Item> {
             v
         }
         Target::Workspace(ws) => {
+            // Other people's hosts: nothing to manage or take out.
+            if server_only(ws) {
+                return vec![act("Add workspace\u{2026}", move || add_workspace(ctx))];
+            }
             let mut v = vec![
                 edit(word_now("new_host"), move || {
                     open_in(
@@ -1223,6 +1242,11 @@ pub(crate) fn Sidebar() -> impl IntoView {
             </div>
             {chosen_bar(ctx)}
             <div class="side-foot">
+                // Not in a shared workspace the person can't change (#131).
+                <Show when=move || {
+                    let ws = shown_workspace(ctx);
+                    ctx.with_vault(|v| ws.is_none_or(|ws| v.can_edit(ws))) != Some(false)
+                }>
                 <button
                     type="button"
                     class="new-host"
@@ -1242,6 +1266,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                 >
                     {move || format!("+ {}", look.word("new_host"))}
                 </button>
+                </Show>
                 // On a wider screen Credentials and Settings are on the rail.
                 <Show when=move || terms.phone.get()>
                 <button

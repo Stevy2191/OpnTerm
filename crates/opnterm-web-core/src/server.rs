@@ -8,19 +8,21 @@
 //! [`StartOutcome::Unavailable`] says why and the page connects as usual
 //! (through the relay, encrypted from the tab) instead.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use futures::StreamExt;
 use futures::channel::mpsc;
+use opnterm_core::hub_target::SERVER_ONLY;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{CloseReason, TermSize};
-use opnterm_proto::paths;
 use opnterm_proto::server_sessions::{
     Control, Kind, Notice, Purpose, Running, RunningList, Size, TicketRequest, close,
 };
+use opnterm_proto::{ErrorCode, paths};
 use opnterm_ssh::auth::SshError;
 use opnterm_ssh::known_hosts::HostKeyStatus;
+use opnterm_sync::SyncError;
 use opnterm_sync::server_run::{self, StartError};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use uuid::Uuid;
@@ -755,5 +757,52 @@ pub mod discovery {
 
     pub async fn topology(net: &Net) -> Result<Topology, String> {
         d::topology(&net.client, &net.shared).await.map_err(text)
+    }
+}
+
+/// A Files session on the server that only runs commands: the tools of a
+/// host only the server connects to (#131).
+pub(crate) struct Commands {
+    net: Net,
+    id: Uuid,
+    gone: Cell<bool>,
+}
+
+impl Commands {
+    pub(crate) async fn open(
+        net: &Net,
+        plan: &ConnectPlan,
+        ask: Rc<dyn Ask>,
+    ) -> Result<Commands, String> {
+        match start(net, plan, Kind::Files, None, &ask, None).await? {
+            StartOutcome::Running(r) => Ok(Commands {
+                net: net.clone(),
+                id: r.id,
+                gone: Cell::new(false),
+            }),
+            StartOutcome::Unavailable(why) | StartOutcome::AtLimit(why) => Err(why),
+            StartOutcome::Off => Err(SERVER_ONLY.into()),
+        }
+    }
+
+    pub(crate) async fn run(&self, command: &str) -> Result<(String, Option<u32>), String> {
+        opnterm_sync::server_session_exec(&self.net.client, &self.net.shared, self.id, command)
+            .await
+            .map(|o| (o.stdout, o.status))
+            .map_err(|e| {
+                if matches!(&e, SyncError::Api(a) if a.code == ErrorCode::NotFound) {
+                    self.gone.set(true);
+                    return "the session on the server ended".into();
+                }
+                e.user_message()
+            })
+    }
+
+    pub(crate) fn closed(&self) -> bool {
+        self.gone.get()
+    }
+
+    pub(crate) async fn end(&self) {
+        let _ = opnterm_sync::end_server_session(&self.net.client, &self.net.shared, self.id).await;
     }
 }

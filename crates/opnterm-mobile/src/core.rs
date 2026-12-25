@@ -51,6 +51,10 @@ pub struct HostInfo {
     pub synced: bool,
     /// Whether the person's role in its workspace allows changes (#131).
     pub can_edit: bool,
+    /// Whether the person may share just this host (#131): Owners.
+    pub can_share: bool,
+    /// Someone else's host, shared with the person.
+    pub guest: bool,
     /// "Start in tmux" (its own or inherited from its folder; SSH only):
     /// its running tmux sessions are offered before a terminal opens.
     pub tmux: bool,
@@ -270,6 +274,8 @@ impl Core {
                 workspace: name.to_string(),
                 synced: data.account_of(ws).is_some(),
                 can_edit: data.can_edit(ws),
+                can_share: data.account_of(ws).is_some() && data.role(ws).can_manage(),
+                guest: opnterm_core::hub_target::server_only(ws),
                 public_key: match &h.settings.credential {
                     CredentialChoice::Own(c) => match &c.kind {
                         CredentialKind::VaultKey { private_key, .. } => {
@@ -445,6 +451,8 @@ impl Core {
             workspace: name,
             synced: false,
             can_edit: true,
+            can_share: false,
+            guest: false,
             tmux: false,
             public_key: None,
             jump_host_id: None,

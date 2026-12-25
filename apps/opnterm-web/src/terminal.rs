@@ -1880,6 +1880,7 @@ fn paste_images(ctx: Ctx, terms: Terms, look: Look, id: u32, images: Vec<(&'stat
         let opened = if p.on_server {
             match server::open_sftp(&net, &p, ask.clone(), None).await {
                 Ok(Ok(c)) => Ok(c),
+                Ok(Err(Some(why))) if p.server_only => Err(why),
                 Ok(Err(_)) => session::open_sftp(&net, &p, ask).await,
                 Err(e) => Err(e),
             }
@@ -2248,6 +2249,7 @@ async fn open_somewhere(
                     .await
                     .map(|(s, _)| s);
             }
+            StartOutcome::Unavailable(why) if p.server_only => return Err(why),
             StartOutcome::Unavailable(why) => {
                 terms.with_term(id, |t| t.say(&fallback_note(&why)));
             }

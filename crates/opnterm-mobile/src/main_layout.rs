@@ -175,6 +175,7 @@ mod tests {
             server: server.then(|| "me@x".to_string()),
             role: None,
             can_edit: true,
+            guest: false,
         }
     }
 

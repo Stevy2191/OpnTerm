@@ -13,7 +13,7 @@ use opnterm_core::files::{FileEntry, FileKind};
 use opnterm_ssh::sftp::{Sftp, file_name, join};
 
 use crate::error::MobileError;
-use crate::session::Session;
+use crate::session::{Commands, Session};
 
 /// Told how far a copy has got. Implemented in Kotlin.
 #[uniffi::export(with_foreign)]
@@ -40,6 +40,8 @@ pub struct FileItem {
 #[derive(uniffi::Object)]
 pub struct Files {
     sftp: Sftp,
+    /// The session on the server it runs in, ended with it.
+    on_server: Option<Commands>,
     handle: tokio::runtime::Handle,
     cancel: AtomicBool,
     /// The host's name, for titles.
@@ -132,12 +134,12 @@ impl Session {
             opnterm_connect::Target::Remote { host, .. } => host.name.clone(),
             _ => String::new(),
         };
-        let (sftp, _) = origin
-            .handle
-            .block_on(opnterm_connect::open_sftp(&origin.target, prompter))
+        let (sftp, on_server) = origin
+            .open_sftp(prompter)
             .map_err(|e| MobileError::Invalid(format!("Files couldn't open: {e}")))?;
         Ok(Arc::new(Files {
             sftp,
+            on_server,
             handle: origin.handle.clone(),
             cancel: AtomicBool::new(false),
             host,
@@ -239,7 +241,12 @@ impl Files {
 
     /// Ends SFTP and its connection.
     pub fn disconnect(&self) {
-        self.handle.block_on(self.sftp.close());
+        self.handle.block_on(async {
+            self.sftp.close().await;
+            if let Some(s) = self.on_server.clone() {
+                s.close().await;
+            }
+        });
     }
 
     /// Packs `names` (entries of `dir`) into `dir/out` on the host, with

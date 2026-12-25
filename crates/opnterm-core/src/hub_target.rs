@@ -6,6 +6,7 @@
 
 use crate::algorithms::AlgorithmPolicy;
 use crate::forward::PortForward;
+use crate::ids::WorkspaceId;
 use crate::inherit::{
     EffectiveSettings, ResolvedCredential, folder_chain, resolve, through_server,
 };
@@ -69,6 +70,15 @@ pub fn target_for(
     )
 }
 
+/// Whether only the server connects to the hosts of `ws`: they are other
+/// people's, shared one by one (#131), and no device has their login.
+pub fn server_only(ws: WorkspaceId) -> bool {
+    is_guest_workspace(ws.0)
+}
+
+/// Said when such a host would be connected to from the device.
+pub const SERVER_ONLY: &str = "only the server connects to a host that someone shared with you";
+
 /// Whether the server makes `host`'s connections: its workspace is on one,
 /// and the server can sign in to it by itself. `settings`
 /// and `jumps`: from [`effective`] and [`jump_hops`]. A terminal on a
@@ -80,9 +90,7 @@ pub fn server_runs(
     jumps: &Result<Vec<JumpHop>, JumpError>,
     ws: &Workspace,
 ) -> bool {
-    // Someone else's host: only the server knows its login.
-    is_guest_workspace(ws.id.0)
-        || through_server(ws) && target_through(host, settings, jumps, &[]).is_ok()
+    server_only(ws.id) || through_server(ws) && target_through(host, settings, jumps, &[]).is_ok()
 }
 
 /// Whether opening a terminal on `host` starts port forwards on the device.

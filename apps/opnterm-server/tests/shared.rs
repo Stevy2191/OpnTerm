@@ -381,6 +381,43 @@ fn an_unknown_name_looks_like_any_other() {
     assert_eq!((sent[0], sent[39]), (200, 429));
 }
 
+/// Someone new has no workspace, so nothing to hand over first; who has one
+/// the server can't read yet is told to unlock.
+#[test]
+fn a_new_account_joins_without_a_workspace_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let w = world(dir.path());
+    let newcomer = |name: &str| {
+        insert_invite(dir.path(), name, now() + 3600);
+        let account = Account::new(&format!("{name}@example.com"));
+        let (st, v) =
+            w.s.post("/v1/register", &account.register_body(None, Some(name)));
+        assert_eq!(st, 200, "{v}");
+        let at = access(&v);
+        let key = json!({"public_key": b64(&public_key(&[33; 32])), "sealed": b64(&[1; 72])});
+        assert_eq!(w.s.put_auth("/v1/identity", &at, &key).0, 200);
+        assert_eq!(w.invite(&w.ann, name, "user").0, 200);
+        at
+    };
+    let accept = |at: &str| {
+        let v = w.s.get_auth("/v1/shared", at).1;
+        let id = v["invitations"][0]["id"].as_str().unwrap().to_string();
+        w.s.post_auth(&format!("/v1/invitations/{id}/accept"), at, &json!({}))
+    };
+
+    let cat = newcomer("cat");
+    let (st, v) = accept(&cat);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(w.s.get_auth(&w.path("/items?since=0"), &cat).0, 200);
+
+    let dan = newcomer("dan");
+    let old = json!({"items": [{"id": Uuid::new_v4(), "base_version": 0, "version": 1,
+                                "deleted": false, "ciphertext": b64(&[7; 60])}]});
+    let (st, v) = w.s.post_auth("/v1/sync/items", &dan, &old);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(accept(&dan).0, 403);
+}
+
 #[test]
 fn declining_joins_nothing() {
     let dir = tempfile::tempdir().unwrap();

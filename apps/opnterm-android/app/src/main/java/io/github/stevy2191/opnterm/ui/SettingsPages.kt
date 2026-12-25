@@ -523,7 +523,7 @@ fun WorkspacesContent(
                     listOfNotNull(w.server?.let { "Synced with $it" } ?: "On this phone only", w.role?.let { "shared, you are $it" }).joinToString(" \u00b7 "),
                     trailing = { if (w.id == shown) Icon(Icons.Filled.Check, "Shown", tint = MaterialTheme.colorScheme.primary) },
                 ) { onShow(w.id) }
-                if (w.server != null) {
+                if (w.server != null && !w.guest) {
                     androidx.compose.material3.TextButton(onClick = { onMembers(w.id) }, modifier = Modifier.padding(start = 8.dp)) {
                         Text("Members of ${w.name}\u2026")
                     }

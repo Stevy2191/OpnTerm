@@ -8,7 +8,6 @@ use std::path::PathBuf;
 
 use opnterm_connect::{ConnectError, Dialer, Target};
 use opnterm_core::forward::PortForward;
-use opnterm_proto::server_sessions as ss;
 use opnterm_ssh::client::SshError;
 use opnterm_state::ConnectPlan;
 pub use opnterm_state::server_route::{ServerRoute, with_note};
@@ -108,15 +107,8 @@ pub fn log_dir() -> PathBuf {
 pub async fn open_files(
     mut route: ServerRoute,
 ) -> Result<(opnterm_ssh::sftp::Sftp, crate::host_stats::ServerExec), String> {
-    let running = route.start(ss::Kind::Files, None).await?;
-    let opened =
-        match opnterm_sync::attach::attach_sftp(&route.client, &route.shared, running.id).await {
-            Ok(stream) => opnterm_ssh::sftp::Remote::new(stream)
-                .await
-                .map_err(|e| e.to_string()),
-            Err(e) => Err(e.user_message()),
-        };
-    match opened {
+    let (running, stream) = route.files().await?;
+    match opnterm_ssh::sftp::Remote::new(stream).await {
         Ok(r) => Ok((
             opnterm_ssh::sftp::Sftp::over(r),
             crate::host_stats::ServerExec {
@@ -125,11 +117,23 @@ pub async fn open_files(
                 session: running.id,
             },
         )),
-        Err(why) => {
-            let _ =
-                opnterm_sync::end_server_session(&route.client, &route.shared, running.id).await;
-            Err(why)
+        Err(e) => {
+            route.end(running.id).await;
+            Err(e.to_string())
         }
+    }
+}
+
+/// How a connection from this computer ends for a host only the server
+/// connects to: with why the server did not.
+pub fn from_here(plan: &ConnectPlan, why: Option<String>) -> Result<(), ConnectError> {
+    match (
+        opnterm_core::hub_target::server_only(plan.host.workspace),
+        why,
+    ) {
+        (false, _) => Ok(()),
+        (true, Some(why)) => Err(ConnectError::Io(why)),
+        (true, None) => Err(ConnectError::ServerOnly),
     }
 }
 

@@ -105,6 +105,24 @@ impl ServerRoute {
             .map_err(|e| e.user_message().into())
     }
 
+    /// Starts a Files session on the server. Returns it with its SFTP, as a
+    /// byte stream.
+    pub async fn files(&mut self) -> Result<(ss::Running, tokio::io::DuplexStream), String> {
+        let running = self.start(ss::Kind::Files, None).await?;
+        match opnterm_sync::attach::attach_sftp(&self.client, &self.shared, running.id).await {
+            Ok(stream) => Ok((running, stream)),
+            Err(e) => {
+                self.end(running.id).await;
+                Err(e.user_message())
+            }
+        }
+    }
+
+    /// Ends a session it started.
+    pub async fn end(&mut self, id: uuid::Uuid) {
+        let _ = opnterm_sync::end_server_session(&self.client, &self.shared, id).await;
+    }
+
     /// Starts a session of `kind` on the server.
     pub async fn start(
         &mut self,

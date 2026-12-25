@@ -103,6 +103,7 @@ mod tests {
             server: server.map(Into::into),
             role: None,
             can_edit: true,
+            guest: false,
         }
     }
 

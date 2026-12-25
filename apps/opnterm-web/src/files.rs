@@ -98,6 +98,7 @@ pub(crate) async fn sign_in(
     if p.on_server {
         match server::open_sftp(&net, &p, ask.clone(), approval).await? {
             Ok(c) => return Ok((c, None)),
+            Err(Some(why)) if p.server_only => return Err(why),
             Err(why) => note = why.map(|w| fallback_note(&w)),
         }
     }

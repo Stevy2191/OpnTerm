@@ -23,6 +23,7 @@ use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::core::bulk_edit::BulkEdit;
 use opnterm_web_core::core::credentials::{CredentialDraft, SignInKind, private_key_label};
+use opnterm_web_core::core::hub_target::server_only;
 use opnterm_web_core::core::ids::{CredentialId, FolderId, HostId, SnippetId, WorkspaceId};
 use opnterm_web_core::core::model::{
     Credential, Folder, HostSettings, Protocol, Snippet, SortMode,
@@ -82,6 +83,9 @@ pub(crate) fn dialog_view(d: Dialog) -> AnyView {
             view! { <crate::destinations::DestinationEditor id=id /> }.into_any()
         }
         Dialog::Members(ws) => view! { <crate::members::MembersDialog ws=ws /> }.into_any(),
+        Dialog::ShareHost(ws, host) => {
+            view! { <crate::host_shares::HostSharesDialog ws=ws host=host /> }.into_any()
+        }
         Dialog::Rename(r) => view! { <Rename what=r /> }.into_any(),
         Dialog::Duplicate(of) => {
             view! { <crate::host_editor::HostEditor id=None folder=None copy=of /> }.into_any()
@@ -1695,14 +1699,16 @@ fn WorkspaceDetails(ws: WorkspaceId) -> impl IntoView {
                 })}
             </p>
             <div class="actions">
-                <button
-                    type="button"
-                    class="secondary"
-                    id="workspace-members"
-                    on:click=move |_| ctx.open(Dialog::Members(ws))
-                >
-                    "Members\u{2026}"
-                </button>
+                <Show when=move || !server_only(ws)>
+                    <button
+                        type="button"
+                        class="secondary"
+                        id="workspace-members"
+                        on:click=move |_| ctx.open(Dialog::Members(ws))
+                    >
+                        "Members\u{2026}"
+                    </button>
+                </Show>
                 <Show when=move || ctx.with_vault(|v| v.can_edit(ws)) == Some(true)>
                 <button
                     type="button"

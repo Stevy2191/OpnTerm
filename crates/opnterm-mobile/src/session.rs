@@ -357,7 +357,7 @@ fn now_ms() -> u64 {
 
 /// Where a command connection's commands run.
 #[derive(Clone)]
-enum Commands {
+pub(crate) enum Commands {
     /// On the phone's own SSH connection.
     Direct(Arc<opnterm_connect::Client>),
     /// On a Files session the server keeps for it (a host that runs on the
@@ -370,7 +370,7 @@ enum Commands {
 }
 
 impl Commands {
-    async fn close(self) {
+    pub(crate) async fn close(self) {
         match self {
             Commands::Direct(client) => client.close().await,
             Commands::Server {
@@ -394,6 +394,46 @@ pub(crate) struct Origin {
     pub(crate) target: Target,
     username_hint: Option<String>,
     pub(crate) handle: tokio::runtime::Handle,
+}
+
+impl Origin {
+    /// Opens SFTP on the host: from the phone, or in a Files session on the
+    /// server (to end after it) for a host only the server connects to
+    /// (#131). Blocking.
+    pub(crate) fn open_sftp(
+        &self,
+        prompter: Arc<MobilePrompter>,
+    ) -> Result<(opnterm_ssh::sftp::Sftp, Option<Commands>), String> {
+        if !opnterm_core::hub_target::server_only(self.workspace) {
+            return self
+                .handle
+                .block_on(opnterm_connect::open_sftp(&self.target, prompter))
+                .map(|(sftp, _)| (sftp, None))
+                .map_err(|e| e.to_string());
+        }
+        let route = match (&self.host_id, self.core.upgrade()) {
+            (Some(id), Some(core)) => core.server_route_with(id, None, true)?,
+            _ => None,
+        };
+        let mut route = route.ok_or(opnterm_core::hub_target::SERVER_ONLY)?;
+        self.handle.block_on(async {
+            let (running, stream) = route.files().await?;
+            match opnterm_ssh::sftp::Remote::new(stream).await {
+                Ok(remote) => Ok((
+                    opnterm_ssh::sftp::Sftp::over(remote),
+                    Some(Commands::Server {
+                        client: route.client,
+                        shared: route.shared,
+                        session: running.id,
+                    }),
+                )),
+                Err(e) => {
+                    route.end(running.id).await;
+                    Err(e.to_string())
+                }
+            }
+        })
+    }
 }
 
 /// An image to paste: its MIME type, file name (either may be empty) and
@@ -837,7 +877,11 @@ impl Session {
         let opened = match opnterm_connect::open(&target, size, prompter).await {
             Ok(o) => o,
             Err(e) => {
-                self.finish(e.to_string());
+                // A host only the server connects to: why it did not (#131).
+                self.finish(match (e, note) {
+                    (opnterm_connect::ConnectError::ServerOnly, Some(why)) => why,
+                    (e, _) => e.to_string(),
+                });
                 return;
             }
         };
@@ -1443,13 +1487,14 @@ impl Session {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let fail = |e: String| MobileError::Invalid(format!("The image wasn't pasted: {e}"));
+        let (sftp, on_server) = origin.open_sftp(prompter).map_err(fail)?;
         let paths = origin.handle.block_on(async {
-            let (sftp, _) = opnterm_connect::open_sftp(&origin.target, prompter)
-                .await
-                .map_err(|e| fail(e.to_string()))?;
             let refs: Vec<(&str, &[u8])> = list.iter().map(|(e, b)| (*e, b.as_slice())).collect();
             let r = sftp.paste_images(&folder, &refs, now).await;
             sftp.close().await;
+            if let Some(s) = on_server {
+                s.close().await;
+            }
             r.map_err(|e| fail(e.to_string()))
         })?;
         self.send_bytes(paste::typed(&paths).into_bytes());

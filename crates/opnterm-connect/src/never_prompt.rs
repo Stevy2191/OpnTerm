@@ -123,7 +123,7 @@ pub fn probe_error(e: &ConnectError) -> ProbeError {
         }
         ConnectError::Ssh(SshError::NoCommonAlgorithm(_)) => ProbeError::NoCommonAlgorithm,
         ConnectError::ProxyCommand(_) => ProbeError::ProxyCommand,
-        ConnectError::NotAvailableYet(_) => ProbeError::Failed,
+        ConnectError::NotAvailableYet(_) | ConnectError::ServerOnly => ProbeError::Failed,
         // The network's endpoint or the host did not answer: unreachable,
         // like a direct host. No key on this device, or a setting: failed.
         ConnectError::Network { .. } if crate::worth_retrying(e) => ProbeError::Unreachable,

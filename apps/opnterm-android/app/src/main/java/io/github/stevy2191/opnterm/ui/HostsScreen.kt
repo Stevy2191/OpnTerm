@@ -119,6 +119,8 @@ fun HostsScreen(state: AppState) {
         state.takeOpenHost()
     }
     var deleting by remember { mutableStateOf<List<HostInfo>>(emptyList()) }
+    // The host whose sharing (or its end) is shown.
+    var sharing by remember { mutableStateOf<HostInfo?>(null) }
     var collapsed by rememberSaveable { mutableStateOf(setOf<String>()) }
     val pinned by state.pinned.collectAsStateWithLifecycle()
     val scope by state.scope.collectAsStateWithLifecycle()
@@ -335,6 +337,7 @@ fun HostsScreen(state: AppState) {
                             },
                             onMove = { selected = setOf(h.id); selecting = true; moving = true },
                             onNew = { adding = true },
+                            onShare = { sharing = h },
                             selecting = selecting,
                             selected = h.id in selected,
                             onSelect = { selected = if (h.id in selected) selected - h.id else selected + h.id },
@@ -362,6 +365,9 @@ fun HostsScreen(state: AppState) {
                 }
             },
         )
+    }
+    sharing?.let { h ->
+        if (h.guest) LeaveHostDialog(state, h) { sharing = null } else ShareHostDialog(state, h) { sharing = null }
     }
     if (deleting.isNotEmpty()) {
         val list = deleting

@@ -378,6 +378,7 @@ fn failure(e: &ConnectError, attended: bool) -> Outcome {
         ConnectError::Ssh(SshError::NoCommonAlgorithm(a)) => {
             Outcome::GiveUp(format!("no common algorithm: {a}"))
         }
+        ConnectError::ServerOnly => give_up(crate::SERVER_ONLY),
         ConnectError::MissingSavedCredential => give_up("the saved credential is missing"),
         ConnectError::Cancelled if attended => give_up("cancelled"),
         ConnectError::Cancelled => {

@@ -431,7 +431,7 @@ impl MembersDialog {
 }
 
 /// A person: the name, a line under it, and controls after them.
-fn line(name: String, sub: String, theme: &Theme) -> gpui::Div {
+pub(crate) fn line(name: String, sub: String, theme: &Theme) -> gpui::Div {
     div().flex().flex_row().items_center().gap(px(8.0)).child(
         div()
             .flex_1()
@@ -693,7 +693,7 @@ impl Render for InvitationDialog {
                         .gap(px(10.0))
                         .p(px(20.0))
                         .child(title(members::invitation_title(&self.invitation)))
-                        .child(members::role_text(self.invitation.role))
+                        .child(members::invitation_text(&self.invitation))
                         .child(caption(self.place.clone(), &theme))
                         .children(self.error.clone().map(|e| error_text(e, &theme))),
                 )

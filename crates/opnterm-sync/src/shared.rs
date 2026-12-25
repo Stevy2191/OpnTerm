@@ -25,8 +25,8 @@ use opnterm_proto::hub::{
     RegisterRequest, SealedWorkspaceKey, open_workspace_key, seal_workspace_key,
 };
 use opnterm_proto::sharing::{
-    GoneWhy, InviteRequest, KeyResponse, MemberList, NameOwner, NoticesRequest, OrphanList, Role,
-    RoleRequest, SharedList, SharedPull, SharedPush, SharedRow, WorkspaceLog,
+    GUEST_WORKSPACE, GoneWhy, InviteRequest, KeyResponse, MemberList, NameOwner, NoticesRequest,
+    OrphanList, Role, RoleRequest, SharedList, SharedPull, SharedPush, SharedRow, WorkspaceLog,
 };
 use opnterm_proto::sync_limits::PAGE_MAX_ITEMS;
 use opnterm_proto::{Empty, ErrorCode, PullResponse, PushResponse, paths};
@@ -47,7 +47,7 @@ use crate::{SyncError, unix_now};
 
 // ----- the server's API -----
 
-async fn call<T: Transport, R: DeserializeOwned>(
+pub(crate) async fn call<T: Transport, R: DeserializeOwned>(
     client: &ServerClient<T>,
     session: &SharedSession,
     method: Method,
@@ -62,7 +62,7 @@ async fn call<T: Transport, R: DeserializeOwned>(
     session.note(client.authed(method, path, body, access.expose()).await)
 }
 
-const NONE: Option<&Empty> = None;
+pub(crate) const NONE: Option<&Empty> = None;
 
 fn at(ws: Uuid, rest: &str) -> String {
     format!("{}/{ws}/{rest}", paths::WORKSPACES)
@@ -229,6 +229,8 @@ pub async fn name_owner<T: Transport>(
 /// shared one, and how many changes made here went with it.
 pub fn gone_text(name: &str, why: Option<GoneWhy>, unsent: usize) -> String {
     let mut text = match why {
+        // The one the server makes for single hosts goes with the last.
+        Some(_) if name == GUEST_WORKSPACE => "No host is shared with you any more.".into(),
         Some(GoneWhy::Removed) => {
             format!("You are no longer a member of the shared workspace \u{201c}{name}\u{201d}.")
         }

@@ -137,6 +137,9 @@ pub struct WorkspaceInfo {
     /// Whether that role may change it.
     #[uniffi(default = true)]
     pub can_edit: bool,
+    /// "Shared with me": other people's hosts, shared one by one.
+    #[uniffi(default = false)]
+    pub guest: bool,
 }
 
 /// A host the server monitors that needs attention.
@@ -940,6 +943,7 @@ impl Core {
                             server: Some(r.email.clone()),
                             role: role_label(&data, w.id),
                             can_edit: data.can_edit(w.id),
+                            guest: opnterm_core::hub_target::server_only(w.id),
                         })
                         .collect(),
                     last_sync: last.ok,
@@ -1001,6 +1005,7 @@ impl Core {
                     .map(|r| r.email.clone()),
                 role: role_label(&data, w.id),
                 can_edit: data.can_edit(w.id),
+                guest: opnterm_core::hub_target::server_only(w.id),
             })
             .collect();
         v.sort_by_key(|w| w.server.is_some());
@@ -1024,6 +1029,7 @@ impl Core {
                     .map(|r| r.email.clone()),
                 role: role_label(&data, w.id),
                 can_edit: data.can_edit(w.id),
+                guest: opnterm_core::hub_target::server_only(w.id),
             })
             .collect();
         v.sort_by_key(|w| w.server.is_some());

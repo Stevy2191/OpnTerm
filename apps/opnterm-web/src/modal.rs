@@ -44,6 +44,8 @@ pub(crate) enum Dialog {
     Destination(Option<DestinationId>),
     /// Members… of a workspace (#131).
     Members(WorkspaceId),
+    /// Share host… (#131).
+    ShareHost(WorkspaceId, HostId),
     /// Rename… from a host's or folder's menu, Rename… in Workspace
     /// settings, and Add workspace….
     Rename(Renaming),

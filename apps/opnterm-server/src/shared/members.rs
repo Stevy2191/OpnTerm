@@ -450,7 +450,7 @@ pub async fn accept(
 ) -> Result<Json<KeyResponse>, AppError> {
     let id = parse_id(&id)?;
     // The server connects for moved accounts only.
-    open::require_moved(&state, &user.uid).await?;
+    open::require_moved_to_join(&state, &user.uid).await?;
     if let Some(ws) = guests::accept(&state, &user.uid, id).await? {
         return key_of(&state, &user.uid, ws).await.map(Json);
     }

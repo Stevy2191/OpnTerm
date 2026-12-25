@@ -48,6 +48,8 @@ mod history;
 #[cfg(target_arch = "wasm32")]
 mod host_editor;
 #[cfg(target_arch = "wasm32")]
+mod host_shares;
+#[cfg(target_arch = "wasm32")]
 mod importing;
 #[cfg(target_arch = "wasm32")]
 mod jobs;

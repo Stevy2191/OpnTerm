@@ -1049,6 +1049,26 @@ class AppState(app: Application) : AndroidViewModel(app) {
         syncNow()
     }
 
+    // One host shared with someone (#131).
+
+    fun hostShares(hostId: String, done: (uniffi.opnterm_mobile.HostSharesInfo) -> Unit) = run {
+        done(withContext(Dispatchers.IO) { core.hostShares(hostId) })
+    }
+
+    fun shareHost(hostId: String, name: String, done: (uniffi.opnterm_mobile.HostSharesInfo) -> Unit) = run {
+        done(withContext(Dispatchers.IO) { core.shareHost(hostId, name) })
+    }
+
+    fun endHostShare(hostId: String, shareId: String, done: (uniffi.opnterm_mobile.HostSharesInfo) -> Unit) = run {
+        done(withContext(Dispatchers.IO) { core.endHostShare(hostId, shareId) })
+    }
+
+    /** Removes a host someone else shared from "Shared with me". */
+    fun leaveHost(hostId: String) = run {
+        withContext(Dispatchers.IO) { core.leaveHost(hostId) }
+        syncNow()
+    }
+
     fun answerWentBack(yes: Boolean) = run {
         withContext(Dispatchers.Default) {
             wentBack.answer(yes)

@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use opnterm_core::hub_target::{TargetUse, target_for};
-use opnterm_core::ids::{HostId, WorkspaceId};
+use opnterm_core::ids::{AccountId, HostId, WorkspaceId};
+use opnterm_core::look::account_look_workspace;
 use opnterm_core::model::Host;
 use opnterm_core::repo::workspace_info_id;
 use opnterm_proto::ErrorCode;
@@ -252,6 +253,29 @@ pub(crate) async fn require_moved(state: &State, uid: &str) -> Result<(), AppErr
         })
         .await?;
     if moved { Ok(()) } else { Err(not_moved()) }
+}
+
+/// [`require_moved`] for someone joining: an account with no workspace of
+/// its own yet has nothing to hand over, and counts as moved from here on.
+pub(crate) async fn require_moved_to_join(state: &State, uid: &str) -> Result<(), AppError> {
+    let account = AccountId(Uuid::parse_str(uid).map_err(AppError::internal)?);
+    let look = account_look_workspace(account).0;
+    let id = uid.to_owned();
+    state
+        .db
+        .call(move |c| {
+            c.execute(
+                "UPDATE users SET hub_moved = ?2 WHERE id = ?1 AND hub_moved IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM workspaces
+                                 WHERE user_id = ?1 AND state != 'moved')
+                 AND NOT EXISTS (SELECT 1 FROM items WHERE user_id = ?1 AND deleted = 0
+                                 AND workspace IS NOT ?3)",
+                params![id, crate::now(), &look.as_bytes()[..]],
+            )?;
+            Ok(())
+        })
+        .await?;
+    require_moved(state, uid).await
 }
 
 /// Every workspace of the moved account `uid`, and every shared one it is

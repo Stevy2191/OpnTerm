@@ -83,6 +83,7 @@ use opnterm_connect::{
     Client, Dialer, NeverPrompt, Target, open_client, probe_error, run_detail, run_probe_scoped,
     tcp_check_via,
 };
+use opnterm_core::hub_target::server_only;
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::inherit::{EffectiveSettings, ResolvedCredential};
 use opnterm_core::metrics_store::NewActivity;
@@ -556,6 +557,10 @@ impl CollectorRunner {
                     changed.push(h.id);
                 }
                 hosts.insert(h.id, watched);
+                // Someone else's host: only the server checks it.
+                if server_only(*ws) {
+                    continue;
+                }
                 let p = Polled {
                     host: h.id,
                     address: h.address.clone(),
@@ -1909,7 +1914,7 @@ fn finish(data: &Entity<AppData>, job: Job, w: &Watched, outcome: Outcome, cx: &
 fn same_machines(data: &AppData, unlocked: &[(WorkspaceId, u64)]) -> HashMap<HostId, HostId> {
     use opnterm_core::same_machine::{Space, machine_key, twins};
     let mut keyed = Vec::new();
-    for (ws, _) in unlocked {
+    for (ws, _) in unlocked.iter().filter(|(ws, _)| !server_only(*ws)) {
         let (Some(w), Some(snap)) = (data.workspace(*ws), data.snapshot(*ws)) else {
             continue;
         };

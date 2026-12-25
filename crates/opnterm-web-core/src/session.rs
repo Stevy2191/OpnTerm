@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use futures::channel::{mpsc, oneshot};
 use futures::future::{BoxFuture, Either, LocalBoxFuture, select};
 use futures::{FutureExt, StreamExt};
+use opnterm_core::hub_target::SERVER_ONLY;
 use opnterm_core::ids::HostId;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
@@ -590,6 +591,9 @@ async fn reach(
     ask: &Rc<dyn Ask>,
     questions: &mpsc::UnboundedSender<Question>,
 ) -> Result<(Stream, Vec<Rc<Conn>>, CloseNote), String> {
+    if plan.server_only {
+        return Err(SERVER_ONLY.into());
+    }
     let first = plan.first_hop();
     // Through jump hosts the relay carries SSH, whatever the target speaks.
     let carried = if plan.jumps.is_empty() {
@@ -706,7 +710,8 @@ const COMMAND_TIMEOUT_MS: u32 = 20_000;
 
 /// Signs in to the target of `plan` (SSH only) to run commands on it, for
 /// the tmux tab: listing, renaming and ending tmux sessions. Its own
-/// connection, as the Files tab's.
+/// connection, as the Files tab's; for a host only the server connects to,
+/// a session there.
 pub async fn open_commands(
     net: &Net,
     plan: &ConnectPlan,
@@ -718,10 +723,12 @@ pub async fn open_commands(
             plan.target.name
         ));
     }
-    Ok(CommandConn {
-        conn: connect_ssh(net, plan, ask).await?,
-        name: plan.target.name.clone(),
-    })
+    let over = if plan.server_only {
+        CommandsOver::Server(crate::server::Commands::open(net, plan, ask).await?)
+    } else {
+        CommandsOver::Direct(connect_ssh(net, plan, ask).await?, plan.target.name.clone())
+    };
+    Ok(CommandConn(over))
 }
 
 /// Signs in to the target of `plan` (SSH) on a connection of its own,
@@ -739,25 +746,37 @@ pub(crate) async fn connect_ssh(
     Ok(conn)
 }
 
-/// An SSH connection that runs one command at a time (no terminal).
-pub struct CommandConn {
-    conn: Rc<Conn>,
-    name: String,
+/// Runs one command at a time (no terminal), on an SSH connection of its
+/// own or in a session on the server.
+pub struct CommandConn(CommandsOver);
+
+enum CommandsOver {
+    Direct(Rc<Conn>, String),
+    Server(crate::server::Commands),
 }
 
 impl CommandConn {
     /// Runs `command`; its output (stdout then stderr) and exit status.
     pub async fn run(&self, command: &str) -> Result<(String, Option<u32>), String> {
-        run_on(&self.conn, &self.name, command).await
+        match &self.0 {
+            CommandsOver::Direct(conn, name) => run_on(conn, name, command).await,
+            CommandsOver::Server(s) => s.run(command).await,
+        }
     }
 
     /// Whether the connection is gone.
     pub fn closed(&self) -> bool {
-        self.conn.handle.is_closed()
+        match &self.0 {
+            CommandsOver::Direct(conn, _) => conn.handle.is_closed(),
+            CommandsOver::Server(s) => s.closed(),
+        }
     }
 
     pub async fn close(&self) {
-        self.conn.close().await;
+        match &self.0 {
+            CommandsOver::Direct(conn, _) => conn.close().await,
+            CommandsOver::Server(s) => s.end().await,
+        }
     }
 }
 

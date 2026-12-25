@@ -55,6 +55,11 @@ impl Dlg {
         // Read now: a sync may take the workspace away before the answer.
         let after = act.as_ref().and_then(|a| self.after(a));
         leptos::task::spawn_local(async move {
+            // The server counts the workspaces it has: one made just now,
+            // to stay private, goes first.
+            if !shared && matches!(act, Some(Act::Invite { .. })) {
+                self.ctx.sync().await;
+            }
             let Some(net) = net_when_free(self.ctx).await else {
                 let _ = self.busy.try_set(false);
                 let _ = self.error.try_set(Some(BUSY.into()));
@@ -435,7 +440,7 @@ impl Ctx {
             }
             let q = Ask::new(
                 &members::invitation_title(&i),
-                members::role_text(i.role),
+                members::invitation_text(&i),
                 "Accept",
                 false,
             )
