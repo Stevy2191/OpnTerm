@@ -283,5 +283,8 @@ pub fn conflict_reason_text(reason: opnterm_core::sync_store::ConflictReason) ->
         opnterm_core::sync_store::ConflictReason::DeletedElsewhere => {
             "deleted on another device; your edit was kept"
         }
+        opnterm_core::sync_store::ConflictReason::ReadOnly => {
+            "your role in the workspace no longer allows it; your edit was undone"
+        }
     }
 }

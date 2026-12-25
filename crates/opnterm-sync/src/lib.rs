@@ -32,6 +32,7 @@ mod recover;
 pub mod server_page;
 pub mod server_run;
 pub mod server_tabs;
+pub mod shared;
 pub mod snapshot;
 #[cfg(feature = "test-util")]
 pub mod testing;
@@ -56,7 +57,7 @@ pub use admin_recovery::{
 };
 pub use client::ServerClient;
 #[cfg(feature = "store")]
-pub use engine::AccountStore;
+pub use engine::{AccountStore, SharedStore};
 pub use engine::{
     NetRequest, NetResponse, Round, RoundReport, SessionNet, SyncNet, SyncStore, check_rollback,
     drive, follow_round, item_key, open_kept, run_round, sync_round,

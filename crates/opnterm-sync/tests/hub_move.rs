@@ -673,6 +673,7 @@ async fn a_new_server_workspace_is_registered_before_its_first_push() {
         vault: &v,
         account: AccountId(USER),
         workspaces: vec![w3, W1, W2],
+        shared: vec![],
     };
     let mut round = Round::new();
     while let Some(req) = round.next(&mut st, &v).unwrap() {

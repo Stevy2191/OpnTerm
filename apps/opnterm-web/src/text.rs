@@ -224,13 +224,16 @@ pub fn conflict_reason_text(reason: ConflictReason) -> &'static str {
     match reason {
         ConflictReason::BothEdited => "changed on two devices; this version lost",
         ConflictReason::DeletedElsewhere => "deleted on another device; your edit was kept",
+        ConflictReason::ReadOnly => {
+            "your role in the workspace no longer allows it; your edit was undone"
+        }
     }
 }
 
 /// The button that undoes what sync chose.
 pub fn restore_label(reason: ConflictReason) -> &'static str {
     match reason {
-        ConflictReason::BothEdited => "Restore",
+        ConflictReason::BothEdited | ConflictReason::ReadOnly => "Restore",
         ConflictReason::DeletedElsewhere => "Delete",
     }
 }

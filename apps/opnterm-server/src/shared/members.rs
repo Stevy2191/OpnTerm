@@ -72,7 +72,15 @@ pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<SharedList>
         .db
         .call(move |c| {
             let tx = c.transaction()?;
-            let mut out = SharedList::default();
+            let revision: i64 = tx.query_row(
+                "SELECT sync_revision FROM users WHERE id = ?1",
+                [&user.uid],
+                |r| r.get(0),
+            )?;
+            let mut out = SharedList {
+                server_revision: revision as u64,
+                ..SharedList::default()
+            };
             for ws in super::of(&tx, &user.uid)? {
                 if let Some(role) = role_of(&tx, &user.uid, ws)? {
                     out.workspaces.push(row(&tx, ws, role, &current)?);
@@ -118,6 +126,7 @@ pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<SharedList>
             Ok(out)
         })
         .await?;
+    res.rolled_back = state.updates.rolled_back().await;
     for i in &mut res.invitations {
         i.name = open::shared_name(&state, i.workspace).await;
     }

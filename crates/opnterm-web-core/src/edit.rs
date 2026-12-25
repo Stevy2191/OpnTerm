@@ -98,6 +98,21 @@ pub struct Live<'a> {
     pub vault: &'a UnlockedVault,
 }
 
+impl Live<'_> {
+    /// The changes made here in workspaces `of` picks.
+    pub(crate) fn pending_of(
+        &self,
+        of: impl Fn(Uuid) -> bool,
+    ) -> Result<Vec<LocalRecord>, StoreError> {
+        (self.cache.pending.iter())
+            .filter(|(_, i)| of(i.workspace.unwrap_or_default()))
+            .map(|(id, item)| local(self.cache, self.vault, *id, item))
+            .collect()
+    }
+}
+
+/// The account's own stream. Of a shared workspace only the key is in it;
+/// the rest has a stream of its own ([`crate::shared`]).
 impl SyncStore for Live<'_> {
     fn server_revision(&self) -> Result<u64, StoreError> {
         Ok(self.cache.revision)
@@ -132,9 +147,12 @@ impl SyncStore for Live<'_> {
             .items
             .values()
             .filter_map(|i| i.workspace)
+            .filter(|ws| !self.cache.shared.contains_key(ws))
             .collect();
-        self.cache.items.clear();
-        self.cache.pending.clear();
+        let shared = &self.cache.shared;
+        let in_shared = |i: &CachedItem| i.workspace.is_some_and(|ws| shared.contains_key(&ws));
+        self.cache.items.retain(|_, i| in_shared(i));
+        self.cache.pending.retain(|_, i| in_shared(i));
         self.apply(batch, Some(server_revision))?;
         self.cache.rollback = note.clone();
         Ok(before
@@ -145,11 +163,17 @@ impl SyncStore for Live<'_> {
     }
 
     fn dirty(&self) -> Result<Vec<LocalRecord>, StoreError> {
-        self.cache
-            .pending
-            .iter()
-            .map(|(id, item)| local(self.cache, self.vault, *id, item))
-            .collect()
+        let shared = |ws| self.cache.shared.contains_key(&ws);
+        let mut out = self.pending_of(|ws| !shared(ws))?;
+        let keys = self.pending_of(shared)?;
+        out.extend((keys.into_iter()).filter(|r| r.kind == RecordKind::WorkspaceKey));
+        Ok(out)
+    }
+
+    fn forget(&mut self, _ws: WorkspaceId, id: Uuid) -> Result<(), StoreError> {
+        self.cache.pending.remove(&id);
+        self.cache.items.remove(&id);
+        Ok(())
     }
 
     fn record(&self, id: Uuid) -> Result<Option<LocalRecord>, StoreError> {
@@ -294,6 +318,15 @@ fn check_settings(view: &VaultView, ws: WorkspaceId, s: &HostSettings) -> Result
     }
 }
 
+/// The person's role in a shared workspace may not allow changes.
+fn check_role(cache: &ItemCache, ws: WorkspaceId) -> Result<(), ChangeError> {
+    if cache.can_edit(ws) {
+        Ok(())
+    } else {
+        Err(opnterm_proto::sharing::READ_ONLY.into())
+    }
+}
+
 /// Applies `change` to the cache (as a pending change). `view` is the
 /// vault as the page shows it, for the checks and to find what a folder
 /// holds.
@@ -305,6 +338,7 @@ pub fn apply(
     now_ms: i64,
 ) -> Result<(), ChangeError> {
     let put = |cache: &mut ItemCache, ws: WorkspaceId, kind: RecordKind, id: Uuid, v: Value| {
+        check_role(cache, ws)?;
         save(cache, vault, ws, kind, id, v, now_ms)
     };
     match change {
@@ -377,6 +411,10 @@ pub fn apply(
         }
         Change::KnownHost(ws, k) => {
             check_ws(view, ws, ws)?;
+            if !cache.can_edit(ws) {
+                // Trusted for this one connection only.
+                return Ok(());
+            }
             // A replaced key updates the record of its host, port and key
             // type (as the apps do); a new one gets a random id.
             let id = known_host_id(cache, vault, ws, &k).unwrap_or_else(Uuid::new_v4);
@@ -405,6 +443,9 @@ pub fn apply(
         }
         Change::DeleteWorkspace(ws) => {
             check_ws(view, ws, ws)?;
+            if cache.shared.contains_key(&ws.0) {
+                return Err("a shared workspace is deleted, or left, on its Members page".into());
+            }
             let info = opnterm_core::repo::workspace_info_id(ws);
             let key = opnterm_core::workspace_key::workspace_key_id(ws);
             let ids: std::collections::BTreeSet<Uuid> = cache
@@ -461,6 +502,7 @@ pub fn apply(
                 .into_iter()
                 .find(|n| n.id == id)
                 .ok_or("that notice is gone")?;
+            check_role(cache, n.workspace)?;
             let kind = RecordKind::parse(&n.notice.kind)
                 .filter(|k| k.is_synced())
                 .ok_or("it is of a kind this version cannot restore")?;
@@ -572,7 +614,7 @@ fn readable(
 
 /// Writes one record as a pending change, keeping the fields of the copy
 /// this page has that `value` does not know.
-fn save(
+pub(crate) fn save(
     cache: &mut ItemCache,
     vault: &UnlockedVault,
     ws: WorkspaceId,
@@ -616,6 +658,7 @@ fn delete(
     id: Uuid,
     now_ms: i64,
 ) -> Result<(), ChangeError> {
+    check_role(cache, ws)?;
     if !cache.items.contains_key(&id) {
         cache.pending.remove(&id);
         return Ok(());

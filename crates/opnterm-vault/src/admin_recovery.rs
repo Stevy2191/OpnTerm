@@ -69,7 +69,8 @@ impl KeyPair {
         Ok(Self(StaticSecret::from(*b)))
     }
 
-    fn secret(&self) -> Zeroizing<[u8; 32]> {
+    /// For opening what a server sealed to it (a shared workspace's key).
+    pub fn secret(&self) -> Zeroizing<[u8; 32]> {
         Zeroizing::new(self.0.to_bytes())
     }
 

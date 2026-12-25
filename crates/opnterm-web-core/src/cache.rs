@@ -20,6 +20,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use uuid::Uuid;
 
+use crate::shared::SharedPart;
+
 /// Bumped when the stored shape changes; an older cache is dropped.
 pub const CACHE_FORMAT: u32 = 1;
 
@@ -59,6 +61,9 @@ pub struct ItemCache {
     /// Deleted workspaces the server still has to be told to remove (#131).
     #[serde(default)]
     pub removing: BTreeSet<Uuid>,
+    /// The shared workspaces (#131): each has a stream of its own.
+    #[serde(default)]
+    pub shared: BTreeMap<Uuid, SharedPart>,
 }
 
 impl ItemCache {
@@ -73,6 +78,7 @@ impl ItemCache {
             skipped: None,
             rollback: RollbackNote::default(),
             removing: BTreeSet::new(),
+            shared: BTreeMap::new(),
         }
     }
 
@@ -94,6 +100,20 @@ impl ItemCache {
             .retain(|id, i| i.workspace != Some(ws) || *id == marker);
         self.pending.retain(|_, i| i.workspace != Some(ws));
         self.removing.remove(&ws);
+    }
+
+    /// Forgets every item filed under `ws`; its key stays with `keep_key`.
+    pub(crate) fn forget_items(&mut self, ws: Uuid, keep_key: bool) {
+        let key = keep_key.then(|| workspace_key_id(WorkspaceId(ws)));
+        self.items
+            .retain(|id, i| i.workspace != Some(ws) || Some(*id) == key);
+        self.pending
+            .retain(|id, i| i.workspace != Some(ws) || Some(*id) == key);
+    }
+
+    /// Whether the person may change what is in `ws`.
+    pub fn can_edit(&self, ws: WorkspaceId) -> bool {
+        (self.shared.get(&ws.0)).is_none_or(|p| p.mark.role.can_edit())
     }
 
     /// The item as this page has it: the change made here, else the

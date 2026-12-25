@@ -42,6 +42,7 @@ pub use opnterm_discovery::scan_import;
 pub mod scrollbar;
 pub mod server_flow;
 pub mod settings;
+pub mod shared;
 pub mod sidebar;
 pub mod snippets {
     //! Moved to `opnterm-core` (the web client shares it).

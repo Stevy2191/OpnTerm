@@ -67,6 +67,7 @@ pub mod server_work;
 pub mod services;
 pub mod session;
 pub mod settings_nav;
+pub mod shared_store;
 pub mod snippets;
 pub mod ssh_config;
 pub mod ssh_config_import;

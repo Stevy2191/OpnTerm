@@ -4,6 +4,7 @@
 //! synced yet show as they will be (`crate::edit`).
 
 use crate::cache::ItemCache;
+use crate::shared::SharedPart;
 use opnterm_core::about::{RowLook, host_matches, parent_of_host};
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::{ResolvedCredential, folder_chain, resolve, source_label};
@@ -14,11 +15,13 @@ use opnterm_core::model::{
 use opnterm_core::network::Network;
 use opnterm_core::order::{NodeRef, sorted_children};
 use opnterm_core::repo::{KnownHostEntry, WorkspaceSnapshot};
+use opnterm_core::shared_store::SharedMark;
 use opnterm_core::store::RecordKind;
+use opnterm_proto::sharing::Role;
 use opnterm_sync::SyncError;
 use opnterm_sync::snapshot::{OpenedWorkspace, parse, workspaces_from};
 use opnterm_vault::UnlockedVault;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -147,6 +150,8 @@ pub struct VaultView {
     pub look: Option<opnterm_core::look::Look>,
     /// The account's imported skins (their text files).
     pub skins: Vec<opnterm_core::look::SyncedSkin>,
+    /// The shared workspaces (#131).
+    pub shared: BTreeMap<Uuid, SharedPart>,
 }
 
 impl VaultView {
@@ -198,12 +203,34 @@ impl VaultView {
         out.unreadable += unreadable;
         out.workspaces = workspaces.into_iter().map(WorkspaceView::from).collect();
         out.pending = cache.pending.len();
+        out.shared.clone_from(&cache.shared);
         out.notices = crate::edit::notices(vault, cache);
         out
     }
 
     pub fn workspace(&self, id: WorkspaceId) -> Option<&WorkspaceView> {
         self.workspaces.iter().find(|w| w.id() == id)
+    }
+
+    /// `ws` as a shared workspace; `None` for one that is not.
+    pub fn shared_mark(&self, ws: WorkspaceId) -> Option<&SharedMark> {
+        self.shared.get(&ws.0).map(|p| &p.mark)
+    }
+
+    /// The person's role in `ws`; Owner of one that is not shared.
+    pub fn role(&self, ws: WorkspaceId) -> Role {
+        self.shared_mark(ws).map_or(Role::Owner, |m| m.role)
+    }
+
+    pub fn can_edit(&self, ws: WorkspaceId) -> bool {
+        self.role(ws).can_edit()
+    }
+
+    /// Who last changed a record of a shared workspace, by name.
+    pub fn last_changed_by(&self, ws: WorkspaceId, id: Uuid) -> Option<&str> {
+        let part = self.shared.get(&ws.0)?;
+        let by = part.changed_by.get(&id)?;
+        part.mark.people.get(by).map(String::as_str)
     }
 }
 

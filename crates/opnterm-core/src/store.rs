@@ -139,6 +139,17 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE sync_meta ADD COLUMN rollback TEXT;
 ",
+    // Shared workspaces (#131, `shared_store.rs`): which of an account's are
+    // shared (`SharedMark` as JSON), and who last changed each record. Their
+    // place in their own stream is kept in `sync_meta`, under their own id.
+    "
+    CREATE TABLE shared_workspaces(
+        workspace BLOB PRIMARY KEY,
+        account BLOB NOT NULL,
+        mark TEXT NOT NULL
+    );
+    ALTER TABLE sync_state ADD COLUMN changed_by BLOB;
+",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]

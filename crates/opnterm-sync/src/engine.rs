@@ -16,6 +16,9 @@
 //! Items of a workspace with a key of its own (#131) are sealed with it; the
 //! key itself, the look and a workspace's deletion marker stay on the
 //! account key.
+//!
+//! A shared workspace has a stream of its own, synced by rounds of its own
+//! ([`crate::shared`]); of it the account holds only the key.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -71,6 +74,17 @@ fn is_key_item(item: &SyncItem) -> bool {
         && item
             .workspace
             .is_some_and(|ws| item.id == workspace_key_id(WorkspaceId(ws)))
+}
+
+/// Whether `item` is the key of a workspace this device syncs with another
+/// account of the same server: that account's copy is the one here.
+fn other_accounts_key(store: &dyn SyncStore, item: &SyncItem) -> Result<bool, SyncError> {
+    match item.workspace {
+        Some(ws) if is_key_item(item) => Ok(!store
+            .accepts_workspace(WorkspaceId(ws))
+            .map_err(store_err)?),
+        _ => Ok(false),
+    }
 }
 
 /// Opens an item whose seal nobody noted (a copy kept from an earlier sync):
@@ -129,6 +143,8 @@ pub trait SyncStore {
         server_revision: u64,
         note: &RollbackNote,
     ) -> Result<Vec<WorkspaceId>, StoreError>;
+    /// Removes a record the server never had, as if it had never been here.
+    fn forget(&mut self, ws: WorkspaceId, id: Uuid) -> Result<(), StoreError>;
 }
 
 /// [`SyncStore`] over the app's store for one unlocked account.
@@ -137,8 +153,10 @@ pub struct AccountStore<'a> {
     pub store: &'a Store,
     pub vault: &'a UnlockedVault,
     pub account: AccountId,
-    /// The account's workspaces on this device.
+    /// The account's workspaces on this device, without the shared ones.
     pub workspaces: Vec<WorkspaceId>,
+    /// The shared ones: of these only the key is the account's.
+    pub shared: Vec<WorkspaceId>,
 }
 
 #[cfg(feature = "store")]
@@ -148,7 +166,10 @@ impl SyncStore for AccountStore<'_> {
     }
 
     fn dirty(&self) -> Result<Vec<LocalRecord>, StoreError> {
-        self.store.dirty_records(self.vault, &self.workspaces)
+        let mut out = self.store.dirty_records(self.vault, &self.workspaces)?;
+        let shared = self.store.dirty_records(self.vault, &self.shared)?;
+        out.extend((shared.into_iter()).filter(|r| r.kind == RecordKind::WorkspaceKey));
+        Ok(out)
     }
 
     fn record(&self, id: Uuid) -> Result<Option<LocalRecord>, StoreError> {
@@ -176,8 +197,12 @@ impl SyncStore for AccountStore<'_> {
     }
 
     fn accepts_workspace(&self, ws: WorkspaceId) -> Result<bool, StoreError> {
-        if self.workspaces.contains(&ws) {
+        if self.workspaces.contains(&ws) || self.shared.contains(&ws) {
             return Ok(true);
+        }
+        // Another account of this device may be in the same shared workspace.
+        if (self.store.shared_marks()?.iter()).any(|(w, a, _)| *w == ws && *a != self.account) {
+            return Ok(false);
         }
         Ok(!self
             .store
@@ -239,6 +264,110 @@ impl SyncStore for AccountStore<'_> {
             note,
         )
     }
+
+    fn forget(&mut self, ws: WorkspaceId, id: Uuid) -> Result<(), StoreError> {
+        self.store.forget_record(ws, id)
+    }
+}
+
+/// [`SyncStore`] over the app's store for the stream of one shared
+/// workspace. Its key is not in it: that is an item of the account.
+#[cfg(feature = "store")]
+pub struct SharedStore<'a> {
+    pub store: &'a Store,
+    /// The key of the account it is synced with.
+    pub vault: &'a UnlockedVault,
+    pub workspace: WorkspaceId,
+}
+
+#[cfg(feature = "store")]
+impl SharedStore<'_> {
+    fn repo(&self) -> WorkspaceRepo<'_> {
+        WorkspaceRepo {
+            store: self.store,
+            vault: self.vault,
+            workspace: self.workspace,
+        }
+    }
+}
+
+#[cfg(feature = "store")]
+impl SyncStore for SharedStore<'_> {
+    fn server_revision(&self) -> Result<u64, StoreError> {
+        self.store.server_revision(self.workspace.0)
+    }
+
+    fn dirty(&self) -> Result<Vec<LocalRecord>, StoreError> {
+        let mut out = self.store.dirty_records(self.vault, &[self.workspace])?;
+        out.retain(|r| r.kind != RecordKind::WorkspaceKey);
+        Ok(out)
+    }
+
+    fn record(&self, id: Uuid) -> Result<Option<LocalRecord>, StoreError> {
+        self.store.sync_record_any(self.vault, id)
+    }
+
+    fn base(&self, ws: WorkspaceId, id: Uuid) -> Result<Option<(u64, Vec<u8>)>, StoreError> {
+        self.store.sync_base(ws, id)
+    }
+
+    fn workspace_keys(&self) -> Result<Vec<(WorkspaceId, WorkspaceKey)>, StoreError> {
+        let key = self.repo().workspace_key()?.and_then(|r| r.key());
+        Ok(key.map(|k| (self.workspace, k)).into_iter().collect())
+    }
+
+    fn accepts_workspace(&self, ws: WorkspaceId) -> Result<bool, StoreError> {
+        Ok(ws == self.workspace)
+    }
+
+    fn apply(&mut self, batch: &[Applied], server_revision: Option<u64>) -> Result<(), StoreError> {
+        let revision = server_revision.map(|r| (self.workspace.0, r));
+        self.store.apply_synced(self.vault, batch, revision)
+    }
+
+    fn save_conflict(
+        &mut self,
+        _ws: WorkspaceId,
+        notice: &ConflictNotice,
+    ) -> Result<(), StoreError> {
+        self.repo().save_conflict(notice).map(|_| ())
+    }
+
+    fn skipped(&self) -> Result<Option<SkippedKinds>, StoreError> {
+        self.store.sync_skipped(self.workspace.0)
+    }
+
+    fn set_skipped(&mut self, skipped: Option<&SkippedKinds>) -> Result<(), StoreError> {
+        self.store.set_sync_skipped(self.workspace.0, skipped)
+    }
+
+    fn rollback_note(&self) -> Result<RollbackNote, StoreError> {
+        self.store.rollback_note(self.workspace.0)
+    }
+
+    fn set_rollback_note(&mut self, note: &RollbackNote) -> Result<(), StoreError> {
+        self.store.set_rollback_note(self.workspace.0, note)
+    }
+
+    fn follow(
+        &mut self,
+        batch: &[Applied],
+        server_revision: u64,
+        note: &RollbackNote,
+    ) -> Result<Vec<WorkspaceId>, StoreError> {
+        self.store.follow_server(
+            self.vault,
+            self.workspace.0,
+            &[self.workspace],
+            batch,
+            server_revision,
+            note,
+        )
+    }
+
+    fn forget(&mut self, ws: WorkspaceId, id: Uuid) -> Result<(), StoreError> {
+        self.store.forget_record(ws, id)
+    }
 }
 
 /// A request the round wants sent.
@@ -287,6 +416,20 @@ pub struct RoundReport {
 }
 
 impl RoundReport {
+    /// Takes in the round of a shared workspace of the account. Its place
+    /// and its workspace are not the account's.
+    pub fn add(&mut self, r: RoundReport) {
+        self.pulled += r.pulled;
+        self.pushed += r.pushed;
+        self.conflicts += r.conflicts;
+        self.rejected.extend(r.rejected);
+        for k in r.skipped_kinds {
+            if !self.skipped_kinds.contains(&k) {
+                self.skipped_kinds.push(k);
+            }
+        }
+    }
+
     fn touch(&mut self, ws: WorkspaceId) {
         if !self.changed.contains(&ws) {
             self.changed.push(ws);
@@ -746,6 +889,9 @@ impl Round {
         items: &[SyncItem],
     ) -> Result<(), SyncError> {
         for item in items.iter().filter(|i| is_key_item(i)) {
+            if other_accounts_key(store, item)? {
+                continue;
+            }
             let env = self.open_item(store, vault, item)?;
             let key = env
                 .payload
@@ -780,7 +926,7 @@ impl Round {
         let mut batch = Vec::new();
         let mut skipped = SkippedKinds::default();
         for (n, item) in page.items.iter().enumerate() {
-            if newest[&item.id] != n {
+            if newest[&item.id] != n || other_accounts_key(store, item)? {
                 continue;
             }
             let remote = self.open_item(store, vault, item)?;
@@ -838,6 +984,9 @@ impl Round {
                 return Err(SyncError::Protocol("items out of order".into()));
             }
             last = item.revision;
+            if other_accounts_key(store, item)? {
+                continue;
+            }
             let remote = self.open_item(store, vault, item)?;
             if !remote.known_kind() {
                 // A newer app's kind: left on the server, not applied.

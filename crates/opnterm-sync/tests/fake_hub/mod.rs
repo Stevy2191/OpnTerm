@@ -389,6 +389,10 @@ impl ServerState {
         if let Some(rest) = path.strip_prefix(paths::WORKSPACES) {
             return self.workspaces(method, rest, body);
         }
+        if path == paths::SHARED {
+            // As a server without shared workspaces.
+            return error(404, ErrorCode::NotFound);
+        }
         let (p, query) = path.split_once('?').unwrap_or((path, ""));
         assert_eq!(p, paths::SYNC_ITEMS);
         match method {

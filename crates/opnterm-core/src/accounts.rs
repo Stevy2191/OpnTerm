@@ -154,6 +154,10 @@ impl Store {
         tx.execute("DELETE FROM accounts WHERE id = ?1", params![b])?;
         tx.execute("DELETE FROM sync_meta WHERE account = ?1", params![b])?;
         tx.execute(
+            "DELETE FROM shared_workspaces WHERE account = ?1",
+            params![b],
+        )?;
+        tx.execute(
             "UPDATE workspaces SET account = NULL WHERE account = ?1",
             params![b],
         )?;
@@ -190,6 +194,10 @@ impl Store {
         )?;
         tx.execute(
             "UPDATE sync_meta SET account = ?1 WHERE account = ?2",
+            params![n, o],
+        )?;
+        tx.execute(
+            "UPDATE shared_workspaces SET account = ?1 WHERE account = ?2",
             params![n, o],
         )?;
         tx.commit()?;
@@ -229,6 +237,11 @@ impl Store {
             "DELETE FROM host_detail_latest WHERE workspace = ?1",
             params![b],
         )?;
+        tx.execute(
+            "DELETE FROM shared_workspaces WHERE workspace = ?1",
+            params![b],
+        )?;
+        tx.execute("DELETE FROM sync_meta WHERE account = ?1", params![b])?;
         tx.execute("DELETE FROM workspaces WHERE id = ?1", params![b])?;
         tx.commit()?;
         self.forget_compaction(ws);

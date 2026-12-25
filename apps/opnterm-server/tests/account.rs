@@ -542,6 +542,7 @@ fn no_refresh_token_is_sent_twice_across_lock_and_unlock() {
             vault: &vault,
             account: opnterm_core::ids::AccountId(me.session.user.id),
             workspaces: vec![],
+            shared: vec![],
         };
         sync_round(&c, &synced, &vault, &mut adapter).await.unwrap();
         drop(busy);

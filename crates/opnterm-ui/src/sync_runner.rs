@@ -18,6 +18,7 @@ use opnterm_state::{
 use opnterm_sync::hub_move::{
     HubNet, Move, MoveNet, MoveReport, MoveRequest, MoveState, delete_workspace,
 };
+use opnterm_sync::shared::{self, SharedEnv, SharedHome, SharedRequest, SharedResponse};
 use opnterm_sync::went_back::WentBack;
 use opnterm_sync::{
     NetRequest, NetResponse, Round, RoundReport, SharedSession, SyncError, SyncStore,
@@ -243,6 +244,9 @@ fn finish(
     cx: &mut App,
 ) {
     let mut r = r;
+    // Also after a round that failed: the server named them.
+    let gone = data.update(cx, |d, _| d.take_removed());
+    cx.default_global::<SyncRunner>().removed.extend(gone);
     if let Ok(report) = &r {
         let changed = report.changed.clone();
         let done = data.update(cx, |d, cx| {
@@ -325,6 +329,34 @@ async fn call<R: Send + 'static>(
 /// Whether a workspace of the account has no key yet.
 fn has_unregistered(data: &Entity<AppData>, a: AccountId, cx: &App) -> bool {
     data.read(cx).unregistered(a).is_ok_and(|w| !w.is_empty())
+}
+
+/// The shared workspaces' part of a round (#131).
+struct Env<'a, 'c> {
+    data: &'a Entity<AppData>,
+    a: AccountId,
+    client: &'a Arc<Client>,
+    shared: &'a SharedSession,
+    cx: &'c mut AsyncApp,
+}
+
+impl SharedEnv for Env<'_, '_> {
+    fn with<R>(&mut self, f: impl FnOnce(&mut dyn SharedHome) -> R) -> R {
+        let a = self.a;
+        self.cx.update(|cx| {
+            self.data.update(cx, |d, cx| {
+                let r = f(&mut d.shared_home(a));
+                cx.notify();
+                r
+            })
+        })
+    }
+
+    async fn send(&mut self, r: SharedRequest) -> Result<SharedResponse, SyncError> {
+        let (c, s) = (self.client.clone(), self.shared.clone());
+        let sent = async move { shared::send(&c, &s, r).await };
+        call(self.data, self.a, self.cx, sent).await
+    }
 }
 
 /// Hands the account's workspaces to the server (#131). `None`: the person
@@ -456,7 +488,18 @@ fn run_round(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
             if follow {
                 // Without the copy nothing is taken over.
                 cx.update(|cx| data.read(cx).copy_before_following().map_err(local))?;
-            } else {
+            }
+            let listed = {
+                let mut env = Env {
+                    data: &data,
+                    a,
+                    client: &client,
+                    shared: &shared,
+                    cx,
+                };
+                shared::listed(&mut env, follow).await?
+            };
+            if !follow {
                 move_first(&data, a, &client, &shared, cx).await?;
             }
             loop {
@@ -494,7 +537,17 @@ fn run_round(data: &Entity<AppData>, a: AccountId, cx: &mut App) {
                     Err(_) => kept.push(ws),
                 }
             }
-            Ok(round.report().clone())
+            let mut report = round.report().clone();
+            let mut env = Env {
+                data: &data,
+                a,
+                client: &client,
+                shared: &shared,
+                cx,
+            };
+            let rows = listed.unwrap_or_default();
+            shared::rounds(&mut env, &rows, follow, &mut report).await?;
+            Ok(report)
         }
         .await;
         cx.update(|cx| {

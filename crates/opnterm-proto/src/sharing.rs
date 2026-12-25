@@ -6,7 +6,7 @@
 //! may do what on every request; the apps only hide what a role can't do.
 
 use crate::hub::SealedWorkspaceKey;
-use crate::{PullResponse, PushItem};
+use crate::{PullResponse, PushItem, RolledBack};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use uuid::Uuid;
@@ -128,6 +128,12 @@ pub struct SharedList {
     pub workspaces: Vec<SharedRow>,
     pub invitations: Vec<Invitation>,
     pub gone: Vec<Gone>,
+    /// The account's own revision and the server's last rollback, as in
+    /// [`PullResponse`]: a device sees that the server went back before it
+    /// believes the rest.
+    pub server_revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rolled_back: Option<RolledBack>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

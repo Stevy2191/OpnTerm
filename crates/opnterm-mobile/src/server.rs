@@ -16,6 +16,7 @@ use opnterm_state::account::{apply_sign_in_again, workspace_of_account};
 use opnterm_state::server_flow::{ServerStatus, server_workspace_name};
 use opnterm_sync::hand_over::HandOver;
 use opnterm_sync::hub_move::{HubNet, Move, MoveNet, MoveReport, MoveState, delete_workspace};
+use opnterm_sync::shared::{self, SharedEnv, SharedHome, SharedRequest, SharedResponse};
 use opnterm_sync::went_back::WentBack;
 use opnterm_sync::{
     HttpTransport, NetRequest, NetResponse, PendingSignIn, Round, RoundReport, ServerAddress,
@@ -557,6 +558,21 @@ impl Core {
         self.data().unregistered(a).is_ok_and(|w| !w.is_empty())
     }
 
+    /// The shared workspaces' part of a round (#131).
+    fn shared_env<'a>(
+        &'a self,
+        a: AccountId,
+        client: &'a Client,
+        shared: &'a SharedSession,
+    ) -> Env<'a> {
+        Env {
+            core: self,
+            a,
+            client,
+            shared,
+        }
+    }
+
     /// The move before a round, when one is due.
     fn move_first(
         &self,
@@ -606,9 +622,13 @@ impl Core {
             self.data().copy_before_following().map_err(local)?;
             Round::following()
         } else {
-            self.move_first(a, &client, &shared)?;
             Round::new()
         };
+        let mut env = self.shared_env(a, &client, &shared);
+        let listed = self.runtime.block_on(shared::listed(&mut env, follow))?;
+        if !follow {
+            self.move_first(a, &client, &shared)?;
+        }
         let mut hooked = false;
         loop {
             let req = {
@@ -642,7 +662,7 @@ impl Core {
             let (mut store, vault) = data.account_store(a).ok_or(SyncError::SignedOut)?;
             round.handle(&mut store, vault, resp)?;
         }
-        let report = round.into_report();
+        let mut report = round.into_report();
         // The server removes what is left of deleted workspaces.
         let mut kept = Vec::new();
         let gone = self.data().deleted_workspaces(a).map_err(local)?;
@@ -661,6 +681,9 @@ impl Core {
         self.data()
             .sync_round_done(a, &report.changed, &kept)
             .map_err(local)?;
+        let rows = listed.unwrap_or_default();
+        self.runtime
+            .block_on(shared::rounds(&mut env, &rows, follow, &mut report))?;
         Ok(report)
     }
 
@@ -668,6 +691,26 @@ impl Core {
         self.data()
             .account(a)
             .map(|r| format!("{} on {}", r.email, r.url))
+    }
+}
+
+/// See [`SharedEnv`].
+struct Env<'a> {
+    core: &'a Core,
+    a: AccountId,
+    client: &'a Client,
+    shared: &'a SharedSession,
+}
+
+impl SharedEnv for Env<'_> {
+    fn with<R>(&mut self, f: impl FnOnce(&mut dyn SharedHome) -> R) -> R {
+        f(&mut self.core.data().shared_home(self.a))
+    }
+
+    async fn send(&mut self, r: SharedRequest) -> Result<SharedResponse, SyncError> {
+        let r = shared::send(self.client, self.shared, r).await;
+        self.core.settle(self.a, self.shared);
+        r
     }
 }
 

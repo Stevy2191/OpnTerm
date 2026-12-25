@@ -12,7 +12,9 @@ use opnterm_core::repo::{KnownHostEntry, WorkspaceRepo};
 use opnterm_core::secret::Secret;
 use opnterm_core::server_session::ServerSessionRecord;
 use opnterm_core::store::Store;
+use opnterm_proto::sharing::{GoneWhy, Role};
 use opnterm_state::{AppData, RemoteWorkspace};
+use opnterm_sync::shared::{self, SharedEnv, SharedHome, SharedRequest, SharedResponse};
 use opnterm_sync::testing::{Recorded, Recording, assert_nothing_secret};
 use opnterm_sync::*;
 use opnterm_vault::test_util::{account_key_bytes, recovery_key_bytes};
@@ -92,7 +94,9 @@ impl Device {
         let a = self.account;
         let mut round = Round::new();
         let mut hooked = false;
+        let mut rows = None;
         let r: Result<(), SyncError> = async {
+            rows = shared::listed(&mut self.env(&client), false).await?;
             loop {
                 if !hooked && round.pull_done() {
                     hooked = true;
@@ -123,8 +127,10 @@ impl Device {
         for ws in self.data.deleted_workspaces(a).unwrap() {
             hub_move::delete_workspace(&client, &self.shared, ws.0).await?;
         }
-        let report = round.into_report();
+        let mut report = round.into_report();
         self.data.sync_round_done(a, &report.changed, &[]).unwrap();
+        let mut env = self.env(&client);
+        shared::rounds(&mut env, &rows.unwrap_or_default(), false, &mut report).await?;
         Ok(report)
     }
 
@@ -158,10 +164,37 @@ impl Device {
         moved
     }
 
+    fn env<'a>(&'a mut self, client: &'a Client) -> SharedPart<'a> {
+        SharedPart {
+            data: &mut self.data,
+            account: self.account,
+            client,
+            session: &self.shared,
+        }
+    }
+
     fn hosts(&self, ws: WorkspaceId) -> Vec<Host> {
         let mut h = self.data.snapshot(ws).unwrap().hosts.clone();
         h.sort_by(|a, b| a.name.cmp(&b.name));
         h
+    }
+}
+
+/// The shared workspaces' part of a round.
+struct SharedPart<'a> {
+    data: &'a mut AppData,
+    account: AccountId,
+    client: &'a Client,
+    session: &'a SharedSession,
+}
+
+impl SharedEnv for SharedPart<'_> {
+    fn with<R>(&mut self, f: impl FnOnce(&mut dyn SharedHome) -> R) -> R {
+        f(&mut self.data.shared_home(self.account))
+    }
+
+    async fn send(&mut self, r: SharedRequest) -> Result<SharedResponse, SyncError> {
+        shared::send(self.client, self.session, r).await
     }
 }
 
@@ -1038,5 +1071,269 @@ fn devices_of_a_moved_account_stay_in_step() {
             l.workspaces.iter().map(|w| w.id).collect::<Vec<_>>(),
             [home.0]
         );
+    });
+}
+
+/// A second account, made with an invite of the first.
+async fn friend(s: &Server, admin: &SharedSession) -> SignedIn {
+    let c = connect(&s.base);
+    let invite = admin_create_invite(&c, admin).await.unwrap();
+    let token = parse_join_token(&invite.url, false).unwrap();
+    let out = create_account_with(&c, FRIEND, PW, "PC", token, client_kdf())
+        .await
+        .unwrap();
+    signed_in(out.next)
+}
+
+const FRIEND: &str = "friend@example.com";
+
+/// Joins with the one invitation that waits.
+async fn join(d: &mut Device, base: &str) -> WorkspaceId {
+    d.sync(base).await.unwrap();
+    let id = d.data.invitations(d.account)[0].id;
+    let vault = d.data.account_vault(d.account).unwrap();
+    let ws = shared::accept(&connect(base), &d.shared, vault, id)
+        .await
+        .unwrap();
+    d.sync(base).await.unwrap();
+    ws
+}
+
+/// The first account shares "Lab" (one of everything in it) as `role` with
+/// the second, who joined.
+async fn shared_lab(s: &Server, role: Role) -> (Device, Device, WorkspaceId) {
+    let (me, _) = first_admin(s).await;
+    let mut a = Device::from(&s.base, me, "Mac A");
+    let lab = a.data.create_server_workspace(a.account, "Lab").unwrap();
+    fill(&mut a.data, lab);
+    a.sync(&s.base).await.unwrap();
+    assert!(a.hand_over(&s.base).await);
+    a.sync(&s.base).await.unwrap();
+    let mut b = Device::from(&s.base, friend(s, &a.shared).await, "PC");
+    b.sync(&s.base).await.unwrap();
+    assert!(b.hand_over(&s.base).await);
+    shared::invite(&connect(&s.base), &a.shared, lab.0, FRIEND, role)
+        .await
+        .unwrap();
+    // A change made before this device heard that it is shared.
+    a.data.save_host(&host(lab, "spare", "10.2.0.9")).unwrap();
+    a.sync(&s.base).await.unwrap();
+    assert_eq!(join(&mut b, &s.base).await, lab);
+    (a, b, lab)
+}
+
+#[test]
+fn a_shared_workspace_reaches_its_members_and_their_devices() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(async {
+        let (mut a, mut b, lab) = shared_lab(&s, Role::Editor).await;
+        assert_eq!(
+            (a.data.role(lab), b.data.role(lab)),
+            (Role::Owner, Role::Editor)
+        );
+        assert_eq!(a.data.snapshot(lab), b.data.snapshot(lab), "secrets too");
+        assert_eq!(b.data.workspace(lab).unwrap().name, "Lab");
+        assert_eq!(b.hosts(lab)[1].name, "spare");
+        assert!(b.data.invitations(b.account).is_empty());
+        assert_eq!(b.ws().len(), 2, "her own stays");
+
+        // Both change it; each change keeps who made it.
+        let mut h = b.hosts(lab)[1].clone();
+        h.address = "10.2.0.10".into();
+        b.data.save_host(&h).unwrap();
+        a.data.rename_workspace(lab, "Lab 2").unwrap();
+        for n in 0..3 {
+            let d = if n == 1 { &mut a } else { &mut b };
+            let r = d.sync(&s.base).await.unwrap();
+            assert!(r.rejected.is_empty(), "{:?}", r.rejected);
+        }
+        assert_eq!(a.hosts(lab)[1].address, "10.2.0.10");
+        assert_eq!(
+            a.data.last_changed_by(lab, h.id.0).as_deref(),
+            Some("friend")
+        );
+        assert_eq!(
+            b.data.last_changed_by(lab, h.id.0).as_deref(),
+            Some("friend")
+        );
+        assert_eq!(b.data.workspace(lab).unwrap().name, "Lab 2");
+        // Nothing left to do.
+        let r = a.sync(&s.base).await.unwrap();
+        assert_eq!((r.pulled, r.pushed), (0, 0));
+
+        // Another device of the second account, signing in anew.
+        let again = sign_in_again(&s.base, FRIEND, "Laptop").await;
+        let mut c = Device::from(&s.base, again, "Laptop");
+        c.sync(&s.base).await.unwrap();
+        assert_eq!(c.data.snapshot(lab), a.data.snapshot(lab));
+        assert_eq!(c.ws().len(), 2);
+
+        // Left on one device: gone from the others, and only for that account.
+        let me = b.account.0;
+        shared::remove(&connect(&s.base), &b.shared, lab.0, me)
+            .await
+            .unwrap();
+        c.data.save_host(&host(lab, "unsent", "10.2.0.11")).unwrap();
+        for d in [&mut b, &mut c] {
+            d.sync(&s.base).await.unwrap();
+            assert_eq!(d.ws().len(), 1);
+            assert!(d.data.shared_mark(lab).is_none());
+        }
+        let gone = c.data.take_removed();
+        assert_eq!((gone[0].why, gone[0].unsent), (Some(GoneWhy::Left), 1));
+        a.sync(&s.base).await.unwrap();
+        assert_eq!(a.hosts(lab).len(), 2);
+
+        // Back again.
+        shared::invite(&connect(&s.base), &a.shared, lab.0, FRIEND, Role::User)
+            .await
+            .unwrap();
+        join(&mut c, &s.base).await;
+        assert_eq!(c.hosts(lab).len(), 2);
+        b.sync(&s.base).await.unwrap();
+        assert_eq!(b.hosts(lab).len(), 2);
+    });
+}
+
+#[test]
+fn a_user_changes_nothing_and_a_lowered_role_undoes_what_was_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(async {
+        let (mut a, mut b, lab) = shared_lab(&s, Role::Editor).await;
+        // Offline, while the Owner lowers the role.
+        let mut h = b.hosts(lab)[1].clone();
+        h.name = "zzz-mine".into();
+        b.data.save_host(&h).unwrap();
+        b.data
+            .save_host(&host(lab, "new-one", "10.2.0.12"))
+            .unwrap();
+        let c = connect(&s.base);
+        shared::set_role(&c, &a.shared, lab.0, b.account.0, Role::User)
+            .await
+            .unwrap();
+        let r = b.sync(&s.base).await.unwrap();
+        assert!(r.rejected.is_empty());
+        a.sync(&s.base).await.unwrap();
+        assert_eq!(a.data.snapshot(lab), b.data.snapshot(lab), "undone");
+        let mut kept: Vec<String> = (b.data.conflicts(lab).unwrap().into_iter())
+            .map(|(_, n)| n.label)
+            .collect();
+        kept.sort();
+        assert_eq!(kept, ["new-one", "zzz-mine"]);
+
+        assert!(!b.data.can_edit(lab));
+        assert!(b.data.save_host(&h).is_err());
+        assert!(b.data.rename_workspace(lab, "Hers").is_err());
+        assert!(b.data.delete_workspace(lab).is_err());
+        // Trusted for that connection only.
+        let key = KnownHostEntry {
+            host: "10.2.0.9".into(),
+            port: 22,
+            algorithm: "ssh-ed25519".into(),
+            fingerprint_sha256: "SHA256:other".into(),
+        };
+        b.data.save_known_host(lab, &key).unwrap();
+        assert_eq!(b.data.snapshot(lab).unwrap().known_hosts.len(), 1);
+
+        // Removed, and the workspace deleted: both only when named.
+        shared::remove(&c, &a.shared, lab.0, b.account.0)
+            .await
+            .unwrap();
+        b.sync(&s.base).await.unwrap();
+        assert_eq!(b.data.take_removed()[0].why, Some(GoneWhy::Removed));
+        hub_move::delete_workspace(&c, &a.shared, lab.0)
+            .await
+            .unwrap();
+        a.sync(&s.base).await.unwrap();
+        assert_eq!(a.data.take_removed()[0].why, Some(GoneWhy::Deleted));
+        assert_eq!(a.ws().len(), 1);
+    });
+}
+
+#[test]
+fn two_accounts_of_one_device_show_a_shared_workspace_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(async {
+        let (mut a, b, lab) = shared_lab(&s, Role::User).await;
+        // The friend's account is added to the owner's computer.
+        let me = sign_in_again(&s.base, FRIEND, "Mac A").await;
+        let rec = record(&me.session, "Mac A");
+        a.data
+            .add_server_workspace(&rec.email, &s.base, me.vault, me.header, &rec)
+            .unwrap();
+        let owner = (a.account, a.shared.clone());
+        a.account = b.account;
+        a.shared = SharedSession::new(me.session);
+        a.sync(&s.base).await.unwrap();
+        assert_eq!(a.data.account_of(lab), Some(owner.0));
+        assert_eq!(a.data.role(lab), Role::Owner);
+        // The owner's account leaves the computer: the other one shows it.
+        a.data.remove_account(owner.0).unwrap();
+        assert!(a.data.workspace(lab).is_none());
+        a.sync(&s.base).await.unwrap();
+        assert_eq!(a.data.account_of(lab), Some(b.account));
+        assert_eq!(a.data.role(lab), Role::User);
+        assert_eq!(a.hosts(lab).len(), 2);
+    });
+}
+
+#[test]
+fn the_web_page_follows_a_shared_workspace() {
+    use opnterm_web_core::account::{SignInStep, start_sign_in};
+    use opnterm_web_core::edit::Change;
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(async {
+        let (mut a, b, lab) = shared_lab(&s, Role::Editor).await;
+        let base = s.base.clone();
+        let c = connect(&s.base);
+        let step = start_sign_in(&c, move || connect(&base), FRIEND, PW, &s.base)
+            .await
+            .unwrap();
+        let SignInStep::Done(mut web) = step else {
+            panic!("expected to be signed in")
+        };
+        // The second one stores the key it got.
+        web.sync().await.unwrap();
+        web.sync().await.unwrap();
+        assert_eq!(web.view().workspaces.len(), 2);
+        assert_eq!(web.view().role(lab), Role::Editor);
+        let mut h = a.hosts(lab)[1].clone();
+        assert_eq!(web.view().workspace(lab).unwrap().host(h.id), Some(&h));
+
+        h.name = "from-the-web".into();
+        web.change(Change::Host(Box::new(h.clone())), 10).unwrap();
+        let r = web.sync().await.unwrap();
+        assert_eq!((r.pushed, web.unsynced()), (1, 0));
+        a.sync(&s.base).await.unwrap();
+        assert!(a.hosts(lab).contains(&h));
+
+        // The cache alone brings it back.
+        let kept = web.cache().to_json();
+        let kept = opnterm_web_core::cache::ItemCache::from_json(&kept, b.account.0).unwrap();
+        assert_eq!(kept.shared[&lab.0].mark.role, Role::Editor);
+
+        h.name = "too-late".into();
+        web.change(Change::Host(Box::new(h.clone())), 11).unwrap();
+        shared::set_role(&c, &a.shared, lab.0, b.account.0, Role::User)
+            .await
+            .unwrap();
+        web.sync().await.unwrap();
+        assert_eq!(web.unsynced(), 0);
+        let shown = web.view().workspace(lab).unwrap().host(h.id).unwrap();
+        assert_eq!(shown.name, "from-the-web");
+        assert_eq!(web.view().notices[0].notice.label, "too-late");
+        assert!(web.change(Change::Host(Box::new(h)), 12).is_err());
+
+        shared::remove(&c, &a.shared, lab.0, b.account.0)
+            .await
+            .unwrap();
+        web.sync().await.unwrap();
+        assert_eq!(web.view().workspaces.len(), 1);
+        assert_eq!(web.take_told().len(), 1);
+        assert!(!web.cache().to_json().contains(&lab.0.to_string()));
     });
 }

@@ -23,9 +23,11 @@ use opnterm_core::repo::{
 };
 use opnterm_core::save_login::{self, Changed, SaveOffer, TypedLogin};
 use opnterm_core::server_session::ServerSessionRecord;
+use opnterm_core::shared_store::SharedMark;
 use opnterm_core::store::{RecordKind, Store, StoreError};
 use opnterm_core::sync_store::{Applied, ConflictNotice, LocalRecord};
 use opnterm_core::workspace_key::{WorkspaceKeyRecord, workspace_key_id};
+use opnterm_proto::sharing::{GoneWhy, Invitation};
 use opnterm_sync::AccountStore;
 use opnterm_sync::envelope::{Envelope, seal};
 use opnterm_sync::hub_move::{MoveInput, MoveReport};
@@ -36,6 +38,10 @@ use crate::library::subtree;
 use crate::server_flow::ServerStatus;
 use crate::sidebar::{AccountLabel, WorkspaceView, server_host};
 use crate::workspace_names::validate_workspace_name;
+
+/// A shared workspace is deleted on the server, for all its members.
+pub const SHARED_ON_SERVER: &str =
+    "A shared workspace is deleted, or left, on its Members page while connected.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DataError {
@@ -83,7 +89,7 @@ impl From<VaultError> for DataError {
 /// account share the account's vault: they unlock and lock together, and
 /// the account has one sign-in and one status.
 pub struct AppData {
-    store: Store,
+    pub(crate) store: Store,
     /// In store order, with `defaults` loaded for unlocked workspaces.
     workspaces: Vec<Workspace>,
     headers: HashMap<WorkspaceId, VaultHeader>,
@@ -104,21 +110,33 @@ pub struct AppData {
     account_gen: HashMap<AccountId, u64>,
     /// Accounts with a change made on this device since the sync driver
     /// last asked (sync's own writes do not count).
-    changed_accounts: HashSet<AccountId>,
+    pub(crate) changed_accounts: HashSet<AccountId>,
+    /// The shared workspaces (#131) and the account each is synced with.
+    /// One whose first pull is still to come is not in `workspaces` yet.
+    pub(crate) shared: HashMap<WorkspaceId, (AccountId, SharedMark)>,
+    /// Invitations to an account, as of its last sync.
+    pub(crate) invitations: HashMap<AccountId, Vec<Invitation>>,
+    /// See [`Self::take_removed`].
+    pub(crate) removed: Vec<RemovedWorkspace>,
     /// Server workspaces deleted on this device whose deletion has not
     /// reached the server yet: hidden, kept until a round pushes it.
     pending_delete: HashMap<WorkspaceId, (AccountId, Workspace)>,
     next_gen: u64,
-    revision: u64,
+    pub(crate) revision: u64,
 }
 
-/// A workspace deleted on another device and removed here (the app
-/// closes the tabs of its hosts and says so).
+/// A workspace deleted on another device, or a shared one the person is no
+/// longer in, removed here (the app closes the tabs of its hosts and says
+/// so: [`crate::shared::removed_text`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemovedWorkspace {
     pub id: WorkspaceId,
     pub name: String,
     pub hosts: Vec<opnterm_core::ids::HostId>,
+    /// Why, for a shared one.
+    pub why: Option<GoneWhy>,
+    /// Changes made here that went with it.
+    pub unsent: usize,
 }
 
 /// A workspace of the account as the server knows it (its synced name).
@@ -168,7 +186,13 @@ impl AppData {
             }
         }
         let workspaces = kept;
+        let shared = (store.shared_marks()?.into_iter())
+            .map(|(ws, a, mark)| (ws, (a, mark)))
+            .collect();
         Ok(Self {
+            shared,
+            invitations: HashMap::new(),
+            removed: Vec::new(),
             store,
             workspaces,
             headers,
@@ -499,6 +523,9 @@ impl AppData {
         for v in self.ws_account.values_mut().filter(|v| **v == old) {
             *v = new;
         }
+        for (a, _) in self.shared.values_mut().filter(|(a, _)| *a == old) {
+            *a = new;
+        }
         if let Some(v) = self.account_vaults.remove(&old) {
             self.account_vaults.insert(new, v);
         }
@@ -612,7 +639,7 @@ impl AppData {
         a: AccountId,
         remote: &[RemoteWorkspace],
     ) -> Result<(), DataError> {
-        let row = self.account(a).ok_or(DataError::Locked)?.clone();
+        self.account(a).ok_or(DataError::Locked)?;
         for r in remote {
             if self.workspace(r.id).is_some() {
                 continue;
@@ -630,16 +657,7 @@ impl AppData {
                 }
                 continue;
             }
-            let kind = WorkspaceKind::Server {
-                url: row.url.clone(),
-            };
-            self.insert_workspace_row(r.id, &r.name, kind, row.vault_header.clone(), Some(a))?;
-            if self.is_account_unlocked(a) {
-                self.reload(r.id)?;
-                if let Some(g) = self.account_gen.get(&a) {
-                    self.unlock_gen.insert(r.id, *g);
-                }
-            }
+            self.add_remote(a, r)?;
         }
         if !remote.is_empty() {
             for ws in self.workspaces_of(a) {
@@ -656,8 +674,26 @@ impl AppData {
         Ok(())
     }
 
+    /// Adds a workspace of the account this device does not have.
+    pub(crate) fn add_remote(
+        &mut self,
+        a: AccountId,
+        r: &RemoteWorkspace,
+    ) -> Result<(), DataError> {
+        let row = self.account(a).ok_or(DataError::Locked)?.clone();
+        let kind = WorkspaceKind::Server { url: row.url };
+        self.insert_workspace_row(r.id, &r.name, kind, row.vault_header, Some(a))?;
+        if self.is_account_unlocked(a) {
+            self.reload(r.id)?;
+            if let Some(g) = self.account_gen.get(&a) {
+                self.unlock_gen.insert(r.id, *g);
+            }
+        }
+        Ok(())
+    }
+
     /// Removes a workspace from this device (its records too).
-    fn forget_workspace(&mut self, ws: WorkspaceId) -> Result<(), DataError> {
+    pub(crate) fn forget_workspace(&mut self, ws: WorkspaceId) -> Result<(), DataError> {
         self.store.remove_workspace(ws)?;
         opnterm_vault::biometric::forget(ws.0);
         self.workspaces.retain(|w| w.id != ws);
@@ -666,6 +702,8 @@ impl AppData {
         self.local_vaults.remove(&ws);
         self.snapshots.remove(&ws);
         self.unlock_gen.remove(&ws);
+        self.shared.remove(&ws);
+        self.pending_delete.remove(&ws);
         self.revision += 1;
         Ok(())
     }
@@ -683,15 +721,19 @@ impl AppData {
         }
     }
 
-    /// The account's data for a sync round (`None` while locked).
+    /// The account's data for a sync round (`None` while locked). Its shared
+    /// workspaces have rounds of their own ([`Self::shared_home`]).
     pub fn account_store(&self, a: AccountId) -> Option<(AccountStore<'_>, &UnlockedVault)> {
         let vault = self.account_vaults.get(&a)?;
+        let mut workspaces = self.sync_workspaces_of(a);
+        workspaces.retain(|ws| !self.shared.contains_key(ws));
         Some((
             AccountStore {
                 store: &self.store,
                 vault,
                 account: a,
-                workspaces: self.sync_workspaces_of(a),
+                workspaces,
+                shared: self.shared_of(a),
             },
             vault,
         ))
@@ -725,8 +767,9 @@ impl AppData {
             .collect();
         self.adopt_remote_workspaces(a, &remote)?;
         for ws in self.workspaces_of(a) {
-            // Deleted (here or elsewhere): never named again.
-            if self.store.workspace_info_deleted(ws)? {
+            // Deleted (here or elsewhere): never named again. A shared one
+            // gets its name with its own round.
+            if self.store.workspace_info_deleted(ws)? || self.shared.contains_key(&ws) {
                 continue;
             }
             let name = self
@@ -787,14 +830,7 @@ impl AppData {
                 continue;
             }
             if let Some(w) = self.workspace(*ws) {
-                removed.push(RemovedWorkspace {
-                    id: *ws,
-                    name: w.name.clone(),
-                    hosts: self
-                        .snapshot(*ws)
-                        .map(|s| s.hosts.iter().map(|h| h.id).collect())
-                        .unwrap_or_default(),
-                });
+                removed.push(self.removed_workspace(w, None));
             }
             self.store.remove_workspace(*ws)?;
             opnterm_vault::biometric::forget(ws.0);
@@ -835,10 +871,13 @@ impl AppData {
 
     /// The account's workspaces to hand over. Not the empty one a sign-in
     /// makes, as long as nothing was saved in it: the account's own may
-    /// still arrive and take its place.
+    /// still arrive and take its place. Nor a shared one: the server has it.
     fn server_workspaces(&self, a: AccountId) -> Result<Vec<WorkspaceId>, DataError> {
         let mut out = Vec::new();
         for ws in self.workspaces_of(a) {
+            if self.shared.contains_key(&ws) {
+                continue;
+            }
             if self.store.workspace_ever_synced(ws)? || self.store.workspace_has_records(ws)? {
                 out.push(ws);
             }
@@ -927,14 +966,7 @@ impl AppData {
         for ws in self.workspaces_of(a) {
             if self.store.workspace_info_deleted(ws)? {
                 let w = self.workspace(ws).cloned().ok_or(DataError::Locked)?;
-                removed.push(RemovedWorkspace {
-                    id: ws,
-                    name: w.name.clone(),
-                    hosts: self
-                        .snapshot(ws)
-                        .map(|s| s.hosts.iter().map(|h| h.id).collect())
-                        .unwrap_or_default(),
-                });
+                removed.push(self.removed_workspace(&w, None));
                 self.workspaces.retain(|x| x.id != ws);
                 self.snapshots.remove(&ws);
                 self.unlock_gen.remove(&ws);
@@ -952,16 +984,7 @@ impl AppData {
             }
         }
         for ws in self.workspaces_of(a) {
-            let Ok(repo) = self.repo(ws) else { continue };
-            if let Some(info) = repo.workspace_info()?
-                && self.workspace(ws).is_some_and(|w| w.name != info.name)
-            {
-                self.store.rename_workspace(ws, &info.name)?;
-                if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == ws) {
-                    w.name = info.name;
-                }
-                self.revision += 1;
-            }
+            self.follow_name(ws)?;
         }
         for ws in changed {
             if self.ws_account.get(ws) == Some(&a) && self.is_unlocked(*ws) {
@@ -969,6 +992,23 @@ impl AppData {
             }
         }
         Ok(removed)
+    }
+
+    /// A workspace is called what its synced name record says.
+    pub(crate) fn follow_name(&mut self, ws: WorkspaceId) -> Result<(), DataError> {
+        let Ok(repo) = self.repo(ws) else {
+            return Ok(());
+        };
+        if let Some(info) = repo.workspace_info()?
+            && self.workspace(ws).is_some_and(|w| w.name != info.name)
+        {
+            self.store.rename_workspace(ws, &info.name)?;
+            if let Some(w) = self.workspaces.iter_mut().find(|w| w.id == ws) {
+                w.name = info.name;
+            }
+            self.revision += 1;
+        }
+        Ok(())
     }
 
     // ----- managing workspaces -----
@@ -1042,6 +1082,9 @@ impl AppData {
         if self.workspace(ws).is_none() {
             return Err(DataError::Locked);
         }
+        if self.shared.contains_key(&ws) {
+            return Err(DataError::Invalid(SHARED_ON_SERVER.into()));
+        }
         let Some(a) = self.account_of(ws) else {
             return self.forget_workspace(ws);
         };
@@ -1101,7 +1144,12 @@ impl AppData {
     /// Removes an account and all its workspaces from this computer only
     /// (the server keeps everything; signing in again brings it back).
     pub fn remove_account(&mut self, a: AccountId) -> Result<(), DataError> {
-        for ws in self.sync_workspaces_of(a) {
+        let mut all = self.sync_workspaces_of(a);
+        // One whose first pull did not come yet too.
+        all.extend(self.shared_of(a));
+        self.invitations.remove(&a);
+        for ws in all {
+            self.shared.remove(&ws);
             self.store.remove_workspace(ws)?;
             opnterm_vault::biometric::forget(ws.0);
             self.pending_delete.remove(&ws);
@@ -1219,6 +1267,8 @@ impl AppData {
         if !self.is_unlocked(target) {
             return Err(DataError::Locked);
         }
+        // Before anything is copied: it is deleted from there after.
+        self.check_edit(source)?;
         let ws = self.workspace(source).ok_or(DataError::Locked)?.clone();
         let snap = self.snapshot(source).ok_or(DataError::Locked)?;
         let plan =
@@ -1443,7 +1493,7 @@ impl AppData {
         crate::cmd_history::open(self.vault(ws)?, ws, sealed)
     }
 
-    fn vault(&self, ws: WorkspaceId) -> Option<&UnlockedVault> {
+    pub(crate) fn vault(&self, ws: WorkspaceId) -> Option<&UnlockedVault> {
         match self.account_of(ws) {
             Some(a) => self.account_vaults.get(&a),
             None => self.local_vaults.get(&ws),
@@ -1571,6 +1621,15 @@ impl AppData {
     }
 
     fn write(
+        &mut self,
+        ws: WorkspaceId,
+        f: impl FnOnce(&WorkspaceRepo<'_>) -> Result<(), StoreError>,
+    ) -> Result<(), DataError> {
+        self.check_edit(ws)?;
+        self.write_anyway(ws, f)
+    }
+
+    fn write_anyway(
         &mut self,
         ws: WorkspaceId,
         f: impl FnOnce(&WorkspaceRepo<'_>) -> Result<(), StoreError>,
@@ -1709,7 +1768,8 @@ impl AppData {
         ws: WorkspaceId,
         key: &opnterm_core::network::NetworkKey,
     ) -> Result<(), DataError> {
-        self.write(ws, |r| r.save_network_key(key))
+        // Also for someone who may not change the workspace: it stays here.
+        self.write_anyway(ws, |r| r.save_network_key(key))
     }
 
     /// This device's key for `network`, if it has made or imported one.
@@ -1722,11 +1782,16 @@ impl AppData {
         Ok(self.repo(ws)?.network_key(network)?)
     }
 
+    /// Someone who may not change the workspace trusts a key for that one
+    /// connection only: nothing is saved.
     pub fn save_known_host(
         &mut self,
         ws: WorkspaceId,
         k: &KnownHostEntry,
     ) -> Result<(), DataError> {
+        if !self.can_edit(ws) {
+            return Ok(());
+        }
         self.write(ws, |r| r.save_known_host(k))
     }
 
@@ -1763,6 +1828,7 @@ impl AppData {
         policy: ConflictPolicy,
         trust_host_keys: bool,
     ) -> Result<ImportPreview, DataError> {
+        self.check_edit(ws)?;
         let result = apply_import(bundle, &self.repo(ws)?, target, policy, trust_host_keys);
         self.note_change(ws);
         // Reload even after a failure: part of the bundle may be saved. The
@@ -1781,6 +1847,7 @@ impl AppData {
         policy: ConflictPolicy,
         trust_host_keys: bool,
     ) -> Result<(ImportPreview, ImportMaps), DataError> {
+        self.check_edit(ws)?;
         let result = apply_import_mapped(bundle, &self.repo(ws)?, None, policy, trust_host_keys);
         self.note_change(ws);
         let reloaded = self.reload(ws);

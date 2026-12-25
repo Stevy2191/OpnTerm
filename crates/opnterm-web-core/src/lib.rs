@@ -73,11 +73,13 @@ pub mod passkey;
 pub mod relay;
 #[cfg(target_arch = "wasm32")]
 pub mod script;
+
 #[cfg(target_arch = "wasm32")]
 pub mod server;
 #[cfg(target_arch = "wasm32")]
 pub mod session;
 pub mod settings_page;
+pub mod shared;
 pub mod topology;
 #[cfg(target_arch = "wasm32")]
 pub mod transfer;

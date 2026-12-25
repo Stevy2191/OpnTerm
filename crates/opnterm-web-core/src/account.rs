@@ -10,10 +10,12 @@
 
 use crate::cache::ItemCache;
 use crate::edit::{Change, Live};
+use crate::shared::{WebEnv, WebHome};
 use crate::view::VaultView;
 use opnterm_core::ids::{AccountId, WorkspaceId};
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_proto::UserInfo;
+use opnterm_proto::sharing::{Invitation, SharedRow};
 use opnterm_sync::hand_over::HandOver;
 use opnterm_sync::hub_move::{HubNet, Move, MoveInput, MoveNet, MoveState, delete_workspace};
 use opnterm_sync::{
@@ -241,6 +243,10 @@ pub struct WebAccount<T> {
     server_url: String,
     /// Handing the workspaces to the server (#131).
     hand_over: HandOver,
+    /// Invitations to shared workspaces, as of the last sync.
+    invitations: Vec<Invitation>,
+    /// What to tell the person after a sync ([`Self::take_told`]).
+    told: Vec<String>,
 }
 
 impl<T: Transport> WebAccount<T> {
@@ -250,6 +256,8 @@ impl<T: Transport> WebAccount<T> {
         hand_over.on_unlock(AccountId(user));
         WebAccount {
             hand_over,
+            invitations: Vec::new(),
+            told: Vec::new(),
             client,
             shared: SharedSession::new(s.session),
             header: s.header,
@@ -270,6 +278,8 @@ impl<T: Transport> WebAccount<T> {
         let user = session.user.id;
         WebAccount {
             hand_over: HandOver::default(),
+            invitations: Vec::new(),
+            told: Vec::new(),
             client,
             shared: SharedSession::new(session),
             header,
@@ -362,6 +372,7 @@ impl<T: Transport> WebAccount<T> {
     pub fn lock(&mut self) {
         self.vault = None;
         self.view = Arc::default();
+        self.invitations.clear();
         self.hand_over.on_lock(AccountId(self.user().id));
     }
 
@@ -434,6 +445,21 @@ impl<T: Transport> WebAccount<T> {
         Ok(())
     }
 
+    /// Invitations to shared workspaces waiting for an answer.
+    pub fn invitations(&self) -> &[Invitation] {
+        &self.invitations
+    }
+
+    /// One was answered on this page: not shown again before the next sync.
+    pub fn answered_invitation(&mut self, id: uuid::Uuid) {
+        self.invitations.retain(|i| i.id != id);
+    }
+
+    /// What the last syncs have to tell: shared workspaces that are gone.
+    pub fn take_told(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.told)
+    }
+
     /// Hand the workspaces to this server? The fingerprint to ask about,
     /// after [`Self::sync`]; [`Self::answer_hand_over`] settles it.
     pub fn hand_over_question(&self) -> Option<&str> {
@@ -473,8 +499,11 @@ impl<T: Transport> WebAccount<T> {
         };
         let user = self.shared.user().id;
         let a = AccountId(user);
-        let server_workspaces: Vec<WorkspaceId> =
-            self.view.workspaces.iter().map(|w| w.id()).collect();
+        // The server has the shared ones already.
+        let server_workspaces: Vec<WorkspaceId> = (self.view.workspaces.iter())
+            .map(|w| w.id())
+            .filter(|ws| !self.cache.shared.contains_key(&ws.0))
+            .collect();
         let keys: HashMap<_, _> = self.cache.workspace_keys(vault).into_iter().collect();
         let unregistered = server_workspaces.iter().any(|w| !keys.contains_key(w));
         if !self.hand_over.due(a, unregistered) {
@@ -550,9 +579,14 @@ impl<T: Transport> WebAccount<T> {
     /// older data (an update undone, a backup restored) is followed without
     /// asking: this page is that server's own, and keeps nothing it lacks.
     pub async fn sync(&mut self) -> Result<RoundReport, SyncError> {
+        let (shared, follow) = match self.list_shared(false).await {
+            Err(SyncError::ServerWentBack { .. }) => (self.list_shared(true).await?, true),
+            r => (r?, false),
+        };
         self.hand_over_first().await?;
         let known: Vec<uuid::Uuid> = (self.view.workspaces.iter().map(|w| w.id().0))
             .chain(self.cache.pending.values().filter_map(|i| i.workspace))
+            .filter(|ws| !self.cache.shared.contains_key(ws))
             .collect();
         let Some(vault) = self.vault.as_ref() else {
             if self.cache.pending.is_empty() {
@@ -560,7 +594,11 @@ impl<T: Transport> WebAccount<T> {
             }
             return Ok(RoundReport::default());
         };
-        let mut round = Round::new();
+        let mut round = if follow {
+            Round::following()
+        } else {
+            Round::new()
+        };
         let mut live = Live {
             cache: &mut self.cache,
             vault,
@@ -579,10 +617,59 @@ impl<T: Transport> WebAccount<T> {
                 r => r?,
             }
         }
-        let report = round.into_report();
+        let mut report = round.into_report();
         self.remove_deleted(known).await;
+        let done = self.sync_shared(&shared, follow, &mut report).await;
         self.redecrypt();
+        done?;
         Ok(report)
+    }
+
+    /// Runs `f` with the shared workspaces' part of a sync; nothing while
+    /// locked.
+    async fn with_shared<R: Default>(
+        &mut self,
+        f: impl AsyncFnOnce(&mut WebEnv<'_, T>) -> Result<R, SyncError>,
+    ) -> Result<R, SyncError> {
+        let user = self.shared.user().id;
+        let pinned = pinned_sessions_key(user).await;
+        let Some(vault) = self.vault.as_ref() else {
+            return Ok(R::default());
+        };
+        f(&mut WebEnv {
+            client: &self.client,
+            session: &self.shared,
+            home: WebHome {
+                cache: &mut self.cache,
+                vault,
+                view: &self.view,
+                user,
+                pinned,
+                invitations: &mut self.invitations,
+                told: &mut self.told,
+                now_ms: opnterm_sync::unix_now() as i64 * 1000,
+            },
+        })
+        .await
+    }
+
+    /// Which shared workspaces there are, and what is gone, before a round.
+    async fn list_shared(&mut self, follow: bool) -> Result<Vec<SharedRow>, SyncError> {
+        let rows = self
+            .with_shared(async |env| opnterm_sync::shared::listed(env, follow).await)
+            .await?;
+        Ok(rows.unwrap_or_default())
+    }
+
+    /// The shared workspaces' rounds, after the account's.
+    async fn sync_shared(
+        &mut self,
+        rows: &[SharedRow],
+        follow: bool,
+        report: &mut RoundReport,
+    ) -> Result<(), SyncError> {
+        self.with_shared(async |env| opnterm_sync::shared::rounds(env, rows, follow, report).await)
+            .await
     }
 
     /// Pulls without the key: only ciphertext changes.

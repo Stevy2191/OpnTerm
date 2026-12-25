@@ -11,6 +11,8 @@ use crate::store::RecordKind;
 #[cfg(feature = "sqlite")]
 use crate::store::{RECORD_FORMAT, Store, StoreError, uuid_from_blob};
 #[cfg(feature = "sqlite")]
+use crate::workspace_key::workspace_key_id;
+#[cfg(feature = "sqlite")]
 use opnterm_vault::UnlockedVault;
 #[cfg(feature = "sqlite")]
 use rusqlite::{OptionalExtension, params};
@@ -149,6 +151,9 @@ pub enum ConflictReason {
     /// This device edited a record another device deleted; the edit was kept
     /// and this notice records it.
     DeletedElsewhere,
+    /// The person may no longer change this shared workspace: their edit was
+    /// undone.
+    ReadOnly,
 }
 
 /// The losing copy of a clash, kept on the device that lost it.
@@ -436,6 +441,9 @@ impl Store {
     /// record of the account's `workspaces` is forgotten (changes not
     /// uploaded too), `batch` is written, and `note` says this rollback is
     /// settled. Returns the workspaces the server knows nothing of.
+    ///
+    /// For a shared workspace's own stream `account` is its id: its key
+    /// stays then, which is an item of the account.
     pub fn follow_server(
         &self,
         vault: &UnlockedVault,
@@ -448,14 +456,19 @@ impl Store {
         let tx = self.tx()?;
         for ws in workspaces {
             let b = ws.0.as_bytes().as_slice();
+            let kept = (ws.0 == account).then(|| workspace_key_id(*ws));
+            let kept = kept.as_ref().map(|k| k.as_bytes().as_slice());
             tx.execute(
                 &format!(
-                    "DELETE FROM records WHERE workspace = ?1 AND kind IN ({})",
+                    "DELETE FROM records WHERE workspace = ?1 AND id IS NOT ?2 AND kind IN ({})",
                     synced_kinds_sql()
                 ),
-                params![b],
+                params![b, kept],
             )?;
-            tx.execute("DELETE FROM sync_state WHERE workspace = ?1", params![b])?;
+            tx.execute(
+                "DELETE FROM sync_state WHERE workspace = ?1 AND record_id IS NOT ?2",
+                params![b, kept],
+            )?;
         }
         write_batch(&tx, vault, batch)?;
         write_revision(&tx, account, server_revision)?;

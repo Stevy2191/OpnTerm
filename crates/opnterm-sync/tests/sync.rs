@@ -88,6 +88,7 @@ impl Device {
             vault: &self.vault,
             account: self.account,
             workspaces: self.workspaces.clone(),
+            shared: vec![],
         }
     }
 

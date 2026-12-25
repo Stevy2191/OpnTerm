@@ -1471,7 +1471,7 @@ impl WorkspacesPane {
             let mut list = div().flex().flex_col();
             for (i, (id, n)) in conflicts.into_iter().enumerate() {
                 let restore_label = match n.reason {
-                    ConflictReason::BothEdited => "Restore",
+                    ConflictReason::BothEdited | ConflictReason::ReadOnly => "Restore",
                     ConflictReason::DeletedElsewhere => "Delete",
                 };
                 list = list.child(row(
