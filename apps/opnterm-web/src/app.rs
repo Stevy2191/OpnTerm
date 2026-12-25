@@ -25,6 +25,7 @@ use opnterm_web_core::edit::Change;
 use opnterm_web_core::lock::{AutoLock, CLIPBOARD_CLEAR_MS};
 use opnterm_web_core::passkey::PasskeyRecord;
 use opnterm_web_core::proto::hub::{HAND_OVER_MEANS, HAND_OVER_QUESTION};
+use opnterm_web_core::proto::sharing::Invitation;
 use opnterm_web_core::sync::{
     JoinToken, PendingAccountSetup, PendingSignIn, ServerClient, SyncError, check_server,
 };
@@ -186,6 +187,11 @@ pub(crate) struct Ctx {
     pub(crate) hand_over: RwSignal<Option<(String, bool)>>,
     /// The tabs open before the page was refreshed, offered again (#150).
     pub(crate) reopen: RwSignal<Option<opnterm_web_core::open_tabs::SavedTabs>>,
+    /// Invitations to shared workspaces waiting for an answer (#131).
+    pub(crate) invitations: RwSignal<Vec<Invitation>>,
+    /// Those the person said "Later" to: not asked about again by itself.
+    pub(crate) later: StoredValue<HashSet<uuid::Uuid>>,
+    pub(crate) asking_invitation: StoredValue<bool>,
     /// The question is open (or waits for another one to close).
     asking_hand_over: StoredValue<bool>,
     /// A short note in the status bar ("Address copied").
@@ -323,6 +329,9 @@ impl Ctx {
             hand_over: RwSignal::new(None),
             reopen: RwSignal::new(None),
             asking_hand_over: StoredValue::new(false),
+            invitations: RwSignal::new(Vec::new()),
+            later: StoredValue::new(HashSet::new()),
+            asking_invitation: StoredValue::new(false),
             note: RwSignal::new(None),
             signin_note: RwSignal::new(None),
             remember_me: RwSignal::new(false),
@@ -389,6 +398,11 @@ impl Ctx {
         v.workspace(ws).map(f)
     }
 
+    /// Whether the person's role allows changes in `ws` (#131), untracked.
+    pub(crate) fn can_edit(&self, ws: WorkspaceId) -> bool {
+        self.current_view().is_none_or(|v| v.can_edit(ws))
+    }
+
     /// The account, once nothing else is using it (a sync, say); `None`
     /// when signed out meanwhile or still busy after a while.
     pub(crate) async fn take_when_free(&self) -> Option<Account> {
@@ -443,6 +457,7 @@ impl Ctx {
         self.expanded.set(HashSet::new());
         self.note.set(None);
         self.hand_over.set(None);
+        self.invitations.set(Vec::new());
     }
 
     /// Signed in: use the stored items, show the vault, then sync.
@@ -545,7 +560,11 @@ impl Ctx {
                 }
                 self.hand_over.set(a.hand_over_note());
                 let question = a.hand_over_question().map(str::to_string);
+                let (told, invitations) = (a.take_told(), a.invitations().to_vec());
                 self.put_back(a);
+                if self.screen.get_untracked() == Screen::Vault {
+                    self.after_shared(told, invitations);
+                }
                 if let Some(fp) = question {
                     leptos::task::spawn_local(self.ask_hand_over(fp));
                 }
@@ -1052,6 +1071,7 @@ pub fn App() -> impl IntoView {
                         </p>
                     })}
                     <Show when=in_vault>
+                        <crate::members::Invitations />
                         <crate::reopen::Reopen />
                     </Show>
                     <div class="work">

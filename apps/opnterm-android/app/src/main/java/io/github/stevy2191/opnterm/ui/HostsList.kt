@@ -450,7 +450,7 @@ internal fun HostRow(
                             if (a == HostAction.MORE) {
                                 Box {
                                     HostButton(a) { more = true }
-                                    HostMoreMenu(more, { more = false }, pinned, onPin, onEdit, onDelete, onMove, onNew)
+                                    HostMoreMenu(more, h.canEdit, { more = false }, pinned, onPin, onEdit, onDelete, onMove, onNew)
                                 }
                             } else {
                                 HostButton(a) { onFeature(hostActionKey(a)) }
@@ -470,8 +470,11 @@ internal fun HostRow(
                 DropdownMenuItem(text = { Text("Docker") }, onClick = { menu = false; onFeature("docker") })
             }
             DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin to top") }, onClick = { menu = false; onPin() })
-            DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
-            DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
+            // Not for a User of a shared workspace (#131).
+            if (h.canEdit) {
+                DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
+                DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
+            }
         }
     }
 }
@@ -484,6 +487,7 @@ internal fun HostRow(
 @Composable
 private fun HostMoreMenu(
     expanded: Boolean,
+    canEdit: Boolean,
     onDismiss: () -> Unit,
     pinned: Boolean,
     onPin: () -> Unit,
@@ -495,10 +499,10 @@ private fun HostMoreMenu(
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
         for (label in hostMoreMenu()) {
             val run: (() -> Unit)? = when (label) {
-                "Edit", "Rename" -> onEdit
-                "Move to workspace" -> onMove
-                "New host" -> onNew
-                "Delete" -> onDelete
+                "Edit", "Rename" -> onEdit.takeIf { canEdit }
+                "Move to workspace" -> onMove.takeIf { canEdit }
+                "New host" -> onNew.takeIf { canEdit }
+                "Delete" -> onDelete.takeIf { canEdit }
                 else -> null
             }
             if (run != null) DropdownMenuItem(text = { Text(label) }, onClick = { onDismiss(); run() })

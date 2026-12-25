@@ -498,6 +498,7 @@ private fun SettingsWorkspaces(state: AppState, row: String?) {
         onBack = { state.go(Screen.Settings) },
         onShow = { state.setWorkspacePick(it) },
         onAccount = { state.go(Screen.Servers) },
+        onMembers = { state.go(Screen.Members(it)) },
     )
 }
 
@@ -512,15 +513,21 @@ fun WorkspacesContent(
     onBack: () -> Unit,
     onShow: (String) -> Unit,
     onAccount: () -> Unit,
+    onMembers: (String) -> Unit,
 ) {
     SettingsPageFrame(title, tag, intro, onBack, row) { anchor ->
         Column(anchor("workspaces.list")) {
             workspaces.forEach { w ->
                 SettingRow(
                     w.name,
-                    w.server?.let { "Synced with $it" } ?: "On this phone only",
+                    listOfNotNull(w.server?.let { "Synced with $it" } ?: "On this phone only", w.role?.let { "shared, you are $it" }).joinToString(" \u00b7 "),
                     trailing = { if (w.id == shown) Icon(Icons.Filled.Check, "Shown", tint = MaterialTheme.colorScheme.primary) },
                 ) { onShow(w.id) }
+                if (w.server != null) {
+                    androidx.compose.material3.TextButton(onClick = { onMembers(w.id) }, modifier = Modifier.padding(start = 8.dp)) {
+                        Text("Members of ${w.name}\u2026")
+                    }
+                }
             }
         }
         SettingRow(

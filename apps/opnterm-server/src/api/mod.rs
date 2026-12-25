@@ -366,7 +366,7 @@ pub fn router(state: State) -> Router {
         .with_state(state)
 }
 
-/// Every `/v1/*` request except `GET /v1/info` must send `OpnTerm-Api: 2`.
+/// Every `/v1/*` request except `GET /v1/info` must send `OpnTerm-Api: 3`.
 async fn require_api_version(req: Request, next: Next) -> Response {
     let path = req.uri().path();
     // The WebSockets can't carry the header (browsers set no headers on a

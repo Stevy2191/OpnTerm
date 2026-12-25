@@ -49,6 +49,8 @@ pub struct HostInfo {
     pub workspace: String,
     /// The workspace syncs with a server.
     pub synced: bool,
+    /// Whether the person's role in its workspace allows changes (#131).
+    pub can_edit: bool,
     /// "Start in tmux" (its own or inherited from its folder; SSH only):
     /// its running tmux sessions are offered before a terminal opens.
     pub tmux: bool,
@@ -267,6 +269,7 @@ impl Core {
                 workspace_id: ws.0.to_string(),
                 workspace: name.to_string(),
                 synced: data.account_of(ws).is_some(),
+                can_edit: data.can_edit(ws),
                 public_key: match &h.settings.credential {
                     CredentialChoice::Own(c) => match &c.kind {
                         CredentialKind::VaultKey { private_key, .. } => {
@@ -441,6 +444,7 @@ impl Core {
             workspace_id: ws.0.to_string(),
             workspace: name,
             synced: false,
+            can_edit: true,
             tmux: false,
             public_key: None,
             jump_host_id: None,

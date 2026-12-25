@@ -73,11 +73,7 @@ pub enum SidebarEvent {
     AddWorkspace,
     /// A workspace is gone (deleted here or on another device): close the
     /// tabs of its hosts. `elsewhere`: say so.
-    WorkspaceRemoved {
-        name: String,
-        hosts: Vec<HostId>,
-        elsewhere: bool,
-    },
+    WorkspaceRemoved(Vec<HostId>),
     /// Sign in again to a signed-out server workspace.
     SignInAgain(WorkspaceId),
     /// Show the Discovery tab; Add as host puts new hosts in this
@@ -899,17 +895,10 @@ impl SidebarView {
         };
         let data = self.data.clone();
         let this = cx.entity().downgrade();
-        let done = move |name: String, hosts: Vec<HostId>, cx: &mut App| {
-            let _ = this.update(cx, |_, cx| {
-                cx.emit(SidebarEvent::WorkspaceRemoved {
-                    name,
-                    hosts,
-                    elsewhere: false,
-                })
-            });
+        let done = move |hosts: Vec<HostId>, cx: &mut App| {
+            let _ = this.update(cx, |_, cx| cx.emit(SidebarEvent::WorkspaceRemoved(hosts)));
         };
         if server {
-            let n = name.clone();
             let view = cx.new(|cx| {
                 ConfirmDialog::new(
                     format!("Delete {name}?"),
@@ -923,7 +912,7 @@ impl SidebarView {
                             r
                         })
                         .map_err(|e| e.to_string())?;
-                        done(n.clone(), hosts.clone(), cx);
+                        done(hosts.clone(), cx);
                         Ok(())
                     },
                     cx,
@@ -949,7 +938,7 @@ impl SidebarView {
                             r
                         })
                         .map_err(|e| e.to_string())?;
-                        done(name.clone(), hosts.clone(), cx);
+                        done(hosts.clone(), cx);
                         Ok(())
                     },
                     cx,
@@ -966,6 +955,9 @@ impl SidebarView {
         folder: Option<FolderId>,
         cx: &mut Context<Self>,
     ) {
+        if !self.data.read(cx).can_edit(w) {
+            return self.set_notice(Some(opnterm_proto::sharing::READ_ONLY.into()), cx);
+        }
         let (data, modals) = (self.data.clone(), self.modals.clone());
         let view = cx.new(|cx| HostEditor::new(data, modals, w, host, folder, cx));
         self.modals.update(cx, |m, cx| m.show(view, cx));
@@ -1283,6 +1275,9 @@ impl SidebarView {
                 self.import(w, Some(f), cx)
             }
             (MenuItem::Credentials, MenuTarget::Workspace(w)) => self.credentials(w, cx),
+            (MenuItem::Members, MenuTarget::Workspace(w)) => {
+                crate::members::show_members(&self.data, &self.modals, w, cx)
+            }
             (MenuItem::AddWorkspace, _) => cx.emit(SidebarEvent::AddWorkspace),
             (MenuItem::RenameWorkspace, MenuTarget::Workspace(w)) => self.rename_workspace(w, cx),
             (MenuItem::DeleteWorkspace, MenuTarget::Workspace(w)) => self.delete_workspace(w, cx),
@@ -2216,6 +2211,29 @@ impl SidebarView {
         (h.protocol != Protocol::Serial && !address.is_empty()).then(|| address.to_string())
     }
 
+    /// `items` without what does not go for workspace `w`: Members for a
+    /// Local one, what the person's role can't do in a shared one, and
+    /// deleting that, which Members has.
+    fn allowed(
+        &self,
+        w: WorkspaceId,
+        items: Vec<(MenuItem, String)>,
+        cx: &App,
+    ) -> Vec<(MenuItem, String)> {
+        let d = self.data.read(cx);
+        let server = d.account_of(w).is_some();
+        let shared = d.shared_mark(w).is_some();
+        let edit = d.can_edit(w);
+        items
+            .into_iter()
+            .filter(|(i, _)| match i {
+                MenuItem::Members => server,
+                MenuItem::DeleteWorkspace => !shared,
+                i => edit || !i.edits(),
+            })
+            .collect()
+    }
+
     fn render_menu(&self, menu: &ContextMenu, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let s = &theme.strings;
         let items: Vec<(MenuItem, String)> = match menu.target {
@@ -2240,6 +2258,7 @@ impl SidebarView {
                     MenuItem::Credentials,
                     format!("{}\u{2026}", s.get("credentials", false)),
                 ),
+                (MenuItem::Members, "Members\u{2026}".into()),
                 (
                     MenuItem::Import,
                     format!("{}\u{2026}", s.get("import", false)),
@@ -2360,6 +2379,10 @@ impl SidebarView {
             }
             _ => items,
         };
+        let w = match target {
+            MenuTarget::Workspace(w) | MenuTarget::Node(w, _) => w,
+        };
+        let items = self.allowed(w, items, cx);
         let mut list = div()
             .id("context-menu")
             .occlude()
@@ -2446,9 +2469,36 @@ enum MenuItem {
     ScanNetwork,
     ImportSshConfig,
     Credentials,
+    /// "Members…" of a server workspace (#131).
+    Members,
     AddWorkspace,
     RenameWorkspace,
     DeleteWorkspace,
+}
+
+impl MenuItem {
+    /// Whether it changes the workspace.
+    fn edits(self) -> bool {
+        matches!(
+            self,
+            MenuItem::NewFolder
+                | MenuItem::NewHost
+                | MenuItem::Edit
+                | MenuItem::Select
+                | MenuItem::EditChosen
+                | MenuItem::MoveChosen
+                | MenuItem::Duplicate
+                | MenuItem::MoveTo
+                | MenuItem::Rename
+                | MenuItem::Delete
+                | MenuItem::FolderSettings
+                | MenuItem::Import
+                | MenuItem::ScanNetwork
+                | MenuItem::ImportSshConfig
+                | MenuItem::RenameWorkspace
+                | MenuItem::DeleteWorkspace
+        )
+    }
 }
 
 impl Render for SidebarView {

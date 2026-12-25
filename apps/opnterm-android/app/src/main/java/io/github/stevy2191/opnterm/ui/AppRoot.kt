@@ -46,6 +46,7 @@ private fun Screens(state: AppState, screen: Screen, activity: FragmentActivity)
     ReattachDialog(state)
     HandOverDialog(state)
     WentBackDialog(state)
+    SharedDialogs(state)
     // The tab a session was opened from keeps its place (scroll, search)
     // while the session shows; another tab or the lock forgets it.
     val kept = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
@@ -73,7 +74,7 @@ private fun Screens(state: AppState, screen: Screen, activity: FragmentActivity)
         Screen.Setup -> SetupScreen(state)
         is Screen.Recovery -> RecoveryScreen(state, screen, activity)
         Screen.Unlock -> UnlockScreen(state, activity)
-        Screen.Home, Screen.Dashboard, Screen.Hosts, Screen.Snippets, Screen.Networks, Screen.Servers,
+        Screen.Home, Screen.Dashboard, Screen.Hosts, Screen.Snippets, Screen.Networks, Screen.Servers, is Screen.Members,
         Screen.Credentials, is Screen.Credential, Screen.Sessions, Screen.Tools, Screen.Settings, is Screen.SettingsPage, Screen.Search -> {}
         is Screen.Tmux -> {
             val hosts by state.hosts.collectAsStateWithLifecycle()
@@ -163,6 +164,7 @@ private fun Tab(state: AppState, screen: Screen) {
         Screen.Snippets -> SnippetsScreen(state)
         Screen.Networks -> NetworksScreen(state)
         Screen.Servers -> ServersScreen(state)
+        is Screen.Members -> MembersScreen(state, screen.workspaceId)
         Screen.Credentials -> CredentialsScreen(state)
         is Screen.Credential -> CredentialDetailScreen(state, screen.id)
         Screen.Sessions -> SessionsScreen(state)

@@ -214,7 +214,8 @@ internal fun CredentialEditor(
     onDelete: (CredentialInfo) -> Unit,
     onClose: () -> Unit,
 ) {
-    val workspaces by state.workspaces.collectAsStateWithLifecycle()
+    val allWorkspaces by state.workspaces.collectAsStateWithLifecycle()
+    val workspaces = allWorkspaces.filter { it.canEdit }
     val scope = rememberCoroutineScope()
     val form = remember {
         CredentialForm(c, c?.workspaceId ?: workspace ?: state.defaultWorkspace() ?: workspaces.firstOrNull()?.id ?: "")

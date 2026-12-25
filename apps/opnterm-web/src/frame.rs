@@ -565,6 +565,8 @@ enum Item {
     Act {
         label: String,
         danger: bool,
+        /// It changes the workspace: not for a User of a shared one.
+        edits: bool,
         act: Rc<dyn Fn()>,
     },
     /// Shown, but can't be picked now.
@@ -582,6 +584,17 @@ fn act(label: impl Into<String>, f: impl Fn() + 'static) -> Item {
     Item::Act {
         label: label.into(),
         danger: false,
+        edits: false,
+        act: Rc::new(f),
+    }
+}
+
+/// [`act`] that changes the workspace.
+fn edit(label: impl Into<String>, f: impl Fn() + 'static) -> Item {
+    Item::Act {
+        label: label.into(),
+        danger: false,
+        edits: true,
         act: Rc::new(f),
     }
 }
@@ -590,11 +603,34 @@ fn danger(label: impl Into<String>, f: impl Fn() + 'static) -> Item {
     Item::Act {
         label: label.into(),
         danger: true,
+        edits: true,
         act: Rc::new(f),
     }
 }
 
+/// The menu of `target`, without what the person's role can't do.
 fn items(ctx: Ctx, target: Target) -> Vec<Item> {
+    let mut items = all_items(ctx, target);
+    let ws = match target {
+        Target::Host(ws, _)
+        | Target::Folder(ws, _)
+        | Target::Workspace(ws)
+        | Target::Snippet(ws, _) => ws,
+        Target::Tab(_) | Target::Settings | Target::Workspaces => return items,
+    };
+    if !ctx.can_edit(ws) {
+        items.retain(|i| !matches!(i, Item::Act { edits: true, .. }));
+        // No line at an end, and never two together.
+        items.dedup_by(|a, b| matches!((a, b), (Item::Line, Item::Line)));
+        items.pop_if(|i| matches!(i, Item::Line));
+        if matches!(items.first(), Some(Item::Line)) {
+            items.remove(0);
+        }
+    }
+    items
+}
+
+fn all_items(ctx: Ctx, target: Target) -> Vec<Item> {
     let terms = ctx.terms;
     let terminals = ctx.server.get_untracked().is_ready();
     match target {
@@ -646,7 +682,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 show_page(ctx, Pane::Metrics(h));
             }));
             out.push(Item::Line);
-            out.push(act("Edit\u{2026}", move || {
+            out.push(edit("Edit\u{2026}", move || {
                 open_in(
                     ctx,
                     ws,
@@ -656,11 +692,11 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                     },
                 )
             }));
-            out.push(act("Select", move || {
+            out.push(edit("Select", move || {
                 ctx.selected.set(None);
                 choose(ctx, ws, h, ClickMode::Toggle)
             }));
-            out.push(act("Duplicate\u{2026}", move || {
+            out.push(edit("Duplicate\u{2026}", move || {
                 open_in(ctx, ws, Dialog::Duplicate(h))
             }));
             out.push(act("Copy address", move || ctx.copy(h, CopyWhat::Address)));
@@ -680,7 +716,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 }));
             }
             out.push(Item::Line);
-            out.push(act("Rename\u{2026}", move || {
+            out.push(edit("Rename\u{2026}", move || {
                 open_in(ctx, ws, Dialog::Rename(Renaming::Host(ws, h)))
             }));
             out.push(danger("Delete\u{2026}", move || delete_host(ctx, ws, h)));
@@ -688,7 +724,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
         }
         Target::Folder(ws, f) => {
             let mut v = vec![
-                act(word_now("new_host"), move || {
+                edit(word_now("new_host"), move || {
                     open_in(
                         ctx,
                         ws,
@@ -698,7 +734,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                         },
                     )
                 }),
-                act(word_now("new_folder"), move || {
+                edit(word_now("new_folder"), move || {
                     open_in(
                         ctx,
                         ws,
@@ -708,7 +744,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                         },
                     )
                 }),
-                act("Folder settings\u{2026}", move || {
+                edit("Folder settings\u{2026}", move || {
                     open_in(
                         ctx,
                         ws,
@@ -719,10 +755,10 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                     )
                 }),
                 Item::Line,
-                act(format!("{}\u{2026}", word_now("import")), move || {
+                edit(format!("{}\u{2026}", word_now("import")), move || {
                     open_in(ctx, ws, Dialog::Import(Some(f)))
                 }),
-                act("Import SSH config\u{2026}", move || {
+                edit("Import SSH config\u{2026}", move || {
                     open_in(ctx, ws, Dialog::ImportSsh(Some(f)))
                 }),
                 Item::Line,
@@ -733,14 +769,14 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 }));
             }
             if ctx.disc.allowed() {
-                v.push(act("Scan network\u{2026}", move || {
+                v.push(edit("Scan network\u{2026}", move || {
                     crate::discovery::open(ctx, ws, Some(f))
                 }));
             }
             if terminals || ctx.disc.allowed() {
                 v.push(Item::Line);
             }
-            v.push(act("Rename\u{2026}", move || {
+            v.push(edit("Rename\u{2026}", move || {
                 open_in(ctx, ws, Dialog::Rename(Renaming::Folder(ws, f)))
             }));
             v.push(danger("Delete\u{2026}", move || delete_folder(ctx, ws, f)));
@@ -748,7 +784,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
         }
         Target::Workspace(ws) => {
             let mut v = vec![
-                act(word_now("new_host"), move || {
+                edit(word_now("new_host"), move || {
                     open_in(
                         ctx,
                         ws,
@@ -758,7 +794,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                         },
                     )
                 }),
-                act(word_now("new_folder"), move || {
+                edit(word_now("new_folder"), move || {
                     open_in(
                         ctx,
                         ws,
@@ -773,27 +809,32 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                     ctx.settings(SettingsPage::Workspaces);
                     leave_drawer(ctx);
                 }),
+                act("Members\u{2026}", move || {
+                    ctx.workspace.set(Some(ws));
+                    ctx.open(Dialog::Members(ws));
+                    leave_drawer(ctx);
+                }),
                 // The defaults moved to their own page: Workspaces keeps the
                 // name, members and removal.
-                act("Host defaults\u{2026}", move || {
+                edit("Host defaults\u{2026}", move || {
                     ctx.workspace.set(Some(ws));
                     ctx.settings(SettingsPage::HostDefaults);
                     leave_drawer(ctx);
                 }),
                 Item::Line,
-                act(format!("{}\u{2026}", word_now("import")), move || {
+                edit(format!("{}\u{2026}", word_now("import")), move || {
                     open_in(ctx, ws, Dialog::Import(None))
                 }),
                 act("Export workspace\u{2026}", move || {
                     open_in(ctx, ws, Dialog::Export)
                 }),
-                act("Import SSH config\u{2026}", move || {
+                edit("Import SSH config\u{2026}", move || {
                     open_in(ctx, ws, Dialog::ImportSsh(None))
                 }),
             ];
             if ctx.disc.allowed() {
                 v.push(Item::Line);
-                v.push(act("Scan network\u{2026}", move || {
+                v.push(edit("Scan network\u{2026}", move || {
                     crate::discovery::open(ctx, ws, None)
                 }));
             }
@@ -806,7 +847,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
                 terms.snippets_open.set(true);
                 terms.save_snippet.set(Some(id));
             }),
-            act("Edit\u{2026}", move || {
+            edit("Edit\u{2026}", move || {
                 open_in(ctx, ws, Dialog::Snippet(Some(id)))
             }),
             Item::Line,
@@ -943,7 +984,7 @@ pub(crate) fn MenuView() -> impl IntoView {
         let rows = list
             .into_iter()
             .map(|i| match i {
-                Item::Act { label, danger, act } => view! {
+                Item::Act { label, danger, act, .. } => view! {
                     <button
                         type="button"
                         role="menuitem"

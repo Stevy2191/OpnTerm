@@ -14,6 +14,7 @@ use leptos::prelude::*;
 use opnterm_web_core::core::ids::{
     CredentialId, DestinationId, FolderId, HostId, SnippetId, WorkspaceId,
 };
+use opnterm_web_core::proto::sharing::READ_ONLY;
 use std::cell::Cell;
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
@@ -41,6 +42,8 @@ pub(crate) enum Dialog {
     Snippet(Option<SnippetId>),
     /// The backup destination editor: a destination, or a new one (#21).
     Destination(Option<DestinationId>),
+    /// Members… of a workspace (#131).
+    Members(WorkspaceId),
     /// Rename… from a host's or folder's menu, Rename… in Workspace
     /// settings, and Add workspace….
     Rename(Renaming),
@@ -67,6 +70,28 @@ pub(crate) enum Dialog {
     /// Add switch… or Edit… in the Discovery tab's Map (the switch is in
     /// `Disc::editing`).
     Switch,
+}
+
+impl Dialog {
+    /// The workspace it is there to change (`shown`: the one on the page).
+    /// Editors that also show something, such as a login, are not named:
+    /// saving in them is refused.
+    fn changes(self, shown: Option<WorkspaceId>) -> Option<WorkspaceId> {
+        match self {
+            Dialog::Host { .. }
+            | Dialog::Chosen
+            | Dialog::Folder { .. }
+            | Dialog::Duplicate(_)
+            | Dialog::SaveQuick(_)
+            | Dialog::Import(_)
+            | Dialog::ImportSsh(_)
+            | Dialog::AddDevice => shown,
+            Dialog::Rename(
+                Renaming::Host(ws, _) | Renaming::Folder(ws, _) | Renaming::Workspace(ws),
+            ) => Some(ws),
+            _ => None,
+        }
+    }
 }
 
 /// What the name dialog names: Rename… renames, Add workspace… makes.
@@ -226,8 +251,15 @@ pub(crate) fn dismiss_question() {
 
 impl Ctx {
     /// Opens `d` over the dialogs already open (an open one comes to the top).
+    /// One that changes something the person's role does not allow says so
+    /// instead.
     pub(crate) fn open(&self, d: Dialog) {
         self.menu.set(None);
+        if let Some(ws) = d.changes(self.workspace.get_untracked())
+            && !self.can_edit(ws)
+        {
+            return crate::toast::show(READ_ONLY, None);
+        }
         self.dialogs.update(|s| {
             s.retain(|x| *x != d);
             s.push(d);

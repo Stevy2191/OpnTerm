@@ -21,6 +21,7 @@ mod key_row;
 mod keys;
 mod look;
 mod main_layout;
+mod members;
 mod metrics;
 mod networks;
 mod notices;

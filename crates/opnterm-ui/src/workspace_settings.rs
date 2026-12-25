@@ -209,6 +209,13 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+fn plural_people(n: u32) -> String {
+    match n {
+        1 => "1 other person".into(),
+        n => format!("{n} other people"),
+    }
+}
+
 fn small_i(
     id: (&'static str, usize),
     label: &str,
@@ -1070,10 +1077,11 @@ impl WorkspacesPane {
             .map(|w| {
                 let locked = !d.is_unlocked(w.id);
                 let status = d.server_status(w.id);
-                (w.clone(), locked, status)
+                let shared = d.shared_mark(w.id).map(|m| m.role.label());
+                (w.clone(), locked, status, shared)
             })
             .collect();
-        for (i, (w, locked, status)) in rows.into_iter().enumerate() {
+        for (i, (w, locked, status, shared)) in rows.into_iter().enumerate() {
             let id = w.id;
             let selected = current == Some(id);
             let (subtitle, server) = match &w.kind {
@@ -1084,6 +1092,10 @@ impl WorkspacesPane {
                         .unwrap_or_else(|_| url.clone()),
                     true,
                 ),
+            };
+            let subtitle = match shared {
+                Some(role) => format!("{subtitle} \u{b7} shared, you are {role}"),
+                None => subtitle,
             };
             let role = ServerSessions::live_for(&self.data, id, cx)
                 .map(|(_, s)| if s.user().is_admin { "Admin" } else { "Member" });
@@ -1200,6 +1212,25 @@ impl WorkspacesPane {
                     .map(|u| opnterm_sync::server_text(&u.email))
                     .unwrap_or(name),
             ),
+            theme,
+        ));
+        let members = self.data.read(cx).shared_mark(ws).map(|m| m.members);
+        out = out.child(row(
+            opnterm_sync::members::TITLE,
+            Some(match members {
+                None => opnterm_sync::members::NOT_SHARED.into(),
+                Some(1) => "Shared; only you are in it now.".into(),
+                Some(n) => format!("Shared with {}.", plural_people(n - 1)),
+            }),
+            small(
+                "acct-members",
+                "Members\u{2026}",
+                ButtonKind::Secondary,
+                theme,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                crate::members::show_members(&this.data.clone(), &this.modals.clone(), ws, cx)
+            })),
             theme,
         ));
         let state = account_state_text(status, false);
@@ -1446,6 +1477,25 @@ impl WorkspacesPane {
                 )
                 .text_color(theme.warning),
             );
+        }
+        let invitations = self.data.read(cx).invitations(a).to_vec();
+        for (i, v) in invitations.into_iter().enumerate() {
+            let id = v.id;
+            out = out.child(row(
+                &opnterm_sync::members::invitation_title(&v),
+                None,
+                small_i(
+                    ("invitation", i),
+                    "Answer\u{2026}",
+                    ButtonKind::Secondary,
+                    theme,
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    crate::members::ask_invitation_again(id, cx);
+                    cx.notify();
+                })),
+                theme,
+            ));
         }
         if let Some((note, declined)) = SyncRunner::hand_over_note(a, cx) {
             let control = div().when(declined, |d| {

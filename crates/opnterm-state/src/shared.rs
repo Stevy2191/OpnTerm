@@ -55,16 +55,12 @@ impl AppData {
         (self.workspaces_of(a).into_iter()).any(|w| w != ws && !self.shared.contains_key(&w))
     }
 
-    /// How many saved logins members of `ws` would see: the credentials,
-    /// and the logins kept in hosts and folders.
-    pub fn saved_logins(&self, ws: WorkspaceId) -> usize {
-        use opnterm_core::model::CredentialChoice::Own;
-        let Some(s) = self.snapshot(ws) else { return 0 };
-        let own = |c: &opnterm_core::model::HostSettings| matches!(c.credential, Own(_));
-        s.credentials.len()
-            + s.hosts.iter().filter(|h| own(&h.settings)).count()
-            + s.folders.iter().filter(|f| own(&f.defaults)).count()
-            + usize::from(self.workspace(ws).is_some_and(|w| own(&w.defaults)))
+    /// The saved logins members of `ws` would see, by name.
+    pub fn saved_logins(&self, ws: WorkspaceId) -> Vec<String> {
+        match (self.workspace(ws), self.snapshot(ws)) {
+            (Some(w), Some(s)) => opnterm_core::shared_store::saved_logins(w, s),
+            _ => Vec::new(),
+        }
     }
 
     /// The invitations to `a` waiting for an answer, as of the last sync.

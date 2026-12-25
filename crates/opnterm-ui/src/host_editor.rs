@@ -1376,12 +1376,17 @@ impl Render for HostEditor {
             let path = folder_path(snap, &w.name, self.form.folder);
             let address = self.address.read(cx).text().trim().to_string();
             let proto = protocol_name(self.form.protocol);
-            if self.base.is_some() {
-                if address.is_empty() {
+            if let Some(base) = &self.base {
+                let mut text = if address.is_empty() {
                     format!("{proto} \u{b7} {path}")
                 } else {
                     format!("{address} \u{b7} {proto} \u{b7} {path}")
+                };
+                if let Some(who) = self.data.read(cx).last_changed_by(w.id, base.id.0) {
+                    let who = opnterm_sync::server_text(&who);
+                    text.push_str(&format!(" \u{b7} last changed by {who}"));
                 }
+                text
             } else {
                 format!("in {path}")
             }

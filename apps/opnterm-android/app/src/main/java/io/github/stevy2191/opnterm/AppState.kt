@@ -52,6 +52,8 @@ sealed interface Screen {
     data object Snippets : Screen
     data object Networks : Screen
     data object Servers : Screen
+    /** Members of a server workspace (#131); Back returns to Settings' Workspaces. */
+    data class Members(val workspaceId: String) : Screen
     /** The saved passwords and keys (Settings' Credentials); Back returns to Settings. */
     data object Credentials : Screen
     /** One credential's page; Back returns to the list. */
@@ -494,9 +496,12 @@ class AppState(app: Application) : AndroidViewModel(app) {
         uniffi.opnterm_mobile.shownWorkspace(groups, pick.ifEmpty { null })
 
     /** Where a new host or snippet goes by default: the shown workspace, else the shown server's. */
-    fun defaultWorkspace(): String? =
-        shownWorkspace(workspaceGroups(_scope.value, _servers.value, _workspaces.value), _workspacePick.value)
-            ?: _servers.value.firstOrNull { it.id == _scope.value }?.workspaces?.firstOrNull()?.id
+    fun defaultWorkspace(): String? {
+        // Not one the person's role can't change.
+        val may = _workspaces.value.filter { it.canEdit }.map { it.id }.toSet()
+        return shownWorkspace(workspaceGroups(_scope.value, _servers.value, _workspaces.value), _workspacePick.value)?.takeIf { it in may }
+            ?: _servers.value.firstOrNull { it.id == _scope.value }?.workspaces?.firstOrNull { it.id in may }?.id
+    }
 
     /** Hosts pinned to Home, by id (on this phone only). */
     private val _pinned = MutableStateFlow(uiPrefs.getStringSet(KEY_PINNED, emptySet())!!.toSet())
@@ -817,6 +822,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         core.lock()
         handOver.ask(null, null)
         wentBack.ask(null, null)
+        clearShared()
         hostList.clear()
         _servers.value = core.linkedServers()
         go(Screen.Unlock)
@@ -828,6 +834,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
             core.lock()
             handOver.ask(null, null)
             wentBack.ask(null, null)
+            clearShared()
             hostList.clear()
             if (_screen.value !is Screen.Terminal) go(Screen.Unlock)
         }
@@ -927,6 +934,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
                     _servers.value = core.linkedServers()
                     reloadHandOver()
                     reloadWentBack()
+                    reloadShared()
                     if (core.isUnlocked()) followAccountLook()
                     if (changed && core.isUnlocked()) {
                         hostList.reload()
@@ -963,6 +971,82 @@ class AppState(app: Application) : AndroidViewModel(app) {
             core.pendingWentBack(s.id)?.let { s.id to it }
         }
         wentBack.ask(asked?.first, asked?.second)
+    }
+
+    // ----- shared workspaces (#131) -----
+
+    /** Invitations put off with Later, until the app starts again. */
+    private val laterInvitations = mutableSetOf<String>()
+    private val _invitation = MutableStateFlow<uniffi.opnterm_mobile.InvitationInfo?>(null)
+
+    /** The invitation to ask about, or null. */
+    val invitation: StateFlow<uniffi.opnterm_mobile.InvitationInfo?> = _invitation.asStateFlow()
+
+    private val _told = MutableStateFlow<String?>(null)
+
+    /** What the last syncs removed here, to say once. */
+    val told: StateFlow<String?> = _told.asStateFlow()
+
+    fun clearTold() {
+        _told.value = null
+    }
+
+    private fun clearShared() {
+        _invitation.value = null
+        _told.value = null
+    }
+
+    private fun reloadShared() {
+        if (!core.isUnlocked()) return clearShared()
+        val gone = core.takeTold()
+        if (gone.isNotEmpty()) _told.value = (listOfNotNull(_told.value) + gone).joinToString("\n\n")
+        _invitation.value = core.invitations().firstOrNull { it.id !in laterInvitations }
+    }
+
+    fun laterInvitation(i: uniffi.opnterm_mobile.InvitationInfo) {
+        laterInvitations += i.id
+        viewModelScope.launch(Dispatchers.Default) { reloadShared() }
+    }
+
+    /** "Answer\u2026" on Servers, after Later. */
+    fun askInvitationAgain(i: uniffi.opnterm_mobile.InvitationInfo) {
+        laterInvitations -= i.id
+        _invitation.value = i
+    }
+
+    fun answerInvitation(i: uniffi.opnterm_mobile.InvitationInfo, accept: Boolean) = run {
+        // Asked again from Servers when it fails.
+        laterInvitations += i.id
+        _invitation.value = null
+        withContext(Dispatchers.IO) {
+            core.answerInvitation(i.serverId, i.id, accept)
+            reloadShared()
+        }
+        syncNow()
+    }
+
+    fun loadMembers(workspaceId: String, done: (uniffi.opnterm_mobile.MembersInfo) -> Unit) = run {
+        done(withContext(Dispatchers.IO) { core.members(workspaceId) })
+    }
+
+    /** `done(null)`: nothing to ask. */
+    fun membersQuestion(
+        workspaceId: String,
+        act: uniffi.opnterm_mobile.MembersAct,
+        member: String,
+        done: (uniffi.opnterm_mobile.MembersQuestion?) -> Unit,
+    ) = run {
+        done(withContext(Dispatchers.Default) { core.membersQuestion(workspaceId, act, member) })
+    }
+
+    fun membersAct(
+        workspaceId: String,
+        act: uniffi.opnterm_mobile.MembersAct,
+        member: String,
+        done: (uniffi.opnterm_mobile.MembersDone) -> Unit,
+    ) = run {
+        done(withContext(Dispatchers.IO) { core.membersAct(workspaceId, act, member) })
+        syncNow()
     }
 
     fun answerWentBack(yes: Boolean) = run {

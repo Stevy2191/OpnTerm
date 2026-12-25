@@ -837,6 +837,12 @@ label.file input { padding: 4px; }
   border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px;
 }
 
+.members .actions select { width: auto; }
+.invite-member .actions input { flex: 1; min-width: 160px; }
+.invite-member .actions select { width: auto; }
+.workspace-log ul { list-style: none; margin: 6px 0 0; padding: 0; }
+.members-note { margin: 0; }
+
 /* Files tabs, as the app's (files.rs): the toolbar, the navigation row,
    the folder tree (230 px) and the list; the transfers under them. */
 .files-wrap { display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }

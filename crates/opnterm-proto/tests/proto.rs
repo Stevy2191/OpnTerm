@@ -372,7 +372,7 @@ fn admin_user_disable_path() {
         paths::admin_user_disable(id),
         "/v1/admin/users/00000000-0000-0000-0000-000000000000/disable"
     );
-    assert_eq!(API_VERSION, 2);
+    assert_eq!(API_VERSION, 3);
     assert_eq!(API_VERSION_HEADER, "OpnTerm-Api");
     assert_eq!(paths::SETUP_PAGE, "/setup/");
 }

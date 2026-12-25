@@ -29,12 +29,12 @@ use uuid::Uuid;
 use crate::core::Core;
 use crate::error::MobileError;
 
-type Client = ServerClient<HttpTransport>;
+pub(crate) type Client = ServerClient<HttpTransport>;
 
 /// A signed-in session of an unlocked account.
-struct Live {
-    client: Arc<Client>,
-    shared: SharedSession,
+pub(crate) struct Live {
+    pub(crate) client: Arc<Client>,
+    pub(crate) shared: SharedSession,
 }
 
 /// A sign-in in progress (address checked, maybe waiting for a code).
@@ -56,7 +56,7 @@ struct Last {
 
 #[derive(Default)]
 pub(crate) struct Servers {
-    live: HashMap<AccountId, Live>,
+    pub(crate) live: HashMap<AccountId, Live>,
     link: Option<Link>,
     last: HashMap<AccountId, Last>,
     /// Handing the workspaces to their server (#131).
@@ -131,6 +131,12 @@ pub struct WorkspaceInfo {
     pub name: String,
     /// The server account it syncs with; `None` for the Local workspace.
     pub server: Option<String>,
+    /// The person's role ("Editor") in a shared workspace (#131).
+    #[uniffi(default = None)]
+    pub role: Option<String>,
+    /// Whether that role may change it.
+    #[uniffi(default = true)]
+    pub can_edit: bool,
 }
 
 /// A host the server monitors that needs attention.
@@ -223,14 +229,19 @@ fn local(e: opnterm_state::DataError) -> SyncError {
     SyncError::Protocol(format!("local data: {e}"))
 }
 
-fn server_err(e: SyncError) -> MobileError {
+pub(crate) fn server_err(e: SyncError) -> MobileError {
     MobileError::Invalid(e.user_message())
 }
 
-fn account_id(id: &str) -> Result<AccountId, MobileError> {
+pub(crate) fn account_id(id: &str) -> Result<AccountId, MobileError> {
     Uuid::parse_str(id)
         .map(AccountId)
         .map_err(|_| MobileError::NotFound)
+}
+
+/// The person's role in a shared workspace, to show.
+fn role_label(data: &opnterm_state::AppData, ws: WorkspaceId) -> Option<String> {
+    Some(data.shared_mark(ws)?.role.label().into())
 }
 
 fn client_for(url: &str) -> Result<Arc<Client>, SyncError> {
@@ -927,6 +938,8 @@ impl Core {
                             id: w.id.0.to_string(),
                             name: w.name.clone(),
                             server: Some(r.email.clone()),
+                            role: role_label(&data, w.id),
+                            can_edit: data.can_edit(w.id),
                         })
                         .collect(),
                     last_sync: last.ok,
@@ -986,6 +999,8 @@ impl Core {
                     .account_of(w.id)
                     .and_then(|a| data.account(a))
                     .map(|r| r.email.clone()),
+                role: role_label(&data, w.id),
+                can_edit: data.can_edit(w.id),
             })
             .collect();
         v.sort_by_key(|w| w.server.is_some());
@@ -1007,6 +1022,8 @@ impl Core {
                     .account_of(w.id)
                     .and_then(|a| data.account(a))
                     .map(|r| r.email.clone()),
+                role: role_label(&data, w.id),
+                can_edit: data.can_edit(w.id),
             })
             .collect();
         v.sort_by_key(|w| w.server.is_some());

@@ -64,6 +64,8 @@ import uniffi.opnterm_mobile.ServerInfo
 fun ServersScreen(state: AppState) {
     val servers by state.servers.collectAsStateWithLifecycle()
     val syncing by state.syncing.collectAsStateWithLifecycle()
+    // Read again after each sync.
+    val invitations = remember(servers, syncing) { state.core.invitations() }
     val error by state.error.collectAsStateWithLifecycle()
     var linking by rememberSaveable { mutableStateOf(false) }
     var linkUrl by rememberSaveable { mutableStateOf("") }
@@ -132,6 +134,12 @@ fun ServersScreen(state: AppState) {
                             Text("Link a server")
                         }
                     }
+                }
+            }
+            items(invitations, key = { it.id }) { i ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(i.title, Modifier.weight(1f))
+                    TextButton(onClick = { state.askInvitationAgain(i) }) { Text("Answer\u2026") }
                 }
             }
             items(servers, key = { it.id }) { s ->

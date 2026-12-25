@@ -41,6 +41,7 @@ use opnterm_web_core::core::order::OrderKey;
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::editing::{Inherited, Layer, check_jump, inherited, next_order_key};
 use opnterm_web_core::host_editor::{MORE_SETTINGS, RowId, Section, Target, sections};
+use opnterm_web_core::sync::server_text;
 use std::rc::Rc;
 
 /// Which layer a settings form edits.
@@ -532,7 +533,15 @@ pub(crate) fn HostEditor(
         let at = place(ctx, folder_now.get());
         if existing {
             let p = protocol_of(&protocol.get());
-            format!("{} \u{b7} {at}", opnterm_web_core::view::protocol_label(p))
+            let who = ctx
+                .with_vault(|v| v.last_changed_by(ws, host_id.0).map(server_text))
+                .flatten()
+                .map(|w| format!(" \u{b7} last changed by {w}"))
+                .unwrap_or_default();
+            format!(
+                "{} \u{b7} {at}{who}",
+                opnterm_web_core::view::protocol_label(p)
+            )
         } else {
             format!("in {at}")
         }

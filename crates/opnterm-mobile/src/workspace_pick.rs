@@ -101,6 +101,8 @@ mod tests {
             id: id.into(),
             name: id.to_uppercase(),
             server: server.map(Into::into),
+            role: None,
+            can_edit: true,
         }
     }
 

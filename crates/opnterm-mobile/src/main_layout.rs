@@ -173,6 +173,8 @@ mod tests {
             id: Uuid::from_u128(id).to_string(),
             name: name.into(),
             server: server.then(|| "me@x".to_string()),
+            role: None,
+            can_edit: true,
         }
     }
 

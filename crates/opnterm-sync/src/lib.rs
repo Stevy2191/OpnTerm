@@ -24,6 +24,7 @@ pub mod hand_over;
 pub mod history;
 pub mod hub_move;
 pub mod hub_work;
+pub mod members;
 pub mod merge;
 pub mod notify;
 pub mod passkey;

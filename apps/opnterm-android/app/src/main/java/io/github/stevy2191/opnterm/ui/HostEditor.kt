@@ -127,7 +127,8 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
     val agentHint = remember { state.core.hostEditorAgentHint() }
     var picks by remember { mutableStateOf<List<NetworkPick>>(emptyList()) }
     var outcome by remember { mutableStateOf("") }
-    val workspaces by state.workspaces.collectAsStateWithLifecycle()
+    val allWorkspaces by state.workspaces.collectAsStateWithLifecycle()
+    val workspaces = allWorkspaces.filter { it.canEdit }
     var workspaceId by rememberSaveable { mutableStateOf(host?.workspaceId ?: state.defaultWorkspace() ?: workspaces.firstOrNull()?.id ?: "") }
     // About (#103).
     var folderId by rememberSaveable { mutableStateOf(about?.folderId ?: "") }

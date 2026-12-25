@@ -31,6 +31,7 @@ pub mod icons;
 pub mod library_view;
 pub mod login_unlock;
 pub mod look_sync;
+pub mod members;
 pub mod metrics_page;
 pub mod modal;
 pub mod move_dialog;
@@ -100,6 +101,7 @@ pub use files::{
 };
 pub use forwards_dialog::ForwardsDialog;
 pub use host_editor::HostEditor;
+pub use members::InvitationDialog;
 pub use metrics_page::MetricsView;
 pub use modal::{ModalLayer, ModalsClosed};
 pub use nmap_view::{NmapEvent, NmapView};

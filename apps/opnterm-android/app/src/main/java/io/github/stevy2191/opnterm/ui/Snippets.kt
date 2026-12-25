@@ -387,7 +387,8 @@ internal fun SnippetEditor(
 ) {
     var name by rememberSaveable { mutableStateOf(snippet?.name ?: "") }
     var body by rememberSaveable { mutableStateOf(snippet?.body ?: "") }
-    val workspaces by state.workspaces.collectAsStateWithLifecycle()
+    val allWorkspaces by state.workspaces.collectAsStateWithLifecycle()
+    val workspaces = allWorkspaces.filter { it.canEdit }
     var workspaceId by rememberSaveable { mutableStateOf(forHost?.workspaceId ?: state.defaultWorkspace()) }
     val allHosts by state.hosts.collectAsStateWithLifecycle()
     var hostIds by rememberSaveable { mutableStateOf(snippet?.hostIds ?: listOfNotNull(forHost?.hostId)) }

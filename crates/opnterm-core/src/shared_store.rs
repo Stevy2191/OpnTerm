@@ -8,6 +8,9 @@ use opnterm_proto::sharing::Role;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::model::{Credential, CredentialChoice, CredentialKind, Workspace};
+use crate::repo::WorkspaceSnapshot;
+
 #[cfg(feature = "sqlite")]
 use crate::ids::{AccountId, WorkspaceId};
 #[cfg(feature = "sqlite")]
@@ -36,6 +39,27 @@ impl SharedMark {
             people: BTreeMap::new(),
         }
     }
+}
+
+/// The logins with a password or key that a member of workspace `w` sees, by
+/// name: the credentials, and those kept in hosts, folders and the
+/// workspace's defaults.
+pub fn saved_logins(w: &Workspace, s: &WorkspaceSnapshot) -> Vec<String> {
+    let secret = |c: &Credential| {
+        matches!(
+            c.kind,
+            CredentialKind::VaultPassword { .. } | CredentialKind::VaultKey { .. }
+        ) && !c.kind.secret_missing()
+    };
+    let own = |c: &CredentialChoice| matches!(c, CredentialChoice::Own(c) if secret(c));
+    let hosts = s.hosts.iter().filter(|h| own(&h.settings.credential));
+    let folders = s.folders.iter().filter(|f| own(&f.defaults.credential));
+    (s.credentials.iter().filter(|c| secret(c)))
+        .map(|c| c.name.clone())
+        .chain(hosts.map(|h| h.name.clone()))
+        .chain(folders.map(|f| f.name.clone()))
+        .chain(own(&w.defaults.credential).then(|| w.name.clone()))
+        .collect()
 }
 
 #[cfg(feature = "sqlite")]

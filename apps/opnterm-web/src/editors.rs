@@ -37,6 +37,7 @@ use opnterm_web_core::editing::{
 use opnterm_web_core::editing::{check_folder_jump, hosts_inside};
 use opnterm_web_core::host_editor::Section;
 use opnterm_web_core::look;
+use opnterm_web_core::sync::members::NOT_SHARED;
 use std::rc::Rc;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
@@ -80,6 +81,7 @@ pub(crate) fn dialog_view(d: Dialog) -> AnyView {
         Dialog::Destination(id) => {
             view! { <crate::destinations::DestinationEditor id=id /> }.into_any()
         }
+        Dialog::Members(ws) => view! { <crate::members::MembersDialog ws=ws /> }.into_any(),
         Dialog::Rename(r) => view! { <Rename what=r /> }.into_any(),
         Dialog::Duplicate(of) => {
             view! { <crate::host_editor::HostEditor id=None folder=None copy=of /> }.into_any()
@@ -1686,7 +1688,22 @@ fn WorkspaceDetails(ws: WorkspaceId) -> impl IntoView {
                     {move || ctx.with_workspace(ws, |w| w.name().to_string()).unwrap_or_default()}
                 </strong>
             </p>
+            <p class="caption">
+                {move || ctx.with_vault(|v| match v.shared_mark(ws) {
+                    Some(m) => format!("Shared; you are {}.", m.role.label()),
+                    None => NOT_SHARED.to_string(),
+                })}
+            </p>
             <div class="actions">
+                <button
+                    type="button"
+                    class="secondary"
+                    id="workspace-members"
+                    on:click=move |_| ctx.open(Dialog::Members(ws))
+                >
+                    "Members\u{2026}"
+                </button>
+                <Show when=move || ctx.with_vault(|v| v.can_edit(ws)) == Some(true)>
                 <button
                     type="button"
                     class="secondary"
@@ -1695,14 +1712,18 @@ fn WorkspaceDetails(ws: WorkspaceId) -> impl IntoView {
                 >
                     "Rename\u{2026}"
                 </button>
-                <button
-                    type="button"
-                    class="secondary danger"
-                    id="delete-workspace"
-                    on:click=move |_| crate::frame::delete_workspace(ctx, ws)
-                >
-                    "Delete workspace\u{2026}"
-                </button>
+                </Show>
+                // A shared one is deleted in Members, for everyone.
+                <Show when=move || ctx.with_vault(|v| v.shared_mark(ws).is_none()) == Some(true)>
+                    <button
+                        type="button"
+                        class="secondary danger"
+                        id="delete-workspace"
+                        on:click=move |_| crate::frame::delete_workspace(ctx, ws)
+                    >
+                        "Delete workspace\u{2026}"
+                    </button>
+                </Show>
             </div>
         </div>
         <SessionsKey />

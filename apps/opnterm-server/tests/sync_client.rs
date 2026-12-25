@@ -1252,6 +1252,86 @@ fn a_user_changes_nothing_and_a_lowered_role_undoes_what_was_not_sent() {
     });
 }
 
+/// What the Members page of every app does, from sharing to deleting.
+#[test]
+fn the_members_page_shares_manages_and_deletes() {
+    use opnterm_sync::members::{Act, act, change_passwords, load, log_line};
+    let dir = tempfile::tempdir().unwrap();
+    let s = Server::start(dir.path(), &random_secret());
+    runtime().block_on(async {
+        let (mut a, mut b, lab) = shared_lab(&s, Role::User).await;
+        let c = connect(&s.base);
+        let (me, friend) = (a.account.0, b.account.0);
+
+        // One that is not shared: only its account.
+        let own = b.ws().into_iter().find(|w| *w != lab).unwrap();
+        let p = load(&c, &b.shared, own.0, false).await.unwrap();
+        assert!(!p.shared && p.members.is_empty() && p.role == Role::Owner);
+
+        let p = load(&c, &a.shared, lab.0, true).await.unwrap();
+        assert!(p.shared && p.members.len() == 2);
+        assert!(!p.may_go(me), "the only Owner");
+        assert!(p.may_go(friend));
+        assert_eq!(log_line(&p.log[0]), "friend joined as User");
+        // Members see who is in it, not the log.
+        let p = load(&c, &b.shared, lab.0, true).await.unwrap();
+        assert_eq!((p.role, p.log.len(), p.members.len()), (Role::User, 0, 2));
+
+        // An invitation to a name nobody has waits like any other.
+        let invite = Act::Invite {
+            name: " nobody ".into(),
+            role: Role::Editor,
+        };
+        let p = act(&c, &a.shared, lab.0, me, invite)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.invites[0].name, "nobody");
+        let back = Act::Withdraw(p.invites[0].id);
+        let p = act(&c, &a.shared, lab.0, me, back).await.unwrap().unwrap();
+        assert!(p.invites.is_empty());
+
+        let up = Act::SetRole(friend, Role::Owner);
+        let p = act(&c, &a.shared, lab.0, me, up).await.unwrap().unwrap();
+        assert!(p.may_go(me), "another Owner stays");
+        assert_eq!(
+            log_line(&p.log[0]),
+            format!("{} changed a role: friend is now Owner", name_in(&p, me))
+        );
+
+        let out = Act::Remove(friend);
+        let p = act(&c, &a.shared, lab.0, me, out).await.unwrap().unwrap();
+        assert_eq!(p.members.len(), 1);
+        let (w, snap) = (
+            a.data.workspace(lab).unwrap(),
+            a.data.snapshot(lab).unwrap(),
+        );
+        let text = change_passwords("friend", w, snap).unwrap();
+        for login in a.data.saved_logins(lab) {
+            assert!(text.contains(&login), "{text}");
+        }
+        // Removed: the page can't be read, and says so.
+        assert!(load(&c, &b.shared, lab.0, true).await.is_err());
+        b.sync(&s.base).await.unwrap();
+        assert!(b.data.workspace(lab).is_none());
+
+        let end = act(&c, &a.shared, lab.0, me, Act::Delete).await.unwrap();
+        assert!(end.is_none());
+        a.sync(&s.base).await.unwrap();
+        assert!(a.data.workspace(lab).is_none());
+        assert_eq!(a.data.take_removed()[0].why, Some(GoneWhy::Deleted));
+    });
+}
+
+fn name_in(p: &opnterm_sync::members::MembersPage, user: uuid::Uuid) -> String {
+    p.members
+        .iter()
+        .find(|m| m.user == user)
+        .unwrap()
+        .name
+        .clone()
+}
+
 #[test]
 fn two_accounts_of_one_device_show_a_shared_workspace_once() {
     let dir = tempfile::tempdir().unwrap();

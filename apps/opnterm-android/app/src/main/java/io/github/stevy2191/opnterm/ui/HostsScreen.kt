@@ -505,7 +505,8 @@ private fun MoveHostsDialog(
     onDismiss: () -> Unit,
     onMove: (String, String?) -> Unit,
 ) {
-    val workspaces by state.workspaces.collectAsStateWithLifecycle()
+    val allWorkspaces by state.workspaces.collectAsStateWithLifecycle()
+    val workspaces = allWorkspaces.filter { it.canEdit }
     var ws by remember { mutableStateOf(chosen.firstOrNull()?.workspaceId ?: workspaces.firstOrNull()?.id ?: "") }
     var folder by remember { mutableStateOf<String?>(null) }
     val inWs = folders.filter { it.workspaceId == ws }.sortedBy { it.path.lowercase() }

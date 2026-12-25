@@ -19,6 +19,7 @@ use opnterm_web_core::proto::history::{DAYS_DEFAULT, DAYS_MAX, DAYS_MIN};
 use opnterm_web_core::proto::hub::NOT_MOVED;
 use opnterm_web_core::proto::level2::{Tunnel, TunnelList, TunnelState};
 use opnterm_web_core::proto::server_sessions::{Limits, LogEntry};
+use opnterm_web_core::proto::sharing::Orphan;
 use opnterm_web_core::proto::{
     AdminSettings, AdminUser, BackupSchedule, BackupSettings, BackupStatus, BackupTarget,
     CreateInviteResponse, DEFAULT_SIGNIN_ANIMATION, REMEMBER_DAYS_DEFAULT, REMEMBER_DAYS_MAX,
@@ -605,7 +606,88 @@ fn Users() -> impl IntoView {
                     </tbody>
                 </table>
             </div>
+            <Orphans />
         </div>
+    }
+}
+
+/// Shared workspaces none of whose Owners can sign in any more (#131): an
+/// admin names a member as Owner. Nothing shows when there are none.
+#[component]
+fn Orphans() -> impl IntoView {
+    let ad = expect_context::<Admin>();
+    let list: RwSignal<Vec<Orphan>> = RwSignal::new(Vec::new());
+    let reload = move || {
+        leptos::task::spawn_local(async move {
+            let Some(sh) = ad.shared_when_free().await else {
+                return;
+            };
+            // Left out when it can't be read.
+            if let Ok(r) = sync::shared::orphans(&client(), &sh).await {
+                let _ = list.try_set(r.workspaces);
+            }
+        });
+    };
+    reload();
+    let name_owner = move |ws: uuid::Uuid, user: uuid::Uuid, name: String| {
+        let q = Ask::new(
+            &format!("Make {name} the Owner?"),
+            "They can then manage the members and delete the workspace. Every member gets a \
+             notice.",
+            "Make Owner",
+            false,
+        );
+        ask_then(q, move || {
+            ad.act(
+                move |sh| async move { sync::shared::name_owner(&client(), &sh, ws, user).await },
+                move |()| {
+                    ad.note.set(Some(format!("{name} is the Owner now.")));
+                    reload();
+                },
+            )
+        });
+    };
+    let row = move |o: Orphan| {
+        let ws = o.id;
+        view! {
+            <li class="orphan">
+                <span class="caption">{format!("Shared by {} people", o.members.len())}</span>
+                <div class="actions">
+                    {o.members
+                        .into_iter()
+                        .filter(|m| !m.disabled)
+                        .map(|m| {
+                            let name = sync::server_text(&m.name);
+                            let label = format!("Make {name} the Owner");
+                            view! {
+                                <button
+                                    type="button"
+                                    class="secondary"
+                                    disabled=move || ad.working.get()
+                                    on:click=move |_| name_owner(ws, m.user, name.clone())
+                                >
+                                    {label}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+            </li>
+        }
+    };
+    view! {
+        <Show when=move || !list.with(Vec::is_empty)>
+            <div class="field-group orphans">
+                <span class="caption-head">"Shared workspaces without an Owner"</span>
+                <p class="muted small">
+                    "None of their Owners can sign in any more. You see who is in them, not what \
+                     they hold."
+                </p>
+                <ul class="notices">
+                    {move || list.get().into_iter().map(row).collect_view()}
+                </ul>
+            </div>
+        </Show>
     }
 }
 

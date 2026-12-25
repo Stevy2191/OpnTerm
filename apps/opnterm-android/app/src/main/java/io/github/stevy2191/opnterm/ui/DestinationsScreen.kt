@@ -84,7 +84,8 @@ fun DestinationsScreen(state: AppState) {
     val scope = rememberCoroutineScope()
     val hosts by state.hosts.collectAsStateWithLifecycle()
     val credentials by state.credentials.collectAsStateWithLifecycle()
-    val workspaces by state.workspaces.collectAsStateWithLifecycle()
+    val allWorkspaces by state.workspaces.collectAsStateWithLifecycle()
+    val workspaces = allWorkspaces.filter { it.canEdit }
     var list by remember { mutableStateOf<List<DestinationInfo>>(emptyList()) }
     var editing by remember { mutableStateOf<DestinationInput?>(null) }
     var note by remember { mutableStateOf<Pair<String, Boolean>?>(null) }

@@ -44,11 +44,11 @@ use opnterm_ui::theme::metrics as m;
 use opnterm_ui::{
     AddWorkspaceDialog, AppSettings, CheckForUpdates, CloseTab, ConfirmDialog, Connector,
     ConnectorHandle, DashboardView, FilesEvent, FilesView, FocusHostSearch, ForwardsDialog,
-    HandOverDialog, HostKeyChangedDialog, ImportHosts, InstallUpdate, KeyboardAt, LockVault,
-    ModalLayer, ModalsClosed, NetworkScanner, NewLocalTab, NextTab, Offload, OpenDashboard,
-    OpenFilesHere, OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest,
-    Quit, ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView, SetupDialog,
-    ShowForwards, ShowNetworks, ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent,
+    HandOverDialog, HostKeyChangedDialog, ImportHosts, InstallUpdate, InvitationDialog, KeyboardAt,
+    LockVault, ModalLayer, ModalsClosed, NetworkScanner, NewLocalTab, NextTab, Offload,
+    OpenDashboard, OpenFilesHere, OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog,
+    PromptRequest, Quit, ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView,
+    SetupDialog, ShowForwards, ShowNetworks, ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent,
     SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar,
     ToggleSnippets, UnlockDialog, UpdateCheck, WentBackDialog, apply_appearance, moves_to_page,
     skinned_status_bar,
@@ -1047,7 +1047,8 @@ impl Shell {
                     shell.refresh_networks_line(cx);
                     shell.ask_hand_over(cx);
                     for r in opnterm_ui::sync_runner::SyncRunner::take_removed(cx) {
-                        shell.workspace_removed(&r.name, &r.hosts, true, cx);
+                        let notice = opnterm_state::shared::removed_text(&r);
+                        shell.workspace_removed(&r.hosts, Some(notice), cx);
                     }
                 });
                 if alive.is_err() {
@@ -3798,11 +3799,7 @@ impl Shell {
             SidebarEvent::StartTunnels(ws, host) => self.start_tunnel(*ws, *host, cx),
             SidebarEvent::StopTunnels(host) => self.stop_tunnel(*host, cx),
             SidebarEvent::AddWorkspace => self.show_add_workspace(false, cx),
-            SidebarEvent::WorkspaceRemoved {
-                name,
-                hosts,
-                elsewhere,
-            } => self.workspace_removed(name, hosts, *elsewhere, cx),
+            SidebarEvent::WorkspaceRemoved(hosts) => self.workspace_removed(hosts, None, cx),
             SidebarEvent::OpenNmap(target) => self.open_nmap(Some(target.clone()), cx),
             SidebarEvent::OpenDiscovery(dest) => self.open_discovery(*dest, cx),
             SidebarEvent::OpenCredentials(ws) => self.open_credentials(*ws, cx),
@@ -5593,7 +5590,8 @@ impl Shell {
     }
 
     /// Asks whether to hand an account's workspaces to its server (#131),
-    /// or to follow a server that went back, once no other dialog is open.
+    /// or to follow a server that went back, or shows an invitation, once no
+    /// other dialog is open.
     fn ask_hand_over(&mut self, cx: &mut Context<Self>) {
         if self.modals.read(cx).is_open() {
             return;
@@ -5606,6 +5604,10 @@ impl Shell {
             let data = self.data.clone();
             let view = cx.new(|cx| WentBackDialog::new(data, a, at, cx));
             self.modals.update(cx, |m, cx| m.show(view, cx));
+        } else if let Some((a, i)) = opnterm_ui::members::next_invitation(&self.data, cx) {
+            let data = self.data.clone();
+            let view = cx.new(|cx| InvitationDialog::new(data, a, i, cx));
+            self.modals.update(cx, |m, cx| m.show(view, cx));
         }
     }
 
@@ -5613,9 +5615,8 @@ impl Shell {
     /// (they would point at hosts that no longer exist).
     fn workspace_removed(
         &mut self,
-        name: &str,
         hosts: &[HostId],
-        elsewhere: bool,
+        notice: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let tabs: Vec<_> = self
@@ -5652,10 +5653,8 @@ impl Shell {
         for h in hosts {
             self.stop_tunnel(*h, cx);
         }
-        if elsewhere {
-            let notice = format!("{name} was deleted on another device.");
-            self.sidebar
-                .update(cx, |s, cx| s.set_notice(Some(notice), cx));
+        if notice.is_some() {
+            self.sidebar.update(cx, |s, cx| s.set_notice(notice, cx));
         }
     }
 

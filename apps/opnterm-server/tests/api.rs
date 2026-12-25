@@ -20,7 +20,7 @@ fn info_before_and_after_setup() {
     let r = s.client.get(format!("{}/v1/info", s.base)).send().unwrap();
     assert_eq!(r.status().as_u16(), 200);
     let v: Value = r.json().unwrap();
-    assert_eq!(v["api_version"], 2);
+    assert_eq!(v["api_version"], 3);
     assert_eq!(v["server_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(v["setup_needed"], true);
     assert_eq!(v["registration_open"], false);
@@ -53,12 +53,12 @@ fn missing_api_header_rejected() {
         let r = rb.send().unwrap();
         (r.status().as_u16(), r.json::<Value>().unwrap())
     };
-    for hdr in [None, Some("1"), Some("")] {
+    for hdr in [None, Some("1"), Some("2"), Some("")] {
         let (st, v) = send(hdr);
         assert_eq!(st, 400, "{hdr:?}");
         assert_eq!(code(&v), "unsupported_api_version");
     }
-    assert_eq!(send(Some("2")).0, 200);
+    assert_eq!(send(Some("3")).0, 200);
     // Unknown /v1 routes too, and the vault route.
     let r = s
         .client
@@ -197,7 +197,7 @@ fn register_validates_input() {
     let r = s
         .client
         .post(format!("{}/v1/register", s.base))
-        .header("OpnTerm-Api", "2")
+        .header("OpnTerm-Api", "3")
         .header("content-type", "application/json")
         .body("{not json")
         .send()
@@ -423,7 +423,7 @@ fn remember_with(s: &Server, access: Option<&str>, body: &Value) -> reqwest::blo
     let mut r = s
         .client
         .post(format!("{}/v1/token/remember", s.base))
-        .header("OpnTerm-Api", "2")
+        .header("OpnTerm-Api", "3")
         .json(body);
     if let Some(a) = access {
         r = r.bearer_auth(a);
@@ -442,7 +442,7 @@ fn resume(s: &Server, cookie: Option<&str>) -> reqwest::blocking::Response {
     let mut r = s
         .client
         .post(format!("{}/v1/token/resume", s.base))
-        .header("OpnTerm-Api", "2")
+        .header("OpnTerm-Api", "3")
         .json(&json!({}));
     if let Some(c) = cookie {
         r = r.header("Cookie", format!("opnterm_resume={c}"));
@@ -517,7 +517,7 @@ fn a_browser_session_resumes_from_its_cookie() {
     let r = s
         .client
         .post(format!("{}/v1/token/resume", s.base))
-        .header("OpnTerm-Api", "2")
+        .header("OpnTerm-Api", "3")
         .header("Content-Type", "text/plain")
         .header("Cookie", format!("opnterm_resume={c3}"))
         .body("{}")
