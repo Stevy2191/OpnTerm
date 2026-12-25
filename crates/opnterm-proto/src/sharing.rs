@@ -168,6 +168,16 @@ pub struct MemberList {
     pub members: Vec<Member>,
     /// For Owners; empty for others.
     pub invites: Vec<SentInvite>,
+    /// The caller turned the notices about its hosts and schedules off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+}
+
+/// `PUT /v1/workspaces/{id}/notices`: whether the caller gets the notices
+/// about the workspace's hosts and schedules. Only Owners and Editors do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoticesRequest {
+    pub on: bool,
 }
 
 /// `POST /v1/workspaces/{id}/invites`. The answer never says whether there

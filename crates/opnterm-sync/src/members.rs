@@ -20,6 +20,9 @@ pub const TITLE: &str = "Members";
 pub const NOT_SHARED: &str = "Only you have this workspace. Invite someone to share it.";
 /// The label of the invite form's field, and what is in it while empty.
 pub const INVITE_NAME: &str = "User name or email";
+/// The switch for the person's own notices, and what it does.
+pub const NOTICES: &str = "Notify me";
+pub const NOTICES_NOTE: &str = "About its hosts that need attention and schedules that failed.";
 /// The answer after an invitation, the same whether or not there is such an
 /// account.
 pub const INVITED: &str =
@@ -37,6 +40,9 @@ pub struct MembersPage {
     pub invites: Vec<SentInvite>,
     /// What happened, newest first (Owners).
     pub log: Vec<LogEntry>,
+    /// Whether the person gets notices about its hosts and schedules;
+    /// `None` for a User, who gets none.
+    pub notices: Option<bool>,
 }
 
 impl MembersPage {
@@ -47,6 +53,7 @@ impl MembersPage {
             members: Vec::new(),
             invites: Vec::new(),
             log: Vec::new(),
+            notices: None,
         }
     }
 
@@ -54,6 +61,7 @@ impl MembersPage {
         MembersPage {
             shared: true,
             role: list.role,
+            notices: list.role.can_edit().then_some(!list.muted),
             members: list.members,
             invites: list.invites,
             log,
@@ -81,6 +89,8 @@ pub enum Act {
     },
     Withdraw(Uuid),
     SetRole(Uuid, Role),
+    /// The person's own notices about its hosts and schedules, on or off.
+    Notices(bool),
     /// Removes a member, or leaves (the person's own id).
     Remove(Uuid),
     /// Deletes the workspace for everyone.
@@ -126,6 +136,7 @@ pub async fn act<T: Transport>(
         Act::Invite { name, role } => shared::invite(client, session, ws, &name, role).await?,
         Act::Withdraw(i) => shared::uninvite(client, session, ws, i).await?,
         Act::SetRole(user, role) => shared::set_role(client, session, ws, user, role).await?,
+        Act::Notices(on) => shared::set_notices(client, session, ws, on).await?,
         Act::Remove(user) => shared::remove(client, session, ws, user).await?,
         Act::Delete => crate::hub_move::delete_workspace(client, session, ws).await?,
     }
@@ -151,7 +162,9 @@ pub fn see_everything(logins: usize) -> String {
 pub fn role_text(role: Role) -> &'static str {
     match role {
         Role::User => "Connects and runs; changes nothing.",
-        Role::Editor => "Also adds, changes and deletes hosts, logins and snippets.",
+        Role::Editor => {
+            "Also adds, changes and deletes hosts, logins, snippets, tunnels and schedules."
+        }
         Role::Owner => "Also manages the members and can delete the workspace.",
     }
 }

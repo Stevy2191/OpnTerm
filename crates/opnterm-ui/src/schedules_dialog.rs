@@ -543,6 +543,7 @@ mod tests {
             host: HostId::new(),
             name: name.into(),
             address: String::new(),
+            can_edit: true,
             snippets,
         };
         let all = [

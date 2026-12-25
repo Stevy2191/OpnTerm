@@ -29,6 +29,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::api::{AdminUser, ApiJson, AuthUser, State};
+use crate::sessions::whose::Whose;
 use crate::{db, error::AppError, now};
 
 const ON_SETTING: &str = "push_on";
@@ -135,10 +136,26 @@ pub(crate) fn wake(state: &State) {
 /// Logs (and pushes) one notice for `uid`; failures are only logged, an
 /// event never fails what caused it.
 pub(crate) async fn event(state: &State, uid: &str, kind: Kind, title: String, about: About) {
-    let uid = uid.to_string();
+    work_event(state, &Whose::Account(uid.into()), kind, title, about).await;
+}
+
+/// [`event`] for each person the work of `whose` concerns.
+pub(crate) async fn work_event(
+    state: &State,
+    whose: &Whose,
+    kind: Kind,
+    title: String,
+    about: About,
+) {
+    let whose = whose.clone();
     let r = state
         .db
-        .call(move |c| add(c, &uid, kind, &title, &about).map(|_| ()))
+        .call(move |c| {
+            for uid in whose.told(c)? {
+                add(c, &uid, kind, &title, &about)?;
+            }
+            Ok(())
+        })
         .await;
     match r {
         Ok(()) => wake(state),
@@ -159,7 +176,23 @@ pub(crate) fn signed_in(c: &Connection, uid: &str, device: &str) -> Result<(), A
 /// A monitored host's alert (#111): logs "needs attention" when it starts
 /// and "back to normal" when it ends, once each, going by the last such
 /// notice for the host (so a restart does not repeat it).
+/// Each person it concerns is told by themselves, so someone who turned
+/// notices back on hears of an alert that began before.
 pub(crate) fn host_state(
+    c: &Connection,
+    whose: &Whose,
+    host: Uuid,
+    address: &str,
+    needs: Option<&str>,
+) -> Result<bool, AppError> {
+    let mut any = false;
+    for uid in whose.told(c)? {
+        any |= tell_host_state(c, &uid, host, address, needs)?;
+    }
+    Ok(any)
+}
+
+fn tell_host_state(
     c: &Connection,
     uid: &str,
     host: Uuid,
@@ -219,18 +252,14 @@ pub(crate) const HOST_KEY_NEXT: &str = "Connect once from an app to check it.";
 
 /// The work on `host` met a key that is new or changed (`trusted` false):
 /// one notice, until it connects again. Failures are only logged.
-pub(crate) async fn host_key(state: &State, uid: &str, host: &Host, trusted: bool) {
-    let (u, id) = (uid.to_string(), host.id.0);
+pub(crate) async fn host_key(state: &State, whose: &Whose, host: &Host, trusted: bool) {
+    let (whose, id) = (whose.clone(), host.id.0);
     // Short enough that the title is never cut before what it says.
     let name: String = host.name.chars().take(48).collect();
     let address = host.address.trim().to_string();
     let r = state
         .db
         .call(move |c| {
-            let told = alert_of(c, &u, id)?.is_some_and(|t| t.contains(HOST_KEY));
-            if told != trusted {
-                return Ok(false);
-            }
             let about = About {
                 host: Some(address),
                 host_id: Some(id),
@@ -242,8 +271,15 @@ pub(crate) async fn host_key(state: &State, uid: &str, host: &Host, trusted: boo
                 let title = format!("{name}: {HOST_KEY}. {HOST_KEY_NEXT}");
                 (Kind::HostAlert, title)
             };
-            add(c, &u, kind, &title, &about)?;
-            Ok(true)
+            let mut any = false;
+            for u in whose.told(c)? {
+                let told = alert_of(c, &u, id)?.is_some_and(|t| t.contains(HOST_KEY));
+                if told == trusted {
+                    add(c, &u, kind, &title, &about)?;
+                    any = true;
+                }
+            }
+            Ok(any)
         })
         .await;
     match r {
@@ -870,12 +906,13 @@ mod tests {
     fn a_host_alert_starts_and_ends_once() {
         let (_d, c) = db();
         let h = Uuid::new_v4();
-        assert!(host_state(&c, "u", h, "10.0.0.5", Some("it is down")).unwrap());
-        assert!(!host_state(&c, "u", h, "10.0.0.5", Some("disk / is 96% full")).unwrap());
-        assert!(host_state(&c, "u", h, "10.0.0.5", None).unwrap());
-        assert!(!host_state(&c, "u", h, "10.0.0.5", None).unwrap());
+        let (u, v) = (Whose::Account("u".into()), Whose::Account("v".into()));
+        assert!(host_state(&c, &u, h, "10.0.0.5", Some("it is down")).unwrap());
+        assert!(!host_state(&c, &u, h, "10.0.0.5", Some("disk / is 96% full")).unwrap());
+        assert!(host_state(&c, &u, h, "10.0.0.5", None).unwrap());
+        assert!(!host_state(&c, &u, h, "10.0.0.5", None).unwrap());
         // Another user's host of the same id is their own.
-        assert!(!host_state(&c, "v", h, "10.0.0.5", None).unwrap());
+        assert!(!host_state(&c, &v, h, "10.0.0.5", None).unwrap());
         assert_eq!(kinds(&c, "u"), ["host_alert", "host_ok"]);
         let title: String = c
             .query_row(

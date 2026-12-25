@@ -36,8 +36,9 @@ use tokio::sync::{broadcast, mpsc, watch};
 use uuid::Uuid;
 
 use super::connect::{self, Failure, MAX_HOPS, OPEN_TIMEOUT};
+use super::log;
 use super::screen::Screen;
-use super::{log, permitted};
+use super::whose::Whose;
 use crate::api::{ApiJson, AuthUser, State};
 use crate::config::SessionsConfig;
 use crate::error::AppError;
@@ -594,17 +595,20 @@ fn failure_note(f: &Failure) -> String {
 /// sessions, tunnels, monitoring and scheduled snippets.
 pub(crate) async fn route(
     state: &State,
-    uid: &str,
+    whose: &Whose,
     host: Uuid,
     target: &Target,
 ) -> Result<Vec<std::net::SocketAddr>, AppError> {
     let refuse = |why: String| {
         let place = super::place(target);
         async move {
-            let _ = log(state, uid, host, "refused", place, Some(why)).await;
+            // What a shared workspace's own work is refused is on the work.
+            if let Whose::Account(uid) = whose {
+                let _ = log(state, uid, host, "refused", place, Some(why)).await;
+            }
         }
     };
-    if !permitted(state, uid).await? {
+    if !super::whose::permitted(state, whose).await? {
         refuse("not allowed".into()).await;
         return Err(AppError::Api(
             ErrorCode::ServerSessionsOff,
@@ -684,7 +688,7 @@ pub async fn start(
         .db
         .call(move |c| crate::approvals::check(c, &uid, host, kind, approval).map(|_| ()))
         .await?;
-    let addrs = route(&state, &user.uid, host, &target).await?;
+    let addrs = route(&state, &Whose::Account(user.uid.clone()), host, &target).await?;
     let reserved = state
         .live
         .reserve(&user.uid)

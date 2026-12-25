@@ -332,8 +332,10 @@ fun ScheduledSnippets(state: AppState, modifier: Modifier = Modifier) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             TextButton(onClick = { call("Started on the server.") { state.core.runScheduledNow(s.accountId, s.id) } }) { Text("Run now") }
-                            TextButton(onClick = { editing = s }) { Text("Edit") }
-                            TextButton(onClick = { deleting = s }) { Text("Delete") }
+                            if (s.canEdit) {
+                                TextButton(onClick = { editing = s }) { Text("Edit") }
+                                TextButton(onClick = { deleting = s }) { Text("Delete") }
+                            }
                         }
                     }
                 }

@@ -45,6 +45,7 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use super::connect::Failure;
+use super::whose::{self, Whose};
 use super::work::{self, Mark, WorkError};
 use crate::api::{AuthUser, State};
 use crate::error::AppError;
@@ -93,7 +94,7 @@ struct HostState {
 
 /// What the monitor holds in memory.
 pub struct Monitor {
-    hosts: Mutex<HashMap<(String, Uuid), HostState>>,
+    hosts: Mutex<HashMap<(Whose, Uuid), HostState>>,
     probes: Arc<Semaphore>,
 }
 
@@ -108,30 +109,30 @@ impl Default for Monitor {
 
 impl Monitor {
     pub fn forget_user(&self, uid: &str) {
-        lock(&self.hosts).retain(|(u, _), _| u != uid);
+        lock(&self.hosts).retain(|(w, _), _| !matches!(w, Whose::Account(u) if u == uid));
     }
 
-    fn refused(&self, uid: &str, host: Uuid) -> Option<String> {
+    fn refused(&self, whose: &Whose, host: Uuid) -> Option<String> {
         lock(&self.hosts)
-            .get(&(uid.to_string(), host))
+            .get(&(whose.clone(), host))
             .and_then(|h| h.refused.clone())
     }
 
-    fn set_refused(&self, key: &(String, Uuid), why: Option<String>) {
+    fn set_refused(&self, key: &(Whose, Uuid), why: Option<String>) {
         if let Some(h) = lock(&self.hosts).get_mut(key) {
             h.refused = why;
         }
     }
 
-    fn alert_since(&self, uid: &str, host: Uuid) -> Option<i64> {
+    fn alert_since(&self, whose: &Whose, host: Uuid) -> Option<i64> {
         lock(&self.hosts)
-            .get(&(uid.to_string(), host))
+            .get(&(whose.clone(), host))
             .and_then(|h| h.alert_since)
     }
 
     /// Marks the host busy and starts its interval; `false` when a probe
     /// of it is still running, or its interval has not passed.
-    fn begin(&self, key: &(String, Uuid), every: Duration) -> bool {
+    fn begin(&self, key: &(Whose, Uuid), every: Duration) -> bool {
         let mut m = lock(&self.hosts);
         let h = m.entry(key.clone()).or_default();
         let now = std::time::Instant::now();
@@ -164,7 +165,7 @@ const STATUS_SECS: std::ops::RangeInclusive<u32> = 30..=3600;
 
 /// A host the server checks.
 struct Watched {
-    user: String,
+    whose: Whose,
     host: Uuid,
     protocol: Protocol,
     address: String,
@@ -172,18 +173,18 @@ struct Watched {
 }
 
 impl Watched {
-    fn key(&self) -> (String, Uuid) {
-        (self.user.clone(), self.host)
+    fn key(&self) -> (Whose, Uuid) {
+        (self.whose.clone(), self.host)
     }
 }
 
 /// `host` when the server checks it: "Collect metrics" on, in the host or
 /// what its folders and workspace pass down, and SSH or Telnet.
-fn watched(uid: &str, host: &Host, w: &OpenedWorkspace) -> Option<Watched> {
+fn watched(whose: &Whose, host: &Host, w: &OpenedWorkspace) -> Option<Watched> {
     let scope = monitor_scope(host, &w.snap.folders, &w.workspace.defaults);
     let runs = matches!(host.protocol, Protocol::Ssh | Protocol::Telnet);
     (scope.metrics && runs).then(|| Watched {
-        user: uid.to_string(),
+        whose: whose.clone(),
         host: host.id.0,
         protocol: host.protocol,
         address: host.address.trim().to_string(),
@@ -191,25 +192,25 @@ fn watched(uid: &str, host: &Host, w: &OpenedWorkspace) -> Option<Watched> {
     })
 }
 
-/// The hosts of `uid` the server checks.
-async fn watched_of(state: &State, uid: &str) -> Result<Vec<Watched>, AppError> {
-    let all = open::workspaces(state, uid).await?;
+/// The hosts the server checks for `whose`.
+async fn watched_of(state: &State, whose: &Whose) -> Result<Vec<Watched>, AppError> {
+    let all = open::workspaces_of(state, whose).await?;
     Ok(all
         .iter()
-        .flat_map(|w| w.snap.hosts.iter().filter_map(|h| watched(uid, h, w)))
+        .flat_map(|w| w.snap.hosts.iter().filter_map(|h| watched(whose, h, w)))
         .collect())
 }
 
 /// "Collect metrics" was turned off for `host`: an alert the server raised
 /// ends now (#127). A deleted host's notices are left as they are.
-async fn end_alert(state: &State, uid: &str, host: Uuid) {
-    let Ok((_, h)) = open::host(state, uid, host).await else {
+async fn end_alert(state: &State, whose: &Whose, host: Uuid) {
+    let Ok((_, h)) = open::host_of(state, whose, host).await else {
         return;
     };
-    let (u, address) = (uid.to_string(), h.address.trim().to_string());
+    let (w, address) = (whose.clone(), h.address.trim().to_string());
     let ended = state
         .db
-        .call(move |c| crate::notify::host_state(c, &u, host, &address, None))
+        .call(move |c| crate::notify::host_state(c, &w, host, &address, None))
         .await;
     match ended {
         Ok(true) => crate::notify::wake(state),
@@ -248,17 +249,17 @@ pub fn spawn(state: State) {
 /// One round: starts a check of each monitored host that is due and not
 /// still busy.
 pub async fn round(state: &State) {
-    let Ok(accounts) = open::moved_accounts(state).await else {
+    let Ok(everyone) = whose::all(state).await else {
         return;
     };
     let mut all = Vec::new();
-    for uid in accounts {
-        if super::permitted(state, &uid).await.unwrap_or(false) {
+    for whose in everyone {
+        if whose::permitted(state, &whose).await.unwrap_or(false) {
             // One the server can't open has nothing to check.
-            all.extend(watched_of(state, &uid).await.unwrap_or_default());
+            all.extend(watched_of(state, &whose).await.unwrap_or_default());
         }
     }
-    let keys: HashSet<(String, Uuid)> = all.iter().map(Watched::key).collect();
+    let keys: HashSet<(Whose, Uuid)> = all.iter().map(Watched::key).collect();
     // Hosts no longer watched: close their connections.
     let mut gone = Vec::new();
     lock(&state.monitor.hosts).retain(|k, _| {
@@ -268,8 +269,8 @@ pub async fn round(state: &State) {
         }
         stays
     });
-    for (uid, host) in gone {
-        end_alert(state, &uid, host).await;
+    for (whose, host) in gone {
+        end_alert(state, &whose, host).await;
     }
     for k in all {
         let key = k.key();
@@ -312,9 +313,11 @@ async fn check(state: &State, k: &Watched) -> Result<HostSample, Option<String>>
     let refused = |e: WorkError| Some(e.text());
     // Telnet has no probe, and with status checks off the server does not
     // sign in to an SSH host either: it only checks that the host answers.
-    let ready = work::ready(state, &k.user, k.host).await.map_err(refused)?;
+    let ready = work::ready(state, &k.whose, k.host)
+        .await
+        .map_err(refused)?;
     if k.protocol == Protocol::Telnet || k.scope.status_check_secs.is_none() {
-        let addrs = super::live::route(state, &k.user, k.host, &ready.target)
+        let addrs = super::live::route(state, &k.whose, k.host, &ready.target)
             .await
             .map_err(|e| refused(work::refused(e)))?;
         drop(ready);
@@ -336,7 +339,7 @@ async fn check(state: &State, k: &Watched) -> Result<HostSample, Option<String>>
         .filter(|(c, mark)| !c.is_closed() && *mark == ready.mark);
     let client = match kept {
         Some((c, _)) => c,
-        None => match work::ssh_to(state, &k.user, ready).await {
+        None => match work::ssh_to(state, &k.whose, ready).await {
             Ok((c, mark)) => {
                 if let Some(h) = lock(&state.monitor.hosts).get_mut(&key) {
                     h.client = Some((c.clone(), mark));
@@ -397,15 +400,17 @@ fn alert_scope(s: &MonitorScope) -> AlertScope<'_> {
 /// Stores a sample and updates the host's alert.
 async fn save(state: &State, k: &Watched, s: &HostSample) -> Result<(), AppError> {
     let json = serde_json::to_string(s).map_err(AppError::internal)?;
-    let (u, h, at) = (k.user.clone(), k.host.to_string(), s.at_ms);
+    let (w, h, at) = (k.whose.clone(), k.host.to_string(), s.at_ms);
     let history = state
         .db
         .call(move |c| {
+            let (user, ws) = w.columns();
             c.execute(
-                "INSERT INTO metrics_samples (user_id, host, at_ms, sample) VALUES (?1, ?2, ?3, ?4)",
-                params![u, h, at, json],
+                "INSERT INTO metrics_samples (user_id, workspace, host, at_ms, sample)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![user, ws, h, at, json],
             )?;
-            recent(c, &u, &h, at - ATTENTION_WINDOW_MS, at)
+            recent(c, &w, &h, at - ATTENTION_WINDOW_MS, at)
         })
         .await?;
     // Only hosts with metrics on are checked at all, so the probe rules
@@ -415,10 +420,10 @@ async fn save(state: &State, k: &Watched, s: &HostSample) -> Result<(), AppError
     let needs = !reasons.is_empty();
     // A push and a notice when it starts and when it ends (#111).
     let why = reasons.first().map(reason);
-    let (u, host, address) = (k.user.clone(), k.host, k.address.clone());
+    let (w, host, address) = (k.whose.clone(), k.host, k.address.clone());
     let changed = state
         .db
-        .call(move |c| crate::notify::host_state(c, &u, host, &address, why.as_deref()))
+        .call(move |c| crate::notify::host_state(c, &w, host, &address, why.as_deref()))
         .await?;
     if changed {
         crate::notify::wake(state);
@@ -451,18 +456,19 @@ fn reason(a: &opnterm_metrics::Attention) -> String {
 /// Samples in `[from, before)`, oldest first.
 fn recent(
     c: &rusqlite::Connection,
-    user: &str,
+    whose: &Whose,
     host: &str,
     from: i64,
     before: i64,
 ) -> Result<Vec<HostSample>, AppError> {
     let mut st = c.prepare(
-        "SELECT sample FROM metrics_samples WHERE user_id = ?1 AND host = ?2 AND at_ms >= ?3
+        "SELECT sample FROM metrics_samples WHERE whose = ?1 AND host = ?2 AND at_ms >= ?3
          AND at_ms < ?4 ORDER BY at_ms LIMIT ?5",
     )?;
-    let rows = st.query_map(params![user, host, from, before, HISTORY_LIMIT], |r| {
-        r.get::<_, String>(0)
-    })?;
+    let rows = st.query_map(
+        params![whose.key(), host, from, before, HISTORY_LIMIT],
+        |r| r.get::<_, String>(0),
+    )?;
     let mut out = Vec::new();
     for r in rows {
         if let Ok(s) = serde_json::from_str::<HostSample>(&r?) {
@@ -485,7 +491,7 @@ pub async fn prune(state: &State) -> Result<usize, AppError> {
             gone += c.execute(
                 "DELETE FROM metrics_samples WHERE at_ms < ?1 AND rowid NOT IN (
                      SELECT MIN(rowid) FROM metrics_samples WHERE at_ms < ?1
-                     GROUP BY user_id, host, at_ms / ?2)",
+                     GROUP BY whose, host, at_ms / ?2)",
                 params![now - FULL_DETAIL_MS, THIN_BUCKET_MS],
             )?;
             Ok(gone)
@@ -497,23 +503,26 @@ pub async fn prune(state: &State) -> Result<usize, AppError> {
 /// window.
 type Found = (HostSample, Vec<HostSample>);
 
-/// `GET /v1/metrics`: the latest sample of each host this account's
-/// server monitors, and what needs attention; for hosts it is to check
+/// `GET /v1/metrics`: the latest sample of each host the server monitors
+/// for this account and the shared workspaces it is in, and what needs attention; for hosts it is to check
 /// with no sample yet, and when it checks none, why (#73).
 pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMetrics>, AppError> {
-    let uid = user.uid.clone();
     let now = now_ms();
     let mut not_checking = None;
-    let watched = match watched_of(&state, &user.uid).await {
-        Ok(w) => w,
-        // Said with the reasons, not as an error: the apps ask this every
-        // minute.
-        Err(AppError::Api(ErrorCode::NotMoved, _)) => {
-            not_checking = Some(NotChecking::NotMoved);
-            Vec::new()
+    let mut watched = Vec::new();
+    for whose in whose::seen_by(&state, &user.uid).await? {
+        match (watched_of(&state, &whose).await, &whose) {
+            (Ok(w), _) => watched.extend(w),
+            // Said with the reasons, not as an error: the apps ask this every
+            // minute.
+            (Err(AppError::Api(ErrorCode::NotMoved, _)), Whose::Account(_)) => {
+                not_checking = Some(NotChecking::NotMoved);
+            }
+            // Deleted, or its key is lost, until a member hands it over again.
+            (Err(AppError::Api(ErrorCode::NotMoved | ErrorCode::NotFound, _)), _) => {}
+            (Err(e), _) => return Err(e),
         }
-        Err(e) => return Err(e),
-    };
+    }
     let rows: Vec<(Watched, Option<Found>)> = state
         .db
         .call(move |c| {
@@ -522,9 +531,9 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
                 let h = k.host.to_string();
                 let last: Option<String> = c
                     .query_row(
-                        "SELECT sample FROM metrics_samples WHERE user_id = ?1 AND host = ?2
+                        "SELECT sample FROM metrics_samples WHERE whose = ?1 AND host = ?2
                          ORDER BY at_ms DESC LIMIT 1",
-                        params![uid, h],
+                        params![k.whose.key(), h],
                         |r| r.get(0),
                     )
                     .ok();
@@ -532,7 +541,7 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
                 let found = match latest {
                     Some(s) => {
                         let from = s.at_ms - ATTENTION_WINDOW_MS;
-                        let history = recent(c, &uid, &h, from, s.at_ms)?;
+                        let history = recent(c, &k.whose, &h, from, s.at_ms)?;
                         Some((s, history))
                     }
                     None => None,
@@ -549,7 +558,7 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
         let Some((latest, history)) = found else {
             waiting.push(Waiting {
                 host: HostId(id),
-                refused: state.monitor.refused(&user.uid, id),
+                refused: state.monitor.refused(&k.whose, id),
             });
             continue;
         };
@@ -559,7 +568,7 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
             alert_since_ms: if attention.is_empty() {
                 None
             } else {
-                state.monitor.alert_since(&user.uid, id)
+                state.monitor.alert_since(&k.whose, id)
             },
             attention,
             latest,
@@ -591,7 +600,13 @@ pub async fn history(
     let (uid, h) = (user.uid.clone(), host.to_string());
     let samples = state
         .db
-        .call(move |c| recent(c, &uid, &h, q.since, i64::MAX))
+        .call(move |c| {
+            let mut all = Vec::new();
+            for whose in Whose::seen_by(c, &uid)? {
+                all.extend(recent(c, &whose, &h, q.since, i64::MAX)?);
+            }
+            Ok(all)
+        })
         .await?;
     Ok(Json(MetricsHistory { samples }))
 }
@@ -701,7 +716,7 @@ mod tests {
     #[test]
     fn begin_waits_for_the_interval() {
         let m = Monitor::default();
-        let key = ("u".to_string(), Uuid::nil());
+        let key = (Whose::Shared(Uuid::nil()), Uuid::nil());
         let every = Duration::from_secs(3600);
         assert!(m.begin(&key, every));
         // Still busy.

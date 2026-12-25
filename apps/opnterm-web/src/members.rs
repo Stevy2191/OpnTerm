@@ -310,6 +310,20 @@ pub(crate) fn MembersDialog(ws: WorkspaceId) -> impl IntoView {
             <p class="muted">"Loading\u{2026}"</p>
         </Show>
         {people}
+        {move || d.page.get().and_then(|p| p.notices).map(|on| view! {
+            <div class="field-group">
+                <label class="check">
+                    <input
+                        type="checkbox"
+                        prop:checked=on
+                        disabled=move || d.busy.get()
+                        on:change=move |e| d.run(Some(Act::Notices(event_target_checked(&e))))
+                    />
+                    {members::NOTICES}
+                </label>
+                <p class="caption">{members::NOTICES_NOTE}</p>
+            </div>
+        })}
         <Show when=move || manage.get()>
             <div class="field-group invite-member">
                 <span class="caption-head">"Invite"</span>

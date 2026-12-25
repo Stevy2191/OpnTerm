@@ -16,6 +16,9 @@ pub struct Place {
     pub name: String,
     /// "10.0.0.5:22".
     pub address: String,
+    /// Whether the person may change what the server runs there: not a User
+    /// of a shared workspace.
+    pub can_edit: bool,
     /// The snippets it can run there: `(id, name)`, by name.
     pub snippets: Vec<(SnippetId, String)>,
 }
@@ -26,7 +29,8 @@ pub fn reachable(host: &Host, snap: &WorkspaceSnapshot, ws: &Workspace) -> Resul
 }
 
 /// The SSH hosts of a workspace the server can run snippets on, by name.
-pub fn places(snap: &WorkspaceSnapshot, ws: &Workspace) -> Vec<Place> {
+/// `can_edit`: the person's role lets them change the workspace.
+pub fn places(snap: &WorkspaceSnapshot, ws: &Workspace, can_edit: bool) -> Vec<Place> {
     let mut out: Vec<Place> = snap
         .hosts
         .iter()
@@ -35,11 +39,17 @@ pub fn places(snap: &WorkspaceSnapshot, ws: &Workspace) -> Vec<Place> {
             host: h.id,
             name: h.name.clone(),
             address: format!("{}:{}", h.address, h.effective_port().unwrap_or(22)),
+            can_edit,
             snippets: snippets(snap, h.id),
         })
         .collect();
     out.sort_by_key(|p| p.name.to_lowercase());
     out
+}
+
+/// Those of `all` a new scheduled snippet can go to.
+pub fn for_schedule(all: &[Place]) -> Vec<Place> {
+    all.iter().filter(|p| p.can_edit).cloned().collect()
 }
 
 /// The snippets meant for `host` that run with nobody there to fill in a

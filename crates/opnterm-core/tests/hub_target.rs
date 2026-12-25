@@ -274,7 +274,7 @@ fn the_server_is_offered_only_what_it_can_run() {
         fill,
         snippet(&w, "No", " ", vec![]),
     ];
-    let got = opnterm_core::server_work::places(&snap, &w);
+    let got = opnterm_core::server_work::places(&snap, &w, true);
     let seen: Vec<_> = got.iter().map(|p| (p.host, p.name.as_str())).collect();
     assert_eq!(seen, [(b.id, "Alpha"), (a.id, "beta")]);
     assert_eq!(

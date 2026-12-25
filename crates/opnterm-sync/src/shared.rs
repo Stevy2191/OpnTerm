@@ -25,8 +25,8 @@ use opnterm_proto::hub::{
     RegisterRequest, SealedWorkspaceKey, open_workspace_key, seal_workspace_key,
 };
 use opnterm_proto::sharing::{
-    GoneWhy, InviteRequest, KeyResponse, MemberList, NameOwner, OrphanList, Role, RoleRequest,
-    SharedList, SharedPull, SharedPush, SharedRow, WorkspaceLog,
+    GoneWhy, InviteRequest, KeyResponse, MemberList, NameOwner, NoticesRequest, OrphanList, Role,
+    RoleRequest, SharedList, SharedPull, SharedPush, SharedRow, WorkspaceLog,
 };
 use opnterm_proto::sync_limits::PAGE_MAX_ITEMS;
 use opnterm_proto::{Empty, ErrorCode, PullResponse, PushResponse, paths};
@@ -136,6 +136,20 @@ pub async fn set_role<T: Transport>(
         Some(&RoleRequest { role }),
     )
     .await?;
+    Ok(())
+}
+
+/// Turns the person's own notices about the workspace's hosts and schedules
+/// on or off.
+pub async fn set_notices<T: Transport>(
+    client: &ServerClient<T>,
+    session: &SharedSession,
+    ws: Uuid,
+    on: bool,
+) -> Result<(), SyncError> {
+    let path = at(ws, "notices");
+    let req = NoticesRequest { on };
+    let _: Empty = call(client, session, Method::Put, &path, Some(&req)).await?;
     Ok(())
 }
 

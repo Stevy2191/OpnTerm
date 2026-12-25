@@ -21,6 +21,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -125,6 +126,17 @@ fun MembersScreen(state: AppState, workspaceId: String) {
                         Quiet(i.note)
                     }
                     TextButton(enabled = !busy, onClick = { ask(MembersAct.Withdraw(i.id)) }) { Text("Withdraw") }
+                }
+            }
+            p.notices?.let { on ->
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(p.noticesLabel)
+                            Quiet(p.noticesNote)
+                        }
+                        Switch(on, { act(MembersAct.Notices(it), "") }, enabled = !busy, modifier = Modifier.testTag("members-notices"))
+                    }
                 }
             }
             if (p.canManage) {

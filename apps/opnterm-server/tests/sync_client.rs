@@ -1299,6 +1299,11 @@ fn the_members_page_shares_manages_and_deletes() {
             format!("{} changed a role: friend is now Owner", name_in(&p, me))
         );
 
+        assert_eq!(p.notices, Some(true));
+        let quiet = Act::Notices(false);
+        let p = act(&c, &a.shared, lab.0, me, quiet).await.unwrap().unwrap();
+        assert_eq!(p.notices, Some(false));
+
         let out = Act::Remove(friend);
         let p = act(&c, &a.shared, lab.0, me, out).await.unwrap().unwrap();
         assert_eq!(p.members.len(), 1);

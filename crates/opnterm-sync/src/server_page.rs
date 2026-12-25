@@ -141,10 +141,13 @@ pub struct TunnelRow {
     /// The host is gone, or the server can't sign in to it by itself any
     /// more: its tunnels can only be removed.
     pub orphan: bool,
+    /// Whether the person may change them.
+    pub can_edit: bool,
 }
 
 /// The Tunnels rows: the hosts that have some first, then every other SSH
-/// host the server can sign in to (`places`), each by name. `name_of` gives
+/// host the server can sign in to (`places`) and the person may add one to,
+/// each by name. `name_of` gives
 /// the name of a host the server can't sign in to.
 pub fn tunnel_rows(
     places: &[Place],
@@ -167,8 +170,10 @@ pub fn tunnel_rows(
                 tunnels: n,
                 failed,
                 orphan: false,
+                can_edit: p.can_edit,
             }
         })
+        .filter(|r| r.can_edit || r.tunnels > 0)
         .collect();
     for t in &tunnels.tunnels {
         if rows.iter().all(|r| r.host != t.host) {
@@ -180,6 +185,7 @@ pub fn tunnel_rows(
                 tunnels: n,
                 failed,
                 orphan: true,
+                can_edit: true,
             });
         }
     }
@@ -289,9 +295,15 @@ mod tests {
             host: HostId::new(),
             name: name.into(),
             address: format!("{name}.lan:22"),
+            can_edit: true,
             snippets: vec![],
         };
         let (alpha, beta, gamma) = (place("alpha"), place("Beta"), place("gamma"));
+        // As a User of a shared workspace: only what runs there shows.
+        let read_only = Place {
+            can_edit: false,
+            ..place("theirs")
+        };
         let (gone, no_login) = (Uuid::new_v4(), Uuid::new_v4());
         let tunnel = |host: Uuid, state: TunnelState| Tunnel {
             id: Uuid::new_v4(),
@@ -314,7 +326,7 @@ mod tests {
             ],
             published_ports: None,
         };
-        let rows = tunnel_rows(&[beta, alpha, gamma], &list, |h| {
+        let rows = tunnel_rows(&[beta, alpha, gamma, read_only], &list, |h| {
             (h == no_login).then(|| "nas".to_string())
         });
         let seen: Vec<_> = rows

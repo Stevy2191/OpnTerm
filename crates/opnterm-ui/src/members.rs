@@ -25,8 +25,8 @@ use crate::sync_runner::sync_now;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::widgets::{
-    ButtonKind, DropdownItem, backdrop, button, caption, disabled, dropdown, error_text, field,
-    modal_footer, modal_panel, modal_room,
+    ButtonKind, DropdownItem, backdrop, button, caption, checkbox, disabled, dropdown, error_text,
+    field, modal_footer, modal_panel, modal_room,
 };
 
 /// Which role list of the dialog is open.
@@ -458,6 +458,16 @@ impl Render for MembersDialog {
         match self.page.clone() {
             Some(p) => {
                 body = body.child(self.people(&p, &theme, cx));
+                if let Some(on) = p.notices {
+                    let set = checkbox("ws-notices", on, !self.busy, members::NOTICES, &theme)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.busy {
+                                this.act(Act::Notices(!on), cx);
+                            }
+                        }));
+                    let note = caption(members::NOTICES_NOTE, &theme);
+                    body = body.child(div().flex().flex_col().child(set).child(note));
+                }
                 if p.role.can_manage() {
                     body = body.child(self.invite_form(&theme, cx));
                 }

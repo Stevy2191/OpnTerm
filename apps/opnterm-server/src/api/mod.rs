@@ -157,6 +157,10 @@ pub fn router(state: State) -> Router {
             "/v1/workspaces/{id}/members/{user}",
             put(shared::members::set_role).delete(shared::members::remove),
         )
+        .route(
+            "/v1/workspaces/{id}/notices",
+            put(shared::members::set_notices),
+        )
         .route("/v1/workspaces/{id}/invites", post(shared::members::invite))
         .route(
             "/v1/workspaces/{id}/invites/{invite}",

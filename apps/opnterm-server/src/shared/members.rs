@@ -9,8 +9,8 @@ use opnterm_proto::hub::{SealedWorkspaceKey, seal_workspace_key};
 use opnterm_proto::notify::{Kind, link};
 use opnterm_proto::sharing::{
     Gone, GoneWhy, INVITE_DAYS, Invitation, InviteRequest, KeyResponse, LAST_OWNER, LOG_PAGE,
-    LogEntry, MAX_INVITES, MAX_MEMBERS, Member, MemberList, NameOwner, Orphan, OrphanList, Role,
-    RoleRequest, SentInvite, SharedList, SharedRow, WorkspaceLog,
+    LogEntry, MAX_INVITES, MAX_MEMBERS, Member, MemberList, NameOwner, NoticesRequest, Orphan,
+    OrphanList, Role, RoleRequest, SentInvite, SharedList, SharedRow, WorkspaceLog,
 };
 use opnterm_proto::{Empty, ErrorCode, LoginName};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -23,6 +23,7 @@ use crate::hub::open;
 use crate::limit::{self, Key};
 use crate::notify::{self, About};
 use crate::now;
+use crate::sessions::whose::{self, Whose};
 
 /// Invitations older than this are over.
 fn oldest_invite() -> i64 {
@@ -153,10 +154,37 @@ pub async fn members(
                 } else {
                     Vec::new()
                 },
+                muted: tx.query_row(
+                    "SELECT muted FROM workspace_members WHERE workspace = ?1 AND user_id = ?2",
+                    params![&ws.as_bytes()[..], user.uid],
+                    |r| r.get(0),
+                )?,
             })
         })
         .await?;
     Ok(Json(res))
+}
+
+/// `PUT /v1/workspaces/{id}/notices`: the caller's own choice.
+pub async fn set_notices(
+    S(state): S<State>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    ApiJson(req): ApiJson<NoticesRequest>,
+) -> Result<Json<Empty>, AppError> {
+    let ws = parse_id(&id)?;
+    state
+        .db
+        .call(move |c| {
+            need(c, &user.uid, ws, Role::User)?;
+            c.execute(
+                "UPDATE workspace_members SET muted = ?3 WHERE workspace = ?1 AND user_id = ?2",
+                params![&ws.as_bytes()[..], user.uid, !req.on],
+            )?;
+            Ok(())
+        })
+        .await?;
+    Ok(Json(Empty {}))
 }
 
 fn members_of(c: &Connection, ws: Uuid) -> Result<Vec<Member>, AppError> {
@@ -228,10 +256,12 @@ pub async fn invite(
             // Kept also when the invitation is refused below.
             limit::reserve(c, &[Key::Invite(uid.clone())], now())?;
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let converted = !is_shared(&tx, ws)?;
-            if converted {
+            let converted = if is_shared(&tx, ws)? {
+                None
+            } else {
                 convert(&tx, &uid, ws)?;
-            }
+                Some(whose::hand_to_workspace(&tx, &uid, ws)?)
+            };
             need(&tx, &uid, ws, Role::Owner)?;
             let blob = &ws.as_bytes()[..];
             let to: Option<String> = tx
@@ -284,9 +314,14 @@ pub async fn invite(
             Ok(converted)
         })
         .await?;
-    if converted {
+    if let Some(tunnels) = converted {
         state.hub_keys.forget(&user.uid, ws);
         state.hub_opened.forget(&user.uid, ws);
+        for host in tunnels {
+            let was = Whose::Account(user.uid.clone());
+            state.tunnels.refresh(&state, &was, host).await;
+        }
+        crate::sessions::tunnels::start(&state, &Whose::Shared(ws)).await;
         tracing::info!("workspace {ws} of {} is shared now", user.uid);
     }
     notify::wake(&state);
@@ -593,6 +628,7 @@ pub(crate) async fn delete(state: &State, uid: &str, ws: Uuid) -> Result<bool, A
         state
             .live
             .end_workspace(None, ws, "its workspace was deleted");
+        state.tunnels.stop(&Whose::Shared(ws));
         state.hub_keys.forget_shared(ws);
         state.hub_opened.forget(open::SHARED, ws);
         notify::wake(state);

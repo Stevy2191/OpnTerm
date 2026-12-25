@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui::{AppContext, Context, ParentElement, Styled, div, prelude::*, px};
 use opnterm_core::ids::WorkspaceId;
-use opnterm_core::server_work::{Place, places};
+use opnterm_core::server_work::{Place, for_schedule, places};
 use opnterm_proto::level2::{ScheduleList, TunnelList};
 use opnterm_state::AppData;
 use opnterm_sync::SyncError;
@@ -115,13 +115,25 @@ impl WorkspacesPane {
         })
     }
 
+    /// Whether the person may change what runs on `host`: not as a User of
+    /// its shared workspace.
+    fn may_change(&self, ws: WorkspaceId, host: Uuid, cx: &Context<Self>) -> bool {
+        let d = self.data.read(cx);
+        let has = |w: &WorkspaceId| {
+            d.snapshot(*w)
+                .is_some_and(|s| s.hosts.iter().any(|h| h.id.0 == host))
+        };
+        let of = account_workspaces(d, ws).into_iter().find(has);
+        of.is_none_or(|w| d.can_edit(w))
+    }
+
     /// Where the server can run what, in every workspace of `ws`'s account
     /// that is open here.
     pub(super) fn places(&self, ws: WorkspaceId, cx: &Context<Self>) -> Vec<Place> {
         let d = self.data.read(cx);
         let mut out: Vec<Place> = account_workspaces(d, ws)
             .into_iter()
-            .filter_map(|w| Some(places(d.snapshot(w)?, d.workspace(w)?)))
+            .filter_map(|w| Some(places(d.snapshot(w)?, d.workspace(w)?, d.can_edit(w))))
             .flatten()
             .collect();
         out.sort_by_key(|p| p.name.to_lowercase());
@@ -174,7 +186,7 @@ impl WorkspacesPane {
         cx: &mut Context<Self>,
         theme: &Theme,
     ) -> (gpui::Stateful<gpui::Div>, gpui::Div) {
-        let places = self.places(ws, cx);
+        let places = for_schedule(&self.places(ws, cx));
         // Scheduled snippets.
         let new_btn = small("sched-new", "New\u{2026}", ButtonKind::Secondary, theme);
         let new_btn = if places.iter().all(|p| p.snippets.is_empty()) {
@@ -235,37 +247,39 @@ impl WorkspacesPane {
                         this.show(view, cx);
                     })),
                 )
-                .child(
-                    small_i(
-                        ("sched-edit", i),
-                        "Edit\u{2026}",
-                        ButtonKind::Secondary,
-                        theme,
+                .when(self.may_change(ws, s.host, cx), |d| {
+                    d.child(
+                        small_i(
+                            ("sched-edit", i),
+                            "Edit\u{2026}",
+                            ButtonKind::Secondary,
+                            theme,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let (data, on_saved, places, existing) = (
+                                data.clone(),
+                                on_saved.clone(),
+                                places.clone(),
+                                existing.clone(),
+                            );
+                            let view = cx.new(|cx| {
+                                ScheduleDialog::new(data, ws, Some(existing), places, on_saved, cx)
+                            });
+                            this.show(view, cx);
+                        })),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let (data, on_saved, places, existing) = (
-                            data.clone(),
-                            on_saved.clone(),
-                            places.clone(),
-                            existing.clone(),
-                        );
-                        let view = cx.new(|cx| {
-                            ScheduleDialog::new(data, ws, Some(existing), places, on_saved, cx)
-                        });
-                        this.show(view, cx);
-                    })),
-                )
-                .child(
-                    small_i(
-                        ("sched-del", i),
-                        "Delete\u{2026}",
-                        ButtonKind::Secondary,
-                        theme,
+                    .child(
+                        small_i(
+                            ("sched-del", i),
+                            "Delete\u{2026}",
+                            ButtonKind::Secondary,
+                            theme,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm_remove_schedule(ws, id, dname.clone(), cx)
+                        })),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm_remove_schedule(ws, id, dname.clone(), cx)
-                    })),
-                );
+                });
             out = out.child(row(&name, Some(details.join(" \u{b7} ")), control, theme));
         }
         (new_btn, out)

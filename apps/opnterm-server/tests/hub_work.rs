@@ -874,6 +874,14 @@ fn upgrading_drops_kept_credentials() {
     let host = Uuid::new_v4();
     keep_a_credential(dir.path(), me, host);
     let c = db(dir.path());
+    c.execute_batch(
+        "DROP TABLE server_tunnels;
+         CREATE TABLE server_tunnels (
+             id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+             host TEXT NOT NULL, to_host TEXT NOT NULL, to_port INTEGER NOT NULL,
+             port INTEGER NOT NULL UNIQUE, published INTEGER NOT NULL DEFAULT 0);",
+    )
+    .unwrap();
     c.execute(
         "INSERT INTO server_tunnels (id, user_id, host, to_host, to_port, port)
          VALUES ('t', ?1, ?2, 'db', 5432, 20005)",

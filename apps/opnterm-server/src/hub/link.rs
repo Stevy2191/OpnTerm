@@ -13,6 +13,7 @@ use crate::api::State;
 use crate::error::AppError;
 use crate::now;
 use crate::sessions::schedules::{kept_body, turn_off};
+use crate::sessions::whose::Whose;
 
 /// Why a schedule without its snippet is off.
 pub(crate) const PICK_SNIPPET: &str = "Pick its snippet again to turn it on.";
@@ -24,7 +25,7 @@ pub(crate) async fn account(state: &State, uid: &str) {
     if let Err(e) = schedules(state, uid).await {
         tracing::warn!("linking the schedules of {uid}: {e}");
     }
-    crate::sessions::tunnels::start_user(state, uid).await;
+    crate::sessions::tunnels::start(state, &Whose::Account(uid.into())).await;
 }
 
 /// [`account`]'s linking for every moved account (the server started).
@@ -82,8 +83,9 @@ struct Old {
 /// says so. One whose time passed while nothing ran waits for its next time,
 /// not for the hour the person unlocks. One whose workspace the server can't read now is left for later.
 async fn schedules(state: &State, uid: &str) -> Result<(), AppError> {
+    let whose = Whose::Account(uid.into());
     for old in unlinked(state, uid).await? {
-        let found = match open::host(state, uid, old.host).await {
+        let found = match open::host_of(state, &whose, old.host).await {
             Ok((w, _)) => w
                 .snap
                 .snippets
@@ -97,7 +99,7 @@ async fn schedules(state: &State, uid: &str) -> Result<(), AppError> {
             Err(e) => return Err(e),
         };
         if found.is_none() && old.enabled {
-            turn_off(state, uid, old.id, old.host, &old.name, PICK_SNIPPET).await;
+            turn_off(state, &whose, old.id, old.host, &old.name, PICK_SNIPPET).await;
             continue;
         }
         let id = old.id.to_string();

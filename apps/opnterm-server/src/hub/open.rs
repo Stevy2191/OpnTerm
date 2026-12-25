@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::api::State;
 use crate::api::sync::SEAL_WORKSPACE;
 use crate::error::AppError;
+use crate::sessions::whose::Whose;
 
 /// Whose a shared workspace is, where an own one has its account.
 pub(crate) const SHARED: &str = "";
@@ -109,9 +110,14 @@ pub(crate) async fn workspace(
 
 /// The name of the shared workspace `ws`, if the server can read it.
 pub(crate) async fn shared_name(state: &State, ws: Uuid) -> Option<String> {
-    let key = state.hub_keys.shared(state, ws).await.ok()?;
-    let w = opened(state, key, SHARED.to_owned(), ws).await.ok()?;
+    let w = shared(state, ws).await.ok()?;
     Some(w.workspace.name.clone())
+}
+
+/// The shared workspace `ws`, whoever asks.
+async fn shared(state: &State, ws: Uuid) -> Result<Arc<OpenedWorkspace>, AppError> {
+    let key = state.hub_keys.shared(state, ws).await?;
+    opened(state, key, SHARED.to_owned(), ws).await
 }
 
 async fn opened(
@@ -256,9 +262,35 @@ pub(crate) async fn workspaces(
     uid: &str,
 ) -> Result<Vec<Arc<OpenedWorkspace>>, AppError> {
     require_moved(state, uid).await?;
+    let all = reachable(state, uid).await?;
+    readable(state, uid, all).await
+}
+
+/// What the server reads for the work of `whose`: the account's own
+/// workspaces, or the shared one.
+pub(crate) async fn workspaces_of(
+    state: &State,
+    whose: &Whose,
+) -> Result<Vec<Arc<OpenedWorkspace>>, AppError> {
+    match whose {
+        Whose::Account(uid) => {
+            require_moved(state, uid).await?;
+            let own = moved_workspaces(state, uid).await?;
+            readable(state, uid, own).await
+        }
+        Whose::Shared(ws) => Ok(vec![shared(state, *ws).await?]),
+    }
+}
+
+/// Those of `all`, workspaces `uid` has, that the server can read.
+async fn readable(
+    state: &State,
+    uid: &str,
+    all: Vec<Uuid>,
+) -> Result<Vec<Arc<OpenedWorkspace>>, AppError> {
     let mut out = Vec::new();
     let mut closed = None;
-    for ws in reachable(state, uid).await? {
+    for ws in all {
         match workspace(state, uid, ws).await {
             Ok(w) => out.push(w),
             Err(AppError::Api(ErrorCode::NotFound, _)) => {}
@@ -274,24 +306,20 @@ pub(crate) async fn workspaces(
 
 /// Whether the record `id` was deleted (or its whole workspace was), as
 /// opposed to one the server only can't read.
-pub(crate) async fn deleted(state: &State, uid: &str, id: Uuid) -> Result<bool, AppError> {
-    let uid = uid.to_owned();
+pub(crate) async fn deleted(state: &State, whose: &Whose, id: Uuid) -> Result<bool, AppError> {
+    let whose = whose.clone();
     state
         .db
         .call(move |c| {
-            let there: Option<bool> = c
-                .query_row(
-                    "SELECT MIN(deleted) FROM (
-                         SELECT deleted FROM items WHERE user_id = ?1 AND id = ?2
-                         UNION ALL
-                         SELECT i.deleted FROM shared_items i
-                         JOIN workspace_members m ON m.workspace = i.workspace
-                         WHERE m.user_id = ?1 AND i.id = ?2)",
-                    params![uid, &id.as_bytes()[..]],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .flatten();
+            let (uid, ws) = whose.columns();
+            let there: Option<bool> = c.query_row(
+                "SELECT MIN(deleted) FROM (
+                     SELECT deleted FROM items WHERE user_id = ?1 AND id = ?3
+                     UNION ALL
+                     SELECT deleted FROM shared_items WHERE workspace = ?2 AND id = ?3)",
+                params![uid, ws, &id.as_bytes()[..]],
+                |r| r.get(0),
+            )?;
             Ok(there.unwrap_or(true))
         })
         .await
@@ -304,12 +332,47 @@ pub(crate) async fn host(
     host: Uuid,
 ) -> Result<(Arc<OpenedWorkspace>, Host), AppError> {
     require_moved(state, uid).await?;
-    // A workspace the server can't open may be the one it is in.
-    let mut missing = AppError::Api(
+    let all = reachable(state, uid).await?;
+    host_in(state, uid, all, host).await
+}
+
+/// The host `host` for the work of `whose`, and the workspace it is in.
+pub(crate) async fn host_of(
+    state: &State,
+    whose: &Whose,
+    host: Uuid,
+) -> Result<(Arc<OpenedWorkspace>, Host), AppError> {
+    match whose {
+        Whose::Account(uid) => {
+            require_moved(state, uid).await?;
+            let own = moved_workspaces(state, uid).await?;
+            host_in(state, uid, own, host).await
+        }
+        Whose::Shared(ws) => {
+            let w = shared(state, *ws).await?;
+            let h = w.snap.hosts.iter().find(|h| h.id == HostId(host)).cloned();
+            Ok((w, h.ok_or_else(no_host)?))
+        }
+    }
+}
+
+fn no_host() -> AppError {
+    AppError::Api(
         ErrorCode::NotFound,
         "the server does not have this host yet: it comes with the next sync",
-    );
-    for ws in reachable(state, uid).await? {
+    )
+}
+
+/// `host` in one of `all`, workspaces `uid` has.
+async fn host_in(
+    state: &State,
+    uid: &str,
+    all: Vec<Uuid>,
+    host: Uuid,
+) -> Result<(Arc<OpenedWorkspace>, Host), AppError> {
+    // A workspace the server can't open may be the one it is in.
+    let mut missing = no_host();
+    for ws in all {
         let w = match workspace(state, uid, ws).await {
             Ok(w) => w,
             Err(AppError::Api(ErrorCode::NotFound, _)) => continue,

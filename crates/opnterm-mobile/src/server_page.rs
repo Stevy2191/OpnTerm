@@ -83,6 +83,8 @@ pub struct ScheduledInfo {
     pub enabled: bool,
     /// The server turned it off: saving it again turns it on.
     pub turned_off: bool,
+    /// Whether the person may change or delete it.
+    pub can_edit: bool,
     /// "exit 0 · 14:02 · 1.2 s", once it has run.
     pub last: Option<String>,
 }
@@ -221,6 +223,13 @@ impl Core {
         opnterm_core::server_work::reachable(h, snap, data.workspace(ws)?).err()
     }
 
+    /// Whether the person may change what runs on `host`: not as a User of
+    /// its shared workspace.
+    fn may_change(&self, host: Uuid) -> bool {
+        let data = self.data();
+        Self::host_workspace(&data, host).map_or(true, |ws| data.can_edit(ws))
+    }
+
     /// What a scheduled snippet can run in account `a`'s unlocked
     /// workspaces.
     fn places_of(&self, a: AccountId) -> Vec<ScheduleHost> {
@@ -228,9 +237,15 @@ impl Core {
         data.workspaces_of(a)
             .into_iter()
             .filter(|ws| data.is_unlocked(*ws))
-            .filter_map(|ws| Some(places(data.snapshot(ws)?, data.workspace(ws)?)))
+            .filter_map(|ws| {
+                Some(places(
+                    data.snapshot(ws)?,
+                    data.workspace(ws)?,
+                    data.can_edit(ws),
+                ))
+            })
             .flatten()
-            .filter(|p| !p.snippets.is_empty())
+            .filter(|p| p.can_edit && !p.snippets.is_empty())
             .map(|p| ScheduleHost {
                 account_id: a.0.to_string(),
                 host_id: p.host.0.to_string(),
@@ -415,6 +430,7 @@ impl Core {
                 describe: s.when_text(offset),
                 enabled: s.enabled,
                 turned_off: s.off_reason.is_some(),
+                can_edit: self.may_change(s.host),
                 last: s.last.as_ref().map(|r| {
                     let how = match (&r.error, r.exit) {
                         (Some(e), _) => format!("failed: {e}"),

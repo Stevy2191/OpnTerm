@@ -6,7 +6,8 @@
 use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::connect::places;
-use opnterm_web_core::core::server_work::Place;
+use opnterm_web_core::core::ids::HostId;
+use opnterm_web_core::core::server_work::{Place, for_schedule};
 use opnterm_web_core::proto::level2::{
     OLD_COMMANDS, Run, RunSummary, Schedule, ScheduleRequest, Scheduled,
 };
@@ -74,10 +75,28 @@ impl Draft {
 /// Where the server can run what, in the open workspaces.
 pub(crate) fn all_places(ctx: Ctx) -> Vec<Place> {
     let mut out: Vec<Place> = ctx
-        .with_vault(|v| v.workspaces.iter().flat_map(places).collect())
+        .with_vault(|v| {
+            let of = |w: &_| places(w, v.can_edit(w.id()));
+            v.workspaces.iter().flat_map(of).collect()
+        })
         .unwrap_or_default();
     out.sort_by_key(|p| p.name.to_lowercase());
     out
+}
+
+/// Those a schedule of the person's can go to.
+fn open_places(ctx: Ctx) -> Vec<Place> {
+    for_schedule(&all_places(ctx))
+}
+
+/// Whether the person may change what runs on `host`: not as a User of its
+/// shared workspace.
+fn may_change(ctx: Ctx, host: Uuid) -> bool {
+    ctx.with_vault(|v| {
+        let ws = v.workspaces.iter().find(|w| w.host(HostId(host)).is_some());
+        ws.is_none_or(|w| v.can_edit(w.id()))
+    })
+    .unwrap_or(false)
 }
 
 /// The snippets offered for `host`.
@@ -150,6 +169,7 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
                     detail.push_str(&format!(" \u{b7} last: {}", run_text(l)));
                 }
                 let (dname, edit) = (s.name.clone(), Draft::of(&s));
+                let change = may_change(ctx, s.host);
                 let shown_runs = move || {
                     runs.with(|r| match r {
                         Some((i, Ok(list))) if *i == id => Some(if list.is_empty() {
@@ -189,6 +209,7 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
                                 Box::pin(async move { server::run_schedule(&net, id).await })
                             }))>"Run now"</button>
                             <button class="secondary" on:click=move |_| show_runs(id)>"Runs"</button>
+                            {change.then(|| view! {
                             <button class="secondary" on:click=move |_| draft.set(Some(edit.clone()))>
                                 "Edit"
                             </button>
@@ -206,6 +227,7 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
                                     }))
                                 });
                             }>"Delete"</button>
+                            })}
                         </span>
                         {shown_runs}
                     </li>
@@ -216,7 +238,7 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
 
     let form = move || {
         draft.get().map(|d| {
-            let all = all_places(ctx);
+            let all = open_places(ctx);
             // A deleted host or snippet is picked again.
             let hosts: Vec<(Uuid, String)> =
                 all.iter().map(|p| (p.host.0, p.name.clone())).collect();
@@ -230,7 +252,7 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
             };
             let pick_host = move |e: leptos::ev::Event| {
                 let host = Uuid::parse_str(&event_target_value(&e)).ok();
-                let list = offered(&all_places(ctx), host);
+                let list = offered(&open_places(ctx), host);
                 draft.update(|d| {
                     if let Some(d) = d {
                         d.host = host;
@@ -311,7 +333,7 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
     };
 
     let new_schedule = move |_| {
-        let all = all_places(ctx);
+        let all = open_places(ctx);
         let first = all.iter().find(|p| !p.snippets.is_empty());
         draft.set(Some(Draft {
             host: first.map(|p| p.host.0),
@@ -322,7 +344,7 @@ pub(crate) fn ScheduledSnippets() -> impl IntoView {
         }));
     };
     // Something to choose for a new one.
-    let offers = move || all_places(ctx).iter().any(|p| !p.snippets.is_empty());
+    let offers = move || open_places(ctx).iter().any(|p| !p.snippets.is_empty());
     let no_schedules =
         move || work.with(|k| k.as_ref().is_none_or(|k| k.schedules.schedules.is_empty()));
     view! {

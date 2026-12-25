@@ -12,7 +12,10 @@ use opnterm_proto::hub::{SealedWorkspaceKey, open_workspace_key, seal_workspace_
 use opnterm_proto::server_sessions::public_key;
 use opnterm_proto::sharing::{LAST_OWNER, LAST_PRIVATE, READ_ONLY};
 use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// Someone signed in, with a private workspace and an identity key.
@@ -575,4 +578,305 @@ fn members_open_sessions_until_they_are_removed() {
     assert_eq!(w.remove(&w.ann, w.ben.id).0, 200);
     assert_eq!((running(&w.ben), running(&w.ann)), (0, 1));
     assert_eq!(start(&w.ben).0, 404);
+}
+
+// ----- What the server does by itself -----
+
+fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while !ok() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Answers every connection with what it sends.
+fn echo_server() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut c.try_clone().unwrap(), &mut &c);
+            });
+        }
+    });
+    port
+}
+
+fn echoes(port: u16) -> bool {
+    let Ok(mut c) = TcpStream::connect(("127.0.0.1", port)) else {
+        return false;
+    };
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut back = [0u8; 5];
+    c.write_all(b"hello").is_ok() && c.read_exact(&mut back).is_ok() && &back == b"hello"
+}
+
+/// Ann's Lab with a host the server signs in to, checks every second, and
+/// on which every command but the check fails when it is `false`.
+struct Work {
+    w: World,
+    host: Uuid,
+    say: Uuid,
+    _ssh: ssh_host::SshHost,
+}
+
+fn work_world(dir: &Path, ports: &str) -> Work {
+    let ssh = ssh_host::SshHost::with_replies(|c| match c {
+        "true" => ("fine\n".into(), 0),
+        "false" => (String::new(), 1),
+        _ => ("@@uptime\n100.0 1.0\n@@df\n@@end\n".into(), 0),
+    });
+    let w = world_env(
+        dir,
+        &[
+            ("OPNTERM_RELAY_ALLOW", "127.0.0.1/32"),
+            ("OPNTERM_TUNNELS_LOOPBACK_ONLY", "true"),
+            ("OPNTERM_TUNNELS_PORTS", ports),
+            ("OPNTERM_TEST_LEVEL2_TICK_SECS", "1"),
+        ],
+    );
+    let (s, at) = (&w.s, &w.ann.at);
+    w.lab.trust(s, at, ssh.port, &ssh.fingerprint);
+    let host = w.lab.ssh(s, at, ssh.port);
+    let say = w.lab.snippet(s, at, "Say", "true");
+    Work {
+        w,
+        host,
+        say,
+        _ssh: ssh,
+    }
+}
+
+impl Work {
+    fn schedule(&self, p: &Person, snippet: Uuid) -> (u16, Value) {
+        self.w.s.post_auth(
+            "/v1/server-sessions/schedules",
+            &p.at,
+            &json!({"host": self.host, "snippet": snippet,
+                    "schedule": {"every": "interval", "minutes": 60}, "enabled": true}),
+        )
+    }
+
+    fn run(&self, p: &Person, id: &str) -> (u16, Value) {
+        let path = format!("/v1/server-sessions/schedules/{id}/run");
+        self.w.s.post_auth(&path, &p.at, &json!({}))
+    }
+
+    fn runs(&self, p: &Person, id: &str) -> usize {
+        let path = format!("/v1/server-sessions/schedules/{id}/runs");
+        let (st, v) = self.w.s.get_auth(&path, &p.at);
+        assert_eq!(st, 200, "{v}");
+        v["runs"].as_array().unwrap().len()
+    }
+
+    fn tunnel(&self, p: &Person, to: &[u16]) -> (u16, Value) {
+        let to: Vec<Value> = to
+            .iter()
+            .map(|p| json!({"to_host": "127.0.0.1", "to_port": p}))
+            .collect();
+        self.w.s.put_auth(
+            &format!("/v1/server-sessions/tunnels/{}", self.host),
+            &p.at,
+            &json!({ "forwards": to }),
+        )
+    }
+
+    fn list(&self, p: &Person, what: &str) -> Vec<Value> {
+        let (st, v) = self
+            .w
+            .s
+            .get_auth(&format!("/v1/server-sessions/{what}"), &p.at);
+        assert_eq!(st, 200, "{v}");
+        v[what].as_array().unwrap().clone()
+    }
+
+    fn samples(&self, p: &Person) -> usize {
+        let path = format!("/v1/metrics/{}?since=0", self.host);
+        let (_, v) = self.w.s.get_auth(&path, &p.at);
+        v["samples"].as_array().unwrap().len()
+    }
+}
+
+#[test]
+fn a_workspaces_work_is_everyones_and_outlives_its_maker() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = work_world(dir.path(), "21410-21412");
+    let (w, ann, ben) = (&k.w, &k.w.ann, &k.w.ben);
+    let to = echo_server();
+    // Made while it was still Ann's own.
+    let (st, v) = k.tunnel(ann, &[to]);
+    assert_eq!(st, 200, "{v}");
+    let port = v["tunnels"][0]["port"].as_u64().unwrap() as u16;
+    let (st, v) = k.schedule(ann, k.say);
+    assert_eq!(st, 200, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    wait_for("the tunnel", || echoes(port));
+
+    w.join(ben, "ben", "user");
+    wait_for("the tunnel as the workspace's", || echoes(port));
+    for p in [ann, ben] {
+        assert_eq!(k.list(p, "tunnels").len(), 1);
+        assert_eq!(k.list(p, "schedules")[0]["name"], "Say");
+    }
+    // A User runs what is there, and changes nothing.
+    assert_eq!(k.run(ben, &id).0, 200);
+    wait_for("the run", || k.runs(ben, &id) == 1);
+    assert_eq!(k.runs(ann, &id), 1);
+    let path = format!("/v1/server-sessions/schedules/{id}");
+    let body = json!({"host": k.host, "snippet": k.say, "enabled": false,
+                      "schedule": {"every": "interval", "minutes": 60}});
+    for (st, v) in [
+        k.schedule(ben, k.say),
+        w.s.put_auth(&path, &ben.at, &body),
+        w.s.delete_auth(&path, &ben.at),
+        k.tunnel(ben, &[to, 1]),
+        k.tunnel(ben, &[]),
+    ] {
+        assert_eq!((st, v["message"].as_str()), (403, Some(READ_ONLY)), "{v}");
+    }
+    // An Editor does, but only with the workspace's own snippets.
+    assert_eq!(w.set_role(ann, ben.id, "editor").0, 200);
+    let own = ben.private.snippet(&w.s, &ben.at, "Mine", "true");
+    let (st, v) = k.schedule(ben, own);
+    assert_eq!(st, 400, "{v}");
+    assert_eq!(k.schedule(ben, k.say).0, 200);
+    assert_eq!(k.tunnel(ben, &[to]).0, 200);
+
+    // Ann goes: her schedule and her tunnel stay.
+    assert_eq!(w.set_role(ann, ben.id, "owner").0, 200);
+    assert_eq!(w.remove(ann, ann.id).0, 200);
+    assert_eq!(k.list(ann, "schedules").len(), 0);
+    assert_eq!(k.list(ann, "tunnels").len(), 0);
+    assert_eq!(k.run(ann, &id).0, 404);
+    assert_eq!(k.tunnel(ann, &[]).1["tunnels"], json!([]));
+    assert_eq!(k.list(ben, "schedules").len(), 2);
+    assert_eq!(k.list(ben, "tunnels").len(), 1);
+    wait_for("the tunnel without Ann", || echoes(port));
+    let past = "UPDATE scheduled_snippets SET next_run = 1 WHERE id = ?1";
+    let c = rusqlite::Connection::open(db_path(dir.path())).unwrap();
+    c.busy_timeout(Duration::from_secs(5)).unwrap();
+    c.execute(past, [&id]).unwrap();
+    wait_for("the due run", || k.runs(ben, &id) == 2);
+
+    // Deleted with the workspace.
+    assert_eq!(w.s.delete_auth(&w.path(""), &ben.at).0, 200);
+    wait_for("the tunnel to stop", || !echoes(port));
+    for t in ["server_tunnels", "scheduled_snippets", "snippet_runs"] {
+        let n: i64 = c
+            .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "{t}");
+    }
+}
+
+#[test]
+fn metrics_are_collected_once_and_seen_by_members() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = work_world(dir.path(), "21413-21413");
+    let (w, ann) = (&k.w, &k.w.ann);
+    let mut h = common::moved::host(
+        w.lab.ws,
+        "watched",
+        opnterm_core::model::Protocol::Telnet,
+        "127.0.0.1",
+        echo_server(),
+    );
+    h.settings.metrics = opnterm_core::model::Inheritable::Value(true);
+    let k = Work {
+        host: w.lab.put_host(&w.s, &ann.at, &h),
+        ..k
+    };
+    let (w, ann, ben) = (&k.w, &k.w.ann, &k.w.ben);
+    wait_for("a check", || k.samples(ann) > 0);
+    assert_eq!(k.samples(ben), 0);
+    w.join(ben, "ben", "user");
+    // With what was collected before.
+    assert!(k.samples(ben) > 0);
+    let had = k.samples(ann);
+    wait_for("the next checks", || k.samples(ann) > had);
+    let (_, v) = w.s.get_auth("/v1/metrics", &ben.at);
+    let hosts = v["hosts"].as_array().unwrap();
+    let seen = hosts.iter().any(|h| h["latest"]["host"] == json!(k.host));
+    assert!(seen, "{v}");
+    let c = rusqlite::Connection::open(db_path(dir.path())).unwrap();
+    let own = || -> i64 {
+        let sql = "SELECT COUNT(*) FROM metrics_samples WHERE workspace IS NULL";
+        c.query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    // A check that ran while she shared it may still have been hers.
+    let (hers, had) = (own(), k.samples(ann));
+    wait_for("two more checks", || k.samples(ann) > had + 1);
+    assert_eq!(own(), hers, "checked for Ann too");
+    assert_eq!(w.remove(ann, ben.id).0, 200);
+    assert_eq!(k.samples(ben), 0);
+}
+
+#[test]
+fn owners_and_editors_are_told_unless_they_say_no() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = work_world(dir.path(), "21414-21414");
+    let (w, ann, ben) = (&k.w, &k.w.ann, &k.w.ben);
+    let cleo = member(&w.s, dir.path(), "cleo", 33);
+    let bad = w.lab.snippet(&w.s, &ann.at, "Bad", "false");
+    w.join(ben, "ben", "editor");
+    w.join(&cleo, "cleo", "user");
+    let (_, v) = k.schedule(ann, bad);
+    let id = v["id"].as_str().unwrap().to_string();
+    let told = |p: &Person| w.titles(p).matches("Bad").count();
+    assert_eq!(k.run(ann, &id).0, 200);
+    wait_for("the notice", || told(ann) == 1);
+    assert_eq!((told(ben), told(&cleo)), (1, 0));
+    let muted = |p: &Person| w.members(p)["muted"].as_bool().unwrap_or(false);
+    assert!(!muted(ann));
+    let off = json!({"on": false});
+    let path = w.path("/notices");
+    assert_eq!(w.s.put_auth(&path, &ann.at, &off).0, 200);
+    assert_eq!((muted(ann), muted(ben)), (true, false));
+    wait_for("the end of the first run", || k.run(ann, &id).0 == 200);
+    wait_for("Ben's second notice", || told(ben) == 2);
+    assert_eq!(told(ann), 1);
+    let stranger = member(&w.s, dir.path(), "dora", 44);
+    assert_eq!(w.s.put_auth(&path, &stranger.at, &off).0, 404);
+}
+
+#[test]
+fn a_workspaces_schedule_is_held_by_the_servers_rules_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = work_world(dir.path(), "21415-21415");
+    let (w, ann, ben) = (&k.w, &k.w.ann, &k.w.ben);
+    w.join(ben, "ben", "editor");
+    let (_, v) = k.schedule(ben, k.say);
+    let id = v["id"].as_str().unwrap().to_string();
+    let rule = |by: &Person, owner: Option<Uuid>| {
+        let id = Uuid::new_v4();
+        let (st, v) = w.s.put_auth(
+            &format!("/v1/approvals/rules/{id}"),
+            &by.at,
+            &json!({"id": id, "name": "Hold", "on": true, "order": 0, "owner": owner,
+                    "kinds": ["schedule"], "risky_only": false, "scope": {"on": "all"},
+                    "applies_to": [], "approvers": {"admins": true, "people": []},
+                    "count": 1, "self_ok": false, "other_device": false, "wait_secs": 3600}),
+        );
+        assert_eq!(st, 200, "{v}");
+    };
+    // Ben's own rule holds what Ben does, not what the workspace does.
+    rule(ben, Some(ben.id));
+    assert_eq!(k.run(ben, &id).0, 200);
+    wait_for("the run", || k.runs(ann, &id) == 1);
+    // The server's does. Ben made it, so Ben is who asks.
+    rule(ann, None);
+    wait_for("the end of the first run", || k.run(ben, &id).0 == 200);
+    let waiting = |p: &Person| {
+        let v = w.s.get_auth("/v1/approvals/requests", &p.at).1;
+        v["requests"].as_array().unwrap().clone()
+    };
+    wait_for("the request", || waiting(ann).len() == 1);
+    assert_eq!(k.runs(ann, &id), 1);
+    let q = waiting(ann)[0]["id"].as_str().unwrap().to_string();
+    let path = format!("/v1/approvals/requests/{q}/vote");
+    let (st, v) = w.s.post_auth(&path, &ann.at, &json!({"yes": true}));
+    assert_eq!(st, 200, "{v}");
+    wait_for("the approved run", || k.runs(ann, &id) == 2);
 }

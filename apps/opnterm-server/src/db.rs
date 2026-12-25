@@ -734,6 +734,95 @@ CREATE TABLE workspace_log (
 );
 CREATE INDEX workspace_log_workspace ON workspace_log(workspace, id);
 ",
+    // 29: tunnels, schedules and metrics belong to an account or to a shared
+    // workspace; `whose` names either (`sessions::whose`). A schedule keeps
+    // who made it, to ask for approvals. `muted`: this member gets no
+    // notices of the workspace's work. The tables are made again for the
+    // nullable `user_id`, with the runs put aside as in 26.
+    "
+ALTER TABLE workspace_members ADD COLUMN muted INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE snippet_runs_keep AS SELECT * FROM snippet_runs;
+DROP TABLE snippet_runs;
+CREATE TABLE scheduled_snippets_new (
+    id TEXT PRIMARY KEY,
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+    workspace BLOB REFERENCES shared_workspaces(id) ON DELETE CASCADE,
+    whose TEXT NOT NULL GENERATED ALWAYS AS
+        (COALESCE(user_id, 'ws:' || lower(hex(workspace)))) VIRTUAL,
+    made_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+    host TEXT NOT NULL,
+    snippet BLOB,
+    name TEXT NOT NULL,
+    body BLOB NOT NULL,
+    key_fp TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    next_run INTEGER,
+    created INTEGER NOT NULL,
+    off_reason TEXT,
+    CHECK ((user_id IS NULL) != (workspace IS NULL))
+);
+INSERT INTO scheduled_snippets_new
+    (id, user_id, made_by, host, snippet, name, body, key_fp, schedule, enabled, next_run,
+     created, off_reason)
+    SELECT id, user_id, user_id, host, snippet, name, body, key_fp, schedule, enabled, next_run,
+           created, off_reason
+    FROM scheduled_snippets;
+DROP TABLE scheduled_snippets;
+ALTER TABLE scheduled_snippets_new RENAME TO scheduled_snippets;
+CREATE INDEX scheduled_snippets_due ON scheduled_snippets(enabled, next_run);
+CREATE INDEX scheduled_snippets_whose ON scheduled_snippets(whose);
+CREATE TABLE snippet_runs (
+    id TEXT PRIMARY KEY,
+    schedule_id TEXT NOT NULL REFERENCES scheduled_snippets(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    exit INTEGER,
+    error TEXT,
+    output BLOB NOT NULL,
+    key_fp TEXT NOT NULL,
+    truncated INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO snippet_runs
+    (id, schedule_id, at, duration_ms, exit, error, output, key_fp, truncated)
+    SELECT id, schedule_id, at, duration_ms, exit, error, output, key_fp, truncated
+    FROM snippet_runs_keep;
+DROP TABLE snippet_runs_keep;
+CREATE INDEX snippet_runs_schedule ON snippet_runs(schedule_id, at);
+CREATE TABLE server_tunnels_new (
+    id TEXT PRIMARY KEY,
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+    workspace BLOB REFERENCES shared_workspaces(id) ON DELETE CASCADE,
+    whose TEXT NOT NULL GENERATED ALWAYS AS
+        (COALESCE(user_id, 'ws:' || lower(hex(workspace)))) VIRTUAL,
+    host TEXT NOT NULL,
+    to_host TEXT NOT NULL,
+    to_port INTEGER NOT NULL,
+    port INTEGER NOT NULL UNIQUE,
+    published INTEGER NOT NULL DEFAULT 0,
+    CHECK ((user_id IS NULL) != (workspace IS NULL))
+);
+INSERT INTO server_tunnels_new (id, user_id, host, to_host, to_port, port, published)
+    SELECT id, user_id, host, to_host, to_port, port, published FROM server_tunnels;
+DROP TABLE server_tunnels;
+ALTER TABLE server_tunnels_new RENAME TO server_tunnels;
+CREATE INDEX server_tunnels_host ON server_tunnels(whose, host);
+CREATE TABLE metrics_samples_new (
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+    workspace BLOB REFERENCES shared_workspaces(id) ON DELETE CASCADE,
+    whose TEXT NOT NULL GENERATED ALWAYS AS
+        (COALESCE(user_id, 'ws:' || lower(hex(workspace)))) VIRTUAL,
+    host TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    sample TEXT NOT NULL,
+    CHECK ((user_id IS NULL) != (workspace IS NULL))
+);
+INSERT INTO metrics_samples_new (user_id, host, at_ms, sample)
+    SELECT user_id, host, at_ms, sample FROM metrics_samples;
+DROP TABLE metrics_samples;
+ALTER TABLE metrics_samples_new RENAME TO metrics_samples;
+CREATE INDEX metrics_samples_host ON metrics_samples(whose, host, at_ms);
+",
 ];
 
 /// The newest schema version this server knows.

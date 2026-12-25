@@ -328,20 +328,23 @@ impl WorkspacesPane {
             } else {
                 "Tunnels\u{2026}"
             };
-            let act = div().flex().flex_row().justify_end().w(px(ACT_W)).child(
-                small_i(("host-tunnels", i), label, ButtonKind::Secondary, theme).on_click(
-                    cx.listener(move |this, _, _, cx| {
-                        let (data, on_saved, live, name) =
-                            (data.clone(), on_saved.clone(), live.clone(), name.clone());
-                        let view = cx.new(|cx| {
-                            crate::server_tunnels::ServerTunnelsDialog::new(
-                                data, ws, host, name, live, on_saved, cx,
-                            )
-                        });
-                        this.show(view, cx);
-                    }),
-                ),
-            );
+            let act = div().flex().flex_row().justify_end().w(px(ACT_W));
+            let act = act.when(r.can_edit, |d| {
+                d.child(
+                    small_i(("host-tunnels", i), label, ButtonKind::Secondary, theme).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let (data, on_saved, live, name) =
+                                (data.clone(), on_saved.clone(), live.clone(), name.clone());
+                            let view = cx.new(|cx| {
+                                crate::server_tunnels::ServerTunnelsDialog::new(
+                                    data, ws, host, name, live, on_saved, cx,
+                                )
+                            });
+                            this.show(view, cx);
+                        }),
+                    ),
+                )
+            });
             let status = tunnel_label(&r).map(|(l, warn)| {
                 pill(
                     l,

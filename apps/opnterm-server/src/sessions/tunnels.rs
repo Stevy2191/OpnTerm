@@ -26,11 +26,12 @@ use opnterm_proto::level2::{
     MAX_TUNNEL_FORWARDS, PublishRequest, Tunnel, TunnelForward, TunnelList, TunnelRequest,
     TunnelState,
 };
+use opnterm_proto::sharing::Role;
 use opnterm_ssh::forward::{ChannelOpener, Forwards};
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
-use super::permitted;
+use super::whose::{self, Whose};
 use super::work::{self, Mark, WorkError};
 use crate::api::{AdminUser, ApiJson, AuthUser, State};
 use crate::config::SessionsConfig;
@@ -67,7 +68,7 @@ impl Drop for Runner {
 #[derive(Clone, Debug)]
 struct Row {
     id: Uuid,
-    user: String,
+    whose: Whose,
     host: Uuid,
     to_host: String,
     to_port: u16,
@@ -79,7 +80,7 @@ struct Row {
 /// The tunnels running now, and how each is doing.
 pub struct Tunnels {
     config: SessionsConfig,
-    runners: Mutex<HashMap<(String, Uuid), Runner>>,
+    runners: Mutex<HashMap<(Whose, Uuid), Runner>>,
     status: Arc<Mutex<HashMap<Uuid, Live>>>,
 }
 
@@ -94,9 +95,9 @@ impl Tunnels {
 
     /// (Re)starts the tunnels of `host` from the database: after they
     /// changed, or one was published.
-    pub async fn refresh(&self, state: &State, uid: &str, host: Uuid) {
-        self.stop_host(uid, host);
-        let rows = match rows_of(state, Some((uid, host))).await {
+    pub(crate) async fn refresh(&self, state: &State, whose: &Whose, host: Uuid) {
+        self.stop_host(whose, host);
+        let rows = match rows_of(state, Some((whose, host))).await {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!("tunnels: {e}");
@@ -121,25 +122,25 @@ impl Tunnels {
         }
         let task = tokio::spawn(run(
             state.clone(),
-            uid.to_string(),
+            whose.clone(),
             host,
             rows,
             self.status.clone(),
             self.config.tunnels_loopback,
         ));
-        lock(&self.runners).insert((uid.to_string(), host), Runner(task));
+        lock(&self.runners).insert((whose.clone(), host), Runner(task));
     }
 
-    fn running(&self, uid: &str, host: Uuid) -> bool {
-        lock(&self.runners).contains_key(&(uid.to_string(), host))
+    fn running(&self, whose: &Whose, host: Uuid) -> bool {
+        lock(&self.runners).contains_key(&(whose.clone(), host))
     }
 
-    pub fn stop_host(&self, uid: &str, host: Uuid) {
-        lock(&self.runners).remove(&(uid.to_string(), host));
+    fn stop_host(&self, whose: &Whose, host: Uuid) {
+        lock(&self.runners).remove(&(whose.clone(), host));
     }
 
-    pub fn stop_user(&self, uid: &str) {
-        lock(&self.runners).retain(|(u, _), _| u != uid);
+    pub(crate) fn stop(&self, whose: &Whose) {
+        lock(&self.runners).retain(|(w, _), _| w != whose);
     }
 
     fn live(&self, id: Uuid) -> Live {
@@ -175,35 +176,41 @@ impl Tunnels {
     }
 }
 
-/// Starts the tunnels of every moved account that may use server sessions
-/// (the server started, or an admin turned them on). What runs stays as it
+/// Starts the tunnels of every moved account and every shared workspace (the
+/// server started). What runs stays as it
 /// is.
 pub async fn start_all(state: &State) {
-    match open::moved_accounts(state).await {
+    match whose::all(state).await {
         Ok(all) => {
-            for uid in all {
-                start_user(state, &uid).await;
+            for whose in all {
+                start(state, &whose).await;
             }
         }
         Err(e) => tracing::warn!("tunnels: {e}"),
     }
 }
 
-/// [`start_all`] for one account.
-pub async fn start_user(state: &State, uid: &str) {
-    if open::require_moved(state, uid).await.is_err()
-        || !permitted(state, uid).await.unwrap_or(false)
+/// [`start_all`] for one account or shared workspace.
+pub(crate) async fn start(state: &State, whose: &Whose) {
+    if let Whose::Account(uid) = whose
+        && open::require_moved(state, uid).await.is_err()
     {
+        return;
+    }
+    if !whose::permitted(state, whose).await.unwrap_or(false) {
         return;
     }
     let rows = match rows_of(state, None).await {
         Ok(r) => r,
         Err(e) => return tracing::warn!("tunnels: {e}"),
     };
-    let mine = rows.into_iter().filter(|r| r.user == uid).map(|r| r.host);
+    let mine = rows
+        .into_iter()
+        .filter(|r| r.whose == *whose)
+        .map(|r| r.host);
     for host in mine.collect::<HashSet<Uuid>>() {
-        if !state.tunnels.running(uid, host) {
-            state.tunnels.refresh(state, uid, host).await;
+        if !state.tunnels.running(whose, host) {
+            state.tunnels.refresh(state, whose, host).await;
         }
     }
 }
@@ -229,7 +236,7 @@ fn fail_all(status: &Mutex<HashMap<Uuid, Live>>, rows: &[Row], why: &str) {
 /// Keeps a host's tunnels running until stopped.
 async fn run(
     state: State,
-    uid: String,
+    whose: Whose,
     host: Uuid,
     rows: Vec<Row>,
     status: Arc<Mutex<HashMap<Uuid, Live>>>,
@@ -249,8 +256,8 @@ async fn run(
         .collect();
     let mut wait = RETRY_FIRST;
     loop {
-        let tried = mark(&state, &uid, host).await;
-        match work::ssh(&state, &uid, host).await {
+        let tried = mark(&state, &whose, host).await;
+        match work::ssh(&state, &whose, host).await {
             Err(e) => {
                 fail_all(&status, &rows, &e.text());
                 if !matches!(e, WorkError::Host(_)) {
@@ -293,7 +300,7 @@ async fn run(
                             fail_all(&status, &rows, &format!("the connection closed: {why}"));
                             break;
                         }
-                        _ = look.tick() => match work::ready(&state, &uid, host).await {
+                        _ = look.tick() => match work::ready(&state, &whose, host).await {
                             Ok(r) if r.mark == now => {}
                             Ok(_) => {
                                 fail_all(&status, &rows, "the host was changed: connecting again");
@@ -318,7 +325,7 @@ async fn run(
         let until = tokio::time::Instant::now() + wait;
         while tokio::time::Instant::now() < until {
             tokio::time::sleep(work::tick(LOOK).min(wait)).await;
-            if mark(&state, &uid, host).await != tried {
+            if mark(&state, &whose, host).await != tried {
                 wait = RETRY_FIRST;
                 break;
             }
@@ -328,48 +335,53 @@ async fn run(
 }
 
 /// How `host` is reached now; `None`: the server can't.
-async fn mark(state: &State, uid: &str, host: Uuid) -> Option<Mark> {
-    work::ready(state, uid, host).await.ok().map(|r| r.mark)
+async fn mark(state: &State, whose: &Whose, host: Uuid) -> Option<Mark> {
+    work::ready(state, whose, host).await.ok().map(|r| r.mark)
 }
 
-async fn rows_of(state: &State, of: Option<(&str, Uuid)>) -> Result<Vec<Row>, AppError> {
-    let of = of.map(|(u, h)| (u.to_string(), h.to_string()));
+async fn rows_of(state: &State, of: Option<(&Whose, Uuid)>) -> Result<Vec<Row>, AppError> {
+    let of = of.map(|(w, h)| (w.key(), h.to_string()));
     state
         .db
         .call(move |c| {
-            let sql = "SELECT t.id, t.user_id, t.host, t.to_host, t.to_port, t.port,
-                       t.published, u.email
-                       FROM server_tunnels t JOIN users u ON u.id = t.user_id";
+            let sql = "SELECT t.id, t.user_id, t.workspace, t.host, t.to_host, t.to_port,
+                       t.port, t.published, u.email
+                       FROM server_tunnels t LEFT JOIN users u ON u.id = t.user_id";
             let mut out = Vec::new();
             let mut push = |r: &rusqlite::Row<'_>| -> rusqlite::Result<()> {
                 let id: String = r.get(0)?;
-                let host: String = r.get(2)?;
-                if let (Ok(id), Ok(host)) = (Uuid::parse_str(&id), Uuid::parse_str(&host)) {
+                let whose = Whose::from_row(r, 1)?;
+                let host: String = r.get(3)?;
+                if let (Ok(id), Some(whose), Ok(host)) =
+                    (Uuid::parse_str(&id), whose, Uuid::parse_str(&host))
+                {
                     out.push(Row {
                         id,
-                        user: r.get(1)?,
+                        whose,
                         host,
-                        to_host: r.get(3)?,
-                        to_port: r.get(4)?,
-                        port: r.get(5)?,
-                        published: r.get(6)?,
-                        email: r.get(7)?,
+                        to_host: r.get(4)?,
+                        to_port: r.get(5)?,
+                        port: r.get(6)?,
+                        published: r.get(7)?,
+                        email: r.get(8)?,
                     });
                 }
                 Ok(())
             };
             match of {
-                Some((u, h)) => {
+                Some((w, h)) => {
                     let mut st = c.prepare(&format!(
-                        "{sql} WHERE t.user_id = ?1 AND t.host = ?2 ORDER BY t.port"
+                        "{sql} WHERE t.whose = ?1 AND t.host = ?2 ORDER BY t.port"
                     ))?;
-                    let mut rows = st.query(params![u, h])?;
+                    let mut rows = st.query(params![w, h])?;
                     while let Some(r) = rows.next()? {
                         push(r)?;
                     }
                 }
                 None => {
-                    let mut st = c.prepare(&format!("{sql} ORDER BY u.email, t.port"))?;
+                    let mut st = c.prepare(&format!(
+                        "{sql} ORDER BY u.email IS NULL, u.email, t.whose, t.port"
+                    ))?;
                     let mut rows = st.query([])?;
                     while let Some(r) = rows.next()? {
                         push(r)?;
@@ -406,16 +418,22 @@ fn check(f: &TunnelForward) -> Result<(), AppError> {
     Ok(())
 }
 
-/// `GET /v1/server-sessions/tunnels`.
+/// `GET /v1/server-sessions/tunnels`: the account's, and those of the
+/// shared workspaces it is in.
 pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<TunnelList>, AppError> {
     open::require_moved(&state, &user.uid).await?;
     let rows = rows_of(&state, None).await?;
-    let mine = rows.into_iter().filter(|r| r.user == user.uid).collect();
+    let seen = whose::seen_by(&state, &user.uid).await?;
+    let mine = rows
+        .into_iter()
+        .filter(|r| seen.contains(&r.whose))
+        .collect();
     Ok(Json(state.tunnels.list(mine, false)))
 }
 
 /// `PUT /v1/server-sessions/tunnels/{host}`: the host's forwards. Ports of
-/// forwards that stay are kept.
+/// forwards that stay are kept. A shared workspace's are for its Owners
+/// and Editors.
 pub async fn put(
     S(state): S<State>,
     user: AuthUser,
@@ -426,12 +444,15 @@ pub async fn put(
     super::allowed(&state, &user.uid).await?;
     open::require_moved(&state, &user.uid).await?;
     // A deleted host's tunnels can still be removed.
-    if !req.forwards.is_empty() {
-        let (_, h) = open::host(&state, &user.uid, host).await?;
+    let whose = if req.forwards.is_empty() {
+        whose_tunnels(&state, &user.uid, host).await?
+    } else {
+        let (whose, _, h) = whose::of_host(&state, &user.uid, host).await?;
         if h.protocol != Protocol::Ssh {
             return Err(AppError::bad_request("tunnels go through SSH hosts"));
         }
-    }
+        whose
+    };
     if req.forwards.len() > MAX_TUNNEL_FORWARDS {
         return Err(AppError::bad_request("at most 16 tunnels per host"));
     }
@@ -448,16 +469,19 @@ pub async fn put(
     }
     let range = state.tunnels.config.tunnel_ports;
     let approval = req.approval;
-    let (uid, h) = (user.uid.clone(), host.to_string());
+    let (uid, h, of) = (user.uid.clone(), host.to_string(), whose.clone());
     state
         .db
         .call(move |c| {
             let tx = c.transaction()?;
+            of.need(&tx, &uid, Role::Editor)?;
             let mut st = tx.prepare(
-                "SELECT id, to_host, to_port FROM server_tunnels WHERE user_id = ?1 AND host = ?2",
+                "SELECT id, to_host, to_port FROM server_tunnels WHERE whose = ?1 AND host = ?2",
             )?;
             let have: Vec<(String, String, u16)> = st
-                .query_map(params![uid, h], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .query_map(params![of.key(), h], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
                 .collect::<Result<_, _>>()?;
             drop(st);
             // Starting a tunnel may need an approval (#110); removing
@@ -497,12 +521,15 @@ pub async fn put(
                     "the server has no free tunnel port",
                 ))?;
                 used.insert(port);
+                let (user, ws) = of.columns();
                 tx.execute(
-                    "INSERT INTO server_tunnels (id, user_id, host, to_host, to_port, port)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO server_tunnels
+                     (id, user_id, workspace, host, to_host, to_port, port)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
                         Uuid::new_v4().to_string(),
-                        uid,
+                        user,
+                        ws,
                         h,
                         w.to_host,
                         w.to_port,
@@ -514,12 +541,24 @@ pub async fn put(
             Ok(())
         })
         .await?;
-    state.tunnels.refresh(&state, &user.uid, host).await;
+    state.tunnels.refresh(&state, &whose, host).await;
     tracing::info!("tunnels set for a host");
     list(S(state), user).await
 }
 
-/// `GET /v1/admin/tunnels`: every account's.
+/// Whose the tunnels through `host` are that `uid` may see; the account's
+/// when there are none.
+async fn whose_tunnels(state: &State, uid: &str, host: Uuid) -> Result<Whose, AppError> {
+    let rows = rows_of(state, None).await?;
+    let seen = whose::seen_by(state, uid).await?;
+    Ok(rows
+        .into_iter()
+        .find(|r| r.host == host && seen.contains(&r.whose))
+        .map_or_else(|| Whose::Account(uid.into()), |r| r.whose))
+}
+
+/// `GET /v1/admin/tunnels`: every account's and shared workspace's (which
+/// one is not said).
 pub async fn admin_list(
     S(state): S<State>,
     _admin: AdminUser,
@@ -545,18 +584,18 @@ pub async fn admin_publish(
     } else {
         config.tunnel_ports
     };
-    let (user, host): (String, String) = state
+    let (whose, host): (Option<Whose>, String) = state
         .db
         .call(move |c| {
             let tx = c.transaction()?;
-            let row: Option<(String, String, bool)> = tx
+            let row: Option<(Option<Whose>, String, bool)> = tx
                 .query_row(
-                    "SELECT user_id, host, published FROM server_tunnels WHERE id = ?1",
+                    "SELECT user_id, workspace, host, published FROM server_tunnels WHERE id = ?1",
                     [id.to_string()],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((Whose::from_row(r, 0)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            let (user, host, published) = row.ok_or(AppError::code(ErrorCode::NotFound))?;
+            let (whose, host, published) = row.ok_or(AppError::code(ErrorCode::NotFound))?;
             if published != req.published {
                 let used = used_ports(&tx)?;
                 let port = free_port(range, &used).ok_or(AppError::Api(
@@ -569,11 +608,11 @@ pub async fn admin_publish(
                 )?;
             }
             tx.commit()?;
-            Ok((user, host))
+            Ok((whose, host))
         })
         .await?;
-    if let Ok(h) = Uuid::parse_str(&host) {
-        state.tunnels.refresh(&state, &user, h).await;
+    if let (Some(whose), Ok(h)) = (whose, Uuid::parse_str(&host)) {
+        state.tunnels.refresh(&state, &whose, h).await;
     }
     tracing::info!(
         "a tunnel was {} by an admin",

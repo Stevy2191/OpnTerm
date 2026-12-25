@@ -121,12 +121,14 @@ pub(crate) fn TunnelsOnServer() -> impl IntoView {
                         <td class="labels">{labels}</td>
                         <td class="muted">{tunnels_text(r.tunnels)}</td>
                         <td class="act">
-                            <button
-                                class="secondary"
-                                on:click=move |_| tunnels_for.set(Some((host, tname.clone())))
-                            >
-                                {if r.tunnels == 0 { "Add tunnel" } else { "Tunnels" }}
-                            </button>
+                            {r.can_edit.then(|| view! {
+                                <button
+                                    class="secondary"
+                                    on:click=move |_| tunnels_for.set(Some((host, tname.clone())))
+                                >
+                                    {if r.tunnels == 0 { "Add tunnel" } else { "Tunnels" }}
+                                </button>
+                            })}
                         </td>
                     </tr>
                 }

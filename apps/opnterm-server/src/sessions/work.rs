@@ -17,6 +17,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::connect::{self, Failure, OPEN_TIMEOUT};
+use super::whose::Whose;
 use crate::api::State;
 use crate::error::AppError;
 use crate::hub::open;
@@ -93,17 +94,20 @@ pub(crate) struct Ready {
     host: Host,
 }
 
-/// Works out how to reach `host` of account `uid`.
-pub(crate) async fn ready(state: &State, uid: &str, host: Uuid) -> Result<Ready, WorkError> {
-    if !super::permitted(state, uid).await.map_err(refused)? {
+/// Works out how to reach `host` for the work of `whose`.
+pub(crate) async fn ready(state: &State, whose: &Whose, host: Uuid) -> Result<Ready, WorkError> {
+    if !super::whose::permitted(state, whose)
+        .await
+        .map_err(refused)?
+    {
         return Err(WorkError::Refused(
             "server sessions are not on for your account on this server".into(),
         ));
     }
-    let (w, h) = match open::host(state, uid, host).await {
+    let (w, h) = match open::host_of(state, whose, host).await {
         Ok(found) => found,
         Err(e @ AppError::Api(ErrorCode::NotFound, _)) => {
-            return Err(match open::deleted(state, uid, host).await {
+            return Err(match open::deleted(state, whose, host).await {
                 Ok(true) => WorkError::Deleted,
                 _ => refused(e),
             });
@@ -121,29 +125,29 @@ pub(crate) async fn ready(state: &State, uid: &str, host: Uuid) -> Result<Ready,
     })
 }
 
-/// An SSH connection to `host` of account `uid`, signed in with its own
+/// An SSH connection to `host` for the work of `whose`, signed in with its own
 /// login (which is dropped once signed in). A host key nobody trusted yet
 /// ends it, with one notice until it is trusted.
 pub(crate) async fn ssh(
     state: &State,
-    uid: &str,
+    whose: &Whose,
     host: Uuid,
 ) -> Result<(Arc<SshClient>, Mark), WorkError> {
-    let ready = ready(state, uid, host).await?;
-    ssh_to(state, uid, ready).await
+    let ready = ready(state, whose, host).await?;
+    ssh_to(state, whose, ready).await
 }
 
 /// [`ssh`] to a host already worked out.
 pub(crate) async fn ssh_to(
     state: &State,
-    uid: &str,
+    whose: &Whose,
     ready: Ready,
 ) -> Result<(Arc<SshClient>, Mark), WorkError> {
     let Ready { target, mark, host } = ready;
     if target.protocol != Protocol::Ssh {
         return Err(WorkError::Refused("this needs an SSH host".into()));
     }
-    let addrs = super::live::route(state, uid, host.id.0, &target)
+    let addrs = super::live::route(state, whose, host.id.0, &target)
         .await
         .map_err(refused)?;
     let opened = tokio::time::timeout(
@@ -160,8 +164,8 @@ pub(crate) async fn ssh_to(
     .unwrap_or_else(|_| Err(Failure::Failed("connecting took too long".into())))
     .map_err(WorkError::Host);
     match &opened {
-        Err(e) if e.host_key() => crate::notify::host_key(state, uid, &host, false).await,
-        Ok(_) => crate::notify::host_key(state, uid, &host, true).await,
+        Err(e) if e.host_key() => crate::notify::host_key(state, whose, &host, false).await,
+        Ok(_) => crate::notify::host_key(state, whose, &host, true).await,
         Err(_) => {}
     }
     let client = opened?

@@ -36,6 +36,7 @@ use uuid::Uuid;
 use crate::api::{AdminUser, ApiJson, AuthUser, State};
 use crate::error::AppError;
 use crate::notify::{self, About, now_ms};
+use crate::sessions::whose::Whose;
 
 /// An identity's public key, and its private key sealed by the account key.
 const PUBLIC_LEN: usize = 32;
@@ -1301,7 +1302,7 @@ pub async fn vote(
                 if q.by_server
                     && let (Some(s), Some(h)) = (&q.schedule_id, &q.host)
                 {
-                    run = Some((q.user_id.clone(), uuid(s)?, uuid(h)?));
+                    run = Some((uuid(s)?, uuid(h)?));
                 }
             } else {
                 tx.execute(
@@ -1316,8 +1317,8 @@ pub async fn vote(
         })
         .await?;
     notify::wake(&st);
-    if let Some((uid, schedule, host)) = run {
-        crate::sessions::schedules::start_now(&st, &uid, schedule, host);
+    if let Some((schedule, host)) = run {
+        crate::sessions::schedules::start_now(&st, schedule, host).await;
     }
     Ok(Json(out))
 }
@@ -1491,7 +1492,42 @@ pub(crate) fn holding(
     risky: bool,
 ) -> Result<Option<Rule>, AppError> {
     let held = held_rules(c, uid, &host.to_string())?;
-    Ok(rules_for(c, uid)?.into_iter().find(|r| {
+    let rules = rules_for(c, uid)?;
+    Ok(first_holding(rules, uid, &held, kind, risky))
+}
+
+/// [`holding`] for a scheduled run of `whose`, which `asker` made. A shared
+/// workspace's own work is held by the server's rules only, those any
+/// member's apps matched to the host; a personal rule holds only what its
+/// person does.
+fn holding_run(
+    c: &Connection,
+    whose: &Whose,
+    asker: &str,
+    host: Uuid,
+) -> Result<Option<Rule>, AppError> {
+    let kind = ActionKind::Schedule;
+    let Whose::Shared(ws) = whose else {
+        return holding(c, asker, host, kind, false);
+    };
+    let mut held = Vec::new();
+    let mut st = c.prepare("SELECT user_id FROM workspace_members WHERE workspace = ?1")?;
+    for uid in st.query_map([&ws.as_bytes()[..]], |r| r.get::<_, String>(0))? {
+        held.extend(held_rules(c, &uid?, &host.to_string())?);
+    }
+    let mut rules = rules_for(c, asker)?;
+    rules.retain(Rule::is_server);
+    Ok(first_holding(rules, asker, &held, kind, false))
+}
+
+fn first_holding(
+    rules: Vec<Rule>,
+    uid: &str,
+    held: &[Uuid],
+    kind: ActionKind,
+    risky: bool,
+) -> Option<Rule> {
+    rules.into_iter().find(|r| {
         r.on && applies(r, uid)
             && holds_kind(r, kind, risky)
             && match r.scope {
@@ -1499,7 +1535,7 @@ pub(crate) fn holding(
                 Scope::Other => false,
                 _ => held.contains(&r.id),
             }
-    }))
+    })
 }
 
 /// For an action the server does on `host` that a rule may hold: `Ok` when
@@ -1618,14 +1654,20 @@ pub(crate) enum Gate {
 
 /// Before a scheduled run that does `details`: runs it when no rule
 /// holds it or an approved request lets it; else makes a request (one at a
-/// time per schedule), sealed to the owner and each approver.
-pub(crate) async fn schedule_gate(state: &State, uid: &str, details: ServerDetails) -> Gate {
+/// time per schedule), sealed to `uid`, who asks, and each approver.
+pub(crate) async fn schedule_gate(
+    state: &State,
+    whose: &Whose,
+    uid: &str,
+    details: ServerDetails,
+) -> Gate {
+    let whose = whose.clone();
     let (u, s, host) = (uid.to_string(), details.schedule.to_string(), details.host);
     let found = state
         .db
         .call(move |c| {
             expire(c)?;
-            let Some(rule) = holding(c, &u, host, ActionKind::Schedule, false)? else {
+            let Some(rule) = holding_run(c, &whose, &u, host)? else {
                 return Ok(None);
             };
             let open: Option<(String, String, Option<String>)> = c

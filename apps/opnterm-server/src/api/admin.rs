@@ -4,6 +4,7 @@
 use super::auth::revoke_sessions;
 use super::{AdminUser, ApiJson, State};
 use crate::crypto::{hash_token, new_token};
+use crate::sessions::whose::Whose;
 use crate::{db, error::AppError, now};
 use axum::Json;
 use axum::extract::{Path, State as S};
@@ -310,11 +311,11 @@ pub async fn set_disabled(
         .await?;
     if disabled {
         state.live.end_user(&uid, "the account was disabled");
-        state.tunnels.stop_user(&uid);
+        state.tunnels.stop(&Whose::Account(uid.clone()));
         state.monitor.forget_user(&uid);
         crate::discovery::forget_user(&state, &uid);
     } else {
-        crate::sessions::tunnels::start_user(&state, &uid).await;
+        crate::sessions::tunnels::start(&state, &Whose::Account(uid)).await;
     }
     tracing::info!("account {}", if disabled { "disabled" } else { "enabled" });
     Ok(Json(Empty {}))

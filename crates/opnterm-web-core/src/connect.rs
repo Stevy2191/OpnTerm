@@ -428,8 +428,8 @@ pub fn cannot_run(ws: &WorkspaceView, host: &Host) -> Option<String> {
 }
 
 /// Where the server can run which snippets of `ws`.
-pub fn places(ws: &WorkspaceView) -> Vec<opnterm_core::server_work::Place> {
-    opnterm_core::server_work::places(&ws.snapshot(), ws.workspace_ref())
+pub fn places(ws: &WorkspaceView, can_edit: bool) -> Vec<opnterm_core::server_work::Place> {
+    opnterm_core::server_work::places(&ws.snapshot(), ws.workspace_ref(), can_edit)
 }
 
 #[cfg(test)]

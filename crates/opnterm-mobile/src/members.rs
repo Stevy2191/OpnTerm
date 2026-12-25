@@ -27,6 +27,12 @@ pub struct MembersInfo {
     /// Whether the person may invite, remove and change roles.
     pub can_manage: bool,
     pub can_leave: bool,
+    /// Whether the person gets notices about its hosts and schedules;
+    /// `None`: a User, who gets none.
+    pub notices: Option<bool>,
+    /// The switch's label and what it does.
+    pub notices_label: String,
+    pub notices_note: String,
     /// Delete it for everyone.
     pub can_delete: bool,
 }
@@ -66,6 +72,7 @@ pub enum MembersAct {
     Remove { member_id: String },
     Leave,
     Delete,
+    Notices { on: bool },
 }
 
 /// A question to ask before a [`MembersAct`].
@@ -119,6 +126,7 @@ fn act_of(act: &MembersAct, me: AccountId) -> Result<Act, MobileError> {
         MembersAct::Remove { member_id } => Act::Remove(uuid(member_id)?),
         MembersAct::Leave => Act::Remove(me.0),
         MembersAct::Delete => Act::Delete,
+        MembersAct::Notices { on } => Act::Notices(*on),
     })
 }
 
@@ -165,6 +173,9 @@ fn info(p: &MembersPage, me: Uuid) -> MembersInfo {
             .collect(),
         can_manage: manage,
         can_leave: p.shared && p.may_go(me),
+        notices: p.notices,
+        notices_label: members::NOTICES.into(),
+        notices_note: members::NOTICES_NOTE.into(),
         can_delete: p.shared && manage,
     }
 }
