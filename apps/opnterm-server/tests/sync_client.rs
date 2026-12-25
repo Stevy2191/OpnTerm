@@ -1376,9 +1376,8 @@ fn the_web_page_follows_a_shared_workspace() {
         let SignInStep::Done(mut web) = step else {
             panic!("expected to be signed in")
         };
-        // The second one stores the key it got.
         web.sync().await.unwrap();
-        web.sync().await.unwrap();
+        assert_eq!(web.unsynced(), 0, "the key it got is stored too");
         assert_eq!(web.view().workspaces.len(), 2);
         assert_eq!(web.view().role(lab), Role::Editor);
         let mut h = a.hosts(lab)[1].clone();

@@ -579,6 +579,17 @@ impl<T: Transport> WebAccount<T> {
     /// older data (an update undone, a backup restored) is followed without
     /// asking: this page is that server's own, and keeps nothing it lacks.
     pub async fn sync(&mut self) -> Result<RoundReport, SyncError> {
+        let before = self.cache.pending.len();
+        let mut report = self.sync_once().await?;
+        // A key it fetched for a shared workspace, to store for the
+        // account's other devices.
+        if before == 0 && !self.cache.pending.is_empty() && !self.is_locked() {
+            report.add(self.sync_once().await?);
+        }
+        Ok(report)
+    }
+
+    async fn sync_once(&mut self) -> Result<RoundReport, SyncError> {
         let (shared, follow) = match self.list_shared(false).await {
             Err(SyncError::ServerWentBack { .. }) => (self.list_shared(true).await?, true),
             r => (r?, false),
