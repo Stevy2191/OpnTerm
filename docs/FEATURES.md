@@ -880,7 +880,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   here too). Tap a folder to open it and a file to save it on the phone; long-press for
   Rename and Delete; **Upload** copies a file from the phone into the folder shown, and
   **New folder** makes one. Copies show their progress and can be cancelled.
-- **Edit files in OpnTerm** (desktop): double-click a server file, or select it and press
+- **Edit files in OpnTerm** (desktop and web page): double-click a server file, or select it and press
   **Edit**, to open it in an editor tab. The tab moves, splits and sits beside a terminal
   like any other. It has line numbers, colours for scripts and config files, undo and
   redo, find (⌘F, ⌘G; Ctrl on Windows and Linux) and an indent that follows the file; ⌘S
@@ -890,8 +890,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   saved. A file only root may read or change is opened and saved with sudo, using the
   host's saved sudo password (About), or none if sudo asks for none. Files over 5 MB,
   files that are not text and lines over 20,000 characters are not edited here: OpnTerm
-  offers to open them in another app or download them.
-- **Open in another app**: right-click a server file to open it in its app on your
+  offers to open them in another app (desktop) or download them. On the web page,
+  refreshing or leaving also asks first, and the files that were open are offered again.
+- **Open in another app** (desktop): right-click a server file to open it in its app on your
   computer instead. Every save uploads it back to the server, with the same question when
   someone else changed it. The copy lives in a private temporary folder and is removed
   when you stop editing or close the tab.

@@ -17,6 +17,8 @@ pub enum Tool {
     Services,
     Docker,
     Tmux,
+    /// The editor of [`SavedTab::file`] (#157).
+    Editor,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -31,6 +33,9 @@ pub struct SavedTab {
     pub run: Option<String>,
     /// Its session on the server: attached to again while it runs.
     pub server: Option<Uuid>,
+    /// The server file it edits.
+    #[serde(default)]
+    pub file: Option<String>,
     /// The host tab it is a tool of, by its place in the list.
     pub parent: Option<usize>,
 }
@@ -63,7 +68,7 @@ pub fn offer(tabs: &[&SavedTab]) -> String {
         .iter()
         .take(NAMED)
         .map(|t| match t.tool {
-            Tool::Terminal | Tool::Tmux => t.title.clone(),
+            Tool::Terminal | Tool::Tmux | Tool::Editor => t.title.clone(),
             Tool::Files => format!("{} (Files)", t.title),
             Tool::Services => format!("{} (Services)", t.title),
             Tool::Docker => format!("{} (Docker)", t.title),
@@ -103,6 +108,7 @@ mod tests {
             tmux: None,
             run: None,
             server: None,
+            file: None,
             parent: None,
         }
     }

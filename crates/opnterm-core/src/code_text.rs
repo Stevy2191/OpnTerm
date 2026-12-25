@@ -55,6 +55,34 @@ impl NotEditable {
     }
 }
 
+/// The question asked before quitting or restarting (`what`) with files
+/// open that are not saved; `None` when there are none.
+pub fn unsaved_confirm_text(files: &[String], what: &str) -> Option<(String, String)> {
+    let names: Vec<String> = files
+        .iter()
+        .map(|f| format!("\u{201c}{f}\u{201d}"))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let has = match names.len() {
+        0 => return None,
+        1 => "has changes that are not saved. They are lost.",
+        _ => "have changes that are not saved. They are lost.",
+    };
+    Some((
+        format!("{what} without saving?"),
+        format!("{} {has}", join_and(&names)),
+    ))
+}
+
+/// "a, b and c".
+pub fn join_and(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// The file's line ends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineEnds {
@@ -680,6 +708,152 @@ impl CodeText {
         self.composing = None;
     }
 
+    // ----- a browser's text area -----
+    //
+    // The web page types into a text area, which holds the text with plain
+    // line breaks and counts in UTF-16. The file's own line ends stay here.
+
+    /// The text as a text area holds it.
+    pub fn plain_text(&self) -> String {
+        let mut out = String::with_capacity(self.lines.iter().map(|l| l.len() + 1).sum());
+        for (i, l) in self.lines.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str(&plain_line(l));
+        }
+        out
+    }
+
+    /// Where `p` is in [`Self::plain_text`], in UTF-16 units.
+    pub fn plain_offset(&self, p: Pos) -> usize {
+        let p = self.clamp(p);
+        let before: usize = self.lines[..p.line]
+            .iter()
+            .map(|l| utf16_len(without_cr(l)) + 1)
+            .sum();
+        let line = &self.lines[p.line];
+        before + utf16_len(&line[..p.byte.min(without_cr(line).len())])
+    }
+
+    /// The place `offset` UTF-16 units into [`Self::plain_text`].
+    pub fn pos_at_plain(&self, offset: usize) -> Pos {
+        let mut left = offset;
+        for (n, l) in self.lines.iter().enumerate() {
+            let l = without_cr(l);
+            let len = utf16_len(l);
+            if left <= len {
+                return Pos::new(n, byte_at_utf16(l, left));
+            }
+            left -= len + 1;
+        }
+        self.end()
+    }
+
+    /// The text area's selection, with the cursor at `cursor`.
+    pub fn set_plain_selection(&mut self, anchor: usize, cursor: usize) {
+        let (a, c) = (self.pos_at_plain(anchor), self.pos_at_plain(cursor));
+        let now = (self.anchor.unwrap_or(self.cursor), self.cursor);
+        if now != (a, c) {
+            self.select(a, c);
+        }
+    }
+
+    /// The text area holds `new` now, with its cursor at `cursor`: takes
+    /// over what changed, as one change, and leaves the rest (its line ends
+    /// too) alone. `composing`: this goes on composing the same text, so it
+    /// takes the place of the last change. Whether the text area must be
+    /// given [`Self::plain_text`] again (a line was broken after a lone
+    /// `\r`, which is part of the line end then).
+    pub fn take_plain(&mut self, new: &str, cursor: usize, composing: bool) -> bool {
+        self.take_change(new, cursor, composing);
+        new.contains('\u{240d}') && self.plain_text() != new
+    }
+
+    fn take_change(&mut self, new: &str, cursor: usize, composing: bool) {
+        if composing && let Some(e) = self.undo.pop() {
+            self.splice(e.at, end_of(e.at, &e.inserted), &e.removed);
+            (self.cursor, self.anchor) = e.before;
+            self.after_undo(e.from);
+        }
+        let new: Vec<&str> = new.split('\n').collect();
+        // The cursor's line and byte in the new text: what is after it was
+        // there before.
+        let mut at = Pos::new(new.len() - 1, new[new.len() - 1].len());
+        let mut left = cursor;
+        for (n, l) in new.iter().enumerate() {
+            let len = utf16_len(l);
+            if left <= len {
+                at = Pos::new(n, byte_at_utf16(l, left));
+                break;
+            }
+            left -= len + 1;
+        }
+        let old = &self.lines;
+        let same = |o: usize, n: usize| plain_line(&old[o]) == new[n];
+        let most = (new.len() - 1 - at.line).min(old.len() - 1);
+        let after = (0..most)
+            .take_while(|i| same(old.len() - 1 - i, new.len() - 1 - i))
+            .count();
+        let (old_end, new_end) = (old.len() - after, new.len() - after);
+        let most = (old_end - 1).min(new_end - 1).min(at.line);
+        let before = (0..most).take_while(|i| same(*i, *i)).count();
+        // Within the first and the last line that differ.
+        let (first, last) = (without_cr(&old[before]), without_cr(&old[old_end - 1]));
+        let (new_first, new_last) = (new[before], new[new_end - 1]);
+        let mut a = 0;
+        let mut b = last.len();
+        let mut new_a = 0;
+        let mut new_b = new_last.len();
+        let floor = if new_end - 1 == at.line { at.byte } else { 0 };
+        for (o, n) in last.chars().rev().zip(new_last.chars().rev()) {
+            if plain_char(o) != n || new_b - n.len_utf8() < floor {
+                break;
+            }
+            b -= o.len_utf8();
+            new_b -= n.len_utf8();
+        }
+        let (one_old, one_new) = (before + 1 == old_end, before + 1 == new_end);
+        for (o, n) in first.chars().zip(new_first.chars()) {
+            if plain_char(o) != n
+                || (one_old && a + o.len_utf8() > b)
+                || (one_new && new_a + n.len_utf8() > new_b)
+            {
+                break;
+            }
+            a += o.len_utf8();
+            new_a += n.len_utf8();
+        }
+        let text = if one_new {
+            new_first[new_a..new_b].to_string()
+        } else {
+            let mut t = new_first[new_a..].to_string();
+            for l in &new[before + 1..new_end - 1] {
+                t.push('\n');
+                t.push_str(l);
+            }
+            t.push('\n');
+            t.push_str(&new_last[..new_b]);
+            t
+        };
+        let (a, b) = (Pos::new(before, a), Pos::new(old_end - 1, b));
+        let kind = if a == b && text.chars().count() == 1 {
+            if text.starts_with(char::is_whitespace) {
+                self.last = Last::Other;
+            }
+            Last::Typed
+        } else if text.is_empty() && b == self.cursor && self.selection().is_none() {
+            Last::Erased
+        } else {
+            self.last = Last::Other;
+            Last::Other
+        };
+        self.change(a, b, &text, kind);
+        if kind == Last::Other {
+            self.last = Last::Other;
+        }
+    }
+
     // ----- find -----
 
     /// Every place `what` is, ignoring the case of a-z, in order.
@@ -719,6 +893,49 @@ pub fn next_match(found: &[(Pos, Pos)], from: Pos, back: bool) -> Option<usize> 
     } else {
         found.iter().position(|(a, _)| *a >= from).unwrap_or(0)
     })
+}
+
+/// A line without the `\r` kept from its line end.
+fn without_cr(line: &str) -> &str {
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+/// A text area would break the line at a `\r` inside it: it gets a sign.
+fn plain_char(c: char) -> char {
+    if c == '\r' { '\u{240d}' } else { c }
+}
+
+/// A line as a text area holds it.
+pub fn plain_line(line: &str) -> std::borrow::Cow<'_, str> {
+    let l = without_cr(line);
+    if l.contains('\r') {
+        l.replace('\r', "\u{240d}").into()
+    } else {
+        l.into()
+    }
+}
+
+fn utf16_len(s: &str) -> usize {
+    if s.is_ascii() {
+        s.len()
+    } else {
+        s.encode_utf16().count()
+    }
+}
+
+/// The byte of `line` that is `units` UTF-16 units in.
+fn byte_at_utf16(line: &str, units: usize) -> usize {
+    if line.is_ascii() {
+        return units.min(line.len());
+    }
+    let mut left = units;
+    for (i, c) in line.char_indices() {
+        if left < c.len_utf16() {
+            return i;
+        }
+        left -= c.len_utf16();
+    }
+    line.len()
 }
 
 /// Where `text` ends when it starts at `at`.
@@ -837,6 +1054,19 @@ mod tests {
     }
 
     #[test]
+    fn unsaved_files_are_named() {
+        assert_eq!(unsaved_confirm_text(&[], "Quit"), None);
+        let (title, body) = unsaved_confirm_text(&["a.conf".into()], "Quit").unwrap();
+        assert_eq!(title, "Quit without saving?");
+        assert_eq!(
+            body,
+            "\u{201c}a.conf\u{201d} has changes that are not saved. They are lost."
+        );
+        let (_, body) = unsaved_confirm_text(&["a".into(), "b".into()], "Restart").unwrap();
+        assert!(body.starts_with("\u{201c}a\u{201d} and \u{201c}b\u{201d} have"));
+    }
+
+    #[test]
     fn bytes_come_back_as_they_were() {
         for s in [
             &b""[..],
@@ -853,6 +1083,75 @@ mod tests {
         }
         assert_eq!(CodeText::new("a\r\nb\r\n").line_ends(), LineEnds::CrLf);
         assert_eq!(CodeText::new("a\r\nb\n").line_ends(), LineEnds::Mixed);
+    }
+
+    /// Types into a text area: `with` in place of `a..b` (UTF-16 units).
+    fn area(t: &mut CodeText, a: usize, b: usize, with: &str) {
+        t.set_plain_selection(a, b);
+        let mut v: Vec<u16> = t.plain_text().encode_utf16().collect();
+        v.splice(a..b, with.encode_utf16());
+        let cursor = a + with.encode_utf16().count();
+        if t.take_plain(&String::from_utf16(&v).unwrap(), cursor, false) {
+            return;
+        }
+        assert_eq!(t.plain_text(), String::from_utf16(&v).unwrap());
+        assert_eq!(t.plain_offset(t.cursor()), cursor);
+    }
+
+    #[test]
+    fn a_text_areas_changes() {
+        let s = "a\r\nb\u{e9}\u{1f600}x\nc\rd\r\n\r\nend";
+        let plain = "a\nb\u{e9}\u{1f600}x\nc\u{240d}d\n\nend";
+        let mut t = CodeText::new(s);
+        assert_eq!(t.plain_text(), plain);
+        let n = plain.encode_utf16().count();
+        for i in 0..=n {
+            // Half of a surrogate pair goes to its start.
+            let back = t.plain_offset(t.pos_at_plain(i));
+            assert!(back == i || (back + 1 == i && i == 5), "{i} {back}");
+        }
+        // Every way to replace a part, and back again.
+        for a in 0..=n {
+            for b in a..=n {
+                if a == 5 || b == 5 {
+                    continue;
+                }
+                for with in ["", "b", "x\ny", "\n", "\n\nend"] {
+                    area(&mut t, a, b, with);
+                    if t.can_undo() {
+                        t.undo();
+                    }
+                    assert_eq!(text(&t), s, "{a}..{b} {with:?}");
+                }
+            }
+        }
+        // The other lines keep their line ends.
+        area(&mut t, 0, 1, "A");
+        assert_eq!(text(&t), "A\r\nb\u{e9}\u{1f600}x\nc\rd\r\n\r\nend");
+    }
+
+    #[test]
+    fn a_text_areas_undo_steps() {
+        let mut t = CodeText::new("aa b\n");
+        for (i, c) in ["a", "a", " ", "c"].iter().enumerate() {
+            area(&mut t, 1 + i, 1 + i, c);
+        }
+        assert_eq!(text(&t), "aaa ca b\n");
+        t.undo();
+        assert_eq!(text(&t), "aaaa b\n");
+        t.undo();
+        assert_eq!(text(&t), "aa b\n");
+        assert!(!t.is_unsaved());
+        area(&mut t, 3, 4, "");
+        area(&mut t, 2, 3, "");
+        assert_eq!(text(&t), "aa\n");
+        // Composing is one step, however often it changes.
+        t.take_plain("aan\n", 3, false);
+        t.take_plain("aani\n", 4, true);
+        t.take_plain("aa\u{4f60}\n", 3, true);
+        assert_eq!(text(&t), "aa\u{4f60}\n");
+        t.undo();
+        assert_eq!(text(&t), "aa\n");
     }
 
     #[test]

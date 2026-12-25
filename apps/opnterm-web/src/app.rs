@@ -640,6 +640,14 @@ impl Ctx {
     }
 
     pub(crate) async fn sign_out(self) {
+        // Open files with unsaved changes close (#157).
+        if let Some((title, body)) = opnterm_web_core::core::code_text::unsaved_confirm_text(
+            &self.terms.unsaved_files(),
+            "Sign out",
+        ) && !crate::modal::ask(crate::modal::Ask::new(&title, &body, "Sign out", true)).await
+        {
+            return;
+        }
         let Some(mut a) = self.take() else {
             // Busy syncing: sign out when it is back.
             if matches!(self.screen.get_untracked(), Screen::Vault | Screen::Locked) {

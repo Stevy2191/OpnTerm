@@ -400,7 +400,7 @@ impl Jx {
     }
 
     fn open_in_files(self, path: String) {
-        crate::files::edit_file(self.sv.ctx, self.sv.workspace, self.sv.host, path);
+        crate::file_editor::open_path(self.sv.ctx, self.sv.workspace, self.sv.host, path);
     }
 
     fn new_job(self) {

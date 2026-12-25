@@ -92,6 +92,8 @@ pub(crate) struct Ask {
     pub(crate) no: Option<String>,
     /// Offer "Don't ask again" ([`ask_remembering`]).
     pub(crate) remember: bool,
+    /// A second way to say yes ("Load theirs"), before the yes button.
+    pub(crate) other: Option<String>,
     /// Yes takes a click: Enter says no (it may open while someone types).
     pub(crate) careful: bool,
 }
@@ -112,12 +114,19 @@ impl Ask {
             danger,
             no: None,
             remember: false,
+            other: None,
             careful: false,
         }
     }
 
     pub(crate) fn careful(mut self) -> Ask {
         self.careful = true;
+        self
+    }
+
+    /// Offers `label` too ([`ask_three`]).
+    pub(crate) fn other(mut self, label: &str) -> Ask {
+        self.other = Some(label.to_string());
         self
     }
 
@@ -128,17 +137,30 @@ impl Ask {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    Yes,
+    /// [`Ask::other`].
+    Other,
+    No,
+}
+
 /// The open question and where its answer goes.
 #[derive(Clone, Copy)]
 struct Asker {
     shown: RwSignal<Option<Ask>>,
     /// "Don't ask again" is ticked.
     remembered: RwSignal<bool>,
-    reply: StoredValue<Option<futures::channel::oneshot::Sender<bool>>, LocalStorage>,
+    reply: StoredValue<Option<futures::channel::oneshot::Sender<Answer>>, LocalStorage>,
 }
 
 thread_local! {
     static ASKER: Cell<Option<Asker>> = const { Cell::new(None) };
+}
+
+/// Whether a question is open.
+pub(crate) fn is_open() -> bool {
+    asker().is_some_and(|a| a.shown.with_untracked(Option::is_some))
 }
 
 fn asker() -> Option<Asker> {
@@ -148,13 +170,18 @@ fn asker() -> Option<Asker> {
 /// Asks `q` in the apps' confirm dialog; true when the person said yes.
 /// A question asked while another is open answers that one "no".
 pub(crate) async fn ask(q: Ask) -> bool {
-    let Some(a) = asker() else { return false };
+    ask_three(q).await == Answer::Yes
+}
+
+/// [`ask`] for a question with a second way to say yes.
+pub(crate) async fn ask_three(q: Ask) -> Answer {
+    let Some(a) = asker() else { return Answer::No };
     let (tx, rx) = futures::channel::oneshot::channel();
     if let Some(old) = a.reply.try_update_value(|r| r.replace(tx)).flatten() {
-        let _ = old.send(false);
+        let _ = old.send(Answer::No);
     }
     let _ = a.shown.try_set(Some(q));
-    rx.await.unwrap_or(false)
+    rx.await.unwrap_or(Answer::No)
 }
 
 /// Asks `q` with "Don't ask again": the answer, and whether it was ticked.
@@ -177,11 +204,11 @@ pub(crate) fn ask_then(q: Ask, then: impl FnOnce() + 'static) {
     });
 }
 
-fn answer(yes: bool) {
+fn answer(what: Answer) {
     let Some(a) = asker() else { return };
     let _ = a.shown.try_set(None);
     if let Some(tx) = a.reply.try_update_value(Option::take).flatten() {
-        let _ = tx.send(yes);
+        let _ = tx.send(what);
     }
 }
 
@@ -193,7 +220,7 @@ pub(crate) fn asking() -> bool {
 /// Closes an open question ("no"), on lock and sign-out.
 pub(crate) fn dismiss_question() {
     if asking() {
-        answer(false);
+        answer(Answer::No);
     }
 }
 
@@ -447,7 +474,7 @@ pub(crate) fn Dialogs() -> impl IntoView {
             return;
         }
         if shown.get_untracked().is_some() {
-            answer(false);
+            answer(Answer::No);
         } else if ctx.two_factor_open.get_untracked() {
             // Two-factor set-up, over Settings.
             ctx.two_factor_open.set(false);
@@ -483,13 +510,13 @@ fn question(q: Ask, remembered: RwSignal<bool>) -> impl IntoView {
                 aria-modal="true"
                 on:submit=move |ev| {
                     ev.prevent_default();
-                    answer(true);
+                    answer(Answer::Yes);
                 }
                 on:keydown=move |ev: web_sys::KeyboardEvent| {
                     if ev.key() == "Escape" {
                         ev.prevent_default();
                         ev.stop_propagation();
-                        answer(false);
+                        answer(Answer::No);
                     }
                 }
             >
@@ -509,9 +536,18 @@ fn question(q: Ask, remembered: RwSignal<bool>) -> impl IntoView {
                 </div>
                 <div class="modal-foot">
                     <span class="spacer"></span>
-                    <button type="button" class="secondary confirm-no" node_ref=no on:click=move |_| answer(false)>
+                    <button type="button" class="secondary confirm-no" node_ref=no on:click=move |_| answer(Answer::No)>
                         {q.no.unwrap_or_else(|| "Cancel".to_string())}
                     </button>
+                    {q.other.map(|label| view! {
+                        <button
+                            type="button"
+                            class="secondary confirm-other"
+                            on:click=move |_| answer(Answer::Other)
+                        >
+                            {label}
+                        </button>
+                    })}
                     <button
                         type="submit"
                         class=if q.danger { "confirm-yes danger-solid" } else { "confirm-yes primary" }

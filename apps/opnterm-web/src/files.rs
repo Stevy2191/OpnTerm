@@ -14,6 +14,7 @@ use leptos::prelude::*;
 use opnterm_web_core::browser;
 use opnterm_web_core::connect::plan;
 use opnterm_web_core::core::archive::{self, Dest, Format};
+use opnterm_web_core::core::code_text::{EDITOR_MAX_BYTES, NotEditable};
 use opnterm_web_core::core::files::{
     ClickMode, Direction, FileEntry, FileKind, History, SortBy, TransferRow, TransferState,
     all_chosen, breadcrumbs, click_selection, delete_question, download_name, items_text,
@@ -39,31 +40,70 @@ thread_local! {
     static APPROVED: RefCell<HashMap<u32, Vec<uuid::Uuid>>> = RefCell::new(HashMap::new());
 }
 
-fn conn(id: u32) -> Option<Rc<SftpConn>> {
+pub(crate) fn conn(id: u32) -> Option<Rc<SftpConn>> {
     CONNS.with(|c| c.borrow().get(&id).cloned())
 }
 
-/// Ends tab `id`'s connection, if it is a Files tab with one.
+/// Tab `id` uses the connection `c` too (a Files tab's editors share it).
+pub(crate) fn share(id: u32, c: Rc<SftpConn>) {
+    CONNS.with(|m| m.borrow_mut().insert(id, c));
+}
+
+/// A live connection to `host` that a tab has.
+pub(crate) fn shared(terms: Terms, workspace: WorkspaceId, host: HostId) -> Option<Rc<SftpConn>> {
+    terms.tabs.with_untracked(|t| {
+        t.iter()
+            .filter(|t| t.workspace == workspace && t.host == host)
+            .find_map(|t| conn(t.id).filter(|c| c.closed().is_none()))
+    })
+}
+
+/// Tab `id` is done with its connection, if it has one: ends it when no
+/// other tab uses it.
 pub fn close(id: u32) {
-    if let Some(c) = CONNS.with(|c| c.borrow_mut().remove(&id)) {
+    let last = CONNS.with(|m| {
+        let mut m = m.borrow_mut();
+        let c = m.remove(&id)?;
+        (!m.values().any(|o| Rc::ptr_eq(o, &c))).then_some(c)
+    });
+    if let Some(c) = last {
         leptos::task::spawn_local(async move { c.close().await });
     }
 }
 
-/// Shows the host's Files and opens the server file `path` in its editor
-/// (the Scheduled jobs tool's Edit of a cron.d file or a timer).
-pub(crate) fn edit_file(ctx: Ctx, workspace: WorkspaceId, host: HostId, path: String) {
-    ctx.terms.edit_file.set(Some((host, path)));
-    crate::frame::show_tool(
-        ctx,
-        workspace,
-        host,
-        opnterm_web_core::core::main_layout::ToolKind::Files,
-    );
+/// Signs in to `host` for its files, with the questions shown on tab `tab`;
+/// also where the connection runs, when it is not plain.
+pub(crate) async fn sign_in(
+    ctx: Ctx,
+    workspace: WorkspaceId,
+    host: HostId,
+    tab: u32,
+    approval: Option<uuid::Uuid>,
+) -> Result<(SftpConn, Option<String>), String> {
+    const BUSY: &str = "The vault is busy. Try again in a moment.";
+    let p = ctx
+        .with_workspace(workspace, |w| plan(w, host, &[]))
+        .ok_or(BUSY)?
+        .map_err(|e| e.to_string())?;
+    let shared = ctx
+        .account
+        .with_value(|a| a.as_ref().map(|a| a.shared()))
+        .ok_or(BUSY)?;
+    let net = Net {
+        client: Rc::new(crate::app::client()),
+        shared,
+    };
+    let ask = page_ask(ctx, ctx.terms, workspace, tab);
+    let mut note = None;
+    if p.on_server {
+        match server::open_sftp(&net, &p, ask.clone(), approval).await? {
+            Ok(c) => return Ok((c, None)),
+            Err(why) => note = why.map(|w| fallback_note(&w)),
+        }
+    }
+    let c = session::open_sftp(&net, &p, ask).await?;
+    Ok((c, note))
 }
-
-/// The biggest file the editor opens.
-const EDIT_MAX: u64 = 1_000_000;
 
 /// Opens the files of `host` in a new tab, where `place` says.
 pub fn open_files(ctx: Ctx, terms: Terms, workspace: WorkspaceId, host: HostId, place: Place) {
@@ -132,6 +172,8 @@ fn add_files_tab(
             tmux_list: None,
             services: false,
             docker: false,
+            editor: None,
+            unsaved: false,
             run: None,
             server: None,
             parent: None,
@@ -228,11 +270,6 @@ struct Fx {
     archive_format: RwSignal<Format>,
     /// "Compressing\u{2026}" while a Compress or Extract runs.
     busy: RwSignal<Option<String>>,
-    /// The file open in the editor, its text and the text last saved.
-    edit_path: RwSignal<Option<String>>,
-    edit_text: RwSignal<String>,
-    edit_saved: RwSignal<String>,
-    edit_note: RwSignal<Option<(String, bool)>>,
     /// Both sides (this computer's picked files and the server's) or the
     /// server only.
     side_by_side: RwSignal<bool>,
@@ -280,10 +317,6 @@ impl Fx {
             menu: RwSignal::new(None),
             archive_format: RwSignal::new(archive::COMPRESS[0]),
             busy: RwSignal::new(None),
-            edit_path: RwSignal::new(None),
-            edit_text: RwSignal::new(String::new()),
-            edit_saved: RwSignal::new(String::new()),
-            edit_note: RwSignal::new(None),
             side_by_side: RwSignal::new(crate::look::files_side_by_side()),
             local: RwSignal::new(Vec::new()),
         }
@@ -329,55 +362,14 @@ impl Fx {
     fn connect(self) {
         self.set_phase(Phase::Connecting);
         self.error.set(None);
-        let planned = self
-            .ctx
-            .with_workspace(self.workspace, |w| plan(w, self.host, &[]));
-        let p = match planned {
-            Some(Ok(p)) => p,
-            Some(Err(e)) => return self.set_phase(Phase::Closed(e.to_string())),
-            None => {
-                return self.set_phase(Phase::Closed(
-                    "The vault is busy. Try again in a moment.".into(),
-                ));
-            }
-        };
-        let Some(shared) = self
-            .ctx
-            .account
-            .with_value(|a| a.as_ref().map(|a| a.shared()))
-        else {
-            return self.set_phase(Phase::Closed(
-                "The vault is busy. Try again in a moment.".into(),
-            ));
-        };
-        let net = Net {
-            client: Rc::new(crate::app::client()),
-            shared,
-        };
-        let ask = page_ask(self.ctx, self.terms, self.workspace, self.id);
         let approved = APPROVED
             .with(|m| m.borrow_mut().remove(&self.id))
             .unwrap_or_default();
         let approval = approved.first().copied();
         leptos::task::spawn_local(async move {
-            let opened = if p.on_server {
-                match server::open_sftp(&net, &p, ask.clone(), approval).await {
-                    Ok(Ok(c)) => {
-                        self.note.set(None);
-                        Ok(c)
-                    }
-                    Ok(Err(why)) => {
-                        self.note.set(why.map(|w| fallback_note(&w)));
-                        session::open_sftp(&net, &p, ask).await
-                    }
-                    Err(e) => Err(e),
-                }
-            } else {
-                self.note.set(None);
-                session::open_sftp(&net, &p, ask).await
-            };
+            let opened = sign_in(self.ctx, self.workspace, self.host, self.id, approval).await;
             if !self.alive() {
-                if let Ok(c) = opened {
+                if let Ok((c, _)) = opened {
                     c.close().await;
                 }
                 return;
@@ -386,7 +378,10 @@ impl Fx {
                 crate::approvals::ran(self.ctx, approved);
             }
             let c = match opened {
-                Ok(c) => Rc::new(c),
+                Ok((c, note)) => {
+                    self.note.set(note);
+                    Rc::new(c)
+                }
                 Err(e) => return self.set_phase(Phase::Closed(e)),
             };
             let home = c.remote.home().await;
@@ -678,73 +673,63 @@ impl Fx {
         self.anchor.set(anchor);
     }
 
-    /// Opens the server file `path` in the editor.
-    fn edit(self, path: String) {
-        let Some(c) = self.conn() else { return };
-        self.edit_text.set(String::new());
-        self.edit_saved.set(String::new());
-        self.edit_note.set(Some(("Reading\u{2026}".into(), false)));
-        self.edit_path.set(Some(path.clone()));
-        leptos::task::spawn_local(async move {
-            let r = transfer::read_text(&c.remote, &path, EDIT_MAX).await;
-            if !self.alive() || self.edit_path.get_untracked().as_deref() != Some(path.as_str()) {
-                return;
-            }
-            match r {
-                Ok(t) => {
-                    self.edit_saved.set(t.clone());
-                    self.edit_text.set(t);
-                    self.edit_note.set(None);
-                }
-                Err(e) => self.edit_note.set(Some((e, true))),
-            }
-        });
-    }
-
-    fn edit_dirty(self) -> bool {
-        self.edit_text.get() != self.edit_saved.get()
-    }
-
-    fn save_edit(self) {
-        let (Some(path), Some(c)) = (self.edit_path.get_untracked(), self.conn()) else {
+    /// Opens the file `e` in an editor tab (#157).
+    fn edit(self, e: FileEntry) {
+        let path = remote_join(&self.cwd.get_untracked(), &e.name);
+        if crate::file_editor::show_open(self.terms, self.workspace, self.host, &path) {
             return;
-        };
-        let text = self.edit_text.get_untracked();
-        self.edit_note.set(Some(("Saving\u{2026}".into(), false)));
+        }
+        let Some(c) = self.conn() else { return };
+        // A link's own size says nothing about the file's.
+        if e.kind == FileKind::File
+            && e.link_target.is_none()
+            && e.size.unwrap_or(0) > EDITOR_MAX_BYTES
+        {
+            return self.not_editable(NotEditable::TooLarge, e);
+        }
+        if self.busy.get_untracked().is_some() {
+            return;
+        }
+        self.error.set(None);
+        self.busy.set(Some(format!("Opening {}\u{2026}", e.name)));
         leptos::task::spawn_local(async move {
-            let r = transfer::write_text(&c.remote, &path, &text).await;
+            let password = crate::file_editor::sudo(self.ctx, self.workspace, self.host);
+            let read = transfer::read_file(&c, &path, EDITOR_MAX_BYTES, password.as_deref()).await;
             if !self.alive() {
                 return;
             }
-            match r {
-                Ok(()) => {
-                    self.edit_saved.set(text);
-                    self.edit_note.set(Some((format!("Saved {path}."), false)));
-                    self.refresh();
+            self.busy.set(None);
+            match read {
+                Ok(f) => match crate::file_editor::editable(&f.bytes) {
+                    Ok(text) => crate::file_editor::open_read(
+                        self.terms,
+                        self.workspace,
+                        self.host,
+                        path,
+                        c,
+                        f,
+                        text,
+                    ),
+                    Err(why) => self.not_editable(why, e),
+                },
+                Err(why) => {
+                    if !self.check_lost(&c) {
+                        self.error
+                            .set(Some(format!("Could not open {}: {why}", e.name)));
+                    }
                 }
-                Err(e) => self.edit_note.set(Some((e, true))),
             }
         });
     }
 
-    fn close_edit(self) {
-        let leave = move || {
-            self.edit_path.set(None);
-            self.edit_note.set(None);
-        };
-        if self.edit_dirty() {
-            ask_then(
-                Ask::new(
-                    "Discard your changes?",
-                    "The file has changes that were not saved.",
-                    "Discard",
-                    true,
-                ),
-                leave,
-            );
-        } else {
-            leave();
-        }
+    /// Offers to download a file the editor can't show.
+    fn not_editable(self, why: NotEditable, e: FileEntry) {
+        let (title, body) = why.text(&e.name);
+        ask_then(Ask::new(&title, body, "Download", false), move || {
+            if self.alive() {
+                self.download(e);
+            }
+        });
     }
 
     fn start_rename(self, e: &FileEntry) {
@@ -752,12 +737,12 @@ impl Fx {
         self.naming.set(Some(Naming::Rename(e.name.clone())));
     }
 
-    /// Opens a folder, or downloads a file (a double click, Open).
+    /// Opens a folder, or a file in the editor (a double click, Open).
     fn open(self, e: FileEntry) {
         if e.kind == FileKind::Folder {
             self.go(remote_join(&self.cwd.get_untracked(), &e.name), true);
         } else {
-            self.download(e);
+            self.edit(e);
         }
     }
 
@@ -1115,14 +1100,16 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
     fx.connect();
     let picker: NodeRef<leptos::html::Input> = NodeRef::new();
     let local_picker: NodeRef<leptos::html::Input> = NodeRef::new();
-    // A file the Scheduled jobs tool wants edited.
+    // An editor saved a file: its size and time changed (#157).
     Effect::new(move |_| {
-        let Some((h, path)) = terms.edit_file.get() else {
+        let Some((h, path)) = terms.file_saved.get() else {
             return;
         };
-        if h == host && terms.active.get() == Some(id) && fx.phase.get() == Phase::Ready {
-            terms.edit_file.set(None);
-            fx.edit(path);
+        if h == host
+            && remote_parent(&path) == fx.cwd.get_untracked()
+            && let Some(c) = conn(id)
+        {
+            leptos::task::spawn_local(async move { fx.relist(&c).await });
         }
     });
     // By the pane's width, not the window's.
@@ -1298,41 +1285,8 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
     };
 
     let locals = move || fx.local.get().into_iter().enumerate().collect::<Vec<_>>();
-    let editor = move || {
-        let path = fx.edit_path.get()?;
-        Some(view! {
-            <div class="file-editor" role="dialog" aria-label="Edit file">
-                <div class="file-editor-bar">
-                    <b class="mono file-editor-path">{path}</b>
-                    <span class="spacer"></span>
-                    {move || fx.edit_note.get().map(|(t, err)| view! {
-                        <span class=if err { "err small" } else { "muted small" } role="status">{t}</span>
-                    })}
-                    <button
-                        type="button"
-                        class="file-editor-save"
-                        disabled=move || !fx.edit_dirty()
-                        on:click=move |_| fx.save_edit()
-                    >
-                        "Save"
-                    </button>
-                    <button type="button" class="secondary" on:click=move |_| fx.close_edit()>
-                        "Close"
-                    </button>
-                </div>
-                <textarea
-                    class="file-editor-text mono"
-                    spellcheck="false"
-                    aria-label="File text"
-                    prop:value=move || fx.edit_text.get()
-                    on:input=move |ev| fx.edit_text.set(event_target_value(&ev))
-                ></textarea>
-            </div>
-        })
-    };
     view! {
         <div class="files-wrap" class:files-narrow=move || fx.narrow.get() node_ref=wrap>
-            {editor}
             <Show when=move || closed().is_some()>
                 <div class="term-bar" role="status">
                     <span class="muted small">{move || closed()}</span>
@@ -1374,7 +1328,7 @@ pub fn FilesView(id: u32, workspace: WorkspaceId, host: HostId) -> impl IntoView
                         disabled=move || one_file().is_none()
                         on:click=move |_| {
                             if let Some(e) = one_file() {
-                                fx.edit(remote_join(&fx.cwd.get_untracked(), &e.name));
+                                fx.edit(e);
                             }
                         }
                     >

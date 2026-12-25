@@ -11,10 +11,11 @@ use opnterm_core::files::{FileEntry, FileKind};
 
 // The parts the web client shares live in opnterm-core.
 pub use opnterm_core::files::{
-    ClickMode, Direction, History, SortBy, TransferRow, TransferState, all_chosen, ancestors,
-    breadcrumbs, bytes_text, click_selection, delete_question, items_text, mode_text, remote_join,
-    remote_parent, remote_resolve, selection_summary, shown_entries, size_text, sort_entries,
-    tile_subtitle, toggle_all, transfers_summary, visible_entries,
+    ClickMode, Direction, FileStamp, History, SortBy, TransferRow, TransferState, all_chosen,
+    ancestors, breadcrumbs, bytes_text, click_selection, delete_question, items_text, mode_text,
+    remote_changed, remote_join, remote_parent, remote_resolve, selection_summary, shown_entries,
+    size_text, sort_entries, stamp_of, tile_subtitle, toggle_all, transfers_summary,
+    visible_entries,
 };
 
 /// "Today 09:12", "Yesterday", "Nov 27", or "Nov 27, 2024" for other years,
@@ -221,20 +222,6 @@ pub fn edit_copy_path(base: &Path, id: u64, remote: &str) -> PathBuf {
         .filter(|n| !n.is_empty())
         .unwrap_or("file");
     base.join(id.to_string()).join(name)
-}
-
-/// What identifies a version of a server file: its modification time and
-/// size.
-pub type FileStamp = (Option<u64>, Option<u64>);
-
-pub fn stamp_of(e: &FileEntry) -> FileStamp {
-    (e.modified, e.size)
-}
-
-/// Whether the server file changed since it was opened (or last saved
-/// back), so saving would overwrite someone else's change.
-pub fn remote_changed(opened: FileStamp, now: FileStamp) -> bool {
-    opened != now
 }
 
 /// A time of day in local time, "14:02".

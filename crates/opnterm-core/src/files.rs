@@ -481,3 +481,17 @@ pub fn download_name(dir: &str, chosen: &[String]) -> String {
     };
     format!("{name}.zip")
 }
+
+/// What identifies a version of a server file: its modification time and
+/// size.
+pub type FileStamp = (Option<u64>, Option<u64>);
+
+pub fn stamp_of(e: &FileEntry) -> FileStamp {
+    (e.modified, e.size)
+}
+
+/// Whether the server file changed since it was opened (or last saved
+/// back), so saving would overwrite someone else's change.
+pub fn remote_changed(opened: FileStamp, now: FileStamp) -> bool {
+    opened != now
+}

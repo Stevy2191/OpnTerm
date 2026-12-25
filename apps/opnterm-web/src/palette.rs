@@ -61,6 +61,8 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
     for t in ctx.terms.tabs.get_untracked() {
         let what = if t.files {
             "Files"
+        } else if t.editor.is_some() {
+            "Editor"
         } else if t.tmux_list.is_some() {
             "tmux sessions"
         } else if t.services {

@@ -27,5 +27,11 @@ the lines in view: chosen; fast on long files and the buffer can serve Android l
 (2) Extending `TextField`: it shapes its whole text on every key press and has no undo.
 (3) Zed's own editor crate: it brings its workspace, language and settings crates with it.
 
-**Not now.** The same editor on the web page (it has a plain box) and on Android; find and
-replace; word wrap.
+**On the web page** (asked for on 2026-12-25). The same tab, bar, questions and sudo saving.
+The browser's own text area takes the typing, so phones' keyboards, spelling of accents and
+the clipboard work as anywhere; its text is see-through, and the lines in view are drawn in
+colour over it. `CodeText` stays the truth: each change of the text area is taken over as a
+difference, so line ends and undo work as in the app. A file that can't be edited can only be
+downloaded there, and one of more than 300,000 lines counts as too large.
+
+**Not now.** The same editor on Android; find and replace; word wrap.

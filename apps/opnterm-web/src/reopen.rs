@@ -99,6 +99,8 @@ fn saved(terms: Terms, tabs: &[Tab]) -> SavedTabs {
                 title: t.title.clone(),
                 tool: if t.files {
                     Tool::Files
+                } else if t.editor.is_some() {
+                    Tool::Editor
                 } else if t.services {
                     Tool::Services
                 } else if t.docker {
@@ -111,6 +113,7 @@ fn saved(terms: Terms, tabs: &[Tab]) -> SavedTabs {
                 tmux: t.tmux.clone(),
                 run: t.run.clone(),
                 server: t.server,
+                file: t.editor.clone(),
                 parent: t.parent.and_then(|p| tabs.iter().position(|x| x.id == p)),
             })
             .collect(),
@@ -139,6 +142,10 @@ async fn open_all(ctx: Ctx, saved: SavedTabs) {
         let id = match t.tool {
             Tool::Terminal => crate::terminal::open_again(ctx, terms, t).await,
             Tool::Files => crate::files::open_files_now(ctx, terms, ws, host, Place::Here).await,
+            Tool::Editor => match &t.file {
+                Some(f) => crate::file_editor::open_now(ctx, terms, ws, host, f.clone()).await,
+                None => None,
+            },
             Tool::Services | Tool::Docker | Tool::Tmux => {
                 match t.tool {
                     Tool::Services => crate::services::open(ctx, terms, ws, host, Place::Here),

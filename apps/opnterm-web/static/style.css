@@ -1333,7 +1333,8 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
   background: linear-gradient(180deg, var(--gold), var(--gold-dark)); border-color: var(--gold);
   color: var(--accent-text); font-weight: 700;
 }
-[data-tab=connector] .tab.current :is(.tab-glyph, .tab-close, .tab-badge) { color: var(--accent-text); }
+[data-tab=connector] .tab.current :is(.tab-glyph, .tab-close, .tab-badge, .tab-lines, .tab-host) { color: var(--accent-text); }
+[data-tab=connector] .tab.current .tab-unsaved { background: var(--accent-text); }
 [data-tab=connector] .tab.current .dot { box-shadow: 0 0 0 1.5px var(--accent-text); }
 
 /* Primary buttons: a gold connector, red wax. Snippets send
@@ -2383,7 +2384,7 @@ table.t td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical
   .job-panel { width: 100%; }
 }
 
-/* Files: this computer's side, the editor (page 6; files.rs). */
+/* Files: this computer's side (page 6; files.rs). */
 .files-wrap { position: relative; }
 .local-pane {
   flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border);
@@ -2395,14 +2396,71 @@ table.t td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical
 .local-row .fname-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .local-all { margin-top: 8px; }
 .files-main > .listing { flex: 1 1 0; }
-.file-editor {
-  position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--bg);
+
+/* The file editor's tab (#157; file_editor.rs): the text area takes the
+   typing with its text see-through, over it the lines in colour. Both have
+   the same font, tabs and line height, or the caret is off. */
+.ed-wrap { display: flex; flex-direction: column; overflow: hidden; background: var(--bg); }
+.ed-bar, .ed-find, .ed-error { display: flex; align-items: center; gap: 8px; padding: 7px 12px; flex: none; }
+.ed-bar, .ed-find { background: var(--sidebar); border-bottom: 1px solid var(--border); }
+:is(.ed-bar, .ed-find, .ed-error) button { height: 28px; padding: 0 11px; border-radius: 7px; flex: none; }
+:is(.ed-bar, .ed-find, .ed-error) button.secondary { background: var(--card); border-color: var(--border); }
+.ed-bar button:disabled { opacity: 0.45; cursor: default; }
+.ed-unsaved, .tab-unsaved { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.ed-unsaved.on, .tab-unsaved { background: var(--warn); }
+.ed-path {
+  flex: 1; min-width: 0; font-family: var(--mono); font-size: calc(12.5px * var(--z));
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.file-editor-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
-.file-editor-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-editor-text {
-  flex: 1; min-height: 0; width: 100%; margin: 0; padding: 12px; border: 0; border-radius: 0; resize: none;
-  background: var(--term-bg); color: var(--text); font-size: calc(12.5px * var(--z)); tab-size: 4;
+.ed-state { flex: none; white-space: nowrap; }
+.ed-find input { flex: 1; min-width: 0; max-width: 420px; height: 28px; margin: 0; }
+.ed-found { min-width: 64px; color: var(--muted); font-size: calc(12px * var(--z)); white-space: nowrap; }
+.ed-error { background: color-mix(in srgb, var(--err) 14%, var(--bg)); color: var(--err); font-size: calc(12.5px * var(--z)); }
+.ed-why { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ed-scroll {
+  flex: 1; min-height: 0; overflow: auto; position: relative; background: var(--term-bg);
+  font-family: var(--ed-font); font-size: var(--ed-size); line-height: var(--ed-line);
+  font-variant-ligatures: none; font-kerning: none; tab-size: 4; overscroll-behavior: contain;
+}
+/* iOS zooms the page into smaller text. */
+@supports (-webkit-touch-callout: none) { .ed-scroll { font-size: max(16px, var(--ed-size)); } }
+.ed-probe { position: absolute; visibility: hidden; pointer-events: none; height: 1.5em; white-space: pre; left: 0; top: 0; }
+.ed-page { position: relative; min-width: 100%; }
+.ed-area, .ed-area:focus {
+  position: absolute; top: 0; left: var(--ed-gutter); width: calc(100% - var(--ed-gutter)); height: 100%;
+  margin: 0; padding: 8px 0 0; border: 0; border-radius: 0; outline: 0; box-shadow: none; resize: none; overflow: hidden;
+  background: transparent; color: transparent; -webkit-text-fill-color: transparent; caret-color: var(--text);
+  font: inherit; font-variant-ligatures: none; font-kerning: none; letter-spacing: normal; line-height: var(--ed-line);
+  tab-size: 4; white-space: pre; overflow-wrap: normal; text-shadow: none;
+}
+.ed-area::selection { background: color-mix(in srgb, var(--accent) 34%, transparent); color: transparent; }
+.ed-lines { position: absolute; left: 0; width: 100%; pointer-events: none; }
+.ed-line { display: flex; height: var(--ed-line); white-space: pre; }
+.ed-num {
+  position: sticky; left: 0; z-index: 1; flex: none; width: var(--ed-gutter); padding-right: 18px; text-align: right;
+  background: var(--term-bg); color: color-mix(in srgb, var(--muted) 75%, transparent);
+}
+.ed-code { flex: 1; }
+.ed-line.here .ed-code { background: color-mix(in srgb, var(--muted) 10%, transparent); }
+.ed-line.here .ed-num { color: var(--text); }
+/* Slanted or bold letters may be wider than those of the text area. */
+.ed-code span { font-style: normal; font-weight: inherit; }
+.ed-code .hit { background: color-mix(in srgb, var(--warn) 32%, transparent); border-radius: 2px; }
+.ed-code .hit.now { background: color-mix(in srgb, var(--warn) 55%, transparent); }
+.ed-foot {
+  display: flex; align-items: center; gap: 16px; height: 26px; padding: 0 12px; flex: none; overflow: hidden;
+  white-space: nowrap; border-top: 1px solid var(--border); color: var(--muted); font-size: calc(11.5px * var(--z));
+}
+.ed-mode { font-family: var(--mono); }
+.tab-host { color: var(--muted); font-size: calc(11px * var(--z)); flex: none; }
+.tab-lines { color: var(--accent); flex: none; }
+.tab-unsaved { display: inline-block; }
+@media (max-width: 719px) {
+  .ed-bar { flex-wrap: wrap; gap: 6px; padding: 6px 10px; }
+  .ed-path { flex-basis: 100%; }
+  .ed-state { flex: 1; }
+  :is(.ed-bar, .ed-find, .ed-error) button { height: 34px; }
+  .ed-foot { gap: 12px; }
 }
 
 /* Docker (page 6; docker.rs): stacks of containers over a docked log. */

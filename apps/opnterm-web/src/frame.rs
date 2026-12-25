@@ -240,7 +240,9 @@ pub(crate) fn show_tool(ctx: Ctx, ws: WorkspaceId, host: HostId, tool: ToolKind)
         return;
     }
     let tabs = terms.tabs.get_untracked();
-    let mine = |t: &&crate::terminal::Tab| t.host == host && t.workspace == ws;
+    // An editor (#157) is a tab of its own, not one of the host's tools.
+    let mine =
+        |t: &&crate::terminal::Tab| t.host == host && t.workspace == ws && t.editor.is_none();
     let host_tab = terms
         .active
         .get_untracked()
@@ -377,7 +379,7 @@ pub(crate) fn delete_workspace(ctx: Ctx, ws: WorkspaceId) {
                         .collect()
                 });
                 for id in tabs {
-                    terms.close(id);
+                    terms.close_choosing(id, None);
                 }
                 ctx.selected.set(None);
                 if ctx.workspace.get_untracked() == Some(ws) {
@@ -2033,7 +2035,7 @@ pub(crate) fn pane_tabs(ctx: Ctx, pane: PaneId) -> impl IntoView {
         <nav class="pane-tabs" aria-label="Tabs of this pane">
             <For
                 each=move || pane_sessions(terms, pane, false)
-                key=|(t, a)| (t.id, t.title.clone(), t.state.clone(), *a)
+                key=|(t, a)| (t.id, t.title.clone(), t.state.clone(), t.unsaved, *a)
                 children=move |(t, active)| session_tab(ctx, t, active)
             />
         </nav>
@@ -2126,7 +2128,7 @@ pub(crate) fn TabRow() -> impl IntoView {
                 </Show>
                 <For
                     each=tabs
-                    key=|(t, a)| (t.id, t.title.clone(), t.state.clone(), *a)
+                    key=|(t, a)| (t.id, t.title.clone(), t.state.clone(), t.unsaved, *a)
                     children=move |(t, active)| session_tab(ctx, t, active)
                 />
                 <button
@@ -2266,8 +2268,12 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool) -> impl IntoView
         TabState::Open => "dot ok",
         TabState::Closed(_) => "dot off",
     };
+    // An editor (#157): the file's name, then the host's.
+    let file = t.editor.clone();
+    let host = file.is_some().then(|| host_name(ctx, t.workspace, t.host));
+    let tip = file.clone().unwrap_or_else(|| t.title.clone());
     // A host tab that is not a terminal is named by its host.
-    let title = if t.is_terminal() {
+    let title = if t.is_terminal() || file.is_some() {
         t.title.clone()
     } else {
         host_name(ctx, t.workspace, t.host)
@@ -2293,8 +2299,16 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool) -> impl IntoView
                 class="tab-name"
                 on:click=move |_| terms.show_host_tab(id)
             >
-                <span class=dot></span>
-                <span class="tab-title" title=title.clone()>{title.clone()}</span>
+                {if file.is_some() {
+                    view! { <span class="tab-lines" aria-hidden="true">"\u{2261}"</span> }.into_any()
+                } else {
+                    view! { <span class=dot></span> }.into_any()
+                }}
+                <span class="tab-title" title=tip>{title.clone()}</span>
+                {host.map(|h| view! { <span class="tab-host">{h}</span> })}
+                {t.unsaved.then(|| view! {
+                    <span class="tab-unsaved" title="Not saved" role="img" aria-label="Not saved"></span>
+                })}
             </button>
             <button
                 type="button"
@@ -2320,7 +2334,7 @@ pub(crate) fn HostStrip() -> impl IntoView {
     let shown = move || -> Option<(WorkspaceId, HostId, ToolKind, Option<TabState>)> {
         match terms.active.get() {
             Some(id) => terms.tabs.with(|ts| {
-                let t = ts.iter().find(|t| t.id == id)?;
+                let t = ts.iter().find(|t| t.id == id && t.editor.is_none())?;
                 let host_tab = t.parent.unwrap_or(t.id);
                 let state = ts
                     .iter()
@@ -2459,6 +2473,8 @@ pub(crate) fn StatusBar() -> impl IntoView {
         let (proto, address) = host.unwrap_or(("", String::new()));
         let kind = if t.files {
             "SFTP"
+        } else if t.editor.is_some() {
+            "Editor"
         } else if t.tmux_list.is_some() {
             "tmux sessions"
         } else if t.services {

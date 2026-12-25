@@ -157,6 +157,10 @@ pub struct Tab {
     pub services: bool,
     /// The host's Docker tab (#106) rather than a terminal.
     pub docker: bool,
+    /// The server file this tab edits (#157) rather than a terminal.
+    pub editor: Option<String>,
+    /// The file has changes that are not saved.
+    pub unsaved: bool,
     /// What this terminal runs instead of the login shell (a container's
     /// shell, #106), again on reconnect.
     pub run: Option<String>,
@@ -171,12 +175,16 @@ pub struct Tab {
 impl Tab {
     /// A terminal, not a Files, tmux or Services tab.
     pub fn is_terminal(&self) -> bool {
-        !self.files && self.tmux_list.is_none() && !self.services && !self.docker
+        !self.files
+            && self.tmux_list.is_none()
+            && !self.services
+            && !self.docker
+            && self.editor.is_none()
     }
 
     /// The tool this tab shows.
     pub fn tool(&self) -> ToolKind {
-        if self.files {
+        if self.files || self.editor.is_some() {
             ToolKind::Files
         } else if self.tmux_list.is_some() {
             ToolKind::Tmux
@@ -327,9 +335,8 @@ pub struct Terms {
     pub joining: RwSignal<Option<(HostId, u32)>>,
     /// Which tool of each host tab was shown last (host tab id -> tab id).
     pub face: RwSignal<HashMap<u32, u32>>,
-    /// A server file the host's Files should open in its editor (the
-    /// Scheduled jobs tool's Edit).
-    pub edit_file: RwSignal<Option<(HostId, String)>>,
+    /// A server file an editor saved: the host's Files list it anew.
+    pub file_saved: RwSignal<Option<(HostId, String)>>,
 }
 
 /// What a terminal tab does on its own, kept for the tab's life (so the
@@ -413,7 +420,7 @@ impl Terms {
             quick: RwSignal::new(HashMap::new()),
             joining: RwSignal::new(None),
             face: RwSignal::new(HashMap::new()),
-            edit_file: RwSignal::new(None),
+            file_saved: RwSignal::new(None),
         }
     }
 
@@ -771,6 +778,8 @@ impl Terms {
     pub(crate) fn add_tab(&self, mut tab: Tab, place: Place, ready: impl FnOnce(u32)) -> u32 {
         let kind = if tab.files {
             TabKind::Files(tab.host)
+        } else if tab.editor.is_some() {
+            TabKind::Editor(tab.host)
         } else if tab.tmux_list.is_some() {
             TabKind::Tmux(tab.host)
         } else if tab.services {
@@ -787,6 +796,7 @@ impl Terms {
             .get_untracked()
             .filter(|(h, p)| {
                 *h == tab.host
+                    && tab.editor.is_none()
                     && matches!(place, Place::Here)
                     && self.tabs.with_untracked(|t| t.iter().any(|t| t.id == *p))
             })
@@ -901,8 +911,40 @@ impl Terms {
     /// Ends a tab's session and removes it, and the tools of the host tab
     /// with it. A tab attached to a session on the server ends it there,
     /// keeps it or asks, as set (#116).
+    /// An editor with unsaved changes asks first (#157).
     pub fn close(&self, id: u32) {
-        self.close_choosing(id, None);
+        let unsaved = self
+            .tabs
+            .with_untracked(|t| t.iter().any(|t| t.id == id && t.unsaved));
+        if unsaved {
+            crate::file_editor::ask_to_close(*self, id);
+        } else {
+            self.close_choosing(id, None);
+        }
+    }
+
+    /// Notes whether the editor tab `id` has unsaved changes.
+    pub fn set_unsaved(&self, id: u32, unsaved: bool) {
+        let differs = self
+            .tabs
+            .with_untracked(|t| t.iter().any(|t| t.id == id && t.unsaved != unsaved));
+        if differs {
+            self.tabs.update(|t| {
+                if let Some(t) = t.iter_mut().find(|t| t.id == id) {
+                    t.unsaved = unsaved;
+                }
+            });
+        }
+    }
+
+    /// The names of the open files with changes that are not saved.
+    pub fn unsaved_files(&self) -> Vec<String> {
+        self.tabs.with_untracked(|t| {
+            t.iter()
+                .filter(|t| t.unsaved)
+                .map(|t| t.title.clone())
+                .collect()
+        })
     }
 
     /// The host tab `id` belongs to (itself when it is one).
@@ -978,16 +1020,18 @@ impl Terms {
         })
     }
 
-    /// Whether closing the page loses a terminal: one is connected that
-    /// neither the server nor tmux keeps running (#150).
+    /// Whether closing the page loses something: changes to a file that are
+    /// not saved (#157), or a connected terminal that neither the server nor
+    /// tmux keeps running (#150).
     pub fn losing_with_page(&self) -> bool {
         let setting = crate::look::close_server_tab();
         self.tabs.with_untracked(|ts| {
             ts.iter().any(|t| {
-                t.is_terminal()
-                    && t.state == TabState::Open
-                    && t.tmux.is_none()
-                    && (t.server.is_none() || on_close(setting, false) == OnClose::End)
+                t.unsaved
+                    || t.is_terminal()
+                        && t.state == TabState::Open
+                        && t.tmux.is_none()
+                        && (t.server.is_none() || on_close(setting, false) == OnClose::End)
             })
         })
     }
@@ -1003,6 +1047,7 @@ impl Terms {
         QUICK_FIRST.with(|m| m.borrow_mut().remove(&id));
         crate::history::closed(id);
         crate::files::close(id);
+        crate::file_editor::closed(id);
         crate::tmux::close(id);
         crate::services::close(id);
         crate::docker::close(id);
@@ -1724,6 +1769,8 @@ async fn open_planned(
         tmux_list: None,
         services: false,
         docker: false,
+        editor: None,
+        unsaved: false,
         run: p.run.clone(),
         server,
         parent: None,
@@ -2276,6 +2323,8 @@ pub fn attach_running(
         tmux_list: None,
         services: false,
         docker: false,
+        editor: None,
+        unsaved: false,
         run: None,
         server: Some(session),
         parent: None,
@@ -2674,6 +2723,8 @@ pub fn Bench() -> impl IntoView {
                         >
                             {if t.files {
                                 view! { <FilesView id=id workspace=t.workspace host=t.host /> }.into_any()
+                            } else if let Some(path) = t.editor {
+                                view! { <crate::file_editor::EditorView id=id workspace=t.workspace host=t.host path=path /> }.into_any()
                             } else if let Some(mode) = t.tmux_list {
                                 view! { <crate::tmux::TmuxView id=id workspace=t.workspace host=t.host mode=mode /> }.into_any()
                             } else if t.services {

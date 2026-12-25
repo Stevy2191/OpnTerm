@@ -87,6 +87,8 @@ pub(crate) fn open(
             tmux_list: Some(mode),
             services: false,
             docker: false,
+            editor: None,
+            unsaved: false,
             run: None,
             server: None,
             parent: None,

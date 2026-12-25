@@ -246,6 +246,17 @@ pub fn word_now(key: &'static str) -> &'static str {
     palette().word(key, PLAIN_ON.with(|p| p.get()))
 }
 
+/// The terminal's font and size (px), which the file editor (#157) uses too.
+pub fn code_font() -> (String, u32) {
+    let own = TERM_PREFS.with(|t| t.borrow().font.clone());
+    let family = match own.as_deref() {
+        Some("system") => "ui-monospace, Menlo, Consolas, monospace".to_string(),
+        Some(f) => format!("\"{f}\", ui-monospace, Menlo, Consolas, monospace"),
+        None => palette().mono_font.to_string(),
+    };
+    (family, TERM_PX.with(|t| t.get()))
+}
+
 /// The terminal theme for `term.js`.
 pub fn term_theme(p: &Palette) -> JsValue {
     let o = js_sys::Object::new();

@@ -867,6 +867,22 @@ impl SftpConn {
         }
     }
 
+    /// Runs a short command; what it printed (on a server session only its
+    /// stdout) and whether it succeeded.
+    pub async fn run(&self, command: &str) -> Result<(String, bool), String> {
+        match &self.backing {
+            Backing::Direct(conn) => run_on(conn, &self.name, command)
+                .await
+                .map(|(out, status)| (out, status == Some(0))),
+            Backing::Server { net, id } => {
+                opnterm_sync::server_session_exec(&net.client, &net.shared, *id, command)
+                    .await
+                    .map(|o| (o.stdout, o.status == Some(0)))
+                    .map_err(|e| e.user_message())
+            }
+        }
+    }
+
     async fn archive_direct(
         &self,
         conn: &Conn,

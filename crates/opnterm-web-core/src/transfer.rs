@@ -11,13 +11,16 @@
 use std::cell::Cell;
 
 use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
-use opnterm_core::files::{FileEntry, remote_join};
+use opnterm_core::files::{FileEntry, FileKind, remote_join};
+use opnterm_core::root_file::{self, is_denied};
 use opnterm_core::zip_stream::ZipStream;
 use opnterm_ssh::sftp::{CHUNK, Remote, err};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
+
+use crate::session::SftpConn;
 
 /// The largest download kept in memory where files cannot be streamed.
 pub const MEMORY_CAP: u64 = 256 * 1024 * 1024;
@@ -378,37 +381,131 @@ pub async fn upload(
     copied
 }
 
-/// The text of the server file `path`, for the Files editor: at most `max`
-/// bytes, and valid UTF-8 (else the error says why it can't be edited here).
-pub async fn read_text(remote: &Remote, path: &str, max: u64) -> Result<String, String> {
+/// A server file read or saved for the editor (#157).
+pub struct Edited {
+    /// Its bytes (empty after saving).
+    pub bytes: Vec<u8>,
+    /// The file on the host now.
+    pub entry: FileEntry,
+    /// It took sudo.
+    pub sudo: bool,
+}
+
+/// Reads the server file `path`, up to a byte more than `max` (it shows that
+/// the file is longer), through sudo (with
+/// `password`, when saved) if the signed-in user may not read it.
+pub async fn read_file(
+    c: &SftpConn,
+    path: &str,
+    max: u64,
+    password: Option<&str>,
+) -> Result<Edited, String> {
+    let entry = c.remote.stat(path).await.map_err(|e| e.0)?;
+    match entry.kind {
+        FileKind::Folder => return Err("it is a folder".into()),
+        // Reading a device or a pipe may never end.
+        FileKind::Other => return Err("it is not a file".into()),
+        _ => {}
+    }
+    let (bytes, sudo) = match read_all(&c.remote, path, max + 1).await {
+        Err(e) if is_denied(&e) => (read_as_root(c, path, max + 1, password).await?, true),
+        r => (r?, false),
+    };
+    Ok(Edited { bytes, entry, sudo })
+}
+
+/// Writes `bytes` into the server file `path`, in place (its owner and
+/// permissions stay), through sudo if the signed-in user may not.
+pub async fn write_file(
+    c: &SftpConn,
+    path: &str,
+    bytes: &[u8],
+    password: Option<&str>,
+) -> Result<Edited, String> {
+    // Refused when the file is opened, before it is emptied.
+    let sudo = match c.remote.put(path, bytes).await {
+        Ok(()) => false,
+        Err(e) if is_denied(&e.0) => {
+            write_as_root(c, path, bytes, password).await?;
+            true
+        }
+        Err(e) => return Err(e.0),
+    };
+    Ok(Edited {
+        bytes: Vec::new(),
+        entry: c.remote.stat(path).await.map_err(|e| e.0)?,
+        sudo,
+    })
+}
+
+/// At most `max` bytes of the server file `path`.
+async fn read_all(remote: &Remote, path: &str, max: u64) -> Result<Vec<u8>, String> {
     let mut src = remote.open_read(path).await.map_err(|e| e.0)?;
     let mut bytes = Vec::new();
     let mut buf = vec![0u8; CHUNK];
     let read = async {
-        loop {
+        while (bytes.len() as u64) < max {
             let n = src
                 .read(&mut buf)
                 .await
                 .map_err(|e| err("Could not read", path, e).0)?;
             if n == 0 {
-                return Ok(());
+                break;
             }
             bytes.extend_from_slice(&buf[..n]);
-            if bytes.len() as u64 > max {
-                return Err("That file is too big to edit here: download it instead.".to_string());
-            }
         }
+        Ok(())
     }
     .await;
     let _ = src.shutdown().await;
-    read?;
-    String::from_utf8(bytes)
-        .map_err(|_| "That file is not text: it can't be edited here.".to_string())
+    bytes.truncate(max as usize);
+    read.map(|()| bytes)
 }
 
-/// Writes `text` to the server file `path` (replacing it).
-pub async fn write_text(remote: &Remote, path: &str, text: &str) -> Result<(), String> {
-    remote.put(path, text.as_bytes()).await.map_err(|e| e.0)
+/// Runs one step as [`root_file`] words it; why it failed.
+async fn root_step(c: &SftpConn, command: &str, password: Option<&str>) -> Result<(), String> {
+    match c.run(command).await? {
+        (_, true) => Ok(()),
+        (out, false) => Err(root_file::error_text(&out, password.is_some())),
+    }
+}
+
+async fn read_as_root(
+    c: &SftpConn,
+    path: &str,
+    max: u64,
+    password: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    let dir = root_file::folder(uuid::Uuid::new_v4());
+    root_step(c, &root_file::make_folder(&dir), None).await?;
+    let r = async {
+        let read = root_file::read_command(path, &dir, max, password);
+        root_step(c, &read, password).await?;
+        read_all(&c.remote, &root_file::copy_in(&dir), max).await
+    }
+    .await;
+    let _ = c.run(&root_file::remove_folder(&dir)).await;
+    r
+}
+
+async fn write_as_root(
+    c: &SftpConn,
+    path: &str,
+    bytes: &[u8],
+    password: Option<&str>,
+) -> Result<(), String> {
+    let dir = root_file::folder(uuid::Uuid::new_v4());
+    root_step(c, &root_file::make_folder(&dir), None).await?;
+    let r = async {
+        c.remote
+            .put(&root_file::copy_in(&dir), bytes)
+            .await
+            .map_err(|e| e.0)?;
+        root_step(c, &root_file::write_command(path, &dir, password), password).await
+    }
+    .await;
+    let _ = c.run(&root_file::remove_folder(&dir)).await;
+    r
 }
 
 /// Whether `e` is the error a cancelled transfer ends with.
