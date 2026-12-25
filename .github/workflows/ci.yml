@@ -352,7 +352,7 @@ jobs:
           curl -fsS http://localhost:18740/v1/info | jq -e '.setup_needed == true'
       - name: Back up to the backup folder, then restore with install.sh
         run: |
-          api() { curl -fsS -H 'OpnTerm-Api: 2' -H 'Content-Type: application/json' "$@"; }
+          api() { curl -fsS -H 'OpnTerm-Api: 3' -H 'Content-Type: application/json' "$@"; }
           base=http://localhost:18740
           # The upgrade restarted the server, which replaced the setup token.
           token=$(sed -n 's/^ *setup link: .*#setup=//p' "$RUNNER_TEMP/install-2.log" | tail -n 1)
