@@ -72,6 +72,17 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   sidebar, and in a workspace's menu) makes a new workspace of the account; Workspace
   settings has **Rename...** and **Delete workspace...**, which says how many hosts, folders
   and snippets go with it. All three sync to the apps and phones like any other change.
+- **Shared workspaces** (every app): a server workspace can have other people of the same
+  server in it. **Members...** in its menu invites someone by user name or email as
+  **Owner** (also invites and removes people), **Editor** (also changes hosts, logins,
+  snippets, tunnels and schedules) or **User** (connects and runs things, changes
+  nothing). They accept once and it appears on all their devices. Members see everything
+  in it, saved logins included; the app says how many before the first invitation.
+- **Share one host** (every app): **Share host...** in the menu of a server workspace's
+  host lets someone use only that host. They find it under **Shared with me** and open its
+  terminals, files, containers and services through the server, without getting its login,
+  notes or jump hosts. It works for hosts the server can connect to by itself. More in
+  [Hosting a server](SERVER.md#shared-workspaces).
 - **Unlock with my computer login** (desktop, macOS; Settings > Security, off by default):
   your workspaces, server accounts included, unlock when you log in to or unlock the
   computer, and lock when the computer locks or sleeps. Turning it on asks for the master

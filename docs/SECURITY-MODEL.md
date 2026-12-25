@@ -361,6 +361,33 @@ credentials, also with all your devices off. Before 0.7.0 you chose this per hos
 - **Not yet reviewed by an outside party.** This needs an external security review
   before it is used on servers other than the project's own.
 
+## Shared workspaces
+
+- **Members hold everything in the workspace.** A member's devices get the workspace's key,
+  sealed by the server to that person's own key pair (X25519), and with it every host and
+  saved login, whatever the role. A role limits what a person may change and run, not what
+  they can read. Share with people you would give the passwords to.
+- **The server checks every request.** Membership and role are looked up each time for
+  items, sessions, tunnels, schedules, checks and notices. A User's changes are refused by
+  the server, not only hidden in the apps.
+- **Removing someone** ends their access and their sessions on its hosts at once, and their
+  apps delete their copy at the next sync. A device that was changed to keep it, or that
+  never connects again, still has what it had. The workspace's key is not changed. So change
+  the passwords and keys that person could see; the app lists them.
+- **An app deletes its copy only when the server names the workspace as gone**, never because
+  of an error or an entry that is missing.
+- **Inviting tells nothing about accounts.** An unknown name gets the same answer as a known
+  one and is listed the same, and invitations are rate limited.
+- **Admins are not members.** They can only name a member as Owner when no Owner can sign in
+  any more; it is logged and every member is told. (Whoever runs the server can still read
+  its workspaces: see [above](#the-server-and-its-workspaces).)
+- **Sharing one host gives no login.** The other person gets a copy with only the host's
+  name, address and how it looks. The server connects for them and looks up the original each
+  time, their devices refuse to connect to it themselves, and they can't trust a host key for
+  it. **It does not limit what they do on the host:** they have a shell and files as the user
+  the login signs in as, and could read or change whatever that user can, including its
+  `authorized_keys`. When a share ends, their sessions on the host end.
+
 ## Approvals
 
 Approvals (#110) are rules on the server that hold actions until people say yes.

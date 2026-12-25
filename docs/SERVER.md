@@ -524,6 +524,53 @@ if you don't want to wait.
   of the workspaces it was handed, hold some back, or give a newly signed-in computer
   an older version of an item.
 
+## Shared workspaces
+
+A workspace of your account can be shared with other accounts of the same server. Every
+account may share its own; an admin has nothing to turn on and is in no workspace nobody
+invited them to.
+
+- **Share it:** open the workspace's menu, choose **Members...**, type a user name or an
+  email and pick a role. Before the first invitation the app says how many saved logins the
+  members will see. The answer is the same whether or not the server knows the name.
+- **Join:** the other person gets the invitation in the app, the web page or on the phone
+  and accepts or declines it. The workspace then syncs like their own.
+- **Always one private workspace:** you keep at least one that is not shared. Local
+  workspaces can't be shared.
+
+| | Owner | Editor | User |
+|---|---|---|---|
+| Connect, use Files, run snippets and scripts | Yes | Yes | Yes |
+| See saved logins | Yes | Yes | Yes |
+| Run an existing schedule now | Yes | Yes | Yes |
+| Add, change and delete hosts, logins and snippets | Yes | Yes | No |
+| Make and change tunnels and schedules | Yes | Yes | No |
+| Trust a new host key for everyone | Yes | Yes | Only for that session |
+| Invite, remove, change roles, delete the workspace | Yes | No | No |
+
+- **What belongs to the workspace:** its tunnels, schedules and checks run once for
+  everyone, and go on when the person who made them leaves. Every member sees a schedule's
+  runs. Sessions and each person's own run history stay private.
+- **Notices** about its hosts and schedules go to Owners and Editors. Each can turn them
+  off for that workspace in **Members...**.
+- **Leaving and removing:** the server stops giving a removed person anything at once and
+  ends their sessions on its hosts, and their apps delete their copy at the next sync.
+  **Change the passwords they could see:** the app lists the logins.
+- **No Owner left:** when nobody who can still sign in is an Owner, an admin can make a
+  member one. Every member is told, and the admin sees neither its name nor what is in it.
+- **Limits:** 100 members, 50 open invitations, and the room an account has.
+
+**One host instead of a workspace.** **Share host...** in a host's menu (Owners) lets
+someone use just that host. They find it under **Shared with me** with its name, address,
+status and metrics, and open its terminals, files, containers and services through the
+server. They can't change it, and their devices never get its login, notes, folder or jump
+hosts. It needs a host the server can connect to by itself; otherwise **Share host...** says
+why not. Changes to the host show there too, and deleting it ends the share, as does
+**Stop** in **Share host...** or **Remove from Shared with me...** on their side.
+
+The apps and the server must be on the same version for this: update the server and the
+apps together.
+
 ## Run history
 
 What an account ran (scripts, snippets, Docker and Services actions, tunnels) is kept
