@@ -119,6 +119,8 @@ pub struct Running {
     pub id: Uuid,
     pub user: String,
     pub host: Uuid,
+    /// The workspace the host is in.
+    pub workspace: Uuid,
     pub kind: Kind,
     pub protocol: Protocol,
     pub address: String,
@@ -357,6 +359,15 @@ impl Live {
     pub fn end_user(&self, user: &str, reason: &str) {
         for r in self.all().into_iter().filter(|r| r.user == user) {
             r.end(reason);
+        }
+    }
+
+    /// Ends the sessions on hosts of workspace `ws`: `user`'s, or everyone's.
+    pub fn end_workspace(&self, user: Option<&str>, ws: Uuid, reason: &str) {
+        for r in self.all() {
+            if r.workspace == ws && user.is_none_or(|u| r.user == u) {
+                r.end(reason);
+            }
         }
     }
 
@@ -647,7 +658,7 @@ pub async fn start(
         true => TargetUse::Unattended,
         false => TargetUse::Session,
     };
-    let target = hub::open::target(&state, &user.uid, host, use_).await?;
+    let (target, workspace) = hub::open::target(&state, &user.uid, host, use_).await?;
     if req.kind == Kind::Files && target.protocol != Protocol::Ssh {
         return Err(AppError::bad_request("Files need an SSH host (SFTP)"));
     }
@@ -738,6 +749,7 @@ pub async fn start(
         id: Uuid::new_v4(),
         user: user.uid.clone(),
         host,
+        workspace,
         kind: req.kind,
         protocol,
         address,
@@ -755,6 +767,10 @@ pub async fn start(
     });
     state.live.insert(r.clone());
     drop(reserved);
+    // Removed from the workspace while it connected.
+    if hub::open::host(&state, &user.uid, host).await.is_err() {
+        r.end("you no longer have this host");
+    }
     let _ = log(
         &state,
         &user.uid,
@@ -815,6 +831,7 @@ mod tests {
             id: Uuid::new_v4(),
             user: user.into(),
             host: Uuid::new_v4(),
+            workspace: Uuid::from_u128(1),
             kind,
             protocol: Protocol::Ssh,
             address: "h".into(),
@@ -906,6 +923,9 @@ mod tests {
         live.insert(b.clone());
         live.end_user("a", "gone");
         assert!(a.stop.borrow().is_some() && b.stop.borrow().is_none());
+        live.end_workspace(Some("a"), Uuid::from_u128(1), "not b");
+        live.end_workspace(None, Uuid::from_u128(2), "another workspace");
+        assert!(b.stop.borrow().is_none());
         live.end_every("off");
         assert_eq!(b.stop.borrow().as_deref(), Some("off"));
         assert!(live.get("b", a.id).is_none(), "only the owner sees it");

@@ -672,6 +672,68 @@ INSERT OR REPLACE INTO settings (key, value)
     WHERE key = 'server_sessions_stored' AND value = 'true';
 DELETE FROM settings WHERE key = 'server_sessions_stored';
 ",
+    // 28: shared workspaces (#131, piece 2). A shared workspace belongs to
+    // no account: its items, revisions and sealed key are its own. An
+    // invitation to a name nobody has is kept too (`user_id` NULL), so its
+    // sender can't tell. `workspace_gone` tells a former member's devices
+    // to drop their copy.
+    "
+CREATE TABLE shared_workspaces (
+    id BLOB PRIMARY KEY,
+    revision INTEGER NOT NULL,
+    key_fp TEXT NOT NULL,
+    sealed TEXT NOT NULL,
+    sealed_to TEXT NOT NULL,
+    created INTEGER NOT NULL
+);
+CREATE TABLE shared_items (
+    workspace BLOB NOT NULL REFERENCES shared_workspaces(id) ON DELETE CASCADE,
+    id BLOB NOT NULL,
+    version INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    ciphertext BLOB NOT NULL,
+    updated INTEGER NOT NULL,
+    updated_by TEXT NOT NULL,
+    PRIMARY KEY (workspace, id)
+);
+CREATE INDEX shared_items_revision ON shared_items(workspace, revision);
+CREATE TABLE workspace_members (
+    workspace BLOB NOT NULL REFERENCES shared_workspaces(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    joined INTEGER NOT NULL,
+    PRIMARY KEY (workspace, user_id)
+);
+CREATE INDEX workspace_members_user ON workspace_members(user_id);
+CREATE TABLE workspace_invites (
+    id TEXT PRIMARY KEY,
+    workspace BLOB NOT NULL REFERENCES shared_workspaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    invited_by TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    UNIQUE (workspace, name)
+);
+CREATE INDEX workspace_invites_user ON workspace_invites(user_id);
+CREATE TABLE workspace_gone (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    workspace BLOB NOT NULL,
+    why TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, workspace)
+);
+CREATE TABLE workspace_log (
+    id INTEGER PRIMARY KEY,
+    workspace BLOB NOT NULL REFERENCES shared_workspaces(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    by_name TEXT NOT NULL,
+    event TEXT NOT NULL,
+    detail TEXT
+);
+CREATE INDEX workspace_log_workspace ON workspace_log(workspace, id);
+",
 ];
 
 /// The newest schema version this server knows.

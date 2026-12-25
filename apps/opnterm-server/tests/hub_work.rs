@@ -808,8 +808,11 @@ fn an_unmoved_account_runs_nothing() {
     );
 }
 
-/// The credentials servers kept before migration 27.
+/// The credentials servers kept before migration 27, and none of what
+/// migration 28 makes.
 const KEPT: &str = "
+    DROP TABLE workspace_log; DROP TABLE workspace_gone; DROP TABLE workspace_invites;
+    DROP TABLE workspace_members; DROP TABLE shared_items; DROP TABLE shared_workspaces;
     CREATE TABLE stored_credentials (
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, host TEXT NOT NULL,
         bundle TEXT NOT NULL, key_fp TEXT NOT NULL, protocol TEXT NOT NULL,

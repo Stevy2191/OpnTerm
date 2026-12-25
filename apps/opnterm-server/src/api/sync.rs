@@ -26,7 +26,46 @@ use uuid::Uuid;
 
 /// A deletion marker is about 100 bytes; a delete up to this size of an item
 /// the server holds is accepted even over quota.
-const MAX_DELETE_MARKER_BYTES: usize = 4096;
+pub(crate) const MAX_DELETE_MARKER_BYTES: usize = 4096;
+
+/// One pull page as it fills up: at most `limit` items and
+/// `PAGE_MAX_BYTES` of ciphertext, but always one item when there is any.
+pub(crate) struct PageBuilder {
+    limit: usize,
+    bytes: usize,
+    items: Vec<SyncItem>,
+    more: bool,
+}
+
+impl PageBuilder {
+    pub(crate) fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            bytes: 0,
+            items: Vec::new(),
+            more: false,
+        }
+    }
+
+    /// Adds the next item. `false`: it did not fit, the page is over.
+    pub(crate) fn add(&mut self, item: SyncItem) -> bool {
+        let size = item.ciphertext.len();
+        if self.items.len() == self.limit
+            || (!self.items.is_empty() && self.bytes + size > PAGE_MAX_BYTES)
+        {
+            self.more = true;
+            return false;
+        }
+        self.bytes += size;
+        self.items.push(item);
+        true
+    }
+
+    /// The page, and whether more items follow.
+    pub(crate) fn finish(self) -> (Vec<SyncItem>, bool) {
+        (self.items, self.more)
+    }
+}
 
 /// Items of the bearer's user stored after `since`, oldest first. A page
 /// stops at `limit` items (capped at `PAGE_MAX_ITEMS`) or `PAGE_MAX_BYTES` of
@@ -60,27 +99,21 @@ pub async fn pull(
                  WHERE user_id = ?1 AND revision > ?2 ORDER BY revision LIMIT ?3",
             )?;
             let mut rows = stmt.query(params![uid, since, limit as i64 + 1])?;
-            let mut items = Vec::new();
-            let mut bytes = 0usize;
-            let mut has_more = false;
+            let mut page = PageBuilder::new(limit);
             while let Some(r) = rows.next()? {
-                let ciphertext: Vec<u8> = r.get(3)?;
-                if items.len() == limit
-                    || (!items.is_empty() && bytes + ciphertext.len() > PAGE_MAX_BYTES)
-                {
-                    has_more = true;
-                    break;
-                }
-                bytes += ciphertext.len();
-                items.push(SyncItem {
+                let more = page.add(SyncItem {
                     id: uuid_from(r.get(0)?)?,
                     version: r.get::<_, i64>(1)? as u64,
                     revision: r.get::<_, i64>(2)? as u64,
-                    ciphertext: B64(ciphertext),
+                    ciphertext: B64(r.get(3)?),
                     workspace: r.get::<_, Option<Vec<u8>>>(4)?.map(uuid_from).transpose()?,
                     seal: seal_from(r.get(5)?),
                 });
+                if !more {
+                    break;
+                }
             }
+            let (items, has_more) = page.finish();
             Ok(PullResponse {
                 items,
                 server_revision: server_revision as u64,
@@ -228,6 +261,10 @@ fn filed_right(
             |r| r.get(0),
         )
         .optional()?;
+    // A device that does not know yet that the workspace is shared.
+    if state.is_none() && crate::shared::is_shared(tx, ws)? {
+        return Ok(Err(ErrorCode::WorkspaceShared));
+    }
     Ok(match (item.seal, state.as_deref()) {
         (Seal::Workspace, None) => bad,
         (Seal::Workspace, Some(_)) => {
@@ -367,6 +404,6 @@ fn push_one(tx: &Transaction, acct: &mut Account, item: PushItem) -> Result<Push
     })
 }
 
-fn uuid_from(b: Vec<u8>) -> Result<Uuid, AppError> {
+pub(crate) fn uuid_from(b: Vec<u8>) -> Result<Uuid, AppError> {
     Uuid::from_slice(&b).map_err(|_| AppError::internal("stored item id is not a UUID"))
 }

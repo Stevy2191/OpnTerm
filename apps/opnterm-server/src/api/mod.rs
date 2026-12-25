@@ -14,14 +14,16 @@ pub(crate) mod sync;
 mod totp;
 pub(crate) mod update;
 
-use crate::{AppState, discovery, error::AppError, hub, limit, pages, relay, sessions, web};
+use crate::{
+    AppState, discovery, error::AppError, hub, limit, pages, relay, sessions, shared, web,
+};
 use axum::extract::{
     ConnectInfo, DefaultBodyLimit, FromRequest, FromRequestParts, MatchedPath, Request,
 };
 use axum::http::{HeaderMap, StatusCode, header, request::Parts};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use opnterm_proto::{API_VERSION, API_VERSION_HEADER, ErrorCode, paths, sync_limits};
 use serde::de::DeserializeOwned;
@@ -143,6 +145,32 @@ pub fn router(state: State) -> Router {
             put(hub::api::register).delete(hub::api::delete),
         )
         .route("/v1/workspaces/{id}/done", post(hub::api::done))
+        .route(paths::SHARED, get(shared::members::list))
+        .route(
+            "/v1/workspaces/{id}/items",
+            get(shared::items::pull)
+                .post(shared::items::push)
+                .layer(DefaultBodyLimit::max(sync_limits::PUSH_BODY_LIMIT)),
+        )
+        .route("/v1/workspaces/{id}/members", get(shared::members::members))
+        .route(
+            "/v1/workspaces/{id}/members/{user}",
+            put(shared::members::set_role).delete(shared::members::remove),
+        )
+        .route("/v1/workspaces/{id}/invites", post(shared::members::invite))
+        .route(
+            "/v1/workspaces/{id}/invites/{invite}",
+            delete(shared::members::uninvite),
+        )
+        .route("/v1/workspaces/{id}/key", get(shared::members::key))
+        .route("/v1/workspaces/{id}/log", get(shared::members::read_log))
+        .route("/v1/invitations/{id}/accept", post(shared::members::accept))
+        .route(
+            "/v1/invitations/{id}/decline",
+            post(shared::members::decline),
+        )
+        .route(paths::ADMIN_ORPHANS, get(shared::members::orphans))
+        .route("/v1/admin/orphans/{id}", post(shared::members::name_owner))
         .route(paths::SERVER_SESSIONS, get(sessions::status))
         .route(paths::SERVER_SESSIONS_START, post(sessions::live::start))
         .route(paths::SERVER_SESSIONS_RUNNING, get(sessions::live::list))

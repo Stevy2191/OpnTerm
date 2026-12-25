@@ -535,6 +535,12 @@ fn migration_3_from_a_3_1_database() {
         c.execute_batch(
             "ALTER TABLE users DROP COLUMN hub_moved;
              DROP TABLE workspaces;
+             DROP TABLE workspace_log;
+             DROP TABLE workspace_gone;
+             DROP TABLE workspace_invites;
+             DROP TABLE workspace_members;
+             DROP TABLE shared_items;
+             DROP TABLE shared_workspaces;
              DROP TABLE approval_held;
              DROP TABLE approvals_log;
              DROP TABLE approval_votes;
@@ -597,7 +603,7 @@ fn migration_3_from_a_3_1_database() {
     let ver: u32 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(ver, 27);
+    assert_eq!(ver, 28);
 }
 
 #[test]

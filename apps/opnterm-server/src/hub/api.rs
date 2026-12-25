@@ -126,6 +126,11 @@ pub async fn register(
         .db
         .call(move |c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if crate::shared::is_shared(&tx, ws)? {
+                hand_over_shared(&tx, &uid, ws, &fp, (&json, &current))?;
+                tx.commit()?;
+                return Ok(WorkspaceState::Moved);
+            }
             let old: Option<(String, String)> = tx
                 .query_row(
                     "SELECT key_fp, state FROM workspaces WHERE user_id = ?1 AND id = ?2",
@@ -167,6 +172,38 @@ pub async fn register(
         key_fp,
         server_can_open: true,
     }))
+}
+
+/// The key of a shared workspace, again after the server lost its sessions
+/// key: the same key, from an Owner or Editor. Anyone else's device still
+/// takes the workspace for its own.
+fn hand_over_shared(
+    c: &Connection,
+    uid: &str,
+    ws: Uuid,
+    fp: &str,
+    (sealed, sealed_to): (&str, &str),
+) -> Result<(), AppError> {
+    if !crate::shared::role_of(c, uid, ws)?.is_some_and(|r| r.can_edit()) {
+        return Err(AppError::Api(
+            ErrorCode::WorkspaceShared,
+            "the workspace is a shared one",
+        ));
+    }
+    let blob = &ws.as_bytes()[..];
+    let have: String = c.query_row(
+        "SELECT key_fp FROM shared_workspaces WHERE id = ?1",
+        [blob],
+        |r| r.get(0),
+    )?;
+    if have != fp {
+        return Err(AppError::Taken(have));
+    }
+    c.execute(
+        "UPDATE shared_workspaces SET sealed = ?2, sealed_to = ?3 WHERE id = ?1",
+        params![blob, sealed, sealed_to],
+    )?;
+    Ok(())
 }
 
 /// `POST /v1/workspaces/{id}/done`: ends the workspace's move once none of
@@ -258,13 +295,17 @@ pub async fn done(
 /// `DELETE /v1/workspaces/{id}`: removes the workspace, the server's copy of
 /// its key and its items, except its deletion marker, which tells devices
 /// that are behind. The marker must be stored first, sealed with the account
-/// key: nothing else can open it afterwards.
+/// key: nothing else can open it afterwards. A shared workspace needs none
+/// ([`crate::shared::members::delete`]).
 pub async fn delete(
     S(state): S<State>,
     user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<Empty>, AppError> {
     let ws = workspace_id(&id)?;
+    if crate::shared::members::delete(&state, &user.uid, ws).await? {
+        return Ok(Json(Empty {}));
+    }
     let uid = user.uid.clone();
     state
         .db

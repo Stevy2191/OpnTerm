@@ -48,6 +48,9 @@ pub enum Kind {
     ApprovalRequest,
     /// An approval asked for was given or refused (#110).
     ApprovalResult,
+    /// An invitation to a shared workspace, or a change to the caller's
+    /// place in one (#131).
+    Sharing,
     /// "Send test notification".
     Test,
     /// A kind a newer server sends.
@@ -56,7 +59,7 @@ pub enum Kind {
 }
 
 /// The kinds a user can choose, in the order settings list them.
-pub const CHOOSABLE: [Kind; 9] = [
+pub const CHOOSABLE: [Kind; 10] = [
     Kind::HostAlert,
     Kind::HostOk,
     Kind::ScheduleFailed,
@@ -66,6 +69,7 @@ pub const CHOOSABLE: [Kind; 9] = [
     Kind::Password,
     Kind::ApprovalRequest,
     Kind::ApprovalResult,
+    Kind::Sharing,
 ];
 
 impl Kind {
@@ -81,6 +85,7 @@ impl Kind {
             Kind::Password => "Master password changed",
             Kind::ApprovalRequest => "Approval requests",
             Kind::ApprovalResult => "Approval results",
+            Kind::Sharing => "Shared workspaces",
             Kind::Test => "Test",
             Kind::Other => "Other",
         }
@@ -102,6 +107,7 @@ impl Kind {
             Kind::ScheduleFailed => "x",
             Kind::SignIn | Kind::TwoFactor | Kind::Device | Kind::Password => "lock",
             Kind::ApprovalRequest | Kind::ApprovalResult => "raised_hand",
+            Kind::Sharing => "busts_in_silhouette",
             Kind::Test | Kind::Other => "bell",
         }
     }
@@ -245,6 +251,7 @@ pub mod link {
     pub const ACCOUNT: &str = "opnterm://account";
     pub const NOTICES: &str = "opnterm://notices";
     pub const APPROVALS: &str = "opnterm://approvals";
+    pub const SHARED: &str = "opnterm://shared";
 }
 
 #[cfg(test)]

@@ -10,6 +10,7 @@
 //! - `acct:<email>`: failures for one account (known or not, so a lockout
 //!   reveals nothing). 5 lock it for 1, then 5, 15 and 60 minutes; the block
 //!   count lives in `lockouts`. A full sign-in clears it.
+//! - `invite:<user id>`: every invitation to a shared workspace; 30 an hour.
 //!
 //! Checks run before any Argon2 work. Endpoints that run Argon2 *reserve* an
 //! attempt in the same database call as the check (the connection is shared
@@ -40,6 +41,11 @@ pub const IP_FAILURES: Limit = Limit {
 pub const PRELOGIN_REQUESTS: Limit = Limit {
     max: 60,
     window: 60,
+};
+/// Invitations to shared workspaces one account sends.
+pub const INVITES: Limit = Limit {
+    max: 30,
+    window: 60 * 60,
 };
 /// Account failures before a lockout.
 pub const ACCOUNT_FAILURES: usize = 5;
@@ -115,6 +121,8 @@ pub enum Key {
     Prelogin(IpAddr),
     /// A normalized email.
     Account(String),
+    /// Invitations to shared workspaces, by the account that sends them.
+    Invite(String),
 }
 
 impl Key {
@@ -123,6 +131,7 @@ impl Key {
             Key::Ip(ip) => format!("ip:{}", addr_key(*ip)),
             Key::Prelogin(ip) => format!("pre:{}", addr_key(*ip)),
             Key::Account(email) => account_key(email),
+            Key::Invite(uid) => format!("invite:{uid}"),
         }
     }
 }
@@ -217,6 +226,7 @@ pub fn check(c: &Connection, keys: &[Key], now: i64) -> Result<(), AppError> {
             Key::Ip(_) => window_state(c, &name, IP_FAILURES, now)?,
             Key::Prelogin(_) => window_state(c, &name, PRELOGIN_REQUESTS, now)?,
             Key::Account(_) => account_check(c, &name, now)?,
+            Key::Invite(_) => window_state(c, &name, INVITES, now)?,
         };
         wait = wait.max(w.unwrap_or(0));
     }

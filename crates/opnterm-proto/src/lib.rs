@@ -18,6 +18,7 @@ pub mod hub;
 pub mod level2;
 pub mod notify;
 pub mod server_sessions;
+pub mod sharing;
 
 pub mod paths {
     /// `GET`, signed in: the account's server workspaces and whether they
@@ -27,6 +28,16 @@ pub mod paths {
     /// ([`crate::hub::DoneResponse`]); `DELETE /v1/workspaces/{id}` removes
     /// it with its items.
     pub const WORKSPACES: &str = "/v1/workspaces";
+    /// `GET`: the shared workspaces the caller is in, invitations to the
+    /// caller, and workspaces no longer theirs
+    /// ([`crate::sharing::SharedList`]). A shared workspace's items,
+    /// members, invites, key and log are under [`WORKSPACES`]`/{id}/`.
+    pub const SHARED: &str = "/v1/shared";
+    /// `POST /v1/invitations/{id}/accept` and `.../decline`.
+    pub const INVITATIONS: &str = "/v1/invitations";
+    /// Admins: [`crate::sharing::OrphanList`]; `POST .../{id}` names an
+    /// Owner.
+    pub const ADMIN_ORPHANS: &str = "/v1/admin/orphans";
     pub const INFO: &str = "/v1/info";
     pub const PRELOGIN: &str = "/v1/prelogin";
     pub const REGISTER: &str = "/v1/register";
@@ -1410,6 +1421,9 @@ pub enum ErrorCode {
     /// The server can't open this account's workspaces yet
     /// ([`hub::NOT_MOVED`]).
     NotMoved,
+    /// The workspace is shared: its items go to its own store
+    /// ([`sharing`]).
+    WorkspaceShared,
     /// Any code this version does not know (sent by a newer server).
     #[serde(other)]
     Unknown,
@@ -1445,6 +1459,7 @@ impl ErrorCode {
             Self::WorkspaceMoved => 409,
             Self::WorkspaceTaken => 409,
             Self::NotMoved => 403,
+            Self::WorkspaceShared => 409,
             Self::Unknown => 500,
         }
     }

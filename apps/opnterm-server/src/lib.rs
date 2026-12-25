@@ -20,6 +20,7 @@ mod relay;
 pub mod release;
 mod rolled_back;
 mod sessions;
+mod shared;
 mod totp;
 mod web;
 mod webauthn;

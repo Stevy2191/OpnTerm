@@ -24,6 +24,9 @@ use crate::api::State;
 use crate::api::sync::SEAL_WORKSPACE;
 use crate::error::AppError;
 
+/// Whose a shared workspace is, where an own one has its account.
+pub(crate) const SHARED: &str = "";
+
 /// By account and workspace: the account's revision it was read at.
 type Kept = HashMap<(String, Uuid), (i64, Arc<OpenedWorkspace>)>;
 
@@ -64,10 +67,23 @@ fn not_moved() -> AppError {
     AppError::Api(ErrorCode::NotMoved, NOT_MOVED)
 }
 
-fn revision_of(c: &Connection, uid: &str) -> Result<i64, AppError> {
+/// The revision of what `ws` is stored with: its account's, or a shared
+/// workspace's own.
+fn revision_of(c: &Connection, whose: &str, ws: Uuid) -> Result<i64, AppError> {
+    if whose == SHARED {
+        // Deleted between two questions.
+        return c
+            .query_row(
+                "SELECT revision FROM shared_workspaces WHERE id = ?1",
+                [&ws.as_bytes()[..]],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(AppError::code(ErrorCode::NotFound));
+    }
     Ok(c.query_row(
         "SELECT sync_revision FROM users WHERE id = ?1",
-        [uid],
+        [whose],
         |r| r.get(0),
     )?)
 }
@@ -87,15 +103,36 @@ pub(crate) async fn workspace(
     ws: Uuid,
 ) -> Result<Arc<OpenedWorkspace>, AppError> {
     // Asked each time: without the key, what was read before is closed too.
-    let key = state.hub_keys.get(state, uid, ws).await?;
-    let slot = (uid.to_owned(), ws);
-    let id = uid.to_owned();
-    let revision = state.db.call(move |c| revision_of(c, &id)).await?;
+    let (key, whose) = state.hub_keys.get(state, uid, ws).await?;
+    opened(state, key, whose, ws).await
+}
+
+/// The name of the shared workspace `ws`, if the server can read it.
+pub(crate) async fn shared_name(state: &State, ws: Uuid) -> Option<String> {
+    let key = state.hub_keys.shared(state, ws).await.ok()?;
+    let w = opened(state, key, SHARED.to_owned(), ws).await.ok()?;
+    Some(w.workspace.name.clone())
+}
+
+async fn opened(
+    state: &State,
+    key: Arc<WorkspaceKey>,
+    whose: String,
+    ws: Uuid,
+) -> Result<Arc<OpenedWorkspace>, AppError> {
+    let slot = (whose.clone(), ws);
+    let id = whose.clone();
+    let revision = state.db.call(move |c| revision_of(c, &id, ws)).await?;
     if let Some(w) = state.hub_opened.get(&slot, revision) {
         return Ok(w);
     }
-    let id = uid.to_owned();
-    let (revision, items) = state.db.call(move |c| sealed_items(c, &id, ws)).await?;
+    let (revision, items) = state
+        .db
+        .call(move |c| match whose.as_str() {
+            SHARED => shared_items(c, ws),
+            uid => sealed_items(c, uid, ws),
+        })
+        .await?;
     let url = state.public_url.clone();
     // Opening a large workspace takes a while; not on the async threads.
     let opened = tokio::task::spawn_blocking(move || open_items(&key, ws, items, &url))
@@ -112,7 +149,7 @@ pub(crate) async fn workspace(
 /// key seals: just that it is there counts.
 fn sealed_items(c: &mut Connection, uid: &str, ws: Uuid) -> Result<(i64, Vec<Sealed>), AppError> {
     let tx = c.transaction()?;
-    let revision = revision_of(&tx, uid)?;
+    let revision = revision_of(&tx, uid, ws)?;
     let state: Option<String> = tx
         .query_row(
             "SELECT state FROM workspaces WHERE user_id = ?1 AND id = ?2",
@@ -137,23 +174,40 @@ fn sealed_items(c: &mut Connection, uid: &str, ws: Uuid) -> Result<(i64, Vec<Sea
          WHERE user_id = ?1 AND workspace = ?2 AND seal = ?3 AND deleted = 0",
     )?;
     let rows = q
-        .query_map(params![uid, &ws.as_bytes()[..], SEAL_WORKSPACE], |r| {
-            Ok((
-                r.get::<_, Vec<u8>>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, Vec<u8>>(2)?,
-            ))
-        })?
-        .map(|row| {
-            let (id, version, ciphertext) = row?;
-            Ok(Sealed {
-                id: Uuid::from_slice(&id).map_err(AppError::internal)?,
-                version: version as u64,
-                ciphertext,
-            })
-        })
+        .query_map(params![uid, &ws.as_bytes()[..], SEAL_WORKSPACE], sealed_row)?
+        .map(|row| row?)
         .collect::<Result<Vec<_>, AppError>>()?;
     Ok((revision, rows))
+}
+
+/// The items of the shared workspace `ws`, and its revision they are from.
+fn shared_items(c: &mut Connection, ws: Uuid) -> Result<(i64, Vec<Sealed>), AppError> {
+    let tx = c.transaction()?;
+    let revision = revision_of(&tx, SHARED, ws)?;
+    let mut q = tx.prepare(
+        "SELECT id, version, ciphertext FROM shared_items WHERE workspace = ?1 AND deleted = 0",
+    )?;
+    let rows = q
+        .query_map([&ws.as_bytes()[..]], sealed_row)?
+        .map(|row| row?)
+        .collect::<Result<Vec<_>, AppError>>()?;
+    Ok((revision, rows))
+}
+
+/// `id, version, ciphertext` of an item.
+fn sealed_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Sealed, AppError>> {
+    let (id, version, ciphertext) = (
+        r.get::<_, Vec<u8>>(0)?,
+        r.get::<_, i64>(1)?,
+        r.get::<_, Vec<u8>>(2)?,
+    );
+    Ok(Uuid::from_slice(&id)
+        .map(|id| Sealed {
+            id,
+            version: version as u64,
+            ciphertext,
+        })
+        .map_err(AppError::internal))
 }
 
 /// Opens and puts together what belongs to `ws`. An item that does not
@@ -193,7 +247,8 @@ pub(crate) async fn require_moved(state: &State, uid: &str) -> Result<(), AppErr
     if moved { Ok(()) } else { Err(not_moved()) }
 }
 
-/// Every workspace of the moved account `uid` the server can read. Refused
+/// Every workspace of the moved account `uid`, and every shared one it is
+/// in, the server can read. Refused
 /// like [`require_moved`] when there are some and it can read none (it lost
 /// its sessions key: the next unlock hands the keys over again).
 pub(crate) async fn workspaces(
@@ -203,7 +258,7 @@ pub(crate) async fn workspaces(
     require_moved(state, uid).await?;
     let mut out = Vec::new();
     let mut closed = None;
-    for ws in moved_workspaces(state, uid).await? {
+    for ws in reachable(state, uid).await? {
         match workspace(state, uid, ws).await {
             Ok(w) => out.push(w),
             Err(AppError::Api(ErrorCode::NotFound, _)) => {}
@@ -226,11 +281,17 @@ pub(crate) async fn deleted(state: &State, uid: &str, id: Uuid) -> Result<bool, 
         .call(move |c| {
             let there: Option<bool> = c
                 .query_row(
-                    "SELECT deleted FROM items WHERE user_id = ?1 AND id = ?2",
+                    "SELECT MIN(deleted) FROM (
+                         SELECT deleted FROM items WHERE user_id = ?1 AND id = ?2
+                         UNION ALL
+                         SELECT i.deleted FROM shared_items i
+                         JOIN workspace_members m ON m.workspace = i.workspace
+                         WHERE m.user_id = ?1 AND i.id = ?2)",
                     params![uid, &id.as_bytes()[..]],
                     |r| r.get(0),
                 )
-                .optional()?;
+                .optional()?
+                .flatten();
             Ok(there.unwrap_or(true))
         })
         .await
@@ -248,7 +309,7 @@ pub(crate) async fn host(
         ErrorCode::NotFound,
         "the server does not have this host yet: it comes with the next sync",
     );
-    for ws in moved_workspaces(state, uid).await? {
+    for ws in reachable(state, uid).await? {
         let w = match workspace(state, uid, ws).await {
             Ok(w) => w,
             Err(AppError::Api(ErrorCode::NotFound, _)) => continue,
@@ -266,15 +327,17 @@ pub(crate) async fn host(
     Err(missing)
 }
 
-/// What the server connects to for `host`, or why it can't.
+/// What the server connects to for `host`, and the workspace it is in; or
+/// why it can't.
 pub(crate) async fn target(
     state: &State,
     uid: &str,
     host: Uuid,
     use_: TargetUse,
-) -> Result<Target, AppError> {
+) -> Result<(Target, Uuid), AppError> {
     let (w, h) = self::host(state, uid, host).await?;
     target_for(&h, &w.snap, &w.workspace, use_)
+        .map(|t| (t, w.workspace.id.0))
         .map_err(|why| AppError::Told(ErrorCode::Forbidden, why))
 }
 
@@ -291,8 +354,16 @@ pub(crate) async fn moved_accounts(state: &State) -> Result<Vec<String>, AppErro
         .await
 }
 
-/// `uid`'s workspaces that moved.
-pub(crate) async fn moved_workspaces(state: &State, uid: &str) -> Result<Vec<Uuid>, AppError> {
+/// `uid`'s own workspaces that moved, then the shared ones `uid` is in.
+async fn reachable(state: &State, uid: &str) -> Result<Vec<Uuid>, AppError> {
+    let mut all = moved_workspaces(state, uid).await?;
+    let uid = uid.to_owned();
+    all.extend(state.db.call(move |c| crate::shared::of(c, &uid)).await?);
+    Ok(all)
+}
+
+/// `uid`'s own workspaces that moved.
+async fn moved_workspaces(state: &State, uid: &str) -> Result<Vec<Uuid>, AppError> {
     let uid = uid.to_owned();
     state
         .db
