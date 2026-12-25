@@ -823,6 +823,29 @@ DROP TABLE metrics_samples;
 ALTER TABLE metrics_samples_new RENAME TO metrics_samples;
 CREATE INDEX metrics_samples_host ON metrics_samples(whose, host, at_ms);
 ",
+    // 30: one host shared with someone (`shared::guests`). The host is of an
+    // account's own workspace or of a shared one, as in 29. `id` is what the
+    // host is called in the other person's guest workspace, a shared
+    // workspace only the server changes (`guest`: whose). To a name nobody
+    // has it is kept too (`to_user` NULL).
+    "
+ALTER TABLE shared_workspaces ADD COLUMN guest TEXT REFERENCES users(id) ON DELETE CASCADE;
+CREATE UNIQUE INDEX shared_workspaces_guest ON shared_workspaces(guest) WHERE guest IS NOT NULL;
+CREATE TABLE host_shares (
+    id BLOB PRIMARY KEY,
+    user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+    workspace BLOB REFERENCES shared_workspaces(id) ON DELETE CASCADE,
+    host BLOB NOT NULL,
+    name TEXT NOT NULL,
+    to_user TEXT REFERENCES users(id) ON DELETE CASCADE,
+    by_user TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    accepted INTEGER NOT NULL DEFAULT 0,
+    CHECK ((user_id IS NULL) != (workspace IS NULL))
+);
+CREATE INDEX host_shares_host ON host_shares(host);
+CREATE INDEX host_shares_to ON host_shares(to_user);
+",
 ];
 
 /// The newest schema version this server knows.

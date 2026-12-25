@@ -6,6 +6,7 @@
 //! Every request asks for the caller's role again ([`need`]): someone
 //! removed gets nothing more from that moment.
 
+pub mod guests;
 pub mod items;
 pub mod members;
 
@@ -56,10 +57,13 @@ pub(crate) fn is_shared(c: &Connection, ws: Uuid) -> Result<bool, AppError> {
     )?)
 }
 
-/// The shared workspaces `uid` is in.
+/// The shared workspaces `uid` is in, without the one for single hosts
+/// ([`guests`]).
 pub(crate) fn of(c: &Connection, uid: &str) -> Result<Vec<Uuid>, AppError> {
     let mut q = c.prepare(
-        "SELECT workspace FROM workspace_members WHERE user_id = ?1 ORDER BY joined, workspace",
+        "SELECT m.workspace FROM workspace_members m
+         JOIN shared_workspaces w ON w.id = m.workspace
+         WHERE m.user_id = ?1 AND w.guest IS NULL ORDER BY m.joined, m.workspace",
     )?;
     let ids = q.query_map([uid], |r| r.get::<_, Vec<u8>>(0))?;
     ids.map(|id| Uuid::from_slice(&id?).map_err(AppError::internal))

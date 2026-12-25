@@ -13,6 +13,7 @@ use crate::jump::{JumpError, JumpHop, jump_chain};
 use crate::model::{CredentialKind, Host, Protocol, Workspace};
 use crate::repo::{KnownHostEntry, WorkspaceSnapshot};
 use opnterm_proto::server_sessions as ss;
+use opnterm_proto::sharing::is_guest_workspace;
 use zeroize::Zeroizing;
 
 /// What the server connects for.
@@ -79,7 +80,9 @@ pub fn server_runs(
     jumps: &Result<Vec<JumpHop>, JumpError>,
     ws: &Workspace,
 ) -> bool {
-    through_server(ws) && target_through(host, settings, jumps, &[]).is_ok()
+    // Someone else's host: only the server knows its login.
+    is_guest_workspace(ws.id.0)
+        || through_server(ws) && target_through(host, settings, jumps, &[]).is_ok()
 }
 
 /// Whether opening a terminal on `host` starts port forwards on the device.

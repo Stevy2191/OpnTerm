@@ -603,7 +603,7 @@ fn migration_3_from_a_3_1_database() {
     let ver: u32 = c
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(ver, 29);
+    assert_eq!(ver, 30);
 }
 
 #[test]

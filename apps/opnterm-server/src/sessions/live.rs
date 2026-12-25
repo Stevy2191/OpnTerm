@@ -43,6 +43,7 @@ use crate::api::{ApiJson, AuthUser, State};
 use crate::config::SessionsConfig;
 use crate::error::AppError;
 use crate::hub;
+use crate::shared::guests;
 use crate::{now, relay};
 
 /// Output chunks a viewer may fall behind before it gets the screen again.
@@ -122,6 +123,8 @@ pub struct Running {
     pub host: Uuid,
     /// The workspace the host is in.
     pub workspace: Uuid,
+    /// The host is someone else's, shared by itself (`shared::guests`).
+    pub guest: bool,
     pub kind: Kind,
     pub protocol: Protocol,
     pub address: String,
@@ -367,6 +370,15 @@ impl Live {
     pub fn end_workspace(&self, user: Option<&str>, ws: Uuid, reason: &str) {
         for r in self.all() {
             if r.workspace == ws && user.is_none_or(|u| r.user == u) {
+                r.end(reason);
+            }
+        }
+    }
+
+    /// Ends `user`'s sessions on hosts others shared with them, except `still`.
+    pub fn end_guest(&self, user: &str, still: &[Uuid], reason: &str) {
+        for r in self.all() {
+            if r.guest && r.user == user && !still.contains(&r.host) {
                 r.end(reason);
             }
         }
@@ -662,7 +674,12 @@ pub async fn start(
         true => TargetUse::Unattended,
         false => TargetUse::Session,
     };
-    let (target, workspace) = hub::open::target(&state, &user.uid, host, use_).await?;
+    let hub::open::Place {
+        target,
+        workspace,
+        shared_by,
+    } = hub::open::target(&state, &user.uid, host, use_).await?;
+    let guest = shared_by.is_some();
     if req.kind == Kind::Files && target.protocol != Protocol::Ssh {
         return Err(AppError::bad_request("Files need an SSH host (SFTP)"));
     }
@@ -688,7 +705,13 @@ pub async fn start(
         .db
         .call(move |c| crate::approvals::check(c, &uid, host, kind, approval).map(|_| ()))
         .await?;
-    let addrs = route(&state, &Whose::Account(user.uid.clone()), host, &target).await?;
+    let addrs = match &shared_by {
+        None => route(&state, &Whose::Account(user.uid.clone()), host, &target).await?,
+        // Why not may name a jump host, which is not theirs to know.
+        Some(whose) => route(&state, whose, host, &target)
+            .await
+            .map_err(guests::closed)?,
+    };
     let reserved = state
         .live
         .reserve(&user.uid)
@@ -707,6 +730,10 @@ pub async fn start(
     let opened = match opened {
         Ok(o) => o,
         Err(f) => {
+            let f = match guest {
+                true => guests::failure(f),
+                false => f,
+            };
             let _ = log(
                 &state,
                 &user.uid,
@@ -754,6 +781,7 @@ pub async fn start(
         user: user.uid.clone(),
         host,
         workspace,
+        guest,
         kind: req.kind,
         protocol,
         address,
@@ -771,8 +799,12 @@ pub async fn start(
     });
     state.live.insert(r.clone());
     drop(reserved);
-    // Removed from the workspace while it connected.
-    if hub::open::host(&state, &user.uid, host).await.is_err() {
+    // Removed from the workspace, or no longer shared, while it connected.
+    let still = match guest {
+        true => matches!(guests::original(&state, &user.uid, host).await, Ok(Some(_))),
+        false => hub::open::host(&state, &user.uid, host).await.is_ok(),
+    };
+    if !still {
         r.end("you no longer have this host");
     }
     let _ = log(
@@ -836,6 +868,7 @@ mod tests {
             user: user.into(),
             host: Uuid::new_v4(),
             workspace: Uuid::from_u128(1),
+            guest: false,
             kind,
             protocol: Protocol::Ssh,
             address: "h".into(),

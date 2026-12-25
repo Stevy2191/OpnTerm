@@ -116,7 +116,9 @@ pub(crate) async fn all(state: &State) -> Result<Vec<Whose>, AppError> {
     let shared = state
         .db
         .call(|c| {
-            let mut q = c.prepare("SELECT id FROM shared_workspaces ORDER BY created, id")?;
+            let mut q = c.prepare(
+                "SELECT id FROM shared_workspaces WHERE guest IS NULL ORDER BY created, id",
+            )?;
             let ids = q.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
             ids.map(|id| Uuid::from_slice(&id?).map_err(AppError::internal))
                 .collect::<Result<Vec<_>, _>>()
@@ -186,6 +188,11 @@ pub(crate) fn hand_to_workspace(
             "UPDATE scheduled_snippets SET user_id = NULL, workspace = ?1, made_by = ?2
              WHERE user_id = ?2 AND host = ?3",
             row,
+        )?;
+        c.execute(
+            "UPDATE host_shares SET user_id = NULL, workspace = ?1
+             WHERE user_id = ?2 AND host = ?3",
+            params![blob, uid, &id.as_bytes()[..]],
         )?;
         c.execute(
             "UPDATE metrics_samples SET user_id = NULL, workspace = ?1

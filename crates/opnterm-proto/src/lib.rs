@@ -36,6 +36,11 @@ pub mod paths {
     pub const SHARED: &str = "/v1/shared";
     /// `POST /v1/invitations/{id}/accept` and `.../decline`.
     pub const INVITATIONS: &str = "/v1/invitations";
+    /// `GET` and `POST /v1/hosts/{id}/shares`: who else may use one host
+    /// ([`crate::sharing::HostShareList`]).
+    pub const HOSTS: &str = "/v1/hosts";
+    /// `DELETE /v1/host-shares/{id}`: ends one, by an Owner or by who has it.
+    pub const HOST_SHARES: &str = "/v1/host-shares";
     /// Admins: [`crate::sharing::OrphanList`]; `POST .../{id}` names an
     /// Owner.
     pub const ADMIN_ORPHANS: &str = "/v1/admin/orphans";

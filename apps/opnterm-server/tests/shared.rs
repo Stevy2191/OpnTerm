@@ -880,3 +880,271 @@ fn a_workspaces_schedule_is_held_by_the_servers_rules_only() {
     assert_eq!(st, 200, "{v}");
     wait_for("the approved run", || k.runs(ann, &id) == 2);
 }
+
+// ----- One host -----
+
+impl World {
+    fn share_host(&self, by: &Person, host: Uuid, name: &str) -> (u16, Value) {
+        self.s.post_auth(
+            &format!("/v1/hosts/{host}/shares"),
+            &by.at,
+            &json!({ "name": name }),
+        )
+    }
+
+    fn host_shares(&self, by: &Person, host: Uuid) -> Vec<Value> {
+        let (st, v) = self.s.get_auth(&format!("/v1/hosts/{host}/shares"), &by.at);
+        assert_eq!(st, 200, "{v}");
+        v["shares"].as_array().unwrap().clone()
+    }
+
+    /// Ben's workspace of single hosts: its id and what is in it, as his
+    /// app reads it.
+    fn guest(&self) -> Option<(Uuid, Vec<Value>)> {
+        let all = self.shared(&self.ben)["workspaces"].clone();
+        let row = all.as_array().unwrap().iter().find(|w| {
+            let id = w["id"].as_str().unwrap().parse().unwrap();
+            opnterm_proto::sharing::is_guest_workspace(id)
+        })?;
+        assert_eq!((&row["role"], &row["members"]), (&json!("user"), &json!(1)));
+        let id: Uuid = row["id"].as_str().unwrap().parse().unwrap();
+        let get = |what: &str| {
+            let path = format!("/v1/workspaces/{id}/{what}");
+            let (st, v) = self.s.get_auth(&path, &self.ben.at);
+            assert_eq!(st, 200, "{v}");
+            v
+        };
+        let sealed = serde_json::from_value(get("key")["sealed"].clone()).unwrap();
+        let key = open_workspace_key(&self.ben.secret, &sealed).unwrap();
+        let key = opnterm_vault::WorkspaceKey::from_bytes(*key);
+        assert_eq!(row["key_fp"], key.fingerprint());
+        let page = get("items?since=0")["page"].clone();
+        let items = page["items"].as_array().unwrap().iter().map(|i| {
+            let item = i["id"].as_str().unwrap().parse().unwrap();
+            let v = i["version"].as_u64().unwrap();
+            let plain = key.decrypt_item(item, v, id, &unb64(&i["ciphertext"]));
+            serde_json::from_slice::<Value>(&plain.unwrap()).unwrap()
+        });
+        Some((id, items.collect()))
+    }
+
+    /// The hosts in it.
+    fn guest_hosts(&self) -> Vec<Value> {
+        let all = self.guest().map(|g| g.1).unwrap_or_default();
+        all.into_iter()
+            .filter(|e| e["k"] == "host" && e["x"] == false)
+            .map(|e| e["d"].clone())
+            .collect()
+    }
+
+    fn start(&self, p: &Person, host: Uuid) -> (u16, Value) {
+        self.s.post_auth(
+            "/v1/server-sessions/start",
+            &p.at,
+            &json!({"host": host, "kind": "terminal"}),
+        )
+    }
+
+    fn running(&self, p: &Person) -> usize {
+        let v = self.s.get_auth("/v1/server-sessions/running", &p.at).1;
+        v["sessions"].as_array().unwrap().len()
+    }
+}
+
+fn id_of(v: &Value) -> Uuid {
+    v["id"].as_str().unwrap().parse().unwrap()
+}
+
+#[test]
+fn one_shared_host_is_used_through_the_server_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = work_world(dir.path(), "21414-21414");
+    let (w, ann, ben, host) = (&k.w, &k.w.ann, &k.w.ben, k.host);
+    // The same for a name nobody has.
+    assert_eq!(w.share_host(ann, host, "ben").0, 200);
+    assert_eq!(w.share_host(ann, host, "nobody").0, 200);
+    let sent = w.host_shares(ann, host);
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|s| s["accepted"] == false), "{sent:?}");
+    assert_eq!(w.share_host(ann, host, "ben").0, 400);
+    // Ann's workspace stays her own.
+    assert_eq!(w.shared(ann)["workspaces"], json!([]));
+    let asked = w.shared(ben);
+    let one = &asked["invitations"][0];
+    assert_eq!(
+        (&one["one_host"], &one["from"]),
+        (&json!(true), &json!("admin"))
+    );
+    assert!(w.guest().is_none());
+    assert_eq!(w.start(ben, id_of(one)).0, 404, "not accepted yet");
+
+    let (st, v) = w.answer(ben, true);
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(w.shared(ben)["invitations"], json!([]));
+    let (ws, items) = w.guest().unwrap();
+    let hosts = w.guest_hosts();
+    assert_eq!(hosts.len(), 1);
+    let guest = id_of(&hosts[0]);
+    assert_ne!(guest, host);
+    assert_eq!(hosts[0]["address"], "127.0.0.1");
+    let all = json!(items).to_string();
+    for secret in [ssh_host::PASSWORD, ssh_host::USER, &w.lab.ws.to_string()] {
+        assert!(!all.contains(secret), "{secret} in {all}");
+    }
+    assert!(
+        items
+            .iter()
+            .all(|e| e["k"] == "host" || e["k"] == "workspace_info")
+    );
+
+    // Ben changes nothing, neither in it nor of the original.
+    let push = json!({"key_fp": "x", "items": []});
+    let path = format!("/v1/workspaces/{ws}");
+    assert_eq!(
+        w.s.post_auth(&format!("{path}/items"), &ben.at, &push).0,
+        403
+    );
+    assert_eq!(w.s.delete_auth(&path, &ben.at).0, 403);
+    let me = format!("{path}/members/{}", ben.id);
+    assert_eq!(w.s.delete_auth(&me, &ben.at).0, 404);
+    assert_eq!(w.share_host(ben, guest, "ann").0, 404);
+    assert_eq!(w.share_host(ben, host, "ann").0, 404);
+    let tunnel = format!("/v1/server-sessions/tunnels/{guest}");
+    let to = json!({"forwards": [{"to_host": "127.0.0.1", "to_port": 1}]});
+    assert_eq!(w.s.put_auth(&tunnel, &ben.at, &to).0, 404);
+
+    // Through the server, under the share's id.
+    assert_eq!(w.start(ben, host).0, 404);
+    let (st, v) = w.start(ben, guest);
+    assert_eq!((st, &v["status"]), (200, &json!("started")), "{v}");
+    assert_eq!(v["session"]["host"], json!(guest));
+    assert_eq!((w.running(ben), w.running(ann)), (1, 0));
+
+    // It follows the original.
+    let mut h = common::moved::host(
+        w.lab.ws,
+        "renamed",
+        opnterm_core::model::Protocol::Ssh,
+        "127.0.0.1",
+        1,
+    );
+    h.id = opnterm_core::ids::HostId(host);
+    let e = env(w.lab.ws, "host", &h);
+    w.lab.put_over(&w.s, &ann.at, host, 1, &e);
+    assert_eq!(w.guest_hosts()[0]["name"], "renamed");
+    assert_eq!(id_of(&w.guest_hosts()[0]), guest);
+    // Without a login the server can't connect; Ben learns no more than that.
+    let (st, v) = w.start(ben, guest);
+    assert_eq!(st, 403, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("Ask who shared it"));
+
+    // Deleting the host ends the share and the session on it.
+    w.lab.delete(&w.s, &ann.at, host, 2, "host");
+    assert_eq!(w.running(ben), 0);
+    assert!(w.guest().is_none());
+    assert_eq!(w.shared(ben)["gone"][0]["workspace"], json!(ws));
+    assert_eq!(w.start(ben, guest).0, 404);
+}
+
+#[test]
+fn a_host_share_ends_from_either_side() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = work_world(dir.path(), "21415-21415");
+    let (w, ann, ben, host) = (&k.w, &k.w.ann, &k.w.ben, k.host);
+    let join = || {
+        assert_eq!(w.share_host(ann, host, "ben").0, 200);
+        assert_eq!(w.answer(ben, true).0, 200);
+        id_of(&w.guest_hosts()[0])
+    };
+    let end = |p: &Person, id: Uuid| w.s.delete_auth(&format!("/v1/host-shares/{id}"), &p.at).0;
+
+    let one = join();
+    assert_eq!(w.start(ben, one).0, 200);
+    assert_eq!(end(ben, one), 200);
+    assert_eq!(w.running(ben), 0);
+    assert_eq!(w.host_shares(ann, host), Vec::<Value>::new());
+
+    // The workspace becomes a shared one, with the share as it was.
+    let two = join();
+    assert_ne!(one, two);
+    let before = w.guest().unwrap().0;
+    assert_eq!(w.invite(ann, "nobody", "user").0, 200);
+    assert_eq!(w.guest().unwrap().0, before);
+    assert_eq!(w.start(ben, two).1["status"], "started");
+    assert_eq!(w.host_shares(ann, host).len(), 1);
+    // Only its Owners share.
+    let cat = member(&w.s, dir.path(), "cat", 33);
+    w.join(&cat, "cat", "editor");
+    assert_eq!(w.share_host(&cat, host, "ben").0, 403);
+    assert_eq!(end(&cat, two), 403);
+    assert_eq!(w.share_host(ann, host, "cat").0, 400, "a member");
+    // A host the server can't sign in to is not shared, and says why.
+    let bare = common::moved::host(
+        w.lab.ws,
+        "bare",
+        opnterm_core::model::Protocol::Ssh,
+        "127.0.0.1",
+        22,
+    );
+    let e = env(w.lab.ws, "host", &bare);
+    let sealed = serde_json::to_vec(&e).unwrap();
+    let ct = w.lab.key.encrypt_item(bare.id.0, 1, w.lab.ws, &sealed);
+    let put = json!({"id": bare.id.0, "base_version": 0, "version": 1, "deleted": false,
+                     "ciphertext": b64(&ct), "workspace": w.lab.ws, "seal": "workspace"});
+    assert_eq!(w.push(ann, vec![put]).0, 200);
+    let (st, v) = w.share_host(ann, bare.id.0, "ben");
+    assert_eq!(st, 400);
+    assert!(
+        v["message"].as_str().unwrap().contains("no saved login"),
+        "{v}"
+    );
+
+    assert_eq!(end(ann, two), 200);
+    assert_eq!(w.running(ben), 0);
+    assert!(w.guest().is_none());
+    assert!(w.titles(ben).contains("no longer shares a host with you"));
+
+    // Declining, and the whole workspace going.
+    assert_eq!(w.share_host(ann, host, "ben").0, 200);
+    assert_eq!(w.answer(ben, false).0, 200);
+    assert!(w.guest().is_none());
+    let three = join();
+    assert_eq!(w.start(ben, three).0, 200);
+    assert_eq!(w.s.delete_auth(&w.path(""), &ann.at).0, 200);
+    assert_eq!(w.running(ben), 0);
+    assert!(w.guest().is_none());
+}
+
+#[test]
+fn a_shared_hosts_metrics_are_seen_under_its_share() {
+    let dir = tempfile::tempdir().unwrap();
+    let k = work_world(dir.path(), "21416-21416");
+    let (w, ann, ben) = (&k.w, &k.w.ann, &k.w.ben);
+    wait_for("a check", || k.samples(ann) > 0);
+    assert_eq!(w.share_host(ann, k.host, "ben").0, 200);
+    assert_eq!(w.answer(ben, true).0, 200);
+    let guest = id_of(&w.guest_hosts()[0]);
+    let (_, v) =
+        w.s.get_auth(&format!("/v1/metrics/{guest}?since=0"), &ben.at);
+    let samples = v["samples"].as_array().unwrap();
+    assert!(!samples.is_empty());
+    assert!(samples.iter().all(|s| s["host"] == json!(guest)));
+    assert_eq!(k.samples(ben), 0, "by the original's id");
+    let (_, v) = w.s.get_auth("/v1/metrics", &ben.at);
+    let hosts = v["hosts"].as_array().unwrap();
+    assert!(
+        hosts.iter().any(|h| h["latest"]["host"] == json!(guest)),
+        "{v}"
+    );
+    assert!(!v.to_string().contains(&k.host.to_string()), "{v}");
+    // Nothing is collected for Ben's copy.
+    let c = rusqlite::Connection::open(db_path(dir.path())).unwrap();
+    let n: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM metrics_samples WHERE host = ?1",
+            [guest.to_string()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
+}

@@ -24,6 +24,7 @@ use crate::api::State;
 use crate::api::sync::SEAL_WORKSPACE;
 use crate::error::AppError;
 use crate::sessions::whose::Whose;
+use crate::shared::guests;
 
 /// Whose a shared workspace is, where an own one has its account.
 pub(crate) const SHARED: &str = "";
@@ -115,7 +116,7 @@ pub(crate) async fn shared_name(state: &State, ws: Uuid) -> Option<String> {
 }
 
 /// The shared workspace `ws`, whoever asks.
-async fn shared(state: &State, ws: Uuid) -> Result<Arc<OpenedWorkspace>, AppError> {
+pub(crate) async fn shared(state: &State, ws: Uuid) -> Result<Arc<OpenedWorkspace>, AppError> {
     let key = state.hub_keys.shared(state, ws).await?;
     opened(state, key, SHARED.to_owned(), ws).await
 }
@@ -390,17 +391,43 @@ async fn host_in(
     Err(missing)
 }
 
-/// What the server connects to for `host`, and the workspace it is in; or
-/// why it can't.
+/// Where a session of `uid` on a host goes.
+pub(crate) struct Place {
+    pub target: Target,
+    /// The workspace the host is in.
+    pub workspace: Uuid,
+    /// The host is someone else's, shared by itself (`shared::guests`): whose.
+    pub shared_by: Option<Whose>,
+}
+
+/// What the server connects to for `host`, one `uid` has or one shared with
+/// `uid`; or why it can't.
 pub(crate) async fn target(
     state: &State,
     uid: &str,
     host: Uuid,
     use_: TargetUse,
-) -> Result<(Target, Uuid), AppError> {
+) -> Result<Place, AppError> {
+    if let Some((whose, original)) = guests::original(state, uid, host).await? {
+        let (w, h) = host_of(state, &whose, original)
+            .await
+            .map_err(guests::closed)?;
+        // Its port forwards are its owner's.
+        let target = target_for(&h, &w.snap, &w.workspace, TargetUse::Unattended)
+            .map_err(|_| guests::closed(no_host()))?;
+        return Ok(Place {
+            target,
+            workspace: w.workspace.id.0,
+            shared_by: Some(whose),
+        });
+    }
     let (w, h) = self::host(state, uid, host).await?;
     target_for(&h, &w.snap, &w.workspace, use_)
-        .map(|t| (t, w.workspace.id.0))
+        .map(|target| Place {
+            target,
+            workspace: w.workspace.id.0,
+            shared_by: None,
+        })
         .map_err(|why| AppError::Told(ErrorCode::Forbidden, why))
 }
 

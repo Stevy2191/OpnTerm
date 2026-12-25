@@ -9,6 +9,7 @@
 
 use super::{AuthUser, State, SyncJson};
 use crate::config::SyncQuota;
+use crate::shared::guests;
 use crate::{error::AppError, now};
 use axum::Json;
 use axum::extract::{RawQuery, State as S};
@@ -138,6 +139,7 @@ pub async fn push(
     }
     let uid = user.uid;
     let quota = state.sync_quota;
+    let gone = guests::deleted_in(&req.items);
     let res = state
         .db
         .call(move |c| {
@@ -159,6 +161,7 @@ pub async fn push(
             })
         })
         .await?;
+    guests::after_delete(&state, gone).await;
     Ok(Json(res))
 }
 

@@ -11,12 +11,13 @@ use opnterm_proto::sharing::{
     Gone, GoneWhy, INVITE_DAYS, Invitation, InviteRequest, KeyResponse, LAST_OWNER, LOG_PAGE,
     LogEntry, MAX_INVITES, MAX_MEMBERS, Member, MemberList, NameOwner, NoticesRequest, Orphan,
     OrphanList, Role, RoleRequest, SentInvite, SharedList, SharedRow, WorkspaceLog,
+    is_guest_workspace,
 };
 use opnterm_proto::{Empty, ErrorCode, LoginName};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::{convert, is_shared, log, name_of, need, parse_id, put_out, role_of};
+use super::{convert, guests, is_shared, log, name_of, need, parse_id, put_out, role_of};
 use crate::api::{AdminUser, ApiJson, AuthUser, State};
 use crate::error::AppError;
 use crate::hub::open;
@@ -26,7 +27,7 @@ use crate::now;
 use crate::sessions::whose::{self, Whose};
 
 /// Invitations older than this are over.
-fn oldest_invite() -> i64 {
+pub(super) fn oldest_invite() -> i64 {
     now() - INVITE_DAYS * 24 * 60 * 60
 }
 
@@ -34,7 +35,7 @@ fn uuid(s: &str) -> Result<Uuid, AppError> {
     Uuid::parse_str(s).map_err(AppError::internal)
 }
 
-fn blob_id(b: Vec<u8>) -> Result<Uuid, AppError> {
+pub(super) fn blob_id(b: Vec<u8>) -> Result<Uuid, AppError> {
     Uuid::from_slice(&b).map_err(AppError::internal)
 }
 
@@ -42,7 +43,7 @@ fn role(s: &str) -> Result<Role, AppError> {
     Role::parse(s).ok_or_else(|| AppError::internal("an unknown role is stored"))
 }
 
-fn tell(c: &Connection, uid: &str, title: &str) -> Result<(), AppError> {
+pub(super) fn tell(c: &Connection, uid: &str, title: &str) -> Result<(), AppError> {
     notify::add(c, uid, Kind::Sharing, title, &About::link(link::SHARED)).map(|_| ())
 }
 
@@ -68,6 +69,11 @@ fn row(c: &Connection, ws: Uuid, role: Role, current: &str) -> Result<SharedRow,
 
 /// `GET /v1/shared`.
 pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<SharedList>, AppError> {
+    // So the hosts shared with the caller are as their owners have them now.
+    if let Err(e) = guests::refresh(&state, &user.uid).await {
+        tracing::warn!("hosts shared with {}: {e:?}", user.uid);
+    }
+    let invited = guests::invitations(&state, &user.uid, oldest_invite()).await?;
     let current = state.sessions_key.fingerprint.clone();
     let mut res = state
         .db
@@ -82,7 +88,9 @@ pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<SharedList>
                 server_revision: revision as u64,
                 ..SharedList::default()
             };
-            for ws in super::of(&tx, &user.uid)? {
+            let mut all = super::of(&tx, &user.uid)?;
+            all.extend(guests::workspace_of(&tx, &user.uid)?);
+            for ws in all {
                 if let Some(role) = role_of(&tx, &user.uid, ws)? {
                     out.workspaces.push(row(&tx, ws, role, &current)?);
                 }
@@ -106,6 +114,7 @@ pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<SharedList>
                     role: role(&as_)?,
                     from,
                     at,
+                    one_host: false,
                 });
             }
             let mut q = tx.prepare(
@@ -131,6 +140,7 @@ pub async fn list(S(state): S<State>, user: AuthUser) -> Result<Json<SharedList>
     for i in &mut res.invitations {
         i.name = open::shared_name(&state, i.workspace).await;
     }
+    res.invitations.extend(invited);
     Ok(Json(res))
 }
 
@@ -185,6 +195,26 @@ pub async fn set_notices(
         })
         .await?;
     Ok(Json(Empty {}))
+}
+
+/// The column of `users` a typed user name or email is in, and the name as
+/// it is stored there.
+pub(super) fn login_name(typed: &str) -> Result<(&'static str, String), AppError> {
+    match LoginName::parse(typed) {
+        Some(LoginName::Email(e)) if e.len() <= 254 => Ok(("email", e)),
+        Some(LoginName::Username(u)) => Ok(("username", u)),
+        _ => Err(AppError::bad_request("type a user name or an email")),
+    }
+}
+
+/// The account a [`login_name`] is of.
+pub(super) fn account(
+    c: &Connection,
+    column: &'static str,
+    name: &str,
+) -> Result<Option<String>, AppError> {
+    let sql = format!("SELECT id FROM users WHERE {column} = ?1");
+    Ok(c.query_row(&sql, [name], |r| r.get(0)).optional()?)
 }
 
 fn members_of(c: &Connection, ws: Uuid) -> Result<Vec<Member>, AppError> {
@@ -244,11 +274,7 @@ pub async fn invite(
     ApiJson(req): ApiJson<InviteRequest>,
 ) -> Result<Json<Empty>, AppError> {
     let ws = parse_id(&id)?;
-    let (column, name) = match LoginName::parse(&req.name) {
-        Some(LoginName::Email(e)) if e.len() <= 254 => ("email", e),
-        Some(LoginName::Username(u)) => ("username", u),
-        _ => return Err(AppError::bad_request("type a user name or an email")),
-    };
+    let (column, name) = login_name(&req.name)?;
     let uid = user.uid.clone();
     let converted = state
         .db
@@ -264,13 +290,7 @@ pub async fn invite(
             };
             need(&tx, &uid, ws, Role::Owner)?;
             let blob = &ws.as_bytes()[..];
-            let to: Option<String> = tx
-                .query_row(
-                    &format!("SELECT id FROM users WHERE {column} = ?1"),
-                    [&name],
-                    |r| r.get(0),
-                )
-                .optional()?;
+            let to = account(&tx, column, &name)?;
             // Everyone in the workspace sees who is in it already.
             if let Some(to) = &to
                 && role_of(&tx, to, ws)?.is_some()
@@ -399,23 +419,27 @@ pub async fn key(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> Result<Json<KeyResponse>, AppError> {
-    let ws = parse_id(&id)?;
-    let uid = user.uid.clone();
+    key_of(&state, &user.uid, parse_id(&id)?).await.map(Json)
+}
+
+async fn key_of(state: &State, uid: &str, ws: Uuid) -> Result<KeyResponse, AppError> {
+    let id = uid.to_owned();
     state
         .db
-        .call(move |c| need(c, &uid, ws, Role::User).map(|_| ()))
+        .call(move |c| need(c, &id, ws, Role::User).map(|_| ()))
         .await?;
-    let sealed = key_for(&state, &user.uid, ws).await?;
+    let sealed = key_for(state, uid, ws).await?;
     let current = state.sessions_key.fingerprint.clone();
+    let id = uid.to_owned();
     // Asked again: someone removed meanwhile gets no key.
     let workspace = state
         .db
         .call(move |c| {
-            let role = need(c, &user.uid, ws, Role::User)?;
+            let role = need(c, &id, ws, Role::User)?;
             row(c, ws, role, &current)
         })
         .await?;
-    Ok(Json(KeyResponse { workspace, sealed }))
+    Ok(KeyResponse { workspace, sealed })
 }
 
 /// `POST /v1/invitations/{id}/accept`.
@@ -427,6 +451,9 @@ pub async fn accept(
     let id = parse_id(&id)?;
     // The server connects for moved accounts only.
     open::require_moved(&state, &user.uid).await?;
+    if let Some(ws) = guests::accept(&state, &user.uid, id).await? {
+        return key_of(&state, &user.uid, ws).await.map(Json);
+    }
     let uid = user.uid.clone();
     let (ws, ..) = state.db.call(move |c| invitation(c, &uid, id)).await?;
     // First: without its key they would have joined nothing.
@@ -485,6 +512,10 @@ pub async fn decline(
         .db
         .call(move |c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if guests::decline(&tx, &user.uid, id)? {
+                tx.commit()?;
+                return Ok(());
+            }
             let (ws, ..) = invitation(&tx, &user.uid, id)?;
             tx.execute(
                 "DELETE FROM workspace_invites WHERE workspace = ?1 AND user_id = ?2",
@@ -557,6 +588,10 @@ pub async fn remove(
     Path((id, whom)): Path<(String, String)>,
 ) -> Result<Json<Empty>, AppError> {
     let (ws, whom) = (parse_id(&id)?, parse_id(&whom)?.to_string());
+    // Its hosts go one by one.
+    if is_guest_workspace(ws) {
+        return Err(AppError::code(ErrorCode::NotFound));
+    }
     let gone = whom.clone();
     let leaves = whom == user.uid;
     state
@@ -605,7 +640,7 @@ pub(crate) async fn delete(state: &State, uid: &str, ws: Uuid) -> Result<bool, A
         .call(move |c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             if role_of(&tx, &uid, ws)?.is_none() {
-                return Ok(false);
+                return Ok(None);
             }
             need(&tx, &uid, ws, Role::Owner)?;
             let by = name_of(&tx, &uid)?;
@@ -616,25 +651,28 @@ pub(crate) async fn delete(state: &State, uid: &str, ws: Uuid) -> Result<bool, A
                     tell(&tx, &m, &format!("{by} deleted a shared workspace"))?;
                 }
             }
+            let guests = guests::of(&tx, &Whose::Shared(ws))?;
             tx.execute(
                 "DELETE FROM shared_workspaces WHERE id = ?1",
                 [&ws.as_bytes()[..]],
             )?;
             tx.commit()?;
-            Ok(true)
+            Ok(Some(guests))
         })
         .await?;
-    if deleted {
+    let done = deleted.is_some();
+    if let Some(guests) = deleted {
         state
             .live
             .end_workspace(None, ws, "its workspace was deleted");
         state.tunnels.stop(&Whose::Shared(ws));
         state.hub_keys.forget_shared(ws);
         state.hub_opened.forget(open::SHARED, ws);
+        guests::refresh_all(state, guests).await;
         notify::wake(state);
         tracing::info!("shared workspace {ws} deleted");
     }
-    Ok(deleted)
+    Ok(done)
 }
 
 /// `GET /v1/workspaces/{id}/log` (Owners), newest first.
@@ -667,7 +705,7 @@ pub async fn read_log(
 }
 
 fn is_orphan(c: &Connection, ws: Uuid) -> Result<bool, AppError> {
-    Ok(is_shared(c, ws)? && !other_owner(c, ws, "")?)
+    Ok(is_shared(c, ws)? && !is_guest_workspace(ws) && !other_owner(c, ws, "")?)
 }
 
 /// `GET /v1/admin/orphans`.
@@ -677,7 +715,9 @@ pub async fn orphans(S(state): S<State>, _admin: AdminUser) -> Result<Json<Orpha
         .call(|c| {
             let tx = c.transaction()?;
             let ids: Vec<Vec<u8>> = tx
-                .prepare("SELECT id FROM shared_workspaces ORDER BY created, id")?
+                .prepare(
+                    "SELECT id FROM shared_workspaces WHERE guest IS NULL ORDER BY created, id",
+                )?
                 .query_map([], |r| r.get(0))?
                 .collect::<Result<_, _>>()?;
             let mut out = Vec::new();

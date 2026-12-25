@@ -50,6 +50,7 @@ use super::work::{self, Mark, WorkError};
 use crate::api::{AuthUser, State};
 use crate::error::AppError;
 use crate::hub::open;
+use crate::shared::guests;
 
 /// How often the monitor looks for hosts that are due. A host's own
 /// interval (30 s and up) is a multiple of it in practice.
@@ -523,6 +524,16 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
             (Err(e), _) => return Err(e),
         }
     }
+    // Single hosts others share, by the name they have here.
+    let mut guests = HashMap::new();
+    for (id, whose, host) in guests::accepted(&state, &user.uid).await? {
+        // Not readable now: nothing to show, as for any other.
+        let of = watched_of(&state, &whose).await.unwrap_or_default();
+        if let Some(w) = of.into_iter().find(|w| w.host == host) {
+            guests.insert((w.whose.key(), host), id);
+            watched.push(w);
+        }
+    }
     let rows: Vec<(Watched, Option<Found>)> = state
         .db
         .call(move |c| {
@@ -555,15 +566,20 @@ pub async fn latest(S(state): S<State>, user: AuthUser) -> Result<Json<ServerMet
     let mut waiting = Vec::new();
     for (k, found) in rows {
         let id = k.host;
-        let Some((latest, history)) = found else {
+        let guest = guests.get(&(k.whose.key(), id)).copied();
+        let shown = HostId(guest.unwrap_or(id));
+        let Some((mut latest, history)) = found else {
+            let refused = state.monitor.refused(&k.whose, id);
             waiting.push(Waiting {
-                host: HostId(id),
-                refused: state.monitor.refused(&k.whose, id),
+                host: shown,
+                // The reason may name a jump host.
+                refused: refused.map(|why| guest.map_or(why, |_| guests::CLOSED.into())),
             });
             continue;
         };
         let scope = alert_scope(&k.scope);
         let attention = attention_in(&latest, &history, now, &scope);
+        latest.host = shown;
         hosts.push(HostMetrics {
             alert_since_ms: if attention.is_empty() {
                 None
@@ -598,10 +614,16 @@ pub async fn history(
     let host = Uuid::parse_str(&host).map_err(|_| AppError::code(ErrorCode::NotFound))?;
     open::require_moved(&state, &user.uid).await?;
     let (uid, h) = (user.uid.clone(), host.to_string());
+    let guest = guests::original(&state, &user.uid, host).await?;
     let samples = state
         .db
         .call(move |c| {
             let mut all = Vec::new();
+            if let Some((whose, original)) = guest {
+                all = recent(c, &whose, &original.to_string(), q.since, i64::MAX)?;
+                all.iter_mut().for_each(|s| s.host = HostId(host));
+                return Ok(all);
+            }
             for whose in Whose::seen_by(c, &uid)? {
                 all.extend(recent(c, &whose, &h, q.since, i64::MAX)?);
             }

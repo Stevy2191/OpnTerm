@@ -19,7 +19,7 @@ use opnterm_proto::{
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use uuid::Uuid;
 
-use super::{need, parse_id};
+use super::{guests, need, parse_id};
 use crate::api::sync::{MAX_DELETE_MARKER_BYTES, PageBuilder, uuid_from};
 use crate::api::{AuthUser, State, SyncJson};
 use crate::config::SyncQuota;
@@ -103,6 +103,7 @@ pub async fn push(
         return Err(AppError::bad_request("too many items in one request"));
     }
     let quota = state.sync_quota;
+    let gone = guests::deleted_in(&req.items);
     let res = state
         .db
         .call(move |c| {
@@ -128,6 +129,7 @@ pub async fn push(
             })
         })
         .await?;
+    guests::after_delete(&state, gone).await;
     Ok(Json(res))
 }
 

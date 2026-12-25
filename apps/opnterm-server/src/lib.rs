@@ -52,6 +52,8 @@ pub(crate) struct AppState {
     pub hub_keys: hub::keys::HubKeys,
     /// The workspaces it read with them, in memory only.
     pub hub_opened: hub::open::Opened,
+    /// Held while what is shared with someone is brought up to date.
+    pub guests: tokio::sync::Mutex<()>,
     /// Sessions running on the server.
     pub live: sessions::live::Live,
     /// Tickets to attach to them.
@@ -129,6 +131,7 @@ pub async fn serve(config: Config, listener: TcpListener) -> Result<(), String> 
         sessions_key: sessions::SessionsKey::new(config.sessions_key.clone()),
         hub_keys: hub::keys::HubKeys::default(),
         hub_opened: hub::open::Opened::default(),
+        guests: tokio::sync::Mutex::new(()),
         live: sessions::live::Live::new(config.sessions.clone()),
         tickets: sessions::attach::Tickets::default(),
         sessions_key_previous: config

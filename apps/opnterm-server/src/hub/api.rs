@@ -13,6 +13,7 @@ use opnterm_core::workspace_key::workspace_key_id;
 use opnterm_proto::hub::{
     DoneResponse, RegisterRequest, WorkspaceList, WorkspaceRow, WorkspaceState,
 };
+use opnterm_proto::sharing::is_guest_workspace;
 use opnterm_proto::{B64, Empty, ErrorCode};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use uuid::Uuid;
@@ -20,6 +21,8 @@ use uuid::Uuid;
 use crate::api::{ApiJson, AuthUser, State};
 use crate::error::AppError;
 use crate::now;
+use crate::sessions::whose::Whose;
+use crate::shared::guests;
 
 fn workspace_id(s: &str) -> Result<Uuid, AppError> {
     Uuid::parse_str(s).map_err(|_| AppError::code(ErrorCode::NotFound))
@@ -100,7 +103,7 @@ pub async fn register(
             "the key is for another account or workspace",
         ));
     }
-    if ws == account_look_workspace(AccountId(me)).0 {
+    if ws == account_look_workspace(AccountId(me)).0 || is_guest_workspace(ws) {
         return Err(AppError::bad_request("not a workspace of its own"));
     }
     let current = state.sessions_key.fingerprint.clone();
@@ -307,7 +310,7 @@ pub async fn delete(
         return Ok(Json(Empty {}));
     }
     let uid = user.uid.clone();
-    state
+    let guests = state
         .db
         .call(move |c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -342,12 +345,14 @@ pub async fn delete(
                 "DELETE FROM workspaces WHERE user_id = ?1 AND id = ?2",
                 params![uid, ws_blob],
             )?;
+            let guests = guests::of(&tx, &Whose::Account(uid))?;
             tx.commit()?;
-            Ok(())
+            Ok(guests)
         })
         .await?;
     state.hub_keys.forget(&user.uid, ws);
     state.hub_opened.forget(&user.uid, ws);
+    guests::refresh_all(&state, guests).await;
     tracing::info!("workspace {ws} of {} deleted", user.uid);
     Ok(Json(Empty {}))
 }

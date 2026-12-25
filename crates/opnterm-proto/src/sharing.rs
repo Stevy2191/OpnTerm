@@ -20,6 +20,11 @@ pub const INVITE_DAYS: i64 = 30;
 /// Entries one read of a workspace's log returns, newest first.
 pub const LOG_PAGE: usize = 200;
 
+/// The name of the workspace that holds the hosts others share with someone.
+pub const GUEST_WORKSPACE: &str = "Shared with me";
+/// Hosts someone can have shared with them, one by one.
+pub const MAX_HOST_SHARES: usize = 200;
+
 /// Said when an account would be left with only shared workspaces.
 pub const LAST_PRIVATE: &str =
     "This is your only private workspace. Make a new workspace and share that one.";
@@ -72,6 +77,22 @@ impl Role {
     }
 }
 
+/// The id of a new [`GUEST_WORKSPACE`], from a random one. The server makes
+/// that workspace and is the only one to change it: its hosts are other
+/// people's, named by their share, without login, notes or jump hosts. The
+/// version of its id tells it apart from every other workspace.
+pub fn guest_workspace(random: Uuid) -> Uuid {
+    let mut b = random.into_bytes();
+    b[6] = (b[6] & 0x0f) | 0x80;
+    Uuid::from_bytes(b)
+}
+
+/// Whether `ws` is someone's [`GUEST_WORKSPACE`]. Only the server connects
+/// to its hosts.
+pub fn is_guest_workspace(ws: Uuid) -> bool {
+    ws.get_version_num() == 8
+}
+
 /// A shared workspace the caller is a member of.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SharedRow {
@@ -100,6 +121,36 @@ pub struct Invitation {
     pub from: String,
     /// Unix seconds.
     pub at: i64,
+    /// It is to use one host ([`HostShareList`]): `name` is the host's, and
+    /// `workspace` names nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub one_host: bool,
+}
+
+/// Someone a host is shared with, as its Owners see it. A name nobody has
+/// looks like one who has not answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostShare {
+    pub id: Uuid,
+    /// The user name or email as it was typed.
+    pub name: String,
+    pub accepted: bool,
+    /// Unix seconds.
+    pub at: i64,
+}
+
+/// `GET /v1/hosts/{id}/shares` (Owners): who else uses this one host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostShareList {
+    pub shares: Vec<HostShare>,
+}
+
+/// `POST /v1/hosts/{id}/shares`. The answer never says whether there is such
+/// an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostShareRequest {
+    /// A user name or an email.
+    pub name: String,
 }
 
 /// Why a workspace is no longer the caller's.
@@ -263,6 +314,15 @@ pub struct NameOwner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_guest_workspace_is_told_by_its_id() {
+        for _ in 0..20 {
+            let id = Uuid::new_v4();
+            assert!(!is_guest_workspace(id));
+            assert!(is_guest_workspace(guest_workspace(id)));
+        }
+    }
 
     #[test]
     fn roles_are_ordered_and_read_back() {

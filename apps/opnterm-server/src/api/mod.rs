@@ -173,6 +173,11 @@ pub fn router(state: State) -> Router {
             "/v1/invitations/{id}/decline",
             post(shared::members::decline),
         )
+        .route(
+            "/v1/hosts/{id}/shares",
+            get(shared::guests::list).post(shared::guests::share),
+        )
+        .route("/v1/host-shares/{id}", delete(shared::guests::end))
         .route(paths::ADMIN_ORPHANS, get(shared::members::orphans))
         .route("/v1/admin/orphans/{id}", post(shared::members::name_owner))
         .route(paths::SERVER_SESSIONS, get(sessions::status))

@@ -13,7 +13,7 @@
 //! from the database, so backups can't open what is sealed to it.
 
 pub mod attach;
-mod connect;
+pub(crate) mod connect;
 pub mod live;
 pub mod monitor;
 pub mod schedules;
