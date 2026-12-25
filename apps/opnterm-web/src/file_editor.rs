@@ -19,7 +19,7 @@ use opnterm_web_core::core::files::{
     FileEntry, FileStamp, mode_text, remote_changed, remote_parent, stamp_of,
 };
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
-use opnterm_web_core::core::root_file::{NEEDS_SUDO_TEXT, WRONG_SUDO_TEXT, is_denied};
+use opnterm_web_core::core::root_file::{is_denied, is_refused};
 use opnterm_web_core::core::scripts::ScriptEncoding;
 use opnterm_web_core::session::SftpConn;
 use opnterm_web_core::transfer::{self, Edited};
@@ -514,10 +514,7 @@ impl Ed {
                 }
             }
             Err(e) => {
-                let started = !is_denied(&e)
-                    && !e.starts_with("Could not create")
-                    && e != NEEDS_SUDO_TEXT
-                    && e != WRONG_SUDO_TEXT;
+                let started = !is_refused(&e) && !e.starts_with("Could not create");
                 if started {
                     self.broke_off.set_value(true);
                 }

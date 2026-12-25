@@ -465,9 +465,10 @@ class Page:
 
     def assert_clean(self, step, expected=()):
         """No CSP violations, and no console errors but those that contain one
-        of `expected` (say, the 401 of a wrong password the test typed)."""
+        of `expected` (say, the 401 of a wrong password the test typed), or
+        that it accepts, when it is a function."""
         csp, errors = self.problems()
-        errors = [e for e in errors if not any(x in e for x in expected)]
+        errors = [e for e in errors if not any(x(e) if callable(x) else x in e for x in expected)]
         assert not csp, f"CSP violations: {csp}"
         assert not errors, f"console errors: {errors}"
         print(f"{step} no CSP violations or console errors")

@@ -138,4 +138,7 @@ with Browser(1400, 900) as b:
     b.wait("document.querySelectorAll('.tab-close').length == 0", "the tab closed by itself", 20)
     print("6 Close the tab: a clean exit closes it")
 
-    b.assert_clean(7)
+    # The status bar asks for the host's figures every few seconds: once a
+    # shell just exited, its session on the server is gone (404).
+    b.assert_clean(7, expected=[lambda e: "404 (Not Found)" in e and "/server-sessions/running/" in e
+                                and "/exec\"" in e])

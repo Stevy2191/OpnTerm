@@ -272,7 +272,8 @@ with Browser(1300, 900) as b:
     open_file("rooted.conf")
     typed("mine ")
     ctrl("s")
-    b.wait(E + "?.querySelector('.ed-error')?.innerText.includes('sudo password')", "why it did not save", 20)
+    b.wait(E + "?.querySelector('.ed-error')?.innerText.includes('Only root can use this file')",
+           "why it did not save", 20)
     assert cat("rooted.conf") == "secret\n" and state() == "Not saved"
     b.shot("w50-6-root.png")
     if has_sudo:

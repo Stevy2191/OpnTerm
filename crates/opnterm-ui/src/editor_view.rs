@@ -19,7 +19,7 @@ use gpui::{
 use opnterm_core::code_lang::CodeLang;
 use opnterm_core::code_text::{CodeText, Drawn, EDITOR_MAX_BYTES, Pos, next_match};
 use opnterm_core::files::{FileEntry, mode_text, remote_parent};
-use opnterm_core::root_file::{NEEDS_SUDO_TEXT, WRONG_SUDO_TEXT, is_denied};
+use opnterm_core::root_file::{is_denied, is_refused};
 use opnterm_core::scripts::{ScriptEncoding, Token};
 use opnterm_state::{FileStamp, clock_text, remote_changed, stamp_of};
 
@@ -287,10 +287,8 @@ impl EditorView {
                         cx.notify();
                     }
                     Err(e) => {
-                        let started = !is_denied(&e)
-                            && !e.starts_with("Could not create")
-                            && e != NEEDS_SUDO_TEXT
-                            && e != WRONG_SUDO_TEXT;
+                        let started = !is_refused(&e)
+                            && !e.starts_with("Could not create");
                         v.broke_off |= started;
                         let why = if e.contains("session closed") {
                             format!(

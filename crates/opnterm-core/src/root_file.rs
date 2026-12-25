@@ -16,6 +16,16 @@ pub const NEEDS_SUDO_TEXT: &str = "Only root can use this file. Save the host's 
 pub const WRONG_SUDO_TEXT: &str = "sudo did not accept the host's saved sudo password. Check it in \
      the host editor (Sudo password).";
 
+/// Shown when root is needed and the host has no sudo.
+pub const NO_SUDO_TEXT: &str =
+    "Only root can use this file, and this host has no sudo. Sign in as root to use it.";
+
+/// Whether `error` says nothing was done, for want of permission: the file
+/// is as it was.
+pub fn is_refused(error: &str) -> bool {
+    is_denied(error) || [NEEDS_SUDO_TEXT, WRONG_SUDO_TEXT, NO_SUDO_TEXT].contains(&error)
+}
+
 /// The folder of one read or save; `id` must be new each time.
 pub fn folder(id: uuid::Uuid) -> String {
     format!("/tmp/.opnterm-edit-{}", id.simple())
@@ -71,6 +81,13 @@ pub fn error_text(out: &str, password: bool) -> String {
         }
         .into();
     }
+    // "sh: sudo: not found", "bash: line 1: sudo: command not found".
+    if out
+        .lines()
+        .any(|l| l.contains("sudo: ") && l.trim_end().ends_with("not found"))
+    {
+        return NO_SUDO_TEXT.into();
+    }
     let last = out
         .lines()
         .map(str::trim)
@@ -119,6 +136,22 @@ mod tests {
         }
         let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
         (dir, path)
+    }
+
+    #[test]
+    fn a_host_without_sudo_says_so() {
+        for out in [
+            "sh: sudo: not found\n",
+            "bash: line 1: sudo: command not found",
+        ] {
+            assert_eq!(error_text(out, false), NO_SUDO_TEXT);
+        }
+        assert_eq!(
+            error_text("head: x: not found", false),
+            "head: x: not found"
+        );
+        assert!(is_refused(NO_SUDO_TEXT) && is_refused("Permission denied"));
+        assert!(!is_refused("No space left on device"));
     }
 
     #[test]
