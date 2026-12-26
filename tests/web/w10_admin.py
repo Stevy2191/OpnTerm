@@ -104,7 +104,8 @@ with Browser(1200, 900) as b:
         "Reset two-factor offered without two-factor"
     b.js("window.confirm = () => true")
     b.js(f"{row}.querySelector('button').click()")
-    b.wait(f"{row}?.querySelector('.state').innerText == 'Disabled'", "the account disabled")
+    # A note may follow the state: the account signed out before it switched over.
+    b.wait(f"{row}?.querySelector('.state').innerText.startsWith('Disabled')", "the account disabled")
     b.shot("w10-3-disabled.png")
     print("4 the invited account disabled")
 
