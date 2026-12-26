@@ -15,6 +15,8 @@ pub struct TerminalPrefs {
     pub copy_on_select: bool,
     /// Right-click pastes (instead of opening the terminal menu).
     pub right_click_paste: bool,
+    /// Pasting several lines asks first.
+    pub warn_multiline_paste: bool,
     /// Lines of scrollback per terminal.
     pub scrollback: u32,
     /// Terminal font family; `None` uses the skin's.
@@ -35,6 +37,7 @@ impl TerminalPrefs {
         option_as_meta: true,
         copy_on_select: false,
         right_click_paste: false,
+        warn_multiline_paste: true,
         log_timestamps: false,
         scrollback: DEFAULT_SCROLLBACK,
         font_family: None,

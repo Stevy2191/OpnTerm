@@ -2063,6 +2063,16 @@ impl SettingsView {
             ))
             .child(Self::section("Paste", theme))
             .child(Self::row(
+                "Warn before pasting several lines",
+                Some("Asks first, because each line may run as a command. Off: they paste straight away."),
+                switch("warn-multiline-paste", s.warn_multiline_paste, true, theme).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.set(cx, |s| s.warn_multiline_paste = !s.warn_multiline_paste)
+                    }),
+                ),
+                theme,
+            ))
+            .child(Self::row(
                 "Paste images",
                 Some("Pasting or dropping an image on an SSH terminal copies it to the host (~/.cache/opnterm/paste) and types its path, for tools such as Claude Code. Week-old images there are deleted."),
                 switch("paste-images", s.paste_images, true, theme).on_click(cx.listener(

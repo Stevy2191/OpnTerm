@@ -576,6 +576,15 @@ fn key_rows_are_a_device_setting_that_round_trips() {
 }
 
 #[test]
+fn the_several_lines_paste_warning_is_on_by_default_and_turns_off() {
+    assert!(Settings::default().terminal_prefs().warn_multiline_paste);
+    let mut f = SettingsFile::new(Settings::default());
+    f.settings.warn_multiline_paste = false;
+    let back = SettingsFile::parse(&f.to_json()).settings;
+    assert!(!back.terminal_prefs().warn_multiline_paste);
+}
+
+#[test]
 fn unlock_with_the_computer_login_is_off_by_default_and_persists() {
     let d = Settings::default();
     assert!(!d.login_unlock, "opt in only");

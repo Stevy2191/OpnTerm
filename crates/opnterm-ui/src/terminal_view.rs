@@ -2271,7 +2271,7 @@ impl TerminalView {
         let Some(text) = text else {
             return;
         };
-        if paste_needs_warning(&text) {
+        if self.prefs.warn_multiline_paste && paste_needs_warning(&text) {
             self.pending_paste = Some(text);
             cx.notify();
         } else {

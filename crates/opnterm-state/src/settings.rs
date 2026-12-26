@@ -191,6 +191,8 @@ pub struct Settings {
     pub copy_on_select: bool,
     /// A right-click in a terminal pastes instead of opening the menu.
     pub right_click_paste: bool,
+    /// Pasting several lines into a terminal asks first (on by default).
+    pub warn_multiline_paste: bool,
     /// Pasting or dropping an image on an SSH terminal copies it to the
     /// host and types its path (#94).
     pub paste_images: bool,
@@ -283,6 +285,7 @@ impl Default for Settings {
             option_as_meta: TerminalPrefs::DEFAULT.option_as_meta,
             copy_on_select: false,
             right_click_paste: false,
+            warn_multiline_paste: true,
             paste_images: true,
             keep_history: true,
             paste_folder: String::new(),
@@ -356,6 +359,7 @@ impl Settings {
             option_as_meta: self.option_as_meta,
             copy_on_select: self.copy_on_select,
             right_click_paste: self.right_click_paste,
+            warn_multiline_paste: self.warn_multiline_paste,
             scrollback: DEFAULT_SCROLLBACK,
             font_family: self.terminal_font.clone(),
             font_size: self.terminal_size,
@@ -407,6 +411,7 @@ const KNOWN: &[&str] = &[
     "option_as_meta",
     "copy_on_select",
     "right_click_paste",
+    "warn_multiline_paste",
     "paste_images",
     "keep_history",
     "paste_folder",
@@ -525,6 +530,7 @@ impl SettingsFile {
             option_as_meta: flag("option_as_meta", d.option_as_meta),
             copy_on_select: flag("copy_on_select", d.copy_on_select),
             right_click_paste: flag("right_click_paste", d.right_click_paste),
+            warn_multiline_paste: flag("warn_multiline_paste", d.warn_multiline_paste),
             paste_images: flag("paste_images", d.paste_images),
             keep_history: flag("keep_history", d.keep_history),
             paste_folder: get("paste_folder")
@@ -668,6 +674,7 @@ impl SettingsFile {
         }
         // Outside `json!`, which has a recursion limit.
         obj.insert("keep_history".into(), json!(s.keep_history));
+        obj.insert("warn_multiline_paste".into(), json!(s.warn_multiline_paste));
         obj.insert("serial_plugged".into(), json!(s.serial_plugged.key()));
         obj.insert("serial_always".into(), json!(s.serial_always));
         obj.insert("login_unlock".into(), json!(s.login_unlock));

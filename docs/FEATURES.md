@@ -26,7 +26,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   menu, by dragging a host from the list onto the edge of a pane, or with ⌘Enter
   (Ctrl+Enter on Linux and Windows) in **Go to**.
 - Scrollback (10,000 lines by default), search, selection, copy and paste with a
-  confirmation for multi-line pastes, zoom, clickable URLs
+  confirmation for multi-line pastes (desktop; can be turned off in Settings > Terminal),
+  zoom, clickable URLs
 - Optional copy on select and right-click paste (Settings > Terminal); otherwise a
   right-click opens a menu with Copy, Paste and Open files here
 - Dragging a selection past the top or bottom edge scrolls the terminal (faster the

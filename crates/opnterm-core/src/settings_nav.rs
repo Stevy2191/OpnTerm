@@ -663,6 +663,13 @@ static INDEX: &[Entry] = &[
     ),
     e(
         P::Terminal,
+        "terminal.warn-multiline-paste",
+        "Warn before pasting several lines",
+        "paste multi-line multiline confirm confirmation warning ask commands",
+        D,
+    ),
+    e(
+        P::Terminal,
         "terminal.paste-images",
         "Paste images",
         "paste image upload folder host clipboard",
