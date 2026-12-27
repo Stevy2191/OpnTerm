@@ -22,7 +22,7 @@ use opnterm_web_core::core::ids::{FolderId, WorkspaceId};
 use opnterm_web_core::core::repo::WorkspaceSnapshot;
 use opnterm_web_core::core::ssh_config_import::{ConfigRow, config_add_label, config_found_text};
 use opnterm_web_core::import::{
-    ImportInto, MAX_IMPORT_FILE, SshImport, added_text, export_workspace, import_changes,
+    ImportInto, MAX_IMPORT_FILE, SshImport, added_text, export_workspace, import_changes, left_out,
     needs_user, ssh_changes, ssh_import,
 };
 use opnterm_web_core::transfer::save_bytes;
@@ -363,11 +363,13 @@ pub(crate) fn ExportDialog() -> impl IntoView {
             }
         });
     };
+    let left = move || ctx.with_workspace(ws, left_out).flatten();
     let body = view! {
         <p class="muted">
             "Every folder, host, credential, snippet and trusted host key of this workspace \
              goes into one .opnterm file."
         </p>
+        {left().map(|t| view! { <p class="caption">{t}</p> })}
         <label class="check">
             <input
                 type="checkbox"

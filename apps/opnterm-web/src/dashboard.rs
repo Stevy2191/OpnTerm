@@ -562,6 +562,7 @@ fn urgent_card(ctx: Ctx, ws: Option<WorkspaceId>, r: Row) -> impl IntoView {
                     p,
                     opnterm_web_core::core::model::Protocol::Ssh
                         | opnterm_web_core::core::model::Protocol::Telnet
+                        | opnterm_web_core::core::model::Protocol::WinRm
                 )
             });
     let open = move |ev: web_sys::MouseEvent| {

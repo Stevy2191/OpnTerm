@@ -5,12 +5,13 @@
 
 use super::controls::{Choice, chip, number_ctl, select_ctl, switch_ctl};
 use super::form::{OWN_CREDENTIAL_NAME, device_value};
-use super::{Kind, Props, adder};
+use super::{Kind, Props, adder, link_of, link_value};
 use crate::editors::{NewCredentialInline, NewFolderInline, choice, folder_options};
-use crate::modal::{Dialog, segments};
+use crate::modal::{Ask, Dialog, ask_then, segments};
 use leptos::prelude::*;
 use opnterm_web_core::core::ids::CredentialId;
-use opnterm_web_core::core::model::Protocol;
+use opnterm_web_core::core::model::{Protocol, WinRmLink};
+use opnterm_web_core::core::winrm_text::{HTTP_WARNING, USE_HTTP};
 use opnterm_web_core::editing::{Layer, credential_choices, parse_env, sudo_above};
 use opnterm_web_core::host_editor::{AGENT_FORWARDING_NEEDS_AGENT, RowId};
 use opnterm_web_core::look;
@@ -99,6 +100,7 @@ fn protocol(p: Props) -> impl IntoView {
         [
             ("ssh", "SSH"),
             ("telnet", "Telnet"),
+            ("winrm", "PowerShell"),
             ("rdp", "RDP"),
             ("vnc", "VNC"),
             ("serial", "Serial"),
@@ -120,6 +122,39 @@ fn protocol(p: Props) -> impl IntoView {
             "Its port and line are set in the desktop app, which also opens it."
         </span>
     }
+}
+
+/// What carries a PowerShell host's sessions. HTTP is asked about each time
+/// it is chosen. The port follows until edited, and also when it is the one
+/// of the link before (a saved host's port counts as edited).
+pub(super) fn winrm_link(p: Props) -> impl IntoView {
+    let choose = move |to: WinRmLink| {
+        let before = link_of(&p.winrm.get_untracked());
+        let port = p.port.get_untracked();
+        if !p.port_touched.get_untracked() || port.trim() == before.port().to_string() {
+            p.port.set(to.port().to_string());
+        }
+        p.winrm.set(link_value(to).into());
+    };
+    let pick = Callback::new(move |v: String| {
+        let to = link_of(&v);
+        if to == link_of(&p.winrm.get_untracked()) {
+            return;
+        }
+        match to {
+            WinRmLink::Https => choose(to),
+            WinRmLink::Http => ask_then(
+                Ask::new("Use HTTP?", HTTP_WARNING, USE_HTTP, false),
+                move || choose(to),
+            ),
+        }
+    });
+    let options = || {
+        [("https", "HTTPS"), ("http", "HTTP")]
+            .map(|(v, l)| (v.to_string(), l.to_string()))
+            .to_vec()
+    };
+    segments("Connection", p.winrm, options, &[], None, Some(pick))
 }
 
 fn name_folder(p: Props) -> AnyView {

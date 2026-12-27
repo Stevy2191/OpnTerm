@@ -3,6 +3,7 @@
 //! natively.
 
 use opnterm_web_core::core::sync_store::ConflictReason;
+use opnterm_web_core::core::winrm_text;
 use opnterm_web_core::lock::CLIPBOARD_CLEAR_MS;
 use opnterm_web_core::proto::{ErrorCode, InfoResponse};
 use opnterm_web_core::view::CopyWhat;
@@ -129,6 +130,11 @@ pub fn host_key_text(
     other_key_types: &[String],
 ) -> (String, Vec<String>) {
     let at = address_text(host, Some(port));
+    if winrm_text::is_certificate(algorithm) {
+        let (title, mut lines) = winrm_text::certificate_text(hop, &at, fingerprint);
+        lines.push(winrm_text::CERTIFICATE_NOTE.into());
+        return (title, lines);
+    }
     let key = format!("{algorithm} {fingerprint}");
     if other_key_types.is_empty() {
         (
@@ -166,6 +172,17 @@ pub fn host_key_changed_text(
     expected: &str,
     got: &str,
 ) -> (String, Vec<(String, bool)>) {
+    if winrm_text::is_certificate(algorithm) {
+        let (title, text) = winrm_text::certificate_changed_text();
+        return (
+            title.into(),
+            vec![
+                (text.into(), false),
+                (format!("Saved: {}", winrm_text::grouped(expected)), true),
+                (format!("Now: {}", winrm_text::grouped(got)), true),
+            ],
+        );
+    }
     let at = address_text(host, Some(port));
     (
         format!("The host key of {hop} has changed"),
@@ -346,6 +363,24 @@ pub fn version_badge(current: &str, newer: Option<&str>) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_certificate_is_called_one() {
+        use opnterm_web_core::core::winrm_text::CERT_ALGORITHM;
+        let (a, b) = ("ab12".repeat(16), "cd34".repeat(16));
+        let (title, lines) = host_key_text("win-01", "win.lan", 5986, CERT_ALGORITHM, &a, &[]);
+        assert_eq!(title, "First connection to win-01");
+        assert_eq!(
+            lines[0],
+            "win.lan:5986 identifies itself with this certificate (SHA-256):"
+        );
+        assert!(lines[1].starts_with("ab12 ab12"), "{}", lines[1]);
+        assert!(!lines.join(" ").contains("ssh-keygen"));
+        let (title, lines) =
+            host_key_changed_text("win-01", "win.lan", 5986, CERT_ALGORITHM, &a, &b);
+        assert!(title.contains("certificate"), "{title}");
+        assert!(lines[1].0.starts_with("Saved: ab12") && lines[2].0.starts_with("Now: cd34"));
+    }
+
     #[test]
     fn version_badge_shows_the_update() {
         assert_eq!(super::version_badge("0.4.4", None), "v0.4.4");

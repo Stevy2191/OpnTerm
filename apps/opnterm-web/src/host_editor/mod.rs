@@ -36,7 +36,7 @@ pub(crate) use many::ManyEditor;
 use opnterm_web_core::core::about::HostHas;
 use opnterm_web_core::core::forms::HostForm;
 use opnterm_web_core::core::ids::{FolderId, HostId};
-use opnterm_web_core::core::model::Protocol;
+use opnterm_web_core::core::model::{Protocol, WinRmLink};
 use opnterm_web_core::core::order::OrderKey;
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::editing::{Inherited, Layer, check_jump, inherited, next_order_key};
@@ -115,6 +115,8 @@ pub(crate) struct Props {
     /// Protocols shown but not offered.
     pub unavailable: &'static [&'static str],
     pub proto: Signal<Protocol>,
+    /// "https" or "http" (a PowerShell host).
+    pub winrm: RwSignal<String>,
     pub has: Signal<HostHas>,
     pub has_first: Signal<bool>,
     /// Saved: the host exists, so tunnels on the server can be added.
@@ -152,6 +154,7 @@ impl Props {
             folder_id: None,
             unavailable: &[],
             proto: Signal::stored(Protocol::Ssh),
+            winrm: RwSignal::new(link_value(WinRmLink::default()).into()),
             has: Signal::stored(HostHas {
                 protocol: Protocol::Ssh,
                 tmux: false,
@@ -229,6 +232,20 @@ pub(crate) fn first_section() -> Section {
     OPEN_AT.with(|s| s.replace(Section::Basics))
 }
 
+pub(crate) fn link_value(l: WinRmLink) -> &'static str {
+    match l {
+        WinRmLink::Https => "https",
+        WinRmLink::Http => "http",
+    }
+}
+
+pub(crate) fn link_of(s: &str) -> WinRmLink {
+    match s {
+        "http" => WinRmLink::Http,
+        _ => WinRmLink::Https,
+    }
+}
+
 /// The control of one row.
 pub(crate) fn control(id: RowId, p: Props) -> AnyView {
     use RowId::*;
@@ -249,8 +266,7 @@ pub(crate) fn control(id: RowId, p: Props) -> AnyView {
         HostKey | LegacyAlgorithms | AlgorithmLists => security::control(id, p),
         // The desktop app's: never shown here.
         SerialDevice | SerialLine | SerialAutoOpen => ().into_any(),
-        // Until the web page has PowerShell hosts.
-        WinRmLink => ().into_any(),
+        WinRmLink => connection::winrm_link(p).into_any(),
     }
 }
 
@@ -377,6 +393,7 @@ pub(crate) fn HostEditor(
     let address = RwSignal::new(form.address.clone());
     let port = RwSignal::new(form.port.clone());
     let port_touched = RwSignal::new(form.port_touched);
+    let winrm = RwSignal::new(link_value(form.settings.winrm).to_string());
     let protocol = RwSignal::new(protocol_value(form.protocol).to_string());
     let in_folder = RwSignal::new(form.folder.map(|f| f.0.to_string()).unwrap_or_default());
     let settings = Form::new(&form.settings);
@@ -405,7 +422,11 @@ pub(crate) fn HostEditor(
         let now = protocol.get();
         if prev.as_ref().is_some_and(|p| *p != now) && !port_touched.get_untracked() {
             let p = protocol_of(&now);
-            port.set(p.default_port().map(|p| p.to_string()).unwrap_or_default());
+            let default = match p {
+                Protocol::WinRm => Some(link_of(&winrm.get_untracked()).port()),
+                p => p.default_port(),
+            };
+            port.set(default.map(|p| p.to_string()).unwrap_or_default());
         }
         now
     });
@@ -425,6 +446,7 @@ pub(crate) fn HostEditor(
             Err(e) => return error.set(Some(e)),
         };
         s.about = about.build();
+        s.winrm = link_of(&winrm.get_untracked());
         let f = HostForm {
             name: name.get_untracked(),
             address: address.get_untracked(),
@@ -583,6 +605,7 @@ pub(crate) fn HostEditor(
         folder_id: None,
         unavailable,
         proto,
+        winrm,
         has,
         has_first,
         existing,

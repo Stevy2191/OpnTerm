@@ -6,7 +6,8 @@
 //!
 //! The same rule as the apps (Q8): when the server can't run a session,
 //! [`StartOutcome::Unavailable`] says why and the page connects as usual
-//! (through the relay, encrypted from the tab) instead.
+//! (through the relay, encrypted from the tab) instead. PowerShell hosts
+//! have no such way: only the server opens them.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -14,6 +15,7 @@ use std::rc::Rc;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use opnterm_core::hub_target::SERVER_ONLY;
+use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{CloseReason, TermSize};
 use opnterm_proto::server_sessions::{
@@ -32,12 +34,37 @@ use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket};
 
 use crate::connect::ConnectPlan;
 use crate::relay::{CloseNote, ws_url};
-use crate::session::{Ask, Event, Input, Net, Session, SftpConn, ssh_error};
+use crate::session::{Ask, ChangedKey, Event, Input, Net, Session, SftpConn, ssh_error};
 
 /// Bytes buffered between the WebSocket and SFTP, each way.
 const PIPE: usize = 256 * 1024;
 /// Largest message sent.
 const CHUNK: usize = 32 * 1024;
+
+/// Said for a PowerShell host when the server runs no sessions.
+pub const POWERSHELL_OFF: &str =
+    "PowerShell hosts need server sessions, which are off on this server.";
+
+/// The key saved for `host:port` that the host no longer shows, with the
+/// new one: the server names no key type, so it is the saved one's.
+fn changed_key(
+    plan: &ConnectPlan,
+    host: &str,
+    port: u16,
+    expected: &str,
+    got: &str,
+) -> Option<ChangedKey> {
+    let saved = plan.known_hosts.iter().find(|k| {
+        k.port == port && k.host.eq_ignore_ascii_case(host) && k.fingerprint_sha256 == expected
+    })?;
+    Some(ChangedKey {
+        host: saved.host.clone(),
+        port,
+        algorithm: saved.algorithm.clone(),
+        expected: expected.to_string(),
+        got: got.to_string(),
+    })
+}
 
 /// How a start went, besides the host refusing.
 pub enum StartOutcome {
@@ -94,6 +121,7 @@ pub async fn start(
         ));
     }
     let mut asked = false;
+    let mut replaced = false;
     loop {
         let started = server_run::start(
             &net.client,
@@ -115,6 +143,35 @@ pub async fn start(
             Err(StartError::Off) => return Ok(StartOutcome::Off),
             Err(StartError::AtLimit(why)) => return Ok(StartOutcome::AtLimit(why)),
             Err(StartError::Failed(m)) => return Err(m),
+            // The browser never connects to this one, so it is asked here.
+            Err(StartError::HostKeyChanged {
+                host,
+                port,
+                expected,
+                got,
+            }) if plan.protocol == Protocol::WinRm && !plan.server_only => {
+                let name = hop_name(plan, &host, port);
+                let Some(changed) = changed_key(plan, &host, port, &expected, &got) else {
+                    return Ok(StartOutcome::Unavailable(format!(
+                        "the host key of {name} changed"
+                    )));
+                };
+                let entry = KnownHostEntry {
+                    host: changed.host.clone(),
+                    port,
+                    algorithm: changed.algorithm.clone(),
+                    fingerprint_sha256: got,
+                };
+                if replaced || !ask.host_key_changed(&name, changed).await {
+                    return Err(ssh_error(&name, SshError::HostKeyRejected));
+                }
+                replaced = true;
+                if let Err(e) = ask.save_trusted(entry).await {
+                    return Ok(StartOutcome::Unavailable(format!(
+                        "the host key you trusted was not saved: {e}"
+                    )));
+                }
+            }
             // Connecting from the page asks whether to replace the key.
             Err(StartError::HostKeyChanged { host, port, .. }) => {
                 return Ok(StartOutcome::Unavailable(format!(

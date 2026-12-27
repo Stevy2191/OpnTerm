@@ -19,6 +19,7 @@ use futures::future::{BoxFuture, Either, LocalBoxFuture, select};
 use futures::{FutureExt, StreamExt};
 use opnterm_core::hub_target::SERVER_ONLY;
 use opnterm_core::ids::HostId;
+use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
 use opnterm_core::session::{CloseReason, TermSize};
@@ -594,10 +595,16 @@ async fn reach(
     if plan.server_only {
         return Err(SERVER_ONLY.into());
     }
+    // What the relay carries: nothing else than these two.
+    let speaks = match plan.protocol {
+        Protocol::Ssh => RelayProtocol::Ssh,
+        Protocol::Telnet => RelayProtocol::Telnet,
+        _ => return Err(crate::server::POWERSHELL_OFF.into()),
+    };
     let first = plan.first_hop();
     // Through jump hosts the relay carries SSH, whatever the target speaks.
     let carried = if plan.jumps.is_empty() {
-        plan.protocol
+        speaks
     } else {
         RelayProtocol::Ssh
     };
@@ -646,7 +653,7 @@ pub async fn open(
     answer_questions(ask.clone(), qrx);
     let (stream, hops, note) = reach(net, plan, &ask, &qtx).await?;
     match plan.protocol {
-        RelayProtocol::Telnet => Ok(telnet(stream, size, hops, note, events)),
+        Protocol::Telnet => Ok(telnet(stream, size, hops, note, events)),
         _ => {
             let conn = sign_in(stream, &plan.target, &plan.known_hosts, &ask, &qtx, hops).await?;
             let conn = Rc::new(conn);
@@ -664,10 +671,11 @@ pub async fn open_sftp(
     plan: &ConnectPlan,
     ask: Rc<dyn Ask>,
 ) -> Result<SftpConn, String> {
-    if plan.protocol != RelayProtocol::Ssh {
+    if plan.protocol != Protocol::Ssh {
         return Err(format!(
-            "{} is a Telnet host. Files need SSH (SFTP).",
-            plan.target.name
+            "{} is a {} host. Files need SSH (SFTP).",
+            plan.target.name,
+            plan.protocol.label()
         ));
     }
     let (qtx, qrx) = mpsc::unbounded();
@@ -717,10 +725,11 @@ pub async fn open_commands(
     plan: &ConnectPlan,
     ask: Rc<dyn Ask>,
 ) -> Result<CommandConn, String> {
-    if plan.protocol != RelayProtocol::Ssh {
+    if plan.protocol != Protocol::Ssh {
         return Err(format!(
-            "{} is a Telnet host. tmux sessions need SSH.",
-            plan.target.name
+            "{} is a {} host. tmux sessions need SSH.",
+            plan.target.name,
+            plan.protocol.label()
         ));
     }
     let over = if plan.server_only {

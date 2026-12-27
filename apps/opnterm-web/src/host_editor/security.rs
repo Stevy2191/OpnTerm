@@ -6,6 +6,7 @@ use super::controls::{Choice, note};
 use crate::modal::segments;
 use leptos::prelude::*;
 use opnterm_web_core::core::algorithms::{AlgKind, AlgorithmPolicy, SshAlgorithm};
+use opnterm_web_core::core::winrm_text::is_certificate;
 use opnterm_web_core::editing::short_fingerprint;
 use opnterm_web_core::host_editor::RowId;
 
@@ -39,7 +40,11 @@ fn host_key(p: Props) -> impl IntoView {
                 <span class="mono he-key">
                     {format!(
                         "{} {}",
-                        k.algorithm.to_uppercase().replace("SSH-", ""),
+                        if is_certificate(&k.algorithm) {
+                            "Certificate".to_string()
+                        } else {
+                            k.algorithm.to_uppercase().replace("SSH-", "")
+                        },
                         short_fingerprint(&k.fingerprint_sha256)
                     )}
                 </span>

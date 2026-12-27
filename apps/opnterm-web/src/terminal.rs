@@ -20,6 +20,7 @@ use opnterm_web_core::browser;
 use opnterm_web_core::connect::{ConnectPlan, PlanError, TerminalPlan, plan, plan_quick};
 use opnterm_web_core::core::ids::{HostId, WorkspaceId};
 use opnterm_web_core::core::main_layout::ToolKind;
+use opnterm_web_core::core::model::Protocol;
 use opnterm_web_core::core::repo::KnownHostEntry;
 use opnterm_web_core::core::save_login::{Changed, SaveFor, SaveOffer, TypedLogin};
 use opnterm_web_core::core::secret::Secret;
@@ -32,6 +33,7 @@ use opnterm_web_core::core::terminal_behaviour::{
     AutoReconnect, ExitOutcome, KeepTab, SESSION_ENDED_KEEP, StartupOnce, connection_lost,
     history_gate, quick_action_bytes,
 };
+use opnterm_web_core::core::winrm_text::is_certificate;
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::keys::{self, Button, Mods};
 use opnterm_web_core::look::Lines;
@@ -369,6 +371,8 @@ pub struct Limit {
     pub sessions: Option<Vec<opnterm_web_core::proto::server_sessions::Running>>,
     /// Ending sessions: the buttons wait.
     pub busy: bool,
+    /// It can connect from this device instead.
+    pub here: bool,
 }
 
 /// Narrower than 720px is a phone: one pane at a time, and the phone's
@@ -1859,7 +1863,7 @@ fn paste_images(ctx: Ctx, terms: Terms, look: Look, id: u32, images: Vec<(&'stat
         Some(Err(e)) => return say(&e.to_string()),
         None => return say("The vault is busy. Try again in a moment."),
     };
-    if p.protocol != opnterm_web_core::proto::RelayProtocol::Ssh {
+    if p.protocol != Protocol::Ssh {
         return say("Pasting images needs SSH: the image is copied to the host over SFTP.");
     }
     let Some(shared) = ctx.account.with_value(|a| a.as_ref().map(|a| a.shared())) else {
@@ -2249,19 +2253,23 @@ async fn open_somewhere(
                     .await
                     .map(|(s, _)| s);
             }
-            StartOutcome::Unavailable(why) if p.server_only => return Err(why),
+            StartOutcome::Unavailable(why) if p.needs_server() => return Err(why),
             StartOutcome::Unavailable(why) => {
                 terms.with_term(id, |t| t.say(&fallback_note(&why)));
+            }
+            StartOutcome::Off if p.protocol == Protocol::WinRm => {
+                return Err(server::POWERSHELL_OFF.into());
             }
             StartOutcome::Off => {}
             // The tab stops and lists the sessions to end one (#116).
             StartOutcome::AtLimit(why) => {
                 let list = server::running(net).await.ok();
                 let title = list.as_ref().map_or_else(|| why.clone(), limit_title);
-                let body = if list.is_some() {
-                    limit_body(&p.target.name)
-                } else {
-                    LIMIT_NO_LIST.to_string()
+                let here = !p.needs_server();
+                let body = match (&list, here) {
+                    (None, _) => LIMIT_NO_LIST.to_string(),
+                    (_, true) => limit_body(&p.target.name),
+                    (_, false) => format!("End one to open {}.", p.target.name),
                 };
                 terms.limits.update(|l| {
                     l.insert(
@@ -2271,6 +2279,7 @@ async fn open_somewhere(
                             body,
                             sessions: list.map(|l| l.sessions),
                             busy: false,
+                            here,
                         },
                     );
                 });
@@ -2394,7 +2403,7 @@ fn reconnect_as(ctx: Ctx, terms: Terms, id: u32, direct: bool) {
     let planned = ctx.with_workspace(tab.workspace, |w| plan_for(ctx, w, tab.host, &refs));
     match planned {
         Some(Ok(mut p)) => {
-            if direct {
+            if direct && !p.needs_server() {
                 p.on_server = false;
             }
             // Back to the same tmux session, or the same command.
@@ -3020,13 +3029,15 @@ fn LimitBar(id: u32) -> impl IntoView {
                     <div class="limit-actions">
                         {end_all}
                         <span class="grow"></span>
-                        <button
-                            class="secondary"
-                            disabled=busy
-                            on:click=move |_| reconnect_as(ctx, terms, id, true)
-                        >
-                            {CONNECT_HERE}
-                        </button>
+                        {l.here.then(|| view! {
+                            <button
+                                class="secondary"
+                                disabled=busy
+                                on:click=move |_| reconnect_as(ctx, terms, id, true)
+                            >
+                                {CONNECT_HERE}
+                            </button>
+                        })}
                         <button class="secondary" on:click=move |_| terms.close(id)>
                             "Close"
                         </button>
@@ -3169,6 +3180,11 @@ fn Dialog(id: u32, q: Question) -> impl IntoView {
         Question::HostKeyChanged { hop, changed } => {
             // Replacing takes a second, deliberate click (as in the apps).
             let confirming = RwSignal::new(false);
+            let thing = if is_certificate(&changed.algorithm) {
+                "certificate"
+            } else {
+                "key"
+            };
             let (title, text) = host_key_changed_text(
                 &hop,
                 &changed.host,
@@ -3185,17 +3201,20 @@ fn Dialog(id: u32, q: Question) -> impl IntoView {
                     .collect_view()}
                 <Show when=move || confirming.get()>
                     <p><strong>
-                        "Replace the saved key only if you know why it changed. OpnTerm will \
-                         trust the new key from now on, on all your devices, and connect."
+                        {format!(
+                            "Replace the saved {thing} only if you know why it changed. OpnTerm \
+                             will trust the new {thing} from now on, on all your devices, and \
+                             connect."
+                        )}
                     </strong></p>
                 </Show>
                 <div class="actions">
-                    <button on:click=move |_| say_yes(false)>"Keep saved key"</button>
+                    <button on:click=move |_| say_yes(false)>{format!("Keep saved {thing}")}</button>
                     <Show
                         when=move || confirming.get()
                         fallback=move || view! {
                             <button class="secondary" on:click=move |_| confirming.set(true)>
-                                "Replace saved key\u{2026}"
+                                {format!("Replace saved {thing}\u{2026}")}
                             </button>
                         }
                     >

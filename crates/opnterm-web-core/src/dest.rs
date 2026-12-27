@@ -33,7 +33,7 @@ pub async fn save_files(
     let Place::Sftp { path, .. } = &dest.place else {
         return Err("This destination is saved to by the apps.".into());
     };
-    if plan.protocol != opnterm_proto::RelayProtocol::Ssh {
+    if plan.protocol != opnterm_core::model::Protocol::Ssh {
         return Err("SFTP destinations need an SSH host.".into());
     }
     let conn = session::connect_ssh(net, plan, ask).await?;

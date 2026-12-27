@@ -568,7 +568,10 @@ pub fn host_details(ws: &WorkspaceView, id: HostId) -> Option<HostDetails> {
         has_key,
         jump_host,
         host_keys,
-        connectable: matches!(host.protocol, Protocol::Ssh | Protocol::Telnet),
+        connectable: matches!(
+            host.protocol,
+            Protocol::Ssh | Protocol::Telnet | Protocol::WinRm
+        ),
         has_files: host.protocol == Protocol::Ssh,
         has_services: host.protocol == Protocol::Ssh
             && host.settings.about.features.services == Some(true),

@@ -315,7 +315,7 @@ pub const NOT_CHECKED_TEXT: &str = "The server does not check this host. Edit th
 pub enum Unchecked {
     /// Collect metrics is off for the host.
     Settings,
-    /// The server checks SSH and Telnet hosts only.
+    /// The server checks SSH, Telnet and PowerShell hosts only.
     Protocol,
     /// Set up, but the server checks none of this account's hosts.
     Server(NotChecking),
@@ -337,7 +337,9 @@ impl Unchecked {
     pub fn text(&self) -> String {
         match self {
             Unchecked::Settings => NOT_CHECKED_TEXT.into(),
-            Unchecked::Protocol => "The server checks SSH and Telnet hosts only.".into(),
+            Unchecked::Protocol => {
+                "The server checks SSH, Telnet and PowerShell hosts only.".into()
+            }
             Unchecked::Server(NotChecking::NoSessionsKey) => "The server has no sessions key, so \
                 it can't check hosts. Run \"opnterm-server upgrade\" on its host to make one."
                 .into(),
@@ -375,7 +377,10 @@ pub fn why_unchecked(ws: &WorkspaceView, m: &ServerMetrics, host: &Host) -> Unch
         }
         return Unchecked::Settings;
     }
-    if !matches!(host.protocol, Protocol::Ssh | Protocol::Telnet) {
+    if !matches!(
+        host.protocol,
+        Protocol::Ssh | Protocol::Telnet | Protocol::WinRm
+    ) {
         return Unchecked::Protocol;
     }
     if let Some(n) = m.not_checking {

@@ -9,7 +9,8 @@
 use crate::edit::Change;
 use crate::view::WorkspaceView;
 use opnterm_core::export::{
-    ConflictPolicy, ExportBundle, ImportPlan, ImportPreview, Selection, export, plan_import,
+    ConflictPolicy, ExportBundle, ImportPlan, ImportPreview, Selection, export, left_out_text,
+    newer_hosts, plan_import,
 };
 use opnterm_core::export_flow::export_options;
 use opnterm_core::forms::HostForm;
@@ -130,6 +131,12 @@ pub fn export_workspace(
     let opts = export_options(include_secrets, passphrase, confirm)?;
     export(&ws.snapshot(), &Selection::default(), &opts)
         .map_err(|e| format!("Could not export: {e}"))
+}
+
+/// Said where [`export_workspace`] leaves hosts out, whose type only a newer
+/// OpnTerm knows.
+pub fn left_out(ws: &WorkspaceView) -> Option<String> {
+    left_out_text(newer_hosts(&ws.snapshot(), &Selection::default()))
 }
 
 /// Where an import goes.

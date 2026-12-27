@@ -13,7 +13,6 @@ use opnterm_core::jump::jump_chain;
 use opnterm_core::model::{CredentialKind, Host, Protocol};
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
-use opnterm_proto::RelayProtocol;
 
 /// How to sign in to one SSH host.
 #[derive(Clone)]
@@ -62,7 +61,8 @@ pub struct Hop {
 #[derive(Clone, Debug)]
 pub struct ConnectPlan {
     pub host: HostId,
-    pub protocol: RelayProtocol,
+    /// SSH, Telnet or PowerShell.
+    pub protocol: Protocol,
     /// The host itself. For Telnet only `address` and `port` are used.
     pub target: Hop,
     /// SSH hosts to go through, first hop first. The relay only connects
@@ -130,7 +130,13 @@ impl ConnectPlan {
 
     /// Telnet straight from the relay: readable by the server.
     pub fn unencrypted(&self) -> bool {
-        self.protocol == RelayProtocol::Telnet && self.jumps.is_empty()
+        self.protocol == Protocol::Telnet && self.jumps.is_empty()
+    }
+
+    /// Only the server opens it: the browser has no way to, so nothing
+    /// falls back to the relay.
+    pub fn needs_server(&self) -> bool {
+        self.server_only || self.protocol == Protocol::WinRm
     }
 }
 
@@ -148,6 +154,15 @@ pub enum PlanError {
     /// Its saved credential was deleted (the host, and its name).
     MissingCredential(HostId, String),
     Jump(String),
+    /// A PowerShell host whose login is a key or the agent (the host, and
+    /// its name).
+    NeedsPassword(HostId, String),
+    /// A PowerShell host without a saved login: the server signs in, with
+    /// nobody to ask (the host, and its name).
+    NoLogin(HostId, String),
+    /// A PowerShell host that is not saved (its name): the server knows
+    /// saved hosts only.
+    NotSaved(String),
 }
 
 /// What the page offers next to a [`PlanError`]: the host editor, open
@@ -180,7 +195,10 @@ impl PlanError {
     /// The fix the page can open, if there is one.
     pub fn fix(&self) -> Option<PlanFix> {
         match self {
-            Self::Agent(h, _) | Self::MissingCredential(h, _) => Some(PlanFix::Credential(*h)),
+            Self::Agent(h, _)
+            | Self::MissingCredential(h, _)
+            | Self::NeedsPassword(h, _)
+            | Self::NoLogin(h, _) => Some(PlanFix::Credential(*h)),
             Self::ProxyCommand(h, _) => Some(PlanFix::ConnectThrough(*h)),
             _ => None,
         }
@@ -216,6 +234,21 @@ impl std::fmt::Display for PlanError {
                 f,
                 "The saved credential {h} signs in with was deleted. Choose another, or make a \
                  new one."
+            ),
+            Self::NeedsPassword(_, h) => write!(
+                f,
+                "{h} is set to sign in with a key. {}",
+                opnterm_core::forms::FieldError::PasswordNeeded.message()
+            ),
+            Self::NoLogin(_, h) => write!(
+                f,
+                "{h} has no saved login. The server signs in to PowerShell hosts, so it needs \
+                 one with a password."
+            ),
+            Self::NotSaved(h) => write!(
+                f,
+                "Save {h} as a host first. The server opens PowerShell hosts, and it only knows \
+                 saved ones."
             ),
             Self::Jump(e) => write!(f, "Can't connect through a jump host: {e}."),
         }
@@ -311,6 +344,9 @@ pub fn plan_quick(
     let mut copy = ws.clone();
     copy.hosts.push(host.clone());
     // It isn't saved, so the server doesn't have it to run by itself.
+    if host.protocol == Protocol::WinRm {
+        return Err(PlanError::NotSaved(host.name.clone()));
+    }
     plan(&copy, host.id, open_sessions).map(|p| ConnectPlan {
         on_server: false,
         ..p
@@ -326,16 +362,15 @@ pub fn plan(
 ) -> Result<ConnectPlan, PlanError> {
     let host = ws.host(id).ok_or(PlanError::NoHost)?;
     let protocol = match host.protocol {
-        Protocol::Ssh => RelayProtocol::Ssh,
-        Protocol::Telnet => RelayProtocol::Telnet,
+        p @ (Protocol::Ssh | Protocol::Telnet | Protocol::WinRm) => p,
         Protocol::Serial => return Err(PlanError::Protocol("Serial")),
         Protocol::Rdp => return Err(PlanError::Protocol("RDP")),
-        // PowerShell: until the server runs it.
-        p @ (Protocol::Vnc | Protocol::WinRm | Protocol::Unknown) => {
+        p @ (Protocol::Vnc | Protocol::Unknown) => {
             return Err(PlanError::Protocol(p.label()));
         }
     };
-    let ssh = protocol == RelayProtocol::Ssh;
+    let ssh = protocol == Protocol::Ssh;
+    let winrm = protocol == Protocol::WinRm;
     let eff = settings(ws, host);
     let chain = jump_chain(host, &ws.hosts, |h| settings(ws, h).jump_host.value)
         .map_err(|e| PlanError::Jump(e.to_string()))?;
@@ -343,7 +378,19 @@ pub fn plan(
     for (i, h) in chain.into_iter().enumerate() {
         jumps.push(hop(ws, h, true, i == 0)?);
     }
-    let target = hop(ws, host, ssh, jumps.is_empty())?;
+    let server_only = opnterm_core::hub_target::server_only(host.workspace);
+    let target = match hop(ws, host, ssh || winrm, jumps.is_empty()) {
+        Err(PlanError::Agent(id, name)) if winrm => return Err(PlanError::NeedsPassword(id, name)),
+        t => t?,
+    };
+    // Someone else's host has its login on the server only.
+    if winrm && !server_only {
+        match &target.login {
+            Login::Password { .. } => {}
+            Login::Key { .. } => return Err(PlanError::NeedsPassword(id, host.name.clone())),
+            Login::Ask { .. } => return Err(PlanError::NoLogin(id, host.name.clone())),
+        }
+    }
     let mut notes = Vec::new();
     if ssh && !host.settings.forwards.is_empty() {
         notes.push(
@@ -399,8 +446,8 @@ pub fn plan(
         device_profile: eff.device_profile.value.clone(),
         // Connect from Automatic (#103): the browser reaches hosts through
         // the server's relay, end to end, so it takes it as This device.
-        on_server: on_server(ws, host, &eff),
-        server_only: opnterm_core::hub_target::server_only(host.workspace),
+        on_server: winrm || on_server(ws, host, &eff),
+        server_only,
         terminal_theme: host.settings.about.terminal_theme.clone(),
         terminal,
     })
@@ -527,7 +574,7 @@ mod tests {
         );
         host_mut(&mut w, h).settings.credential = c;
         let p = plan(&w, h, &[]).unwrap();
-        assert_eq!(p.protocol, RelayProtocol::Ssh);
+        assert_eq!(p.protocol, Protocol::Ssh);
         assert_eq!(
             (p.target.address.as_str(), p.target.port),
             ("router.lan", 22)
@@ -680,7 +727,7 @@ mod tests {
         let names: Vec<_> = p.jumps.iter().map(|h| h.name.as_str()).collect();
         assert_eq!(names, ["bastion", "edge"]);
         assert_eq!(p.first_hop().name, "bastion");
-        assert_eq!((p.protocol, p.target.port), (RelayProtocol::Telnet, 23));
+        assert_eq!((p.protocol, p.target.port), (Protocol::Telnet, 23));
         // Telnet inside SSH channels: the relay only sees SSH.
         assert!(!p.unencrypted());
 
@@ -694,6 +741,52 @@ mod tests {
             plan(&w, bad, &[]).unwrap_err(),
             PlanError::Jump(_)
         ));
+    }
+
+    #[test]
+    fn powershell_hosts_open_on_the_server_only() {
+        let mut w = ws();
+        let win = add_host(&mut w, "win", Protocol::WinRm);
+        // The server signs in: nobody is asked.
+        let e = plan(&w, win, &[]).unwrap_err();
+        assert_eq!(e, PlanError::NoLogin(win, "win".into()));
+        assert_eq!(e.fix(), Some(PlanFix::Credential(win)));
+        let key = CredentialKind::VaultKey {
+            private_key: Secret::from("pem"),
+            passphrase: None,
+        };
+        for kind in [
+            key,
+            CredentialKind::Agent {
+                socket: None,
+                key_hint: None,
+            },
+        ] {
+            let c = own(&w, kind);
+            host_mut(&mut w, win).settings.credential = c;
+            let e = plan(&w, win, &[]).unwrap_err();
+            assert_eq!(e, PlanError::NeedsPassword(win, "win".into()));
+            assert!(e.to_string().ends_with("sign in with a password."), "{e}");
+        }
+        let c = own(
+            &w,
+            CredentialKind::VaultPassword {
+                password: Secret::from("pw"),
+            },
+        );
+        host_mut(&mut w, win).settings.credential = c;
+        let p = plan(&w, win, &[]).unwrap();
+        assert_eq!((p.protocol, p.target.port), (Protocol::WinRm, 5986));
+        assert!(p.on_server && p.needs_server() && !p.server_only);
+        // Nothing of a Unix shell.
+        assert!(p.tmux_session.is_none() && p.terminal.sudo_password.is_none());
+        assert!(!p.unencrypted());
+
+        // Typed in the search and not saved: the server doesn't have it.
+        let mut quick = w.host(win).unwrap().clone();
+        quick.id = HostId::new();
+        let e = plan_quick(&w, &quick, &[]).unwrap_err();
+        assert_eq!(e, PlanError::NotSaved("win".into()));
     }
 
     #[test]

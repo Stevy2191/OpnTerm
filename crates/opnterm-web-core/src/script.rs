@@ -72,7 +72,7 @@ pub async fn run_host_script(
     log: &mut dyn FnMut(String),
     stop: &Stop,
 ) -> ScriptEnd {
-    if plan_.protocol != opnterm_proto::RelayProtocol::Ssh {
+    if plan_.protocol != opnterm_core::model::Protocol::Ssh {
         return ScriptEnd::Failed("Host scripts run on SSH hosts.".into());
     }
     let conn = match or_stop(session::connect_ssh(net, plan_, ask), stop).await {
