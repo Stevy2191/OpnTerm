@@ -2,15 +2,17 @@
 //! The WinRM library's client, set up the one way OpnTerm uses it.
 
 use opnterm_core::secret::Secret;
-use psrp_rs::{PsrpError, RunspacePool, RunspacePoolBuilder, WinrmPsrpTransport};
+use psrp_rs::{PsrpError, ReceiveLimits, RunspacePool, RunspacePoolBuilder, WinrmPsrpTransport};
 use winrm_rs::{
     AuthMethod, EncryptionMode, SecretString, SoapError, WinrmClient, WinrmConfig,
     WinrmCredentials, WinrmError,
 };
 
-use crate::WinRmError;
 use crate::error::no_answer;
+use crate::host::HostSide;
 use crate::tunnel::{Tunnel, library_name};
+use crate::watch::Watched;
+use crate::{BoxFuture, WinRmError};
 
 pub struct WinRmOptions {
     pub address: String,
@@ -36,7 +38,7 @@ impl WinRmOptions {
 }
 
 /// A client whose every connection goes through `tunnel`.
-pub fn build(options: &WinRmOptions, tunnel: &Tunnel) -> Result<WinrmClient, WinRmError> {
+pub(crate) fn build(options: &WinRmOptions, tunnel: &Tunnel) -> Result<WinrmClient, WinRmError> {
     let mut config = if options.https {
         WinrmConfig::https()
     } else {
@@ -65,22 +67,42 @@ pub fn build(options: &WinRmOptions, tunnel: &Tunnel) -> Result<WinrmClient, Win
         .map_err(|e| explain(&e.into(), options, tunnel))
 }
 
-/// The settings every runspace pool starts from.
-pub fn pool() -> RunspacePoolBuilder {
+/// The settings every runspace pool has: one runspace, so that one command
+/// runs at a time, and limits on what the host can make us keep.
+pub(crate) fn pool(side: &HostSide) -> RunspacePoolBuilder {
+    let limits = ReceiveLimits::default()
+        .with_max_message_size(16 * 1024 * 1024)
+        .with_max_pipeline_size(256 * 1024 * 1024);
     RunspacePoolBuilder::new()
+        .host_arc(side.host.clone())
+        .host_info(side.host.host_info())
+        .receive_limits(limits)
 }
 
-/// Signs in and opens `builder`'s pool.
-pub async fn open<'c>(
+pub(crate) type Pool<'c> = RunspacePool<Watched<WinrmPsrpTransport<'c>>>;
+
+/// Signs in and opens a runspace pool.
+///
+/// Boxed: the compiler can't otherwise see that a task may hold it.
+pub(crate) fn open<'a, 'c: 'a>(
     client: &'c WinrmClient,
-    options: &WinRmOptions,
-    tunnel: &Tunnel,
-    builder: RunspacePoolBuilder,
-) -> Result<RunspacePool<WinrmPsrpTransport<'c>>, WinRmError> {
-    builder
-        .open_winrm(client, &library_name(&options.address))
-        .await
-        .map_err(|e| explain(&e, options, tunnel))
+    options: &'a WinRmOptions,
+    tunnel: &'a Tunnel,
+    side: &'a HostSide,
+) -> BoxFuture<'a, Result<Pool<'c>, WinRmError>> {
+    let opening = async {
+        // What `RunspacePoolBuilder::open_winrm` does, with `Watched` between.
+        let info = side.host.host_info();
+        let (id, creation) =
+            RunspacePool::<WinrmPsrpTransport<'_>>::build_creation_fragments_with_host_info(
+                1, 1, &info,
+            )?;
+        let host = library_name(&options.address);
+        let transport = WinrmPsrpTransport::open(client, &host, &creation).await?;
+        let transport = Watched::new(transport, side.calls.clone());
+        pool(side).open_from_transport(transport, id).await
+    };
+    Box::pin(async { opening.await.map_err(|e| explain(&e, options, tunnel)) })
 }
 
 /// What the library's error means for a person.

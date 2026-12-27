@@ -5,8 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use common::TestDial;
-use opnterm_winrm::tunnel::Tunnel;
-use opnterm_winrm::{WinRmError, WinRmOptions, certificate, client};
+use opnterm_winrm::{WinRmError, WinRmOptions, certificate, test};
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use sha2::{Digest, Sha256};
@@ -90,11 +89,7 @@ async fn a_changed_certificate_gets_no_password() {
     *dial.to.lock().unwrap() = changed;
 
     let options = options(Some(pin));
-    let tunnel = Tunnel::start(dial.clone(), "win-01", 5986).unwrap();
-    let client = client::build(&options, &tunnel).unwrap();
-    let error = client::open(&client, &options, &tunnel, client::pool())
-        .await
-        .err();
+    let error = test(options, dial).await.err();
     assert_eq!(error, Some(WinRmError::CertificateChanged));
     assert_eq!(received.recv().await.unwrap(), b"");
 }
@@ -104,9 +99,8 @@ async fn a_changed_certificate_gets_no_password() {
 async fn the_accepted_certificate_gets_a_request() {
     let (address, mut received) = server(CERT_A, KEY_A).await;
     let options = options(Some(fingerprint(CERT_A)));
-    let tunnel = Tunnel::start(TestDial::new(address), "win-01", 5986).unwrap();
-    let client = client::build(&options, &tunnel).unwrap();
-    let opened = client::open(&client, &options, &tunnel, client::pool()).await;
+    let dial = TestDial::new(address);
+    let opened = test(options, dial).await;
     assert!(matches!(opened.err(), Some(WinRmError::Io(_))));
     assert!(received.recv().await.unwrap().starts_with(b"POST /wsman"));
 }
@@ -114,8 +108,7 @@ async fn the_accepted_certificate_gets_a_request() {
 #[tokio::test]
 async fn https_without_a_certificate_is_refused() {
     let dial = TestDial::new(([127, 0, 0, 1], 9).into());
-    let tunnel = Tunnel::start(dial.clone(), "win-01", 5986).unwrap();
-    assert!(client::build(&options(None), &tunnel).is_err());
+    assert!(test(options(None), dial.clone()).await.is_err());
     assert_eq!(dial.calls(), 0);
 }
 
@@ -128,9 +121,7 @@ async fn nothing_listening_is_no_answer() {
     let missing = WinRmError::NoAnswer { https: true };
     assert_eq!(certificate(&*dial, "win-01").await, Err(missing.clone()));
     let options = options(Some(fingerprint(CERT_A)));
-    let tunnel = Tunnel::start(dial, "win-01", 5986).unwrap();
-    let client = client::build(&options, &tunnel).unwrap();
-    let opened = client::open(&client, &options, &tunnel, client::pool()).await;
+    let opened = test(options, dial).await;
     assert_eq!(opened.err(), Some(missing));
 }
 
@@ -141,9 +132,8 @@ async fn any_spelling_of_an_address_reaches_the_host() {
         let (address, mut received) = server(CERT_A, KEY_A).await;
         let mut options = options(Some(fingerprint(CERT_A)));
         options.address = spelling.into();
-        let tunnel = Tunnel::start(TestDial::new(address), spelling, 5986).unwrap();
-        let client = client::build(&options, &tunnel).unwrap();
-        let opened = client::open(&client, &options, &tunnel, client::pool()).await;
+        let dial = TestDial::new(address);
+        let opened = test(options, dial).await;
         let got = received.try_recv();
         assert!(got.is_ok(), "{spelling}: {:?}", opened.err());
     }
@@ -172,8 +162,7 @@ async fn a_host_without_ntlm_says_so() {
     .await;
     let mut options = options(None);
     (options.https, options.port) = (false, 5985);
-    let tunnel = Tunnel::start(TestDial::new(address), "win-01", 5985).unwrap();
-    let client = client::build(&options, &tunnel).unwrap();
-    let opened = client::open(&client, &options, &tunnel, client::pool()).await;
+    let dial = TestDial::new(address);
+    let opened = test(options, dial).await;
     assert_eq!(opened.err(), Some(WinRmError::NtlmOff));
 }

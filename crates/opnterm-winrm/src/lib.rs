@@ -3,16 +3,23 @@
 #![forbid(unsafe_code)]
 
 mod cert;
-#[doc(hidden)]
-pub mod client;
+mod client;
 pub mod console;
 mod error;
+mod host;
 mod keys;
+#[doc(hidden)]
+pub mod script;
+#[doc(hidden)]
+pub mod session;
 pub mod tunnel;
+mod watch;
 
 pub use cert::{CERT_ALGORITHM, certificate};
 pub use client::WinRmOptions;
 pub use error::WinRmError;
+pub use script::run_script;
+pub use session::{open, test};
 
 use std::future::Future;
 use std::pin::Pin;

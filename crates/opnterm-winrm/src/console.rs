@@ -142,6 +142,7 @@ impl Console {
     /// The host is ready for a command.
     pub fn prompt(&mut self, text: &str) -> Vec<Act> {
         self.leave_line();
+        self.row = 0;
         self.prompt = clean(text);
         self.edit(Mode::Command, "");
         self.work_off();
@@ -796,7 +797,7 @@ fn choose(labels: &[String], default: Option<usize>, typed: &str) -> Option<usiz
 
 /// Host text with only its letters, line ends and colours. Tabs become
 /// spaces, a lone carriage return a line end.
-fn clean(text: &str) -> String {
+pub(crate) fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut col = 0;

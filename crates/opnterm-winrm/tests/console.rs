@@ -436,7 +436,8 @@ fn keys_typed_while_a_command_runs_wait_for_the_prompt() {
     assert_eq!(s.rows(), ["PS C:\\> one", "out"]);
     assert!(matches!(s.prompt().as_slice(), [Act::Run(line)] if line == "two"));
     assert!(s.prompt().is_empty());
-    assert_eq!(s.rows().last().unwrap(), "PS C:\\> thr");
+    let rows = ["PS C:\\> one", "out", "PS C:\\> two", "PS C:\\> thr"];
+    assert_eq!(s.rows(), rows);
 }
 
 #[test]
