@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use opnterm_connect::{ConnectError, Dialer, Target};
+use opnterm_connect::{ConnectError, Dialer, Target, WinRmError};
 use opnterm_core::forward::PortForward;
 use opnterm_ssh::client::SshError;
 use opnterm_state::ConnectPlan;
@@ -48,8 +48,25 @@ pub fn error_text(e: &ConnectError) -> String {
         ConnectError::Ssh(SshError::HostKeyMismatch { expected, got }) => {
             format!("the host key changed (expected {expected}, got {got}); this may be an attack")
         }
+        // These say what to do, in sentences of their own.
+        ConnectError::WinRm(e) => e.to_string(),
         e => format!("could not connect: {e}"),
     }
+}
+
+/// `text` about `plan`'s host: a PowerShell host has a certificate where
+/// others have a host key.
+pub fn certificate_words(plan: &ConnectPlan, text: String) -> String {
+    if plan.host.protocol == opnterm_core::model::Protocol::WinRm {
+        text.replace("host key", "certificate")
+    } else {
+        text
+    }
+}
+
+/// Nothing answered on a PowerShell host's HTTPS port.
+pub fn no_https_answer(e: &ConnectError) -> bool {
+    matches!(e, ConnectError::WinRm(WinRmError::NoAnswer { https: true }))
 }
 
 /// Why an automatic reconnect failed, saying what to do when it stopped
@@ -233,6 +250,12 @@ mod tests {
             }))
             .contains("expected A, got B")
         );
+        let e = ConnectError::WinRm(WinRmError::NoAnswer { https: true });
+        assert!(no_https_answer(&e));
+        assert!(error_text(&e).starts_with("Nothing answered on the HTTPS port."));
+        assert!(!no_https_answer(&ConnectError::WinRm(
+            WinRmError::NoAnswer { https: false }
+        )));
         assert!(log_dir().ends_with("OpnTerm Logs"));
         assert_eq!(
             mismatch_of(&ConnectError::Ssh(SshError::HostKeyMismatch {

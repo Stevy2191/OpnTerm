@@ -14,7 +14,9 @@ use gpui::{
     IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::*, px,
 };
-use opnterm_core::export::{ExportError, Selection, export, read_export};
+use opnterm_core::export::{
+    ExportError, Selection, export, left_out_text, newer_hosts, read_export,
+};
 use opnterm_core::ids::{FolderId, WorkspaceId};
 use opnterm_core::secret::Secret;
 use opnterm_state::{
@@ -248,6 +250,11 @@ impl Render for ExportDialog {
         let theme = Theme::get(cx).clone();
         let s = &theme.strings;
         let done = matches!(self.message, Some((true, _)));
+        let left_out = self
+            .data
+            .read(cx)
+            .snapshot(self.workspace)
+            .and_then(|s| left_out_text(newer_hosts(s, &self.selection)));
         let mut body = div()
             .flex()
             .flex_col()
@@ -255,6 +262,7 @@ impl Render for ExportDialog {
             .p(px(20.0))
             .child(title(self.title.clone()))
             .children(self.note.clone().map(|n| caption(n, &theme)))
+            .children(left_out.map(|n| caption(n, &theme)))
             .child(
                 checkbox(
                     "include-secrets",

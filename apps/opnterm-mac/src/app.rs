@@ -23,6 +23,7 @@ use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::save_login::TypedLogin;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_core::settings_nav::SettingsPage;
+use opnterm_core::winrm_text;
 use opnterm_state::before_update::{self, Kept, undo_confirm_text};
 use opnterm_state::login_unlock::{self, ComputerEvent, LoginAction};
 use opnterm_state::networks::{UpNetwork, networks_line};
@@ -41,24 +42,25 @@ use opnterm_term::{LogWriter, SessionLog, resolve_shell, spawn_local};
 use opnterm_ui::terminal_view::INITIAL_SIZE;
 #[cfg(target_os = "macos")]
 use opnterm_ui::theme::metrics as m;
+use opnterm_ui::widgets::ButtonKind;
 use opnterm_ui::{
-    AddWorkspaceDialog, AppSettings, CheckForUpdates, CloseTab, ConfirmDialog, Connector,
-    ConnectorHandle, DashboardView, FilesEvent, FilesView, FocusHostSearch, ForwardsDialog,
-    HandOverDialog, HostKeyChangedDialog, ImportHosts, InstallUpdate, InvitationDialog, KeyboardAt,
-    LockVault, ModalLayer, ModalsClosed, NetworkScanner, NewLocalTab, NextTab, Offload,
-    OpenDashboard, OpenFilesHere, OpenSettings, PaneContent, PaneView, PreviousTab, PromptDialog,
-    PromptRequest, Quit, ScanEvents, ScanHandle, ScanNetwork, ScannerHandle, SettingsView,
-    SetupDialog, ShowForwards, ShowNetworks, ShowTunnels, SidebarEvent, SidebarView, SnippetsEvent,
-    SnippetsPanel, SplitDown, SplitRight, TerminalEvent, TerminalView, TestDone, Theme, TitleBar,
-    ToggleSnippets, UnlockDialog, UpdateCheck, WentBackDialog, apply_appearance, moves_to_page,
-    skinned_status_bar,
+    AddWorkspaceDialog, AppSettings, CheckForUpdates, Choice, ChoiceDialog, CloseTab,
+    ConfirmDialog, Connector, ConnectorHandle, DashboardView, FilesEvent, FilesView,
+    FocusHostSearch, ForwardsDialog, HandOverDialog, HostKeyChangedDialog, ImportHosts,
+    InstallUpdate, InvitationDialog, KeyboardAt, LockVault, ModalLayer, ModalsClosed,
+    NetworkScanner, NewLocalTab, NextTab, Offload, OpenDashboard, OpenFilesHere, OpenSettings,
+    PaneContent, PaneView, PreviousTab, PromptDialog, PromptRequest, Quit, ScanEvents, ScanHandle,
+    ScanNetwork, ScannerHandle, SettingsView, SetupDialog, ShowForwards, ShowNetworks, ShowTunnels,
+    SidebarEvent, SidebarView, SnippetsEvent, SnippetsPanel, SplitDown, SplitRight, TerminalEvent,
+    TerminalView, TestDone, Theme, TitleBar, ToggleSnippets, UnlockDialog, UpdateCheck,
+    WentBackDialog, apply_appearance, moves_to_page, skinned_status_bar,
 };
 use opnterm_ui::{Rail, RailEvent};
 use opnterm_vault::{AutoLock, KdfParams, SleepDetector};
 
 use crate::connect::{
-    LogAction, ServerRoute, auto_retry_text, error_text, from_here, log_action, log_dir,
-    mismatch_of, target, with_forwards, with_note,
+    LogAction, ServerRoute, auto_retry_text, certificate_words, error_text, from_here, log_action,
+    log_dir, mismatch_of, no_https_answer, target, with_forwards, with_note,
 };
 use crate::install;
 use crate::menus;
@@ -120,12 +122,14 @@ impl Render for StartupError {
 
 /// What the host's terminal does on its own, from its effective settings.
 fn behaviour(plan: &ConnectPlan) -> opnterm_ui::TabBehaviour {
+    // PowerShell has no sudo and no su.
+    let fills = plan.host.protocol != Protocol::WinRm;
     opnterm_ui::TabBehaviour {
         on_drop: plan.settings.on_drop.value,
         on_exit: plan.settings.on_exit.value,
         startup: plan.startup.clone(),
-        fill_sudo: plan.sudo_autofill,
-        fill_su: plan.settings.su_autofill.value,
+        fill_sudo: fills && plan.sudo_autofill,
+        fill_su: fills && plan.settings.su_autofill.value,
         history: plan.settings.command_history.value,
         quick_actions: plan.host.settings.quick_actions.clone(),
     }
@@ -5088,13 +5092,10 @@ impl Shell {
         let network_deleted = matches!(plan.network, opnterm_state::NetworkPlan::Deleted);
         // A terminal on the server fills the host's own sudo password
         // (#103); the login password stays on the server.
-        let server_sudo = plan
-            .host
-            .settings
-            .about
-            .sudo_password
-            .clone()
-            .filter(|_| plan.sudo_autofill || plan.settings.su_autofill.value);
+        let server_sudo = plan.host.settings.about.sudo_password.clone().filter(|_| {
+            plan.host.protocol != Protocol::WinRm
+                && (plan.sudo_autofill || plan.settings.su_autofill.value)
+        });
         let this = cx.weak_entity();
         let verified = prompter.clone();
         let asked = plan.clone();
@@ -5313,7 +5314,7 @@ impl Shell {
             Ok(o) => o,
             Err(e) if auto && self.content.terminals.contains_key(&tab) => {
                 let keep = opnterm_connect::worth_retrying(&e);
-                let text = auto_retry_text(&e);
+                let text = certificate_words(&plan, auto_retry_text(&e));
                 if let Some(view) = self.content.terminals.get(&tab).cloned() {
                     view.update(cx, |v, cx| v.retry_failed(text.clone(), keep, cx));
                 }
@@ -5325,7 +5326,11 @@ impl Shell {
                 return;
             }
             Err(e) => {
-                self.remote_failed(tab, Some(&plan), error_text(&e), cx);
+                let text = certificate_words(&plan, error_text(&e));
+                self.remote_failed(tab, Some(&plan), text, cx);
+                if no_https_answer(&e) {
+                    self.offer_winrm_ways(tab, &plan, cx);
+                }
                 if let Some((expected, got)) = mismatch_of(&e) {
                     self.host_key_changed(tab, &plan, expected, got, cx);
                 }
@@ -5344,7 +5349,11 @@ impl Shell {
         }
         let in_tmux = self.host_tabs.get(&tab).is_some_and(|h| h.tmux.is_some());
         // The tab's own connection, or the server's session (#115).
+        // Host figures come from Linux commands.
         let on_server = self.host_tabs.get(&tab).and_then(|h| {
+            if plan.host.protocol == Protocol::WinRm {
+                return None;
+            }
             let (client, shared) = h.server_exec.clone()?;
             Some(Rc::new(crate::host_stats::ServerExec {
                 client,
@@ -5494,8 +5503,92 @@ impl Shell {
                 },
                 cx,
             )
+            .certificate(plan.host.protocol == Protocol::WinRm)
         });
         self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// Nothing answered on a PowerShell host's HTTPS port: how to set it up,
+    /// or HTTP instead (asked about first).
+    fn offer_winrm_ways(&mut self, tab: TabId, plan: &ConnectPlan, cx: &mut Context<Self>) {
+        let mut ways = Vec::new();
+        if self.data.read(cx).can_edit(plan.host.workspace) {
+            let (this, id) = (cx.weak_entity(), plan.host.id);
+            ways.push(Choice::new(
+                winrm_text::HTTP_FOR_HOST,
+                ButtonKind::Secondary,
+                move |cx| {
+                    let _ = this.update(cx, |shell, cx| shell.ask_winrm_http(tab, id, cx));
+                },
+            ));
+        }
+        ways.push(Choice::new(
+            winrm_text::COPY_SETUP,
+            ButtonKind::Primary,
+            |cx| {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                    winrm_text::HTTPS_SETUP.into(),
+                ));
+            },
+        ));
+        let title = format!("{} did not answer", plan.host.name);
+        let body = format!("{} {}", winrm_text::NO_HTTPS_ANSWER, winrm_text::SETUP_NOTE);
+        let view = cx.new(|cx| ChoiceDialog::new(title, body, ways, cx).wide());
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// "Use HTTP for this host": warns, then saves the host and connects.
+    fn ask_winrm_http(&mut self, tab: TabId, host: HostId, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                "Use HTTP?",
+                winrm_text::HTTP_WARNING,
+                winrm_text::USE_HTTP,
+                move |cx| {
+                    this.update(cx, |shell, cx| shell.use_winrm_http(tab, host, cx))
+                        .map_err(|_| "The window is gone.".to_string())?
+                },
+                cx,
+            )
+            .safe()
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn use_winrm_http(
+        &mut self,
+        tab: TabId,
+        host: HostId,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let data = self.data.read(cx);
+        // The host as it is now, not as it was when the tab connected.
+        let mut h = data
+            .workspaces()
+            .iter()
+            .filter_map(|w| data.snapshot(w.id))
+            .find_map(|s| s.hosts.iter().find(|h| h.id == host))
+            .cloned()
+            .ok_or("The host was deleted, or its workspace is locked.")?;
+        h.use_winrm_http();
+        self.data
+            .update(cx, |d, cx| {
+                let r = d.save_host(&h);
+                cx.notify();
+                r
+            })
+            .map_err(|e| format!("Could not save the host: {e}"))?;
+        // The tab may have been closed meanwhile.
+        if self.workbench.read(cx).tab(tab).is_some() {
+            let size = self
+                .content
+                .terminals
+                .get(&tab)
+                .map_or(INITIAL_SIZE, |v| v.read(cx).size());
+            self.start_remote(tab, size, cx);
+        }
+        Ok(())
     }
 
     fn add_view(&mut self, tab: TabId, view: Entity<TerminalView>, cx: &mut Context<Self>) {

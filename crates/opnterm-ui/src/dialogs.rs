@@ -13,6 +13,7 @@ use gpui::{
 use opnterm_core::ids::HostId;
 use opnterm_core::save_login::{SaveFor, SaveOffer, TypedLogin};
 use opnterm_core::secret::Secret;
+use opnterm_core::winrm_text;
 use opnterm_state::{
     HostKeyAnswer, TRUST_DELAY, host_key_keypress, host_key_prompt_text, trust_allowed,
 };
@@ -282,6 +283,7 @@ pub struct ChoiceDialog {
     rest: Vec<Choice>,
     on_cancel: Option<Act>,
     focus: FocusHandle,
+    width: f32,
 }
 
 impl EventEmitter<Dismissed> for ChoiceDialog {}
@@ -306,7 +308,14 @@ impl ChoiceDialog {
             rest,
             on_cancel: None,
             focus: cx.focus_handle(),
+            width: 430.0,
         }
+    }
+
+    /// Room for answers with long names.
+    pub fn wide(mut self) -> Self {
+        self.width = 580.0;
+        self
     }
 
     /// An answer left of Cancel ("Don't save").
@@ -359,7 +368,7 @@ impl Render for ChoiceDialog {
             })
             .collect();
         backdrop().child(
-            modal_panel(430.0, &theme)
+            modal_panel(self.width, &theme)
                 .track_focus(&self.focus)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                     match e.keystroke.key.as_str() {
@@ -787,6 +796,39 @@ impl Render for PromptDialog {
                 fingerprint,
                 other_key_types,
                 ..
+            } if winrm_text::is_certificate(algorithm) => {
+                let address = format!("{host}:{port}");
+                let (title, lines) = winrm_text::certificate_text(host, &address, fingerprint);
+                let last = lines.len().saturating_sub(1);
+                body = body.child(title_el(title));
+                if !other_key_types.is_empty() {
+                    // Never silent about something else trusted there.
+                    body = body.child(mono_row("Trusted type", other_key_types.join(", "), &theme));
+                }
+                for (i, line) in lines.into_iter().enumerate() {
+                    body = body.child(if i == last {
+                        div()
+                            .font_family(theme.mono_font.clone())
+                            .text_size(px(12.5))
+                            .child(line)
+                    } else {
+                        div().child(line)
+                    });
+                }
+                body = body.child(
+                    div()
+                        .text_color(theme.text_muted)
+                        .child(winrm_text::CERTIFICATE_NOTE),
+                );
+                accept_label = "Trust".into();
+            }
+            PromptKind::HostKey {
+                host,
+                port,
+                algorithm,
+                fingerprint,
+                other_key_types,
+                ..
             } => {
                 let text = host_key_prompt_text(other_key_types);
                 body = body.child(title_el(text.title.into()));
@@ -954,6 +996,8 @@ pub struct HostKeyChangedDialog {
     confirming: bool,
     error: Option<String>,
     focus: FocusHandle,
+    /// It is a PowerShell host's certificate, not an SSH key.
+    certificate: bool,
 }
 
 impl EventEmitter<Dismissed> for HostKeyChangedDialog {}
@@ -982,7 +1026,14 @@ impl HostKeyChangedDialog {
             confirming: false,
             error: None,
             focus: cx.focus_handle(),
+            certificate: false,
         }
+    }
+
+    /// The words for a certificate.
+    pub fn certificate(mut self, yes: bool) -> Self {
+        self.certificate = yes;
+        self
     }
 
     fn replace(&mut self, cx: &mut Context<Self>) {
@@ -1000,6 +1051,32 @@ impl Render for HostKeyChangedDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::get(cx).clone();
         let s = &theme.strings;
+        let (title, text) = if self.certificate {
+            winrm_text::certificate_changed_text()
+        } else {
+            (
+                "Warning: the host key has changed",
+                "The server sent a different key than the one you trusted before. \
+                 Someone may be intercepting the connection, or the device was \
+                 reinstalled. OpnTerm did not connect.",
+            )
+        };
+        let (thing, keep, replace) = if self.certificate {
+            (
+                "certificate",
+                "Keep saved certificate",
+                "Replace saved certificate\u{2026}",
+            )
+        } else {
+            ("key", "Keep saved key", "Replace saved key\u{2026}")
+        };
+        let shown = |f: &String| {
+            if self.certificate {
+                winrm_text::grouped(f)
+            } else {
+                f.clone()
+            }
+        };
         let mut body = div()
             .flex()
             .flex_col()
@@ -1010,7 +1087,7 @@ impl Render for HostKeyChangedDialog {
                     .text_size(px(16.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.danger)
-                    .child("Warning: the host key has changed"),
+                    .child(title),
             )
             .child(
                 div()
@@ -1018,31 +1095,31 @@ impl Render for HostKeyChangedDialog {
                     .rounded(px(8.0))
                     .bg(theme.danger_bg)
                     .text_color(theme.danger)
-                    .child(
-                        "The server sent a different key than the one you trusted before. \
-                         Someone may be intercepting the connection, or the device was \
-                         reinstalled. OpnTerm did not connect.",
-                    ),
+                    .child(text),
             )
             .child(mono_row(
                 "Host",
                 format!("{}:{}", self.host, self.port),
                 &theme,
             ))
-            .child(mono_row("Saved key", self.expected.clone(), &theme))
-            .child(mono_row("New key", self.got.clone(), &theme));
+            .child(mono_row(
+                &format!("Saved {thing}"),
+                shown(&self.expected),
+                &theme,
+            ))
+            .child(mono_row(&format!("New {thing}"), shown(&self.got), &theme));
         if self.confirming {
-            body = body.child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(
-                "Replace the saved key only if you know why it changed. OpnTerm will \
-                 trust the new key from now on and connect.",
-            ));
+            body = body.child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(format!(
+                "Replace the saved {thing} only if you know why it changed. OpnTerm will \
+                 trust the new {thing} from now on and connect.",
+            )));
         }
         body = body.children(self.error.clone().map(|e| error_text(e, &theme)));
         let footer = if self.confirming {
             modal_footer(&theme)
                 .child(div().flex_1())
                 .child(
-                    button("hk-keep", "Keep saved key", ButtonKind::Primary, &theme)
+                    button("hk-keep", keep, ButtonKind::Primary, &theme)
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
                 )
                 .child(
@@ -1057,17 +1134,12 @@ impl Render for HostKeyChangedDialog {
         } else {
             modal_footer(&theme)
                 .child(
-                    button(
-                        "hk-replace",
-                        "Replace saved key\u{2026}",
-                        ButtonKind::Ghost,
-                        &theme,
-                    )
-                    .text_color(theme.danger)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirming = true;
-                        cx.notify();
-                    })),
+                    button("hk-replace", replace, ButtonKind::Ghost, &theme)
+                        .text_color(theme.danger)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirming = true;
+                            cx.notify();
+                        })),
                 )
                 .child(div().flex_1())
                 .child(

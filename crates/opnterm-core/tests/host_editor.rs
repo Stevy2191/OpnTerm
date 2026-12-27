@@ -363,6 +363,11 @@ fn a_powershell_host_signs_in_with_a_password() {
         ("5985", WinRmLink::Http)
     );
     assert!(f.validate().is_empty());
+    // A saved host's port follows too.
+    let saved = f.to_host(None, WorkspaceId::new()).unwrap();
+    let mut again = HostForm::from_host(&saved);
+    again.set_winrm_link(WinRmLink::Https);
+    assert_eq!(again.port, "5986");
     // A port that was typed stays.
     f.port = "8080".into();
     f.port_touched = true;

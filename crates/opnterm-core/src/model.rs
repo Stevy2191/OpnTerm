@@ -697,6 +697,15 @@ impl Host {
             p => p.default_port(),
         }
     }
+
+    /// Changes a PowerShell host to HTTP. A port of its own stays, except
+    /// the HTTPS one.
+    pub fn use_winrm_http(&mut self) {
+        self.settings.winrm = WinRmLink::Http;
+        if self.port == Some(WinRmLink::Https.port()) {
+            self.port = None;
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -751,6 +760,27 @@ impl Snippet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_takes_the_https_port_away_and_no_other() {
+        let mut h = Host {
+            id: HostId::new(),
+            workspace: WorkspaceId::new(),
+            folder: None,
+            name: "win-01".into(),
+            protocol: Protocol::WinRm,
+            address: "win-01".into(),
+            port: Some(5986),
+            order_key: OrderKey::first(),
+            settings: HostSettings::default(),
+        };
+        h.use_winrm_http();
+        assert_eq!(h.effective_port(), Some(5985));
+        h.settings.winrm = WinRmLink::Https;
+        h.port = Some(15986);
+        h.use_winrm_http();
+        assert_eq!(h.effective_port(), Some(15986));
+    }
 
     #[test]
     fn remote_forwards_are_stored_apart() {

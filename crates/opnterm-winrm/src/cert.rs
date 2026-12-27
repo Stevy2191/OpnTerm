@@ -15,9 +15,7 @@ use tokio_rustls::TlsConnector;
 use crate::error::no_answer;
 use crate::{Dial, WinRmError};
 
-/// The known-hosts algorithm of a certificate. The entry's fingerprint is the
-/// certificate's SHA-256 in lower-case hex.
-pub const CERT_ALGORITHM: &str = "x509-sha256";
+pub use opnterm_core::winrm_text::CERT_ALGORITHM;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 

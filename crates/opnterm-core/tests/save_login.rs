@@ -98,6 +98,16 @@ fn a_host_without_a_login_offers_itself_and_its_folder() {
 }
 
 #[test]
+fn a_powershell_host_offers_it_too_and_telnet_does_not() {
+    let w = ws();
+    let mut s = rack(&w);
+    s.hosts[0].protocol = Protocol::WinRm;
+    assert!(offer(s.hosts[0].id, &s.hosts, &s.folders, &w).is_some());
+    s.hosts[0].protocol = Protocol::Telnet;
+    assert!(offer(s.hosts[0].id, &s.hosts, &s.folders, &w).is_none());
+}
+
+#[test]
 fn a_host_set_to_ask_starts_from_not_saving() {
     let w = ws();
     let mut s = rack(&w);

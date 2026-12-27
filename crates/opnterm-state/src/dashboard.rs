@@ -1407,9 +1407,11 @@ pub fn coverage_of(
     }
     let settings = effective(host, snap, ws);
     let metrics = settings.metrics.value;
-    let routed = matches!(host.protocol, Protocol::Ssh | Protocol::Telnet)
-        && (settings.proxy_command.value.is_some()
-            || !matches!(jump_hops(host, snap, ws), Ok(j) if j.is_empty()));
+    let routed = matches!(
+        host.protocol,
+        Protocol::Ssh | Protocol::Telnet | Protocol::WinRm
+    ) && (settings.proxy_command.value.is_some()
+        || !matches!(jump_hops(host, snap, ws), Ok(j) if j.is_empty()));
     match (host.protocol, routed, metrics) {
         (Protocol::Ssh, _, true) => Coverage::Metrics,
         (Protocol::Ssh, false, false) => Coverage::StatusOnly,

@@ -75,9 +75,13 @@ impl HostForm {
         self.follow_port();
     }
 
-    /// Changes what carries a PowerShell host's sessions; the port follows
-    /// until edited.
+    /// Changes what carries a PowerShell host's sessions. The port follows
+    /// until edited, and also when it is the one of the link before: a saved
+    /// host's port counts as edited.
     pub fn set_winrm_link(&mut self, link: WinRmLink) {
+        if self.port.trim() == self.settings.winrm.port().to_string() {
+            self.port_touched = false;
+        }
         self.settings.winrm = link;
         self.follow_port();
     }

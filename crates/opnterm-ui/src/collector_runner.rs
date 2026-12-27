@@ -968,9 +968,11 @@ impl CollectorRunner {
 /// SSH or Telnet through jump hosts or a proxy command (a direct TCP check
 /// would test the wrong path). Terminals route nothing else.
 fn routed(plan: &ConnectPlan) -> bool {
-    matches!(plan.host.protocol, Protocol::Ssh | Protocol::Telnet)
-        && (plan.settings.proxy_command.value.is_some()
-            || !matches!(&plan.jumps, Ok(j) if j.is_empty()))
+    matches!(
+        plan.host.protocol,
+        Protocol::Ssh | Protocol::Telnet | Protocol::WinRm
+    ) && (plan.settings.proxy_command.value.is_some()
+        || !matches!(&plan.jumps, Ok(j) if j.is_empty()))
 }
 
 /// Tells connections apart: everything that decides how the host is

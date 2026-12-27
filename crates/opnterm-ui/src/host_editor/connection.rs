@@ -3,6 +3,7 @@
 //! signs in, the sudo password) and the device type and SSH options.
 
 use opnterm_core::model::WinRmLink;
+use opnterm_core::winrm_text::{HTTP_WARNING, USE_HTTP};
 use opnterm_state::{device_choices_in, device_label_in, inherited_credential_card};
 
 use super::controls::{acc, chip, chips, select_ctl, small, switch_ctl};
@@ -12,10 +13,11 @@ use super::*;
 impl HostEditor {
     pub(super) fn protocol_ctl(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let coming = theme.strings.get("coming_later", false).to_string();
-        let mut picker = segments(theme).w(px(330.0));
+        let mut picker = segments(theme).w(px(430.0));
         for p in [
             Protocol::Ssh,
             Protocol::Telnet,
+            Protocol::WinRm,
             Protocol::Rdp,
             Protocol::Vnc,
             Protocol::Serial,
@@ -121,13 +123,38 @@ impl HostEditor {
         cx.notify();
     }
 
+    /// HTTP is asked about each time it is chosen.
+    fn choose_winrm_link(&mut self, link: WinRmLink, cx: &mut Context<Self>) {
+        if link == self.form.settings.winrm {
+            return;
+        }
+        if link == WinRmLink::Https {
+            return self.winrm_link(link, cx);
+        }
+        let this = cx.weak_entity();
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                "Use HTTP?",
+                HTTP_WARNING,
+                USE_HTTP,
+                move |cx| {
+                    this.update(cx, |e, cx| e.winrm_link(link, cx))
+                        .map_err(|_| "The host editor is closed.".to_string())
+                },
+                cx,
+            )
+            .safe()
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
     pub(super) fn winrm_link_ctl(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut picker = segments(theme).w(px(160.0));
         for (link, name) in [(WinRmLink::Https, "HTTPS"), (WinRmLink::Http, "HTTP")] {
             let on = self.form.settings.winrm == link;
             picker = picker.child(
                 segment(SharedString::from(name), name, on, true, theme)
-                    .on_click(cx.listener(move |this, _, _, cx| this.winrm_link(link, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose_winrm_link(link, cx))),
             );
         }
         picker.into_any_element()

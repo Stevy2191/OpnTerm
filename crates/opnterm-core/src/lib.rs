@@ -78,6 +78,7 @@ pub mod tabs;
 pub mod terminal_behaviour;
 pub mod tmux;
 pub mod wake;
+pub mod winrm_text;
 pub mod words;
 pub mod workspace_key;
 pub mod workspace_names;

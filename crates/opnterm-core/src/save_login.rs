@@ -78,7 +78,7 @@ pub fn offer(
     ws: &Workspace,
 ) -> Option<SaveOffer> {
     let h = hosts.iter().find(|h| h.id == host)?;
-    if h.protocol != Protocol::Ssh {
+    if !matches!(h.protocol, Protocol::Ssh | Protocol::WinRm) {
         return None;
     }
     let (start, folder) = match &h.settings.credential {
