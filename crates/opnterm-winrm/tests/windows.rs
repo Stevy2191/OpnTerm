@@ -231,7 +231,7 @@ async fn messages_come_once_and_in_colour() {
         let shown = t.run("Write-Host ('r' + 'ed') -ForegroundColor Red").await;
         assert_eq!(shown.matches("\x1b[91mred\x1b[0m").count(), 1, "{shown:?}");
         let shown = t.run("Write-Host ('pl' + 'ain')").await;
-        assert_eq!(shown.matches("\nplain").count(), 1, "{shown:?}");
+        assert!(shown.starts_with("plain\r\n"), "{shown:?}");
         t.close().await;
     }
 }
