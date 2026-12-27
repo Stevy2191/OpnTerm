@@ -5,7 +5,9 @@
 mod cert;
 #[doc(hidden)]
 pub mod client;
+pub mod console;
 mod error;
+mod keys;
 pub mod tunnel;
 
 pub use cert::{CERT_ALGORITHM, certificate};
