@@ -2,7 +2,8 @@
 //! `.opnterm` import/export. See `docs/export-format.md`.
 use crate::ids::{CredentialId, FolderId, HostId, NetworkId, SnippetId};
 use crate::model::{
-    Credential, CredentialChoice, CredentialKind, Folder, Host, HostSettings, Inheritable, Snippet,
+    Credential, CredentialChoice, CredentialKind, Folder, Host, HostSettings, Inheritable,
+    Protocol, Snippet,
 };
 use crate::network::Network;
 use crate::order::OrderKey;
@@ -17,7 +18,11 @@ use std::collections::{HashMap, HashSet};
 
 const MAGIC: &[u8; 8] = b"OPNTERM\0";
 const HEADER_LEN: usize = 8 + 2 + 1;
-pub const FORMAT_VERSION: u16 = 1;
+/// The newest format this version reads. A file is written with the oldest
+/// that says what is in it, so older versions keep reading most files.
+pub const FORMAT_VERSION: u16 = 2;
+/// The format before PowerShell hosts.
+pub(crate) const FORMAT_BEFORE_WINRM: u16 = 1;
 const FLAG_ENCRYPTED: u8 = 1;
 pub const MIN_PASSPHRASE_CHARS: usize = 12;
 
@@ -154,6 +159,7 @@ pub fn export(
         None => None,
     };
     let bundle = export_bundle(snapshot, selection, opts.include_secrets);
+    let format = bundle.format;
     // Through a `Value`, as the web page writes records: one serializer
     // for the model in its bundle, not two.
     let value = serde_json::to_value(&bundle).map_err(|e| ExportError::Json(e.to_string()))?;
@@ -163,7 +169,7 @@ pub fn export(
 
     let mut out = Vec::with_capacity(HEADER_LEN + json.len());
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&FORMAT_VERSION.to_be_bytes());
+    out.extend_from_slice(&format.to_be_bytes());
     match passphrase {
         Some(p) => {
             out.push(FLAG_ENCRYPTED);
@@ -177,47 +183,54 @@ pub fn export(
     Ok(out)
 }
 
+/// The folders and hosts of `selection`: everything when it is empty, else
+/// what was picked and all inside it.
+fn selected(snapshot: &WorkspaceSnapshot, selection: &Selection) -> (Vec<Folder>, Vec<Host>) {
+    if selection.folders.is_empty() && selection.hosts.is_empty() {
+        return (snapshot.folders.clone(), snapshot.hosts.clone());
+    }
+    let mut included: HashSet<FolderId> = HashSet::new();
+    let mut stack: Vec<FolderId> = selection.folders.clone();
+    while let Some(id) = stack.pop() {
+        if included.insert(id) {
+            stack.extend(
+                snapshot
+                    .folders
+                    .iter()
+                    .filter(|f| f.parent == Some(id))
+                    .map(|f| f.id),
+            );
+        }
+    }
+    let folders = snapshot
+        .folders
+        .iter()
+        .filter(|f| included.contains(&f.id))
+        .cloned()
+        .collect();
+    let hosts = snapshot
+        .hosts
+        .iter()
+        .filter(|h| {
+            selection.hosts.contains(&h.id) || h.folder.is_some_and(|f| included.contains(&f))
+        })
+        .cloned()
+        .collect();
+    (folders, hosts)
+}
+
 /// What [`export`] writes, in memory (`include_secrets`: keep passwords
 /// and keys). Copying between workspaces of this computer uses it
-/// directly, so nothing is written to disk.
+/// directly, so nothing is written to disk. Hosts of a type only a newer
+/// OpnTerm knows are left out ([`newer_hosts`]).
 pub fn export_bundle(
     snapshot: &WorkspaceSnapshot,
     selection: &Selection,
     include_secrets: bool,
 ) -> ExportBundle {
     let whole = selection.folders.is_empty() && selection.hosts.is_empty();
-    let (mut folders, mut hosts): (Vec<Folder>, Vec<Host>) = if whole {
-        (snapshot.folders.clone(), snapshot.hosts.clone())
-    } else {
-        let mut included: HashSet<FolderId> = HashSet::new();
-        let mut stack: Vec<FolderId> = selection.folders.clone();
-        while let Some(id) = stack.pop() {
-            if included.insert(id) {
-                stack.extend(
-                    snapshot
-                        .folders
-                        .iter()
-                        .filter(|f| f.parent == Some(id))
-                        .map(|f| f.id),
-                );
-            }
-        }
-        let folders = snapshot
-            .folders
-            .iter()
-            .filter(|f| included.contains(&f.id))
-            .cloned()
-            .collect();
-        let hosts = snapshot
-            .hosts
-            .iter()
-            .filter(|h| {
-                selection.hosts.contains(&h.id) || h.folder.is_some_and(|f| included.contains(&f))
-            })
-            .cloned()
-            .collect();
-        (folders, hosts)
-    };
+    let (mut folders, mut hosts) = selected(snapshot, selection);
+    hosts.retain(|h| h.protocol != Protocol::Unknown);
 
     // Detach anything whose parent is not part of the export.
     let folder_ids: HashSet<FolderId> = folders.iter().map(|f| f.id).collect();
@@ -291,7 +304,11 @@ pub fn export_bundle(
     }
 
     ExportBundle {
-        format: FORMAT_VERSION,
+        format: if hosts.iter().any(|h| h.protocol == Protocol::WinRm) {
+            FORMAT_VERSION
+        } else {
+            FORMAT_BEFORE_WINRM
+        },
         app_version: crate::VERSION.to_owned(),
         folders,
         hosts,
@@ -311,6 +328,25 @@ pub fn export_bundle(
         } else {
             Vec::new()
         },
+    }
+}
+
+/// How many hosts of `selection` an export leaves out, because only a newer
+/// OpnTerm knows their type.
+pub fn newer_hosts(snapshot: &WorkspaceSnapshot, selection: &Selection) -> usize {
+    let hosts = selected(snapshot, selection).1;
+    hosts
+        .iter()
+        .filter(|h| h.protocol == Protocol::Unknown)
+        .count()
+}
+
+/// Said where [`newer_hosts`] are left out.
+pub fn left_out_text(hosts: usize) -> Option<String> {
+    match hosts {
+        0 => None,
+        1 => Some("1 host needs a newer OpnTerm and is left out.".into()),
+        n => Some(format!("{n} hosts need a newer OpnTerm and are left out.")),
     }
 }
 
@@ -433,6 +469,8 @@ pub fn preview_import(bundle: &ExportBundle, existing: &WorkspaceSnapshot) -> Im
             existing
                 .hosts
                 .iter()
+                // A host of a newer type can't be replaced.
+                .filter(|e| e.protocol != Protocol::Unknown)
                 .find(|e| e.name.to_lowercase() == h.name.to_lowercase() && e.address == h.address)
                 .map(|e| (h.id, e.id))
         })
@@ -717,6 +755,9 @@ pub fn plan_import(
     let mut hosts = bundle.hosts;
     hosts.sort_by(|a, b| a.order_key.cmp(&b.order_key));
     for mut h in hosts {
+        if h.protocol == Protocol::Unknown {
+            continue;
+        }
         let old = h.id;
         let conflict = conflict_of.get(&old).copied();
         if conflict.is_some() && policy == ConflictPolicy::Skip {

@@ -197,6 +197,8 @@ pub(crate) fn protocol_value(p: Protocol) -> &'static str {
         Protocol::Serial => "serial",
         Protocol::Rdp => "rdp",
         Protocol::Vnc => "vnc",
+        Protocol::WinRm => "winrm",
+        Protocol::Unknown => "unknown",
     }
 }
 
@@ -206,6 +208,8 @@ pub(crate) fn protocol_of(s: &str) -> Protocol {
         "serial" => Protocol::Serial,
         "rdp" => Protocol::Rdp,
         "vnc" => Protocol::Vnc,
+        "winrm" => Protocol::WinRm,
+        "unknown" => Protocol::Unknown,
         _ => Protocol::Ssh,
     }
 }

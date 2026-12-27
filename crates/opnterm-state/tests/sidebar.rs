@@ -691,3 +691,24 @@ fn new_hosts_go_into_the_shown_workspace() {
     assert_eq!(target_workspace(Some(c), Some(b), &all, unlocked), Some(b));
     assert_eq!(target_workspace(None, None, &all, |_| false), None);
 }
+
+#[test]
+fn a_host_of_a_newer_type_says_to_update_and_stays_put() {
+    let w = ws("Local", WorkspaceKind::Local);
+    let f = folder(w.id, None, "f", SortMode::Custom, 1);
+    let mut newer = host(w.id, None, "n", "x", 1);
+    newer.protocol = Protocol::Unknown;
+    let snap = WorkspaceSnapshot {
+        folders: vec![f.clone()],
+        hosts: vec![newer.clone()],
+        ..Default::default()
+    };
+    assert_eq!(
+        host_address_line(&newer, &snap, &w),
+        "Update OpnTerm to open this host"
+    );
+    assert_eq!(
+        plan_drop(&snap, NodeRef::Host(newer.id), Some(f.id), 0),
+        Err(DropError::NewerHost)
+    );
+}

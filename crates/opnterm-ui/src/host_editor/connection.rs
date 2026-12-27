@@ -2,6 +2,7 @@
 //! The Basics (protocol, name and folder, address and port, how the host
 //! signs in, the sudo password) and the device type and SSH options.
 
+use opnterm_core::model::WinRmLink;
 use opnterm_state::{device_choices_in, device_label_in, inherited_credential_card};
 
 use super::controls::{acc, chip, chips, select_ctl, small, switch_ctl};
@@ -109,6 +110,27 @@ impl HostEditor {
             .child(div().flex_1().min_w(px(120.0)).child(self.name.clone()))
             .child(div().w(px(190.0)).child(folder_dd))
             .into_any_element()
+    }
+
+    /// What carries a PowerShell host's sessions; its port follows.
+    fn winrm_link(&mut self, link: WinRmLink, cx: &mut Context<Self>) {
+        self.sync_form(cx);
+        self.form.set_winrm_link(link);
+        let port = self.form.port.clone();
+        self.port.update(cx, |f, cx| f.set_text(&port, cx));
+        cx.notify();
+    }
+
+    pub(super) fn winrm_link_ctl(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let mut picker = segments(theme).w(px(160.0));
+        for (link, name) in [(WinRmLink::Https, "HTTPS"), (WinRmLink::Http, "HTTP")] {
+            let on = self.form.settings.winrm == link;
+            picker = picker.child(
+                segment(SharedString::from(name), name, on, true, theme)
+                    .on_click(cx.listener(move |this, _, _, cx| this.winrm_link(link, cx))),
+            );
+        }
+        picker.into_any_element()
     }
 
     /// Which port a serial host means: any adapter, one of those plugged in

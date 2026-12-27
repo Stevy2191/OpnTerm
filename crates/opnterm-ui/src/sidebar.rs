@@ -225,18 +225,13 @@ pub(crate) fn action_tip(a: HostAction, tunnel_on: bool) -> &'static str {
 }
 
 fn protocol_label(p: Protocol) -> &'static str {
-    match p {
-        Protocol::Ssh => "SSH",
-        Protocol::Telnet => "Telnet",
-        Protocol::Serial => "Serial",
-        Protocol::Rdp => "RDP",
-        Protocol::Vnc => "VNC",
-    }
+    p.label()
 }
 
 fn drop_error_text(e: DropError) -> &'static str {
     match e {
         DropError::IntoOwnDescendant => "A folder cannot go inside itself.",
+        DropError::NewerHost => opnterm_core::model::UPDATE_TO_OPEN,
         DropError::AlphabeticalFolder => {
             "This folder sorts A\u{2013}Z. Switch it to Custom to reorder."
         }
@@ -366,6 +361,9 @@ impl SidebarView {
     /// Opens host `h` of `w`; with one workspace at a time, a host found by
     /// searching another workspace switches the picker to it.
     fn open_host(&mut self, w: WorkspaceId, h: HostId, cx: &mut Context<Self>) {
+        if self.newer_host(w, h, cx) {
+            return;
+        }
         if self.shown(cx) != Some(w) {
             AppSettings::update(cx, |s| s.sidebar_workspace = Some(w));
             self.keep_shown(cx);
@@ -1719,7 +1717,11 @@ impl SidebarView {
                     .rounded(px(8.0))
                     .border_1()
                     .border_color(if selected { theme.accent } else { theme.border })
-                    .text_color(theme.text)
+                    .text_color(if *protocol == Protocol::Unknown {
+                        theme.text_muted
+                    } else {
+                        theme.text
+                    })
                     .cursor(CursorStyle::PointingHand)
                     .when(selected, |d| d.bg(theme.accent_soft))
                     .when(!selected, |d| d.hover(|s| s.bg(theme.bg_input)))
@@ -2208,6 +2210,16 @@ impl SidebarView {
         root.into_any_element()
     }
 
+    /// Whether `h` is of a type only a newer OpnTerm knows: it can only be
+    /// deleted.
+    fn newer_host(&self, w: WorkspaceId, h: HostId, cx: &App) -> bool {
+        self.data.read(cx).snapshot(w).is_some_and(|s| {
+            s.hosts
+                .iter()
+                .any(|x| x.id == h && x.protocol == Protocol::Unknown)
+        })
+    }
+
     /// The address of the host a menu is on; `None` for a serial line.
     fn menu_address(&self, target: MenuTarget, cx: &App) -> Option<String> {
         let MenuTarget::Node(w, NodeRef::Host(id)) = target else {
@@ -2227,6 +2239,7 @@ impl SidebarView {
         &self,
         w: WorkspaceId,
         items: Vec<(MenuItem, String)>,
+        newer: bool,
         cx: &App,
     ) -> Vec<(MenuItem, String)> {
         let d = self.data.read(cx);
@@ -2237,6 +2250,7 @@ impl SidebarView {
         let guest = server_only(w);
         items
             .into_iter()
+            .filter(|(i, _)| !newer || matches!(i, MenuItem::Delete | MenuItem::LeaveHost))
             .filter(|(i, _)| match i {
                 MenuItem::Members => server && !guest,
                 MenuItem::ShareHost => manage,
@@ -2397,7 +2411,11 @@ impl SidebarView {
         let w = match target {
             MenuTarget::Workspace(w) | MenuTarget::Node(w, _) => w,
         };
-        let items = self.allowed(w, items, cx);
+        let newer = match target {
+            MenuTarget::Node(w, NodeRef::Host(h)) => self.newer_host(w, h, cx),
+            _ => false,
+        };
+        let items = self.allowed(w, items, newer, cx);
         let mut list = div()
             .id("context-menu")
             .occlude()

@@ -155,6 +155,7 @@ impl HostEditor {
             RowId::Protocol => self.protocol_ctl(theme, cx),
             RowId::NameFolder => self.name_folder_ctl(ctx, theme, cx),
             RowId::Address => self.address_ctl(theme),
+            RowId::WinRmLink => self.winrm_link_ctl(theme, cx),
             RowId::SerialDevice => self.serial_device_ctl(theme, cx),
             RowId::SerialLine => {
                 let line = self.form.settings.serial_line.clone();

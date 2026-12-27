@@ -2140,6 +2140,7 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
   border: 1px solid var(--border); border-radius: var(--pane-radius);
 }
 .host-card.selected { border-color: var(--accent); }
+.host-card.newer { color: var(--muted); }
 .host-card .sub { min-height: 0; }
 .card-btns { display: flex; gap: 4px; margin-top: 6px; }
 .card-btns:empty { display: none; }

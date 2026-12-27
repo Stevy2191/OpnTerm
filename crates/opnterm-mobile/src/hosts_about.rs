@@ -527,6 +527,8 @@ fn move_hosts_in(
                 .hosts
                 .iter()
                 .filter(|h| hosts.contains(&h.id) && h.folder != into)
+                // One of a newer type can't be saved here.
+                .filter(|h| h.protocol != opnterm_core::model::Protocol::Unknown)
                 .cloned()
                 .map(|mut h| {
                     h.folder = into;

@@ -156,7 +156,7 @@ pub fn dashboard(ws: &WorkspaceView, m: &ServerMetrics, filter: &str, now_ms: i6
             continue;
         };
         let address = match h.port {
-            Some(p) if Some(p) != h.protocol.default_port() => format!("{}:{p}", h.address),
+            Some(p) if Some(p) != h.default_port() => format!("{}:{p}", h.address),
             _ => h.address.clone(),
         };
         if !needle.is_empty()

@@ -10,10 +10,10 @@
 
 use std::collections::HashSet;
 
-use crate::export::{ExportBundle, Selection, export_bundle};
+use crate::export::{ExportBundle, Selection, export_bundle, left_out_text};
 use crate::ids::{FolderId, HostId};
 use crate::inherit::{folder_chain, resolve};
-use crate::model::{CredentialChoice, Folder, Workspace};
+use crate::model::{CredentialChoice, Folder, Host, Protocol, Workspace};
 use crate::repo::WorkspaceSnapshot;
 
 /// What a move does.
@@ -71,7 +71,9 @@ pub fn plan_move(
     selection: &Selection,
 ) -> Result<MovePlan, String> {
     let folders = moved_folders(snap, selection);
-    let hosts: HashSet<HostId> = snap
+    // A host of a type only a newer OpnTerm knows can't be copied, so it
+    // stays, with the folders it is in.
+    let (newer, hosts): (Vec<&Host>, Vec<&Host>) = snap
         .hosts
         .iter()
         .filter(|h| {
@@ -79,7 +81,15 @@ pub fn plan_move(
                 || selection.hosts.contains(&h.id)
                 || h.folder.is_some_and(|f| folders.contains(&f))
         })
-        .map(|h| h.id)
+        .partition(|h| h.protocol == Protocol::Unknown);
+    let hosts: HashSet<HostId> = hosts.into_iter().map(|h| h.id).collect();
+    if hosts.is_empty() && !newer.is_empty() {
+        return Err(left_out_text(newer.len()).unwrap_or_default());
+    }
+    let kept: HashSet<FolderId> = newer
+        .iter()
+        .flat_map(|h| folder_chain(&snap.folders, h.folder))
+        .map(|f| f.id)
         .collect();
     let name = |id: HostId| {
         snap.hosts
@@ -138,6 +148,6 @@ pub fn plan_move(
     Ok(MovePlan {
         bundle: export_bundle(&pinned, &wanted, true),
         hosts: hosts.into_iter().collect(),
-        folders: folders.into_iter().collect(),
+        folders: folders.difference(&kept).copied().collect(),
     })
 }

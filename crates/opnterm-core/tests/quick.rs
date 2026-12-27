@@ -10,6 +10,7 @@ fn t(user: Option<&str>, host: &str, port: Option<u16>, protocol: Protocol) -> Q
         host: host.into(),
         port,
         protocol,
+        winrm: Default::default(),
     }
 }
 
@@ -169,4 +170,36 @@ fn recents_survive_a_file_round_trip() {
     assert_eq!(Recents::load(&path), r);
     assert!(Recents::load(&dir.join("missing.json")).0.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reads_a_powershell_address() {
+    use opnterm_core::model::WinRmLink;
+    let ws = WorkspaceId::new();
+    let q = parse(r"winrm://CORP\admin@win-01").unwrap();
+    assert_eq!(
+        (q.protocol, q.winrm, q.host.as_str()),
+        (Protocol::WinRm, WinRmLink::Https, "win-01")
+    );
+    assert_eq!(q.text(), r"winrm://CORP\admin@win-01");
+    let h = quick_host(&q, ws);
+    assert_eq!(h.effective_port(), Some(5986));
+    let CredentialChoice::Own(c) = &h.settings.credential else {
+        panic!()
+    };
+    assert_eq!(
+        (c.username.as_str(), c.domain.as_deref()),
+        ("admin", Some("CORP"))
+    );
+
+    let q = parse("winrm+http://admin@corp.example@win-01:5985").unwrap();
+    assert_eq!(q.user.as_deref(), Some("admin@corp.example"));
+    assert_eq!(q.text(), "winrm+http://admin@corp.example@win-01:5985");
+    let h = quick_host(&q, ws);
+    assert_eq!((h.port, h.effective_port()), (None, Some(5985)));
+    assert_eq!(h.settings.winrm, WinRmLink::Http);
+
+    // Only PowerShell has domains.
+    assert_eq!(parse(r"CORP\admin@win-01"), None);
+    assert_eq!(parse(r"winrm://\admin@win-01"), None);
 }

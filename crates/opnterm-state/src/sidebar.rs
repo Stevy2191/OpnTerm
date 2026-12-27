@@ -3,7 +3,8 @@ use opnterm_core::about::host_matches;
 use opnterm_core::ids::{AccountId, FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::folder_chain;
 use opnterm_core::model::{
-    CredentialChoice, Folder, Host, HostSettings, Protocol, SortMode, Workspace, WorkspaceKind,
+    CredentialChoice, Folder, Host, HostSettings, Protocol, SortMode, UPDATE_TO_OPEN, Workspace,
+    WorkspaceKind,
 };
 use opnterm_core::order::{NodeRef, OrderKey, sorted_children};
 use opnterm_core::repo::WorkspaceSnapshot;
@@ -331,6 +332,8 @@ pub struct DropPlan {
 pub enum DropError {
     IntoOwnDescendant,
     AlphabeticalFolder,
+    /// A host of a type only a newer OpnTerm knows: it can't be saved.
+    NewerHost,
 }
 
 /// The host part of a server URL.
@@ -386,6 +389,9 @@ struct Walk<'a> {
 /// workspace like a connection would; the port only when it is not the
 /// protocol's default.
 pub fn host_address_line(h: &Host, snap: &WorkspaceSnapshot, workspace: &Workspace) -> String {
+    if h.protocol == Protocol::Unknown {
+        return UPDATE_TO_OPEN.into();
+    }
     if h.protocol == opnterm_core::model::Protocol::Serial {
         return h.settings.serial_device.text();
     }
@@ -409,7 +415,7 @@ pub fn host_address_line(h: &Host, snap: &WorkspaceSnapshot, workspace: &Workspa
         .filter(|u| !u.is_empty());
     let port = h
         .port
-        .filter(|p| Some(*p) != h.protocol.default_port())
+        .filter(|p| Some(*p) != h.default_port())
         .map(|p| format!(":{p}"))
         .unwrap_or_default();
     let addr = h.address.trim();
@@ -647,6 +653,14 @@ pub fn plan_drop(
         && is_descendant_or_self(snapshot, f, p)
     {
         return Err(DropError::IntoOwnDescendant);
+    }
+    if let NodeRef::Host(id) = dragged
+        && snapshot
+            .hosts
+            .iter()
+            .any(|h| h.id == id && h.protocol == Protocol::Unknown)
+    {
+        return Err(DropError::NewerHost);
     }
     let mode = new_parent
         .and_then(|p| snapshot.folders.iter().find(|f| f.id == p))

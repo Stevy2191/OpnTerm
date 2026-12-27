@@ -65,7 +65,8 @@ fn copy_row(id: RowId, from: &HostSettings, to: &mut HostSettings) -> bool {
         JobAlerts => copy!(job_alerts),
         LegacyAlgorithms | AlgorithmLists => copy!(algorithms),
         Protocol | NameFolder | Address | Features | ListedUnder | Notes | QuickActions
-        | Environment | PortForwards | WatchPaths | HostKey | SerialDevice | SerialAutoOpen => {
+        | Environment | PortForwards | WatchPaths | HostKey | SerialDevice | SerialAutoOpen
+        | WinRmLink => {
             return false;
         }
     }

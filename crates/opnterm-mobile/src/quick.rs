@@ -83,6 +83,7 @@ impl Core {
             host: address,
             port: input.port.filter(|p| Some(*p) != protocol.default_port()),
             protocol,
+            winrm: Default::default(),
         };
         let id = format!("{QUICK}{}", t.text());
         let mut info = self.quick_host(t.text()).ok_or(MobileError::Locked)?;

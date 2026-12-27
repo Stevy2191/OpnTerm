@@ -5,7 +5,9 @@
 //! user, a port, a scheme, a dot or IPv6 brackets to count as an address.
 
 use crate::ids::{CredentialId, HostId, WorkspaceId};
-use crate::model::{Credential, CredentialChoice, CredentialKind, Host, HostSettings, Protocol};
+use crate::model::{
+    Credential, CredentialChoice, CredentialKind, Host, HostSettings, Protocol, WinRmLink,
+};
 use crate::order::OrderKey;
 
 /// What was typed: who, where and how.
@@ -15,6 +17,8 @@ pub struct QuickTarget {
     pub host: String,
     pub port: Option<u16>,
     pub protocol: Protocol,
+    /// For [`Protocol::WinRm`].
+    pub winrm: WinRmLink,
 }
 
 impl QuickTarget {
@@ -23,6 +27,8 @@ impl QuickTarget {
     pub fn text(&self) -> String {
         let scheme = match self.protocol {
             Protocol::Telnet => "telnet://",
+            Protocol::WinRm if self.winrm == WinRmLink::Http => "winrm+http://",
+            Protocol::WinRm => "winrm://",
             _ => "",
         };
         let user = self
@@ -46,6 +52,14 @@ fn name_ok(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
 }
 
+/// A Windows user, alone or as `DOMAIN\user` or `user@domain`.
+fn windows_user_ok(s: &str) -> bool {
+    match s.split_once(['\\', '@']) {
+        Some((a, b)) => name_ok(a) && name_ok(b),
+        None => name_ok(s),
+    }
+}
+
 /// Reads `text` as an address, or `None` for a plain search.
 pub fn parse(text: &str) -> Option<QuickTarget> {
     parse_inner(text, true)
@@ -62,18 +76,29 @@ fn parse_inner(text: &str, strict: bool) -> Option<QuickTarget> {
     if text.is_empty() || text.chars().any(char::is_whitespace) {
         return None;
     }
+    let mut winrm = WinRmLink::Https;
     let (protocol, rest, scheme) = if let Some(r) = text.strip_prefix("ssh://") {
         (Protocol::Ssh, r, true)
     } else if let Some(r) = text.strip_prefix("telnet://") {
         (Protocol::Telnet, r, true)
+    } else if let Some(r) = text.strip_prefix("winrm://") {
+        (Protocol::WinRm, r, true)
+    } else if let Some(r) = text.strip_prefix("winrm+http://") {
+        winrm = WinRmLink::Http;
+        (Protocol::WinRm, r, true)
     } else if text.contains("://") {
         return None;
     } else {
         (Protocol::Ssh, text, false)
     };
-    let (user, at) = match rest.split_once('@') {
+    // The last @: a Windows user may have one too.
+    let (user, at) = match rest.rsplit_once('@') {
         Some((u, h)) => {
-            if !name_ok(u) || h.contains('@') {
+            let ok = match protocol {
+                Protocol::WinRm => windows_user_ok(u),
+                _ => name_ok(u),
+            };
+            if !ok {
                 return None;
             }
             (Some(u.to_string()), h)
@@ -117,6 +142,7 @@ fn parse_inner(text: &str, strict: bool) -> Option<QuickTarget> {
         host: host.to_string(),
         port,
         protocol,
+        winrm,
     })
 }
 
@@ -125,33 +151,43 @@ fn parse_inner(text: &str, strict: bool) -> Option<QuickTarget> {
 /// default credential applies. The protocol's default port is not stored.
 pub fn quick_host(t: &QuickTarget, ws: WorkspaceId) -> Host {
     let credential = match &t.user {
-        Some(user) => CredentialChoice::Own(Box::new(Credential {
-            notes: String::new(),
-            id: CredentialId::new(),
-            workspace: ws,
-            name: user.clone(),
-            username: user.clone(),
-            domain: None,
-            kind: CredentialKind::VaultPassword {
-                password: "".into(),
-            },
-        })),
+        Some(user) => {
+            // Only a PowerShell address may have a domain.
+            let (domain, username) = match user.split_once('\\') {
+                Some((d, u)) => (Some(d.to_string()), u.to_string()),
+                None => (None, user.clone()),
+            };
+            CredentialChoice::Own(Box::new(Credential {
+                notes: String::new(),
+                id: CredentialId::new(),
+                workspace: ws,
+                name: user.clone(),
+                username,
+                domain,
+                kind: CredentialKind::VaultPassword {
+                    password: "".into(),
+                },
+            }))
+        }
         None => CredentialChoice::Inherit,
     };
-    Host {
+    let mut host = Host {
         id: HostId::new(),
         workspace: ws,
         folder: None,
         name: t.text(),
         protocol: t.protocol,
         address: t.host.clone(),
-        port: t.port.filter(|p| Some(*p) != t.protocol.default_port()),
+        port: None,
         order_key: OrderKey::first(),
         settings: HostSettings {
             credential,
+            winrm: t.winrm,
             ..HostSettings::default()
         },
-    }
+    };
+    host.port = t.port.filter(|p| Some(*p) != host.default_port());
+    host
 }
 
 /// The quick host as Save as host offers it: an unsaved password becomes

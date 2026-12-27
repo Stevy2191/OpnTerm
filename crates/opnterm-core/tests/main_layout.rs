@@ -280,3 +280,12 @@ fn escape_closes_the_drawer_once_nothing_in_it_needs_it() {
     // Closed: Escape is the terminal's.
     assert!(!d.on_escape(false));
 }
+
+#[test]
+fn powershell_has_a_terminal_and_a_newer_type_only_more() {
+    assert_eq!(
+        host_actions(Protocol::WinRm),
+        vec![HostAction::Terminal, HostAction::More]
+    );
+    assert_eq!(host_actions(Protocol::Unknown), vec![HostAction::More]);
+}

@@ -117,9 +117,11 @@ impl HostAction {
 pub fn host_actions(protocol: Protocol) -> Vec<HostAction> {
     match protocol {
         Protocol::Ssh => HostAction::ORDER.to_vec(),
-        Protocol::Telnet | Protocol::Serial => vec![HostAction::Terminal, HostAction::More],
+        Protocol::Telnet | Protocol::Serial | Protocol::WinRm => {
+            vec![HostAction::Terminal, HostAction::More]
+        }
         // The card itself opens the session.
-        Protocol::Rdp | Protocol::Vnc => vec![HostAction::More],
+        Protocol::Rdp | Protocol::Vnc | Protocol::Unknown => vec![HostAction::More],
     }
 }
 
@@ -268,7 +270,7 @@ impl ToolKind {
 /// The tools a host's tab strip shows, in the strip's order: the host
 /// buttons that apply to it ([`card_actions`]: its protocol, and the
 /// Features it has switched on), without More. Telnet and serial hosts
-/// have only the terminal; RDP and VNC hosts open their own window, so
+/// have only the terminal, as do PowerShell hosts; RDP and VNC hosts open their own window, so
 /// the strip is empty.
 pub fn tools_for(protocol: Protocol, features: &Features, has: CardHas) -> Vec<ToolKind> {
     let actions = card_actions(protocol, features, has);

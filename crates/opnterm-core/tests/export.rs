@@ -210,12 +210,12 @@ fn wrong_passphrase() {
 fn newer_format_refused() {
     let snap = sample(ws0(), "x");
     let mut bytes = export(&snap, &Selection::default(), &plain()).unwrap();
-    bytes[8..10].copy_from_slice(&2u16.to_be_bytes());
+    bytes[8..10].copy_from_slice(&3u16.to_be_bytes());
     assert_eq!(
         read_export(&bytes, None),
         Err(ExportError::NewerFormat {
-            found: 2,
-            supported: 1
+            found: 3,
+            supported: 2
         })
     );
 }
@@ -627,8 +627,7 @@ fn older_versions_read_exports_with_forwards() {
     let snap = sample_with_forwards(WorkspaceId(n(999)));
     let bytes = export(&snap, &Selection::default(), &plain()).unwrap();
     // The header is unchanged, so 0.2.3 accepts the file...
-    assert_eq!(&bytes[8..10], &FORMAT_VERSION.to_be_bytes());
-    assert_eq!(FORMAT_VERSION, 1);
+    assert_eq!(&bytes[8..10], &1u16.to_be_bytes());
     // ...and its settings type skips the field it does not know.
     let json: serde_json::Value = serde_json::from_slice(&bytes[11..]).unwrap();
     let hosts = json["hosts"].as_array().unwrap();
@@ -876,4 +875,60 @@ fn a_workspace_key_is_never_exported() {
     for secret in ["workspace_key", &key.key, &key.fingerprint] {
         assert!(!text.contains(secret), "{secret}");
     }
+}
+
+#[test]
+fn only_a_file_with_a_powershell_host_gets_the_next_format() {
+    let mut snap = sample(ws0(), "hunter2");
+    let format = |snap: &WorkspaceSnapshot| {
+        let bytes = export(snap, &Selection::default(), &plain()).unwrap();
+        let bundle = read_export(&bytes, None).unwrap();
+        assert_eq!(bundle.format, u16::from_be_bytes([bytes[8], bytes[9]]));
+        bundle.format
+    };
+    assert_eq!(format(&snap), 1);
+    snap.hosts[1].protocol = Protocol::WinRm;
+    assert_eq!(format(&snap), 2);
+    // Without that host, today's number.
+    let one = Selection {
+        hosts: vec![snap.hosts[0].id],
+        ..Default::default()
+    };
+    assert_eq!(export_bundle(&snap, &one, false).format, 1);
+}
+
+#[test]
+fn hosts_of_a_newer_type_are_left_out_and_counted() {
+    let mut snap = sample(ws0(), "hunter2");
+    snap.hosts[1].protocol = Protocol::Unknown;
+    let all = Selection::default();
+    assert_eq!(export_bundle(&snap, &all, false).hosts.len(), 2);
+    assert_eq!(newer_hosts(&snap, &all), 1);
+    let top = Selection {
+        hosts: vec![HostId(n(10))],
+        ..Default::default()
+    };
+    assert_eq!(newer_hosts(&snap, &top), 0);
+    assert_eq!(left_out_text(0), None);
+    assert_eq!(
+        left_out_text(1).unwrap(),
+        "1 host needs a newer OpnTerm and is left out."
+    );
+    assert_eq!(
+        left_out_text(2).unwrap(),
+        "2 hosts need a newer OpnTerm and are left out."
+    );
+}
+
+#[test]
+fn an_import_does_not_replace_a_host_of_a_newer_type() {
+    let snap = sample(ws0(), "hunter2");
+    let bundle = export_bundle(&snap, &Selection::default(), true);
+    let mut here = snap.clone();
+    here.hosts[0].protocol = Protocol::Unknown;
+    let p = preview_import(&bundle, &here);
+    assert_eq!(p.conflicts.len(), 2);
+    let e = env();
+    let plan = plan_import(bundle, &here, e.ws, None, ConflictPolicy::Replace, false).unwrap();
+    assert!(plan.hosts.iter().all(|h| h.id != here.hosts[0].id));
 }

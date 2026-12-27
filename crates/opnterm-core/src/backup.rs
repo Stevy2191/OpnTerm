@@ -12,14 +12,17 @@ use opnterm_vault::{VaultError, open_with_passphrase_aad, seal_with_passphrase_a
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::export::{ExportBundle, FORMAT_VERSION, MIN_PASSPHRASE_CHARS};
+use crate::export::{ExportBundle, FORMAT_BEFORE_WINRM, FORMAT_VERSION, MIN_PASSPHRASE_CHARS};
 use crate::model::HostSettings;
 
 pub const BACKUP_MAGIC: &[u8; 8] = b"OPNBKUP\0";
 /// Magic of a workspace export (`.opnterm`), recognised to say so.
 const EXPORT_MAGIC: &[u8; 8] = b"OPNTERM\0";
 const HEADER_LEN: usize = 8 + 2 + 2 + 1;
-pub const BACKUP_MAJOR: u16 = 1;
+/// The newest format this version reads; 2 has PowerShell hosts.
+pub const BACKUP_MAJOR: u16 = 2;
+/// The oldest, and what a backup without PowerShell hosts is written as.
+const BACKUP_MAJOR_BEFORE_WINRM: u16 = 1;
 pub const BACKUP_MINOR: u16 = 0;
 const FLAG_ENCRYPTED: u8 = 1;
 /// File name extension, without the dot.
@@ -110,7 +113,7 @@ impl AppBackup {
     pub fn new(created_at: i64) -> Self {
         AppBackup {
             format: BackupVersion {
-                major: BACKUP_MAJOR,
+                major: BACKUP_MAJOR_BEFORE_WINRM,
                 minor: BACKUP_MINOR,
             },
             app_version: crate::VERSION.to_owned(),
@@ -177,11 +180,18 @@ pub fn write_backup(backup: &AppBackup, passphrase: &str) -> Result<Vec<u8>, Bac
         return Err(BackupError::PassphraseTooShort);
     }
     // Through a `Value`, as the web page writes records (see `export`).
-    let value = serde_json::to_value(backup).map_err(|e| BackupError::Json(e.to_string()))?;
+    let mut value = serde_json::to_value(backup).map_err(|e| BackupError::Json(e.to_string()))?;
+    let newer = |w: &BackupWorkspace| w.bundle.format > FORMAT_BEFORE_WINRM;
+    let major = if backup.workspaces.iter().any(newer) {
+        BACKUP_MAJOR
+    } else {
+        backup.format.major
+    };
+    value["format"]["major"] = major.into();
     let json = serde_json::to_vec(&value).map(Zeroizing::new);
     crate::json::wipe(value);
     let json = json.map_err(|e| BackupError::Json(e.to_string()))?;
-    let mut out = header(backup.format.major, backup.format.minor);
+    let mut out = header(major, backup.format.minor);
     // The 13-byte header is authenticated: changing it fails to decrypt.
     let sealed = seal_with_passphrase_aad(passphrase, &out, &json);
     out.extend_from_slice(&sealed);
@@ -366,9 +376,9 @@ mod tests {
     #[test]
     fn newer_major_is_refused_before_the_passphrase() {
         let mut bytes = write_backup(&sample(), PASS).unwrap();
-        bytes[8..10].copy_from_slice(&2u16.to_be_bytes());
+        bytes[8..10].copy_from_slice(&3u16.to_be_bytes());
         let e = BackupError::NewerMajor {
-            found: 2,
+            found: 3,
             supported: BACKUP_MAJOR,
         };
         assert_eq!(backup_version(&bytes), Err(e.clone()));
@@ -442,5 +452,17 @@ mod tests {
         plain.extend_from_slice(&[0, 1, 0, 0, 0]);
         plain.extend_from_slice(b"{}");
         assert_eq!(backup_version(&plain), Err(BackupError::NotABackup));
+    }
+
+    #[test]
+    fn only_a_backup_with_a_powershell_host_gets_the_next_format() {
+        let mut b = sample();
+        let bytes = write_backup(&b, PASS).unwrap();
+        assert_eq!(backup_version(&bytes).unwrap().major, 1);
+        assert_eq!(read_backup(&bytes, PASS).unwrap().format.major, 1);
+        b.workspaces[0].bundle.format = crate::export::FORMAT_VERSION;
+        let bytes = write_backup(&b, PASS).unwrap();
+        assert_eq!(backup_version(&bytes).unwrap().major, 2);
+        assert_eq!(read_backup(&bytes, PASS).unwrap().format.major, 2);
     }
 }

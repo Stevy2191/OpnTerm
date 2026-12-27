@@ -179,13 +179,7 @@ impl Focusable for HostEditor {
 }
 
 fn protocol_name(p: Protocol) -> &'static str {
-    match p {
-        Protocol::Ssh => "SSH",
-        Protocol::Telnet => "Telnet",
-        Protocol::Rdp => "RDP",
-        Protocol::Vnc => "VNC",
-        Protocol::Serial => "Serial",
-    }
+    p.label()
 }
 
 impl HostEditor {

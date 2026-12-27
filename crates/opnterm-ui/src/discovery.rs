@@ -3652,13 +3652,7 @@ fn port_hint(d: &DiscoveredDevice) -> String {
 }
 
 fn protocol_label(p: Protocol) -> &'static str {
-    match p {
-        Protocol::Ssh => "SSH",
-        Protocol::Telnet => "Telnet",
-        Protocol::Serial => "Serial",
-        Protocol::Rdp => "RDP",
-        Protocol::Vnc => "VNC",
-    }
+    p.label()
 }
 
 impl Render for DiscoveryView {

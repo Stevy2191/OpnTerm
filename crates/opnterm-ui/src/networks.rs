@@ -143,7 +143,7 @@ fn hosts_using(d: &AppData, ws: WorkspaceId, network: NetworkId) -> Vec<TestHost
         .map(|h| TestHost {
             name: h.name.clone(),
             address: h.address.clone(),
-            port: h.port.or(h.protocol.default_port()).unwrap_or(22),
+            port: h.effective_port().unwrap_or(22),
         })
         .collect();
     out.sort_by_key(|h| h.name.to_lowercase());

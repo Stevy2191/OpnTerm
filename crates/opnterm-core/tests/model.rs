@@ -84,3 +84,35 @@ fn policy_without_legacy_excludes_legacy_algs() {
     all.legacy_enabled = false;
     assert!(all.effective().iter().all(|a| !a.is_legacy()));
 }
+
+#[test]
+fn a_powershell_host_has_the_port_of_its_connection() {
+    assert_eq!(Protocol::WinRm.default_port(), Some(5986));
+    assert_eq!(Protocol::WinRm.label(), "PowerShell");
+    assert!(Protocol::WinRm.available_in_this_release());
+    assert_eq!(Protocol::Unknown.default_port(), None);
+    assert!(!Protocol::Unknown.available_in_this_release());
+    let mut h = Host {
+        id: HostId::new(),
+        workspace: WorkspaceId::new(),
+        folder: None,
+        name: "win-01".into(),
+        protocol: Protocol::WinRm,
+        address: "win-01".into(),
+        port: None,
+        order_key: OrderKey::first(),
+        settings: HostSettings::default(),
+    };
+    assert_eq!(h.effective_port(), Some(5986));
+    h.settings.winrm = WinRmLink::Http;
+    assert_eq!(h.effective_port(), Some(5985));
+    h.port = Some(443);
+    assert_eq!(h.effective_port(), Some(443));
+    let json = serde_json::to_value(&h).unwrap();
+    assert_eq!(serde_json::from_value::<Host>(json.clone()).unwrap(), h);
+    // Records from before have no such setting.
+    let mut old = json;
+    old["settings"].as_object_mut().unwrap().remove("winrm");
+    let old: Host = serde_json::from_value(old).unwrap();
+    assert_eq!(old.settings.winrm, WinRmLink::Https);
+}

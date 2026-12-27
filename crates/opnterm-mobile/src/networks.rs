@@ -605,10 +605,7 @@ impl Core {
                         .iter()
                         .find(|x| x.id.0 == uuid)
                         .ok_or(MobileError::NotFound)?;
-                    Some((
-                        host.address.clone(),
-                        host.port.or(host.protocol.default_port()).unwrap_or(22),
-                    ))
+                    Some((host.address.clone(), host.effective_port().unwrap_or(22)))
                 }
             };
             (network, key, host)

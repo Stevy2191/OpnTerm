@@ -155,6 +155,8 @@ fn protocol_name(p: Protocol) -> &'static str {
         Protocol::Serial => "serial",
         Protocol::Rdp => "rdp",
         Protocol::Vnc => "vnc",
+        Protocol::WinRm => "winrm",
+        Protocol::Unknown => "unknown",
     }
 }
 
@@ -441,7 +443,13 @@ impl Core {
             id: format!("{QUICK}{}", t.text()),
             name: t.text(),
             address: t.host.clone(),
-            port: t.port.or(t.protocol.default_port()).unwrap_or(0),
+            port: t
+                .port
+                .or(match t.protocol {
+                    Protocol::WinRm => Some(t.winrm.port()),
+                    p => p.default_port(),
+                })
+                .unwrap_or(0),
             protocol: protocol_name(t.protocol).into(),
             folder: None,
             username: t.user.clone(),

@@ -190,3 +190,13 @@ fn a_serial_line_goes_to_the_consoles_only() {
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].id, ssh.id);
 }
+
+#[test]
+fn a_host_of_a_newer_type_is_left_alone() {
+    let mut newer = host("newer");
+    newer.protocol = Protocol::Unknown;
+    let mut e = BulkEdit::default();
+    e.settings.scrollback = Inheritable::Value(500);
+    e.settings.about.tags = vec!["lab".into()];
+    assert_eq!(e.apply(&[newer]).unwrap(), vec![]);
+}

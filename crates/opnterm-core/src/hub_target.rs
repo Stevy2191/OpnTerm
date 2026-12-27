@@ -154,7 +154,8 @@ fn sealed_hop(
         Protocol::Telnet => ss::Protocol::Telnet,
         p => {
             return Err(format!(
-                "{name} uses {p:?}, which the server doesn\u{2019}t run"
+                "{name} uses {}, which the server doesn\u{2019}t run",
+                p.label()
             ));
         }
     };

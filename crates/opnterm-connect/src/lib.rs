@@ -200,7 +200,10 @@ pub enum ConnectError {
 impl std::fmt::Display for ConnectError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ConnectError::NotAvailableYet(p) => write!(f, "{p:?} is not available yet"),
+            ConnectError::NotAvailableYet(Protocol::Unknown) => {
+                f.write_str(opnterm_core::model::UPDATE_TO_OPEN)
+            }
+            ConnectError::NotAvailableYet(p) => write!(f, "{} is not available yet", p.label()),
             ConnectError::MissingSavedCredential => f.write_str("the saved credential is missing"),
             ConnectError::Cancelled => f.write_str("cancelled"),
             ConnectError::Ssh(e) => e.fmt(f),
@@ -353,9 +356,11 @@ pub async fn open(
                     connection: None,
                 })
             }
-            p @ (Protocol::Rdp | Protocol::Vnc | Protocol::Serial) => {
-                Err(ConnectError::NotAvailableYet(p))
-            }
+            p @ (Protocol::Rdp
+            | Protocol::Vnc
+            | Protocol::Serial
+            | Protocol::WinRm
+            | Protocol::Unknown) => Err(ConnectError::NotAvailableYet(p)),
         },
     }
 }
@@ -484,9 +489,11 @@ pub async fn test_connection(
                 let _ = session.input.send(SessionInput::Close).await;
                 Ok(())
             }
-            p @ (Protocol::Rdp | Protocol::Vnc | Protocol::Serial) => {
-                Err(ConnectError::NotAvailableYet(p))
-            }
+            p @ (Protocol::Rdp
+            | Protocol::Vnc
+            | Protocol::Serial
+            | Protocol::WinRm
+            | Protocol::Unknown) => Err(ConnectError::NotAvailableYet(p)),
         },
     }
 }

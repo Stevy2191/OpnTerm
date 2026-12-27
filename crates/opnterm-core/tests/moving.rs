@@ -165,3 +165,35 @@ fn a_jump_host_and_the_hosts_behind_it_move_together() {
     };
     assert_eq!(plan_move(&w, &snap, &both).unwrap().hosts.len(), 2);
 }
+
+#[test]
+fn a_host_of_a_newer_type_stays_with_its_folder() {
+    let w = ws();
+    let outer = folder(&w, "outer", None);
+    let inner = folder(&w, "inner", Some(outer.id));
+    let other = folder(&w, "other", Some(outer.id));
+    let (a, mut newer) = (host(&w, "a", Some(inner.id)), host(&w, "b", Some(inner.id)));
+    newer.protocol = Protocol::Unknown;
+    let snap = WorkspaceSnapshot {
+        folders: vec![outer.clone(), inner, other.clone()],
+        hosts: vec![a.clone(), newer.clone()],
+        ..Default::default()
+    };
+    let all = Selection {
+        folders: vec![outer.id],
+        hosts: Vec::new(),
+    };
+    let plan = plan_move(&w, &snap, &all).unwrap();
+    assert_eq!(plan.hosts, [a.id]);
+    assert_eq!(plan.bundle.hosts.len(), 1);
+    assert_eq!(plan.folders, [other.id]);
+    let only = Selection {
+        folders: Vec::new(),
+        hosts: vec![newer.id],
+    };
+    assert!(
+        plan_move(&w, &snap, &only)
+            .unwrap_err()
+            .contains("newer OpnTerm")
+    );
+}

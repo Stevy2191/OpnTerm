@@ -16,7 +16,16 @@ pub enum Protocol {
     Serial,
     Rdp,
     Vnc,
+    /// PowerShell remoting.
+    WinRm,
+    /// A type a newer OpnTerm added. Its hosts are listed, and can only be
+    /// deleted: saving one would lose what it is.
+    #[serde(other)]
+    Unknown,
 }
+
+/// In place of the address of a [`Protocol::Unknown`] host.
+pub const UPDATE_TO_OPEN: &str = "Update OpnTerm to open this host";
 
 impl Protocol {
     pub fn default_port(self) -> Option<u16> {
@@ -26,11 +35,43 @@ impl Protocol {
             Self::Serial => None,
             Self::Rdp => Some(3389),
             Self::Vnc => Some(5900),
+            Self::WinRm => Some(WinRmLink::Https.port()),
+            Self::Unknown => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ssh => "SSH",
+            Self::Telnet => "Telnet",
+            Self::Serial => "Serial",
+            Self::Rdp => "RDP",
+            Self::Vnc => "VNC",
+            Self::WinRm => "PowerShell",
+            Self::Unknown => "Newer type",
         }
     }
 
     pub fn available_in_this_release(self) -> bool {
-        matches!(self, Self::Ssh | Self::Telnet | Self::Serial)
+        matches!(self, Self::Ssh | Self::Telnet | Self::Serial | Self::WinRm)
+    }
+}
+
+/// What carries a PowerShell session. OpnTerm never changes from one to the
+/// other by itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WinRmLink {
+    #[default]
+    Https,
+    Http,
+}
+
+impl WinRmLink {
+    pub fn port(self) -> u16 {
+        match self {
+            Self::Https => 5986,
+            Self::Http => 5985,
+        }
     }
 }
 
@@ -270,6 +311,9 @@ pub struct HostSettings {
     /// Open this host when its adapter is plugged in. Host-only; importing
     /// turns it off. Added in 0.8.0.
     pub serial_auto_open: bool,
+    /// What carries a PowerShell host's sessions. Host-only. Added with
+    /// PowerShell hosts.
+    pub winrm: WinRmLink,
     /// Tags, notes, colour and icon, parent host, sudo password, features
     /// and further jump hosts (#103). Host-only, except that a folder's own
     /// look colours its row. Added in 0.5.0; older records have none.
@@ -358,6 +402,8 @@ pub struct HostSettingsRecord {
     pub serial_device: crate::serial::SerialDevice,
     #[serde(default)]
     pub serial_auto_open: bool,
+    #[serde(default)]
+    pub winrm: WinRmLink,
     /// Always written, like `remote_forwards`.
     #[serde(default)]
     pub about: crate::about::HostAbout,
@@ -426,6 +472,7 @@ impl From<HostSettingsRecord> for HostSettings {
             serial_line: r.serial_line,
             serial_device: r.serial_device,
             serial_auto_open: r.serial_auto_open,
+            winrm: r.winrm,
             about: r.about,
         }
     }
@@ -497,6 +544,7 @@ impl From<HostSettings> for HostSettingsRecord {
             serial_line: s.serial_line,
             serial_device: s.serial_device,
             serial_auto_open: s.serial_auto_open,
+            winrm: s.winrm,
             about: s.about,
         }
     }
@@ -545,6 +593,7 @@ impl Default for HostSettings {
             serial_line: Inheritable::Inherit,
             serial_device: Default::default(),
             serial_auto_open: false,
+            winrm: WinRmLink::Https,
             about: crate::about::HostAbout::default(),
         }
     }
@@ -600,6 +649,7 @@ impl HostSettings {
             serial_line: Inheritable::Value(Default::default()),
             serial_device: Default::default(),
             serial_auto_open: false,
+            winrm: WinRmLink::Https,
             about: crate::about::HostAbout::default(),
         }
     }
@@ -637,7 +687,15 @@ pub struct Host {
 
 impl Host {
     pub fn effective_port(&self) -> Option<u16> {
-        self.port.or_else(|| self.protocol.default_port())
+        self.port.or_else(|| self.default_port())
+    }
+
+    /// The port it has when none is set.
+    pub fn default_port(&self) -> Option<u16> {
+        match self.protocol {
+            Protocol::WinRm => Some(self.settings.winrm.port()),
+            p => p.default_port(),
+        }
     }
 }
 

@@ -320,6 +320,9 @@ pub fn finalize_host(
     workspace: WorkspaceId,
     snap: &WorkspaceSnapshot,
 ) -> Result<Host, Vec<crate::forms::FieldError>> {
+    if let Some(e) = form.sign_in_error(&snap.credentials) {
+        return Err(vec![e]);
+    }
     let mut host = form.to_host(base, workspace)?;
     if base.is_none_or(|b| b.folder != host.folder) {
         host.order_key = crate::library::next_order_key(snap, host.folder, false);

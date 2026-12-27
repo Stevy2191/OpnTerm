@@ -3,7 +3,7 @@ use crate::ids::{CredentialId, FolderId, WorkspaceId};
 use crate::inherit::{InheritField, Source, folder_chain, resolve, source_label};
 use crate::model::{
     Credential, CredentialChoice, CredentialKind, Folder, Host, HostSettings, Inheritable,
-    Protocol, Workspace,
+    Protocol, WinRmLink, Workspace,
 };
 use crate::order::OrderKey;
 
@@ -13,6 +13,8 @@ pub enum FieldError {
     AddressRequired,
     PortInvalid,
     ProtocolNotAvailable,
+    /// A PowerShell host with a key or an agent.
+    PasswordNeeded,
 }
 
 #[derive(Clone, Debug)]
@@ -33,7 +35,7 @@ impl HostForm {
         Self {
             name: String::new(),
             address: String::new(),
-            port: port_text(protocol),
+            port: port_text(protocol, WinRmLink::default()),
             protocol,
             folder,
             settings: HostSettings::default(),
@@ -70,9 +72,35 @@ impl HostForm {
     /// Changes the protocol; the port follows the protocol default until edited.
     pub fn set_protocol(&mut self, p: Protocol) {
         self.protocol = p;
+        self.follow_port();
+    }
+
+    /// Changes what carries a PowerShell host's sessions; the port follows
+    /// until edited.
+    pub fn set_winrm_link(&mut self, link: WinRmLink) {
+        self.settings.winrm = link;
+        self.follow_port();
+    }
+
+    fn follow_port(&mut self) {
         if !self.port_touched {
-            self.port = port_text(p);
+            self.port = port_text(self.protocol, self.settings.winrm);
         }
+    }
+
+    /// What is wrong with the credential for this protocol. `creds`: the
+    /// saved ones; one that is not among them is not judged.
+    pub fn sign_in_error(&self, creds: &[Credential]) -> Option<FieldError> {
+        let kind = match &self.settings.credential {
+            CredentialChoice::Own(c) => &c.kind,
+            CredentialChoice::Saved(id) => &creds.iter().find(|c| c.id == *id)?.kind,
+            CredentialChoice::Inherit => return None,
+        };
+        let key = matches!(
+            kind,
+            CredentialKind::VaultKey { .. } | CredentialKind::Agent { .. }
+        );
+        (self.protocol == Protocol::WinRm && key).then_some(FieldError::PasswordNeeded)
     }
 
     pub fn validate(&self) -> Vec<FieldError> {
@@ -89,6 +117,7 @@ impl HostForm {
         if !self.protocol.available_in_this_release() {
             errs.push(FieldError::ProtocolNotAvailable);
         }
+        errs.extend(self.sign_in_error(&[]));
         errs
     }
 
@@ -140,8 +169,12 @@ pub fn copy_name(name: &str) -> String {
     format!("{} copy", name.trim())
 }
 
-fn port_text(p: Protocol) -> String {
-    p.default_port().map(|p| p.to_string()).unwrap_or_default()
+fn port_text(p: Protocol, link: WinRmLink) -> String {
+    let port = match p {
+        Protocol::WinRm => Some(link.port()),
+        p => p.default_port(),
+    };
+    port.map(|p| p.to_string()).unwrap_or_default()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +203,7 @@ impl FieldError {
             Self::AddressRequired => "Enter an address.",
             Self::PortInvalid => "The port must be a number from 1 to 65535.",
             Self::ProtocolNotAvailable => "This protocol is coming in a later release.",
+            Self::PasswordNeeded => "PowerShell hosts sign in with a password.",
         }
     }
 }

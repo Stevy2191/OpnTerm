@@ -10,7 +10,8 @@ use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::{ResolvedCredential, folder_chain, resolve, source_label};
 use opnterm_core::main_layout::{CardHas, DRAWER, HostAction, card_actions};
 use opnterm_core::model::{
-    Credential, CredentialKind, Folder, Host, Protocol, Snippet, SortMode, Workspace,
+    Credential, CredentialKind, Folder, Host, Protocol, Snippet, SortMode, UPDATE_TO_OPEN,
+    Workspace,
 };
 use opnterm_core::network::Network;
 use opnterm_core::order::{NodeRef, sorted_children};
@@ -269,14 +270,17 @@ pub fn sort_label(m: SortMode) -> &'static str {
     }
 }
 
-pub fn protocol_label(p: Protocol) -> &'static str {
-    match p {
-        Protocol::Ssh => "SSH",
-        Protocol::Telnet => "Telnet",
-        Protocol::Serial => "Serial",
-        Protocol::Rdp => "RDP",
-        Protocol::Vnc => "VNC",
+/// A host's address, or why it can't be opened here.
+fn shown_address(h: &Host) -> String {
+    if h.protocol == Protocol::Unknown {
+        UPDATE_TO_OPEN.into()
+    } else {
+        h.address.clone()
     }
+}
+
+pub fn protocol_label(p: Protocol) -> &'static str {
+    p.label()
 }
 
 /// Marks `start` and its ancestors; bounded, so a parent cycle cannot hang.
@@ -433,7 +437,7 @@ fn emit_host(
         id: h.id,
         depth,
         name: h.name.clone(),
-        address: h.address.clone(),
+        address: shown_address(h),
         protocol: protocol_label(h.protocol),
         look: RowLook::of(&h.settings.about),
         nested,
@@ -554,7 +558,7 @@ pub fn host_details(ws: &WorkspaceView, id: HostId) -> Option<HostDetails> {
     Some(HostDetails {
         name: host.name.clone(),
         protocol: protocol_label(host.protocol),
-        address: host.address.clone(),
+        address: shown_address(host),
         port,
         folder_path,
         username,

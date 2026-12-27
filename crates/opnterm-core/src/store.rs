@@ -154,10 +154,15 @@ const MIGRATIONS: &[&str] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
-    NewerFormat { found: u16, supported: u16 },
+    NewerFormat {
+        found: u16,
+        supported: u16,
+    },
     Crypto(VaultError),
     Sql(String),
     Corrupt(String),
+    /// A host of a type only a newer OpnTerm knows can't be saved.
+    NewerHost,
 }
 
 impl std::fmt::Display for StoreError {
@@ -170,6 +175,7 @@ impl std::fmt::Display for StoreError {
             Self::Crypto(e) => write!(f, "decryption failed: {e}"),
             Self::Sql(e) => write!(f, "database error: {e}"),
             Self::Corrupt(e) => write!(f, "corrupt data: {e}"),
+            Self::NewerHost => f.write_str(crate::model::UPDATE_TO_OPEN),
         }
     }
 }

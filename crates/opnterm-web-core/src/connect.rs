@@ -330,7 +330,10 @@ pub fn plan(
         Protocol::Telnet => RelayProtocol::Telnet,
         Protocol::Serial => return Err(PlanError::Protocol("Serial")),
         Protocol::Rdp => return Err(PlanError::Protocol("RDP")),
-        Protocol::Vnc => return Err(PlanError::Protocol("VNC")),
+        // PowerShell: until the server runs it.
+        p @ (Protocol::Vnc | Protocol::WinRm | Protocol::Unknown) => {
+            return Err(PlanError::Protocol(p.label()));
+        }
     };
     let ssh = protocol == RelayProtocol::Ssh;
     let eff = settings(ws, host);

@@ -3,7 +3,7 @@
 use crate::ids::WorkspaceId;
 use crate::model::{Credential, Folder, Host, Snippet};
 #[cfg(feature = "sqlite")]
-use crate::model::{CredentialChoice, HostSettings};
+use crate::model::{CredentialChoice, HostSettings, Protocol};
 #[cfg(feature = "sqlite")]
 use crate::store::{RECORD_FORMAT, RecordKind, Store, StoreError, uuid_from_blob};
 #[cfg(feature = "sqlite")]
@@ -233,6 +233,9 @@ impl WorkspaceRepo<'_> {
     }
     pub fn save_host(&self, h: &Host) -> Result<(), StoreError> {
         self.check_ws(h.workspace)?;
+        if h.protocol == Protocol::Unknown {
+            return Err(StoreError::NewerHost);
+        }
         self.check_settings(&h.settings)?;
         self.save(RecordKind::Host, h.id.0, h)
     }
@@ -415,5 +418,76 @@ impl WorkspaceRepo<'_> {
             destinations: self.destinations()?,
             networks: self.networks()?,
         })
+    }
+}
+
+#[cfg(all(test, feature = "sqlite"))]
+mod tests {
+    use super::*;
+    use crate::ids::HostId;
+    use crate::model::{Workspace, WorkspaceKind};
+    use crate::order::OrderKey;
+    use opnterm_vault::{KdfParams, create_vault};
+
+    const KDF: KdfParams = KdfParams {
+        m_kib: 64,
+        t: 1,
+        p: 1,
+    };
+
+    fn raw_record(repo: &WorkspaceRepo, id: HostId) -> serde_json::Value {
+        repo.load_with_ids::<serde_json::Value>(RecordKind::Host)
+            .unwrap()
+            .into_iter()
+            .find(|(i, _)| *i == id.0)
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn a_host_type_from_a_newer_app_leaves_the_others_readable() {
+        let store = Store::open_in_memory().unwrap();
+        let (vault, header, _) = create_vault("correct horse battery", KDF).unwrap();
+        let ws = Workspace {
+            id: WorkspaceId::new(),
+            name: "A".into(),
+            kind: WorkspaceKind::Local,
+            defaults: HostSettings::default(),
+        };
+        store.create_workspace(&ws, &header).unwrap();
+        let repo = WorkspaceRepo {
+            store: &store,
+            vault: &vault,
+            workspace: ws.id,
+        };
+        let host = |name: &str| Host {
+            id: HostId::new(),
+            workspace: ws.id,
+            folder: None,
+            name: name.into(),
+            protocol: Protocol::Ssh,
+            address: "10.0.0.1".into(),
+            port: None,
+            order_key: OrderKey::first(),
+            settings: HostSettings::default(),
+        };
+        for name in ["a", "c"] {
+            repo.save_host(&host(name)).unwrap();
+        }
+        let newer = host("b");
+        let mut record = serde_json::to_value(&newer).unwrap();
+        record["protocol"] = "Teleport".into();
+        repo.save(RecordKind::Host, newer.id.0, &record).unwrap();
+
+        let hosts = repo.hosts().unwrap();
+        assert_eq!(hosts.len(), 3);
+        let unknown = hosts.iter().find(|h| h.id == newer.id).unwrap();
+        assert_eq!(unknown.protocol, Protocol::Unknown);
+
+        // And it is never written back.
+        assert_eq!(repo.save_host(unknown), Err(StoreError::NewerHost));
+        assert_eq!(raw_record(&repo, newer.id)["protocol"], "Teleport");
+        repo.delete(newer.id.0).unwrap();
+        assert_eq!(repo.hosts().unwrap().len(), 2);
     }
 }

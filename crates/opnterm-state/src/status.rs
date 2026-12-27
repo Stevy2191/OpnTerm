@@ -11,13 +11,7 @@ use crate::credentials::agent_name;
 pub const ENCODING: &str = "UTF-8";
 
 pub fn protocol_label(p: Protocol) -> &'static str {
-    match p {
-        Protocol::Ssh => "SSH",
-        Protocol::Telnet => "Telnet",
-        Protocol::Serial => "Serial",
-        Protocol::Rdp => "RDP",
-        Protocol::Vnc => "VNC",
-    }
+    p.label()
 }
 
 /// Where the sign-in comes from: "key from Bitwarden", "password",

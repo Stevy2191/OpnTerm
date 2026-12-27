@@ -249,6 +249,8 @@ pub(crate) fn control(id: RowId, p: Props) -> AnyView {
         HostKey | LegacyAlgorithms | AlgorithmLists => security::control(id, p),
         // The desktop app's: never shown here.
         SerialDevice | SerialLine | SerialAutoOpen => ().into_any(),
+        // Until the web page has PowerShell hosts.
+        WinRmLink => ().into_any(),
     }
 }
 
@@ -432,6 +434,9 @@ pub(crate) fn HostEditor(
             settings: s,
             port_touched: port_touched.get_untracked(),
         };
+        if let Some(e) = ctx.with_ws(|w| f.sign_in_error(&w.credentials)).flatten() {
+            return error.set(Some(e.message().into()));
+        }
         let mut host = match f.to_host(save_base.as_ref(), ws) {
             Ok(h) => h,
             Err(errs) => return error.set(Some(errors_text(&errs, |e| e.message()))),

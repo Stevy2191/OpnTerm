@@ -6,7 +6,7 @@
 //! copy and the order stay the same on every client.
 
 use crate::inherit::{EffectiveSettings, InheritField, ResolvedCredential, Source};
-use crate::model::{CredentialKind, Folder, Host, OnDrop, Protocol};
+use crate::model::{CredentialKind, Folder, Host, OnDrop, Protocol, WinRmLink};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
@@ -116,13 +116,48 @@ pub fn serial_only(id: RowId) -> bool {
     )
 }
 
+/// Whether the row `id` is for PowerShell hosts alone.
+pub fn winrm_only(id: RowId) -> bool {
+    id == RowId::WinRmLink
+}
+
 /// Whether `id` means something for a host with `protocol`: a serial
 /// console has a port and a line in place of an address, a sign-in and
-/// everything that needs a network or SSH.
+/// everything that needs a network or SSH; a PowerShell host has nothing
+/// that needs a shell of Unix.
 pub fn row_applies(id: RowId, protocol: Protocol) -> bool {
     use RowId as R;
     match protocol {
-        Protocol::Ssh => !serial_only(id),
+        Protocol::Ssh => !serial_only(id) && !winrm_only(id),
+        Protocol::Unknown => false,
+        Protocol::WinRm => {
+            winrm_only(id)
+                || matches!(
+                    id,
+                    R::Protocol
+                        | R::NameFolder
+                        | R::Address
+                        | R::SignInAs
+                        | R::JumpHosts
+                        | R::ColourIcon
+                        | R::Tags
+                        | R::ListedUnder
+                        | R::TerminalTheme
+                        | R::Notes
+                        | R::DeviceType
+                        | R::Scrollback
+                        | R::FontSize
+                        | R::StartupSnippet
+                        | R::QuickActions
+                        | R::CommandHistory
+                        | R::LogSession
+                        | R::OnDrop
+                        | R::OnExit
+                        | R::Network
+                        | R::StatusChecks
+                        | R::HostKey
+                )
+        }
         Protocol::Serial => {
             serial_only(id)
                 || matches!(
@@ -143,7 +178,7 @@ pub fn row_applies(id: RowId, protocol: Protocol) -> bool {
                         | R::OnDrop
                 )
         }
-        _ => !serial_only(id) && !ssh_only(id),
+        _ => !serial_only(id) && !winrm_only(id) && !ssh_only(id),
     }
 }
 
@@ -191,6 +226,7 @@ pub enum RowId {
     SignInAs,
     SudoPassword,
     JumpHosts,
+    WinRmLink,
     SerialDevice,
     SerialLine,
     SerialAutoOpen,
@@ -286,6 +322,13 @@ static ROWS: &[Row] = &[
         label: "Jump host",
         help: "Connect through another host first. Add more to go through several, in order.",
         field: Some(InheritField::JumpHost),
+    },
+    Row {
+        id: RowId::WinRmLink,
+        section: Section::Basics,
+        label: "Connection",
+        help: "HTTPS proves which machine answers, by its certificate.",
+        field: None,
     },
     Row {
         id: RowId::SerialDevice,
@@ -645,17 +688,6 @@ fn credential_text(c: &ResolvedCredential) -> String {
     }
 }
 
-fn protocol_text(p: crate::model::Protocol) -> &'static str {
-    use crate::model::Protocol::*;
-    match p {
-        Ssh => "SSH",
-        Telnet => "Telnet",
-        Serial => "Serial",
-        Rdp => "RDP",
-        Vnc => "VNC",
-    }
-}
-
 /// One line saying what is set in `section`, for the phone's section list,
 /// for example "SSH · admin@10.0.4.21 · key 'lab'" or "Metrics on ·
 /// ignores /rom". `eff` is `host` resolved (see `inherit::resolve`).
@@ -679,7 +711,7 @@ pub fn section_summary(section: Section, host: &Host, eff: &EffectiveSettings) -
             let port = host.port.map(|p| format!(":{p}")).unwrap_or_default();
             let mut out = format!(
                 "{} · {user}{}{port} · {}",
-                protocol_text(host.protocol),
+                host.protocol.label(),
                 host.address,
                 credential_text(&eff.credential.value)
             );
@@ -702,11 +734,20 @@ pub fn section_summary(section: Section, host: &Host, eff: &EffectiveSettings) -
                 OnDrop::ShowReconnect => "shows Reconnect",
                 OnDrop::Reconnect => "reconnects on its own",
             };
+            if host.protocol == Protocol::WinRm {
+                return format!("{} lines · {drop}", eff.scrollback.value);
+            }
             format!(
                 "{} lines · {drop} · tmux {}",
                 eff.scrollback.value,
                 on_off(eff.tmux.value)
             )
+        }
+        Section::Monitoring if host.protocol == Protocol::WinRm => {
+            match eff.status_check_secs.value {
+                Some(s) => format!("Checked every {s} s"),
+                None => "Not checked".into(),
+            }
         }
         Section::Monitoring => {
             let mut out = format!("Metrics {}", on_off(eff.metrics.value));
@@ -731,6 +772,13 @@ pub fn section_summary(section: Section, host: &Host, eff: &EffectiveSettings) -
             )
         }
         Section::Connection => {
+            if host.protocol == Protocol::WinRm {
+                return match eff.network.value {
+                    Some(_) => "WireGuard",
+                    None => "No WireGuard network",
+                }
+                .into();
+            }
             let mut parts = vec![format!("Keepalive {} s", eff.keepalive_secs.value)];
             if eff.network.value.is_some() {
                 parts.push("WireGuard".into());
@@ -740,6 +788,10 @@ pub fn section_summary(section: Section, host: &Host, eff: &EffectiveSettings) -
             }
             parts.join(" · ")
         }
+        Section::Security if host.protocol == Protocol::WinRm => match s.winrm {
+            WinRmLink::Https => "The certificate is checked".into(),
+            WinRmLink::Http => "HTTP: nothing proves which machine answers".into(),
+        },
         Section::Security => {
             let legacy = if eff.algorithms.value.legacy_enabled {
                 "Old encryption allowed (not secure)"

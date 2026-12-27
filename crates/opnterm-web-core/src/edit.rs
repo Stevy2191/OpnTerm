@@ -15,7 +15,9 @@ use crate::cache::{CachedItem, ItemCache};
 use crate::view::VaultView;
 use opnterm_core::ids::{FolderId, WorkspaceId};
 use opnterm_core::json::overlay;
-use opnterm_core::model::{Credential, CredentialChoice, Folder, Host, HostSettings, Snippet};
+use opnterm_core::model::{
+    Credential, CredentialChoice, Folder, Host, HostSettings, Protocol, Snippet, UPDATE_TO_OPEN,
+};
 use opnterm_core::network::Network;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::store::{RECORD_FORMAT, RecordKind, StoreError};
@@ -358,6 +360,9 @@ pub fn apply(
             )
         }
         Change::Host(h) => {
+            if h.protocol == Protocol::Unknown {
+                return Err(UPDATE_TO_OPEN.into());
+            }
             check_ws(view, h.workspace, h.workspace)?;
             check_settings(view, h.workspace, &h.settings)?;
             put(cache, h.workspace, RecordKind::Host, h.id.0, json(&*h)?)
@@ -687,7 +692,7 @@ fn delete(
 mod tests {
     use super::*;
     use opnterm_core::ids::{CredentialId, HostId, SnippetId};
-    use opnterm_core::model::{CredentialKind, Protocol, SortMode};
+    use opnterm_core::model::{CredentialKind, SortMode};
     use opnterm_core::order::OrderKey;
     use opnterm_core::repo::{WorkspaceInfo, workspace_info_id};
     use opnterm_proto::{ErrorCode, PullResponse, PushRequest, PushResponse, PushResult, SyncItem};

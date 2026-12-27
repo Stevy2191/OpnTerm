@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use opnterm_core::host_editor::*;
+use opnterm_core::ids::{CredentialId, WorkspaceId};
 use opnterm_core::inherit::{InheritField, Source, folder_chain, resolve};
-use opnterm_core::model::{Folder, Host, Workspace};
+use opnterm_core::model::{Credential, CredentialChoice, CredentialKind, Folder, Host, Workspace};
 
 const ALL_FIELDS: [InheritField; 29] = [
     InheritField::Credential,
@@ -130,6 +131,7 @@ fn the_basics_come_first_and_are_few() {
             RowId::SignInAs,
             RowId::SudoPassword,
             RowId::JumpHosts,
+            RowId::WinRmLink,
             RowId::SerialDevice,
             RowId::SerialLine,
             RowId::SerialAutoOpen,
@@ -307,4 +309,89 @@ fn a_serial_host_has_a_device_and_a_line_and_nothing_of_a_network() {
         assert!(shows(t, Protocol::Ssh, RowId::SerialLine), "{t:?}");
         assert!(!shows(t, Protocol::Ssh, RowId::SerialDevice), "{t:?}");
     }
+}
+
+#[test]
+fn a_powershell_host_has_a_connection_and_nothing_of_ssh() {
+    use opnterm_core::model::Protocol;
+    let shown = |id| row_applies(id, Protocol::WinRm);
+    for id in [
+        RowId::WinRmLink,
+        RowId::Address,
+        RowId::SignInAs,
+        RowId::JumpHosts,
+        RowId::Network,
+        RowId::StatusChecks,
+        RowId::StartupSnippet,
+        RowId::HostKey,
+    ] {
+        assert!(shown(id), "{id:?}");
+    }
+    for id in [
+        RowId::SudoPassword,
+        RowId::ProxyCommand,
+        RowId::PortForwards,
+        RowId::Tmux,
+        RowId::AgentForwarding,
+        RowId::LegacyAlgorithms,
+        RowId::Metrics,
+        RowId::SerialLine,
+    ] {
+        assert!(!shown(id), "{id:?}");
+    }
+    for p in [Protocol::Ssh, Protocol::Telnet, Protocol::Serial] {
+        assert!(!row_applies(RowId::WinRmLink, p));
+    }
+    assert!(!applies(Target::Folder, RowId::WinRmLink));
+    assert!(!applies(Target::Many, RowId::WinRmLink));
+    assert_eq!(row(RowId::WinRmLink).section, Section::Basics);
+    assert!(sections_for(Target::Host, Protocol::Unknown).is_empty());
+}
+
+#[test]
+fn a_powershell_host_signs_in_with_a_password() {
+    use opnterm_core::forms::{FieldError, HostForm};
+    use opnterm_core::model::{Protocol, WinRmLink};
+    let mut f = HostForm::new_in(None);
+    f.name = "win-01".into();
+    f.address = "win-01".into();
+    f.set_protocol(Protocol::WinRm);
+    assert_eq!(f.port, "5986");
+    f.set_winrm_link(WinRmLink::Http);
+    assert_eq!(
+        (f.port.as_str(), f.settings.winrm),
+        ("5985", WinRmLink::Http)
+    );
+    assert!(f.validate().is_empty());
+    // A port that was typed stays.
+    f.port = "8080".into();
+    f.port_touched = true;
+    f.set_winrm_link(WinRmLink::Https);
+    assert_eq!(f.port, "8080");
+
+    let agent = Credential {
+        notes: String::new(),
+        id: CredentialId::new(),
+        workspace: WorkspaceId::new(),
+        name: "agent".into(),
+        username: "admin".into(),
+        domain: None,
+        kind: CredentialKind::Agent {
+            socket: None,
+            key_hint: None,
+        },
+    };
+    f.settings.credential = CredentialChoice::Saved(agent.id);
+    let saved = [agent.clone()];
+    assert_eq!(f.sign_in_error(&saved), Some(FieldError::PasswordNeeded));
+    f.settings.credential = CredentialChoice::Own(Box::new(agent));
+    assert_eq!(f.validate(), [FieldError::PasswordNeeded]);
+    assert_eq!(
+        FieldError::PasswordNeeded.message(),
+        "PowerShell hosts sign in with a password."
+    );
+    f.set_protocol(Protocol::Ssh);
+    assert!(f.validate().is_empty());
+    f.set_protocol(Protocol::Unknown);
+    assert_eq!(f.validate(), [FieldError::ProtocolNotAvailable]);
 }

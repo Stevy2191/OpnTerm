@@ -19,6 +19,7 @@ use opnterm_web_core::core::files::{ClickMode, click_selection};
 use opnterm_web_core::core::hub_target::server_only;
 use opnterm_web_core::core::ids::{FolderId, HostId, SnippetId, WorkspaceId};
 use opnterm_web_core::core::main_layout::{HostAction, RailItem, ToolKind, fit_actions};
+use opnterm_web_core::core::model::Protocol;
 use opnterm_web_core::core::tabs::{PaneId, SplitDir, TabId};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::metrics;
@@ -646,6 +647,19 @@ fn all_items(ctx: Ctx, target: Target) -> Vec<Item> {
                 return Vec::new();
             };
             let mut out = Vec::new();
+            if ctx
+                .with_workspace(ws, |w| w.host(h).map(|h| h.protocol))
+                .flatten()
+                == Some(Protocol::Unknown)
+            {
+                out.push(danger("Delete\u{2026}", move || delete_host(ctx, ws, h)));
+                if server_only(ws) {
+                    out.push(act(host_shares::LEAVE_MENU, move || {
+                        crate::host_shares::ask_leave(ctx, ws, h)
+                    }));
+                }
+                return out;
+            }
             if d.connectable && terminals {
                 out.push(act("Open terminal", move || open_terminal(ctx, ws, h)));
             }
@@ -1779,6 +1793,7 @@ fn host_row(
     view! {
         <li
             class="host-row host-card"
+            class:newer=proto == Some(Protocol::Unknown)
             role="treeitem"
             tabindex="0"
             class:selected=selected

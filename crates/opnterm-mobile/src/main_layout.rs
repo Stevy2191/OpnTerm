@@ -62,6 +62,8 @@ pub(crate) fn protocol_of(name: &str) -> Option<Protocol> {
         "serial" => Protocol::Serial,
         "rdp" => Protocol::Rdp,
         "vnc" => Protocol::Vnc,
+        "winrm" => Protocol::WinRm,
+        "unknown" => Protocol::Unknown,
         _ => return None,
     })
 }
