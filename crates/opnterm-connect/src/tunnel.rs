@@ -384,7 +384,9 @@ fn failure(e: &ConnectError, attended: bool) -> Outcome {
         ConnectError::Cancelled => {
             give_up("signing in again needs a password; choose Restart to enter it")
         }
-        ConnectError::NotAvailableYet(_) => give_up("tunnels need an SSH host"),
+        ConnectError::NotAvailableYet(_) | ConnectError::WinRm(_) => {
+            give_up("tunnels need an SSH host")
+        }
         ConnectError::CommandNotApproved if attended => {
             give_up("the proxy command was not approved")
         }

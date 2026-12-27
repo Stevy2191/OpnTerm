@@ -36,6 +36,7 @@ pub mod never_prompt;
 pub mod proxy;
 pub mod script;
 pub mod tunnel;
+mod winrm;
 pub use away::{HEAD_START, Way, last_route, network_changed};
 pub use network::{
     Dialer, NetworkError, NetworkManager, NetworkStatus, TestStep, shared_manager, tcp_check_via,
@@ -45,6 +46,7 @@ pub use never_prompt::{
     NeverPrompt, detail_output, exec_error, probe_error, probe_output, run_detail, run_probe,
     run_probe_scoped, run_probe_watching,
 };
+pub use opnterm_winrm::WinRmError;
 use tokio::sync::mpsc;
 pub use tunnel::{Fetched, TargetSource, TunnelHandle, tunnel};
 
@@ -172,6 +174,8 @@ pub enum ConnectError {
     MissingSavedCredential,
     Cancelled,
     Ssh(SshError),
+    /// A PowerShell host: it did not answer, or refused.
+    WinRm(WinRmError),
     Io(String),
     /// Something failed at a jump host on the way (named).
     Jump {
@@ -207,6 +211,7 @@ impl std::fmt::Display for ConnectError {
             ConnectError::MissingSavedCredential => f.write_str("the saved credential is missing"),
             ConnectError::Cancelled => f.write_str("cancelled"),
             ConnectError::Ssh(e) => e.fmt(f),
+            ConnectError::WinRm(e) => e.fmt(f),
             ConnectError::Io(e) => f.write_str(e),
             ConnectError::Jump { host, error } => write!(f, "{error} (at {host})"),
             ConnectError::ServerOnly => f.write_str(SERVER_ONLY),
@@ -239,6 +244,8 @@ pub fn worth_retrying(e: &ConnectError) -> bool {
         // The network is the path that should work away from home.
         ConnectError::Paths { network, .. } => worth_retrying(network),
         ConnectError::Io(_) | ConnectError::Ssh(SshError::Io(_) | SshError::Disconnected) => true,
+        // Never a refused sign-in: more tries could lock the account.
+        ConnectError::WinRm(WinRmError::NoAnswer { .. } | WinRmError::Io(_)) => true,
         // The endpoint or the host may come back; a missing key, a setting
         // or an address outside the network will not fix itself.
         ConnectError::Network {
@@ -356,11 +363,13 @@ pub async fn open(
                     connection: None,
                 })
             }
-            p @ (Protocol::Rdp
-            | Protocol::Vnc
-            | Protocol::Serial
-            | Protocol::WinRm
-            | Protocol::Unknown) => Err(ConnectError::NotAvailableYet(p)),
+            p @ (Protocol::Rdp | Protocol::Vnc | Protocol::Serial | Protocol::Unknown) => {
+                Err(ConnectError::NotAvailableYet(p))
+            }
+            Protocol::WinRm => {
+                let jumps = jumps_of(jumps)?;
+                winrm::open(host, settings, size, known_hosts, jumps, dialer, prompter).await
+            }
         },
     }
 }
@@ -489,11 +498,13 @@ pub async fn test_connection(
                 let _ = session.input.send(SessionInput::Close).await;
                 Ok(())
             }
-            p @ (Protocol::Rdp
-            | Protocol::Vnc
-            | Protocol::Serial
-            | Protocol::WinRm
-            | Protocol::Unknown) => Err(ConnectError::NotAvailableYet(p)),
+            p @ (Protocol::Rdp | Protocol::Vnc | Protocol::Serial | Protocol::Unknown) => {
+                Err(ConnectError::NotAvailableYet(p))
+            }
+            Protocol::WinRm => {
+                let jumps = jumps_of(jumps)?;
+                winrm::test(host, settings, known_hosts, jumps, dialer, prompter).await
+            }
         },
     }
 }
@@ -1033,6 +1044,12 @@ mod tests {
             error: Box::new(ConnectError::Io("refused".into())),
         }));
         for e in [
+            WinRmError::NoAnswer { https: true },
+            WinRmError::Io("broken".into()),
+        ] {
+            assert!(worth_retrying(&ConnectError::WinRm(e)));
+        }
+        for e in [
             ConnectError::Cancelled,
             ConnectError::MissingSavedCredential,
             ConnectError::Ssh(SshError::AuthFailed),
@@ -1041,6 +1058,9 @@ mod tests {
                 expected: "a".into(),
                 got: "b".into(),
             }),
+            ConnectError::WinRm(WinRmError::SignIn),
+            ConnectError::WinRm(WinRmError::CertificateChanged),
+            ConnectError::WinRm(WinRmError::NotAllowed),
         ] {
             assert!(!worth_retrying(&e), "{e:?}");
         }
