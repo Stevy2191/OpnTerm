@@ -16,6 +16,11 @@ in this file.
 
 ----------------------------------------------------------------------------
 
+vendor/rustls-platform-verifier
+  rustls-platform-verifier 0.7.1, MIT or Apache-2.0 (both texts in the
+  folder), with one function added for Android (see vendor/README.md).
+  https://github.com/rustls/rustls-platform-verifier
+
 apps/opnterm-mac/assets/fonts/JetBrainsMono-*.ttf
   JetBrains Mono 2.304, Copyright 2020 The JetBrains Mono Project Authors
   (JetBrains s.r.o.). https://www.jetbrains.com/lp/mono/

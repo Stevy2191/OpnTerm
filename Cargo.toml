@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/opnterm-mac", "apps/opnterm-server", "apps/opnterm-web"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.8.0"
@@ -48,3 +49,7 @@ opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# See vendor/README.md.
+[patch.crates-io]
+rustls-platform-verifier = { path = "vendor/rustls-platform-verifier" }
