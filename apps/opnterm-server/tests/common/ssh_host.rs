@@ -43,6 +43,7 @@ impl SshHost {
             reply: Arc::new(reply),
             ran: ran.clone(),
             line: Vec::new(),
+            shells: Vec::new(),
         };
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (tx, rx) = std::sync::mpsc::channel();
@@ -98,6 +99,8 @@ struct Client {
     reply: Reply,
     ran: Arc<Mutex<Vec<String>>>,
     line: Vec<u8>,
+    /// Channels with a shell: only these get their lines answered.
+    shells: Vec<ChannelId>,
 }
 
 impl Handler for Client {
@@ -164,6 +167,7 @@ impl Handler for Client {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        self.shells.push(channel);
         session.channel_success(channel)?;
         session.data(channel, b"ready\r\n".to_vec())
     }
@@ -190,6 +194,9 @@ impl Handler for Client {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        if !self.shells.contains(&channel) {
+            return Ok(());
+        }
         for &b in data {
             if b == b'\r' {
                 let line = String::from_utf8_lossy(&std::mem::take(&mut self.line)).into_owned();

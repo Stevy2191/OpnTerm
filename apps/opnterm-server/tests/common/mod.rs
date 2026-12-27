@@ -4,6 +4,7 @@
 
 pub mod moved;
 pub mod ssh_host;
+pub mod windows;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use opnterm_vault::{KdfParams, VaultHeader, create_server_vault, derive_auth_key};

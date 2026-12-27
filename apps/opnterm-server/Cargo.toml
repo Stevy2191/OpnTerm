@@ -59,6 +59,7 @@ opnterm-metrics = { path = "../../crates/opnterm-metrics" }
 opnterm-vault = { path = "../../crates/opnterm-vault" }
 opnterm-ssh = { path = "../../crates/opnterm-ssh", default-features = false, features = ["client", "ring"] }
 opnterm-telnet = { path = "../../crates/opnterm-telnet" }
+opnterm-winrm = { path = "../../crates/opnterm-winrm" }
 # Network discovery: the app's scanner, type guess and inventory.
 opnterm-scan = { path = "../../crates/opnterm-scan" }
 opnterm-discovery = { path = "../../crates/opnterm-discovery", features = ["scan", "proto"] }
@@ -97,4 +98,6 @@ opnterm-core = { path = "../../crates/opnterm-core" }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json"] }
 # A WebSocket client for the relay tests (tests/relay.rs).
 tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+# A pretend Windows host (tests/common/windows.rs).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 tempfile = "3"

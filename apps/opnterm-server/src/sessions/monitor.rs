@@ -180,10 +180,14 @@ impl Watched {
 }
 
 /// `host` when the server checks it: "Collect metrics" on, in the host or
-/// what its folders and workspace pass down, and SSH or Telnet.
+/// what its folders and workspace pass down, and SSH, Telnet
+/// or PowerShell.
 fn watched(whose: &Whose, host: &Host, w: &OpenedWorkspace) -> Option<Watched> {
     let scope = monitor_scope(host, &w.snap.folders, &w.workspace.defaults);
-    let runs = matches!(host.protocol, Protocol::Ssh | Protocol::Telnet);
+    let runs = matches!(
+        host.protocol,
+        Protocol::Ssh | Protocol::Telnet | Protocol::WinRm
+    );
     (scope.metrics && runs).then(|| Watched {
         whose: whose.clone(),
         host: host.id.0,
@@ -312,12 +316,12 @@ fn sample(host: Uuid, status: HostStatus) -> HostSample {
 /// shutting down.
 async fn check(state: &State, k: &Watched) -> Result<HostSample, Option<String>> {
     let refused = |e: WorkError| Some(e.text());
-    // Telnet has no probe, and with status checks off the server does not
+    // Telnet and PowerShell have no probe, and with status checks off the server does not
     // sign in to an SSH host either: it only checks that the host answers.
     let ready = work::ready(state, &k.whose, k.host)
         .await
         .map_err(refused)?;
-    if k.protocol == Protocol::Telnet || k.scope.status_check_secs.is_none() {
+    if k.protocol != Protocol::Ssh || k.scope.status_check_secs.is_none() {
         let addrs = super::live::route(state, &k.whose, k.host, &ready.target)
             .await
             .map_err(|e| refused(work::refused(e)))?;

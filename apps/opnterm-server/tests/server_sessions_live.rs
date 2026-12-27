@@ -533,6 +533,126 @@ fn a_session_starts_by_host_id() {
 }
 
 #[test]
+fn a_powershell_certificate_comes_back_to_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path(), &[]);
+    let win = windows::Windows::start();
+    let m = moved::Moved::new(&s, &a, me);
+    let host = m.windows(&s, &a, win.port, None);
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!(
+        (st, v["status"].as_str()),
+        (200, Some("host_key_unknown")),
+        "{v}"
+    );
+    assert_eq!(v["algorithm"], "x509-sha256");
+    assert_eq!(
+        (&v["host"], &v["port"], &v["fingerprint"]),
+        (
+            &json!("127.0.0.1"),
+            &json!(win.port),
+            &json!(win.fingerprint)
+        )
+    );
+    // Nothing of the user went to it.
+    assert_eq!(win.requests(), 0);
+    // Trusted: it gets as far as signing in, which this host can't do.
+    m.trust_certificate(&s, &a, win.port, &win.fingerprint);
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!((st, v["status"].as_str()), (200, Some("failed")), "{v}");
+    assert!(!v.to_string().contains("pw-made-up-2"), "{v}");
+    assert!(win.requests() > 0);
+
+    // No files there.
+    let (st, v) = start_host(&s, &a, host, json!({"kind": "files"}));
+    assert_eq!(st, 400, "{v}");
+    assert!(
+        v.to_string()
+            .contains("Files are not available on PowerShell hosts."),
+        "{v}"
+    );
+}
+
+#[test]
+fn a_changed_powershell_certificate_gets_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path(), &[]);
+    let win = windows::Windows::start();
+    let m = moved::Moved::new(&s, &a, me);
+    let host = m.windows(&s, &a, win.port, None);
+    m.trust_certificate(&s, &a, win.port, &"00".repeat(32));
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!(
+        (st, v["status"].as_str()),
+        (200, Some("host_key_changed")),
+        "{v}"
+    );
+    assert_eq!(v["expected"], json!("00".repeat(32)));
+    assert_eq!(v["got"], json!(win.fingerprint));
+    assert_eq!(win.requests(), 0);
+}
+
+#[test]
+fn a_powershell_host_behind_a_jump_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path(), &[]);
+    let win = windows::Windows::start();
+    let sshd = ssh_host::SshHost::start();
+    let m = moved::Moved::new(&s, &a, me);
+    let jump = m.ssh(&s, &a, sshd.port);
+    m.trust(&s, &a, sshd.port, &sshd.fingerprint);
+    let host = m.windows(&s, &a, win.port, Some(jump));
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!(
+        (st, v["status"].as_str(), &v["fingerprint"]),
+        (200, Some("host_key_unknown"), &json!(win.fingerprint)),
+        "{v}"
+    );
+    // The certificate's connection and the session's own ones.
+    m.trust_certificate(&s, &a, win.port, &win.fingerprint);
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!((st, v["status"].as_str()), (200, Some("failed")), "{v}");
+    assert!(win.requests() > 0);
+}
+
+#[test]
+fn powershell_hosts_follow_the_servers_rules() {
+    let win = windows::Windows::start();
+    // A port the admin did not allow.
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path(), &[("OPNTERM_RELAY_PORTS", "22")]);
+    let m = moved::Moved::new(&s, &a, me);
+    let host = m.windows(&s, &a, win.port, None);
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!(
+        (st, v["code"].as_str()),
+        (403, Some("relay_refused")),
+        "{v}"
+    );
+
+    // Opening a terminal waits for an approval.
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path(), &[]);
+    let m = moved::Moved::new(&s, &a, me);
+    let host = m.windows(&s, &a, win.port, None);
+    let rule = Uuid::new_v4();
+    let (st, v) = s.put_auth(
+        &format!("/v1/approvals/rules/{rule}"),
+        &a,
+        &json!({"id": rule, "name": "Prod", "on": true, "kinds": ["terminal"],
+                "scope": {"on": "all"}, "approvers": {"admins": true},
+                "count": 1, "wait_secs": 3600}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!(
+        (st, v["code"].as_str()),
+        (403, Some("approval_needed")),
+        "{v}"
+    );
+}
+
+#[test]
 fn a_new_host_key_comes_back_to_the_app() {
     let dir = tempfile::tempdir().unwrap();
     let (s, a, me) = server(dir.path(), &[]);

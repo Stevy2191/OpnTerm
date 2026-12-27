@@ -151,6 +151,8 @@ fn store_disk_sample(dir: &std::path::Path, user: Uuid, host: Uuid) {
 
 type Runs = Vec<Value>;
 
+const NOT_ON_POWERSHELL: &str = "Schedules and tunnels don't run on PowerShell hosts yet.";
+
 fn make_schedule(s: &Server, a: &str, host: Uuid, snippet: Uuid, minutes: u32) -> (u16, Value) {
     s.post_auth(
         "/v1/server-sessions/schedules",
@@ -281,6 +283,30 @@ fn echoing() -> ssh_host::SshHost {
         Some(x) => (format!("{x}\n"), 0),
         None => (String::new(), 1),
     })
+}
+
+#[test]
+fn a_powershell_host_is_only_checked_for_an_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path());
+    let m = moved::Moved::new(&s, &a, me);
+    let win = windows::Windows::start();
+    let mut h = moved::host(m.ws, "win-01", CoreProtocol::WinRm, "127.0.0.1", win.port);
+    h.settings.metrics = Inheritable::Value(true);
+    let login = moved::login(m.ws, "CORP\\admin", "pw-made-up-2");
+    m.put(&s, &a, login.id.0, &moved::env(m.ws, "credential", &login));
+    h.settings.credential = CredentialChoice::Saved(login.id);
+    let id = m.put_host(&s, &a, &h);
+    let mut v = Value::Null;
+    wait_for("a check of the host", 10, || {
+        v = s.get_auth("/v1/metrics", &a).1;
+        !v["hosts"].as_array().unwrap().is_empty()
+    });
+    let latest = &v["hosts"][0]["latest"];
+    assert_eq!(latest["host"], id.to_string(), "{v}");
+    assert_eq!(latest["status"], json!("Up"), "{v}");
+    assert!(latest["probe"].is_null(), "{v}");
+    assert_eq!(win.requests(), 0);
 }
 
 #[test]
@@ -630,6 +656,10 @@ fn what_a_schedule_takes() {
     // Not on Telnet, on a host or with a snippet that is not there.
     let telnet = m.telnet(&s, &a, 23);
     assert_eq!(make_schedule(&s, &a, telnet, up, 60).0, 400);
+    let windows = m.windows(&s, &a, 5986, None);
+    let (st, v) = make_schedule(&s, &a, windows, up, 60);
+    assert_eq!(st, 400);
+    assert!(v.to_string().contains(NOT_ON_POWERSHELL), "{v}");
     assert_eq!(make_schedule(&s, &a, Uuid::new_v4(), up, 60).0, 404);
     assert_eq!(make_schedule(&s, &a, host, Uuid::new_v4(), 60).0, 404);
     // Nobody is there to fill in a value.
@@ -1075,7 +1105,11 @@ fn tunnel_ports_are_kept_and_published_by_an_admin() {
     let db = json!([{"to_host": "db", "to_port": 5432}]);
     assert_eq!(put(Uuid::new_v4(), db.clone()).0, 404);
     let telnet = m.telnet(&s, &a, 23);
-    assert_eq!(put(telnet, db).0, 400);
+    assert_eq!(put(telnet, db.clone()).0, 400);
+    let windows = m.windows(&s, &a, 5986, None);
+    let (st, v) = put(windows, db);
+    assert_eq!(st, 400);
+    assert!(v.to_string().contains(NOT_ON_POWERSHELL), "{v}");
     // An admin publishes one: it moves to the published range.
     let (st, v) = s.get_auth("/v1/admin/tunnels", &a);
     assert_eq!(st, 200, "{v}");

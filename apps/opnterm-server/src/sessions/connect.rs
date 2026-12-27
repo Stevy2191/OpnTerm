@@ -9,6 +9,7 @@
 //! further than signing in: the [`Target`] (and its zeroizing secrets) is
 //! dropped once the connection is up.
 
+use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,7 +21,8 @@ use opnterm_core::secret::Secret as CoreSecret;
 use opnterm_core::session::{SessionHandle, TermSize};
 use opnterm_proto::server_sessions::{Kind, Protocol, Secret, Size, Target};
 use opnterm_ssh::client::{Prompter, SshAuth, SshClient, SshConnectOptions, SshError};
-use opnterm_ssh::known_hosts::HostKeyStatus;
+use opnterm_ssh::known_hosts::{HostKeyStatus, trusted_key_types};
+use opnterm_winrm::{CERT_ALGORITHM, Dial, WinRmError, WinRmOptions};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 
@@ -33,6 +35,8 @@ const KEEPALIVE_SECS: u32 = 30;
 /// Hops at most (the host and its jump hosts).
 pub const MAX_HOPS: usize = 8;
 const TERM: &str = "xterm-256color";
+/// Said to a Files tab on a PowerShell host.
+pub const NO_FILES: &str = "Files are not available on PowerShell hosts.";
 
 /// Why a host could not be reached, as [`StartResponse`] reports it.
 ///
@@ -63,7 +67,7 @@ pub struct Opened {
     pub ssh: Option<Arc<SshClient>>,
     /// The terminal (terminals).
     pub session: Option<SessionHandle>,
-    /// Jump hosts a Telnet session runs through (SSH connections keep
+    /// Jump hosts a Telnet or PowerShell session runs through (SSH connections keep
     /// theirs themselves): kept open as long as it is.
     pub hops: Vec<Arc<SshClient>>,
 }
@@ -236,6 +240,167 @@ async fn tcp(addrs: &[SocketAddr], name: &str) -> Result<TcpStream, Failure> {
     )))
 }
 
+fn term_size(size: Size) -> TermSize {
+    TermSize {
+        cols: size.cols,
+        rows: size.rows,
+        px_width: 0,
+        px_height: 0,
+    }
+}
+
+/// A connection from the signed-in `hop` on to `next`.
+async fn onward(conn: &SshClient, hop: &Target, next: &Target) -> Result<Stream, Failure> {
+    let origin = SocketAddr::from(([127, 0, 0, 1], 0));
+    match conn
+        .open_direct_tcpip(&next.address, next.port, origin)
+        .await
+    {
+        Ok(ch) => Ok(Box::new(ch)),
+        Err(e) => Err(Failure::Failed(format!(
+            "{} could not connect on to {}: {e:?}",
+            hop.address, next.address
+        ))),
+    }
+}
+
+/// Makes the connections of a PowerShell session, which needs several and
+/// may need more later: always to the addresses checked when it started
+/// (the name is never looked up again), or through its last jump host.
+struct WinRmDial {
+    first: Vec<SocketAddr>,
+    /// The last jump host, its place in messages, and the host.
+    hop: Option<(Arc<SshClient>, String)>,
+    address: String,
+    port: u16,
+}
+
+impl Dial for WinRmDial {
+    fn dial(&self) -> BoxFuture<'static, io::Result<Box<dyn opnterm_winrm::Io>>> {
+        if let Some((conn, hop)) = self.hop.clone() {
+            let (address, port) = (self.address.clone(), self.port);
+            return Box::pin(async move {
+                let origin = SocketAddr::from(([127, 0, 0, 1], 0));
+                match conn.open_direct_tcpip(&address, port, origin).await {
+                    Ok(ch) => Ok(Box::new(ch) as Box<dyn opnterm_winrm::Io>),
+                    Err(e) => Err(io::Error::other(format!(
+                        "{hop} could not connect on to {address}: {e:?}"
+                    ))),
+                }
+            });
+        }
+        let addrs = self.first.clone();
+        Box::pin(async move {
+            let mut last = io::Error::from(io::ErrorKind::HostUnreachable);
+            for a in addrs {
+                match tokio::time::timeout(TCP_TIMEOUT, TcpStream::connect(a)).await {
+                    Ok(Ok(s)) => {
+                        let _ = s.set_nodelay(true);
+                        return Ok(Box::new(s) as Box<dyn opnterm_winrm::Io>);
+                    }
+                    Ok(Err(e)) => last = e,
+                    Err(_) => last = io::ErrorKind::TimedOut.into(),
+                }
+            }
+            Err(last)
+        })
+    }
+}
+
+fn winrm_failure(e: WinRmError) -> Failure {
+    match e {
+        WinRmError::SignIn => Failure::SignIn(e.to_string()),
+        e => Failure::Failed(e.to_string()),
+    }
+}
+
+/// Whether the certificate `got` is the one trusted for `host`.
+fn certificate_ok(host: &Target, got: &str) -> Result<(), Failure> {
+    let known = known(host);
+    let name = host.address.trim().to_lowercase();
+    let saved = known.iter().find(|k| {
+        k.port == host.port && k.algorithm == CERT_ALGORITHM && k.host.trim().to_lowercase() == name
+    });
+    match saved {
+        Some(k) if k.fingerprint_sha256.eq_ignore_ascii_case(got) => Ok(()),
+        Some(k) => Err(Failure::HostKeyChanged {
+            host: host.address.clone(),
+            port: host.port,
+            expected: k.fingerprint_sha256.clone(),
+            got: got.into(),
+        }),
+        None => Err(Failure::HostKeyUnknown {
+            other_key_types: trusted_key_types(&known, &name, host.port),
+            host: name,
+            port: host.port,
+            algorithm: CERT_ALGORITHM.into(),
+            fingerprint: got.into(),
+        }),
+    }
+}
+
+/// [`open`] for a PowerShell host.
+async fn powershell(
+    host: &Target,
+    hops: &[Target],
+    first: &[SocketAddr],
+    kind: Kind,
+    size: Size,
+) -> Result<Opened, Failure> {
+    if kind == Kind::Files {
+        return Err(Failure::Failed(NO_FILES.into()));
+    }
+    let Secret::Password { password } = &host.secret else {
+        return Err(Failure::SignIn(
+            "PowerShell hosts sign in with a password.".into(),
+        ));
+    };
+    let mut via: Option<(Arc<SshClient>, String)> = None;
+    for (i, hop) in hops.iter().enumerate() {
+        let stream: Stream = match (&via, i) {
+            (Some((conn, _)), i) if i > 0 => onward(conn, &hops[i - 1], hop).await?,
+            _ => Box::new(tcp(first, &hop.address).await?),
+        };
+        let conn = ssh(stream, hop).await?;
+        let before = via.take().map(|(c, _)| c).into_iter().collect();
+        via = Some((Arc::new(conn.through(before)), hop.address.clone()));
+    }
+    let address = host.address.trim().to_string();
+    let dial = Arc::new(WinRmDial {
+        first: first.to_vec(),
+        hop: via.clone(),
+        address: address.clone(),
+        port: host.port,
+    });
+    let pin = match host.winrm_http {
+        true => None,
+        false => {
+            let got = opnterm_winrm::certificate(&*dial, &address)
+                .await
+                .map_err(winrm_failure)?;
+            certificate_ok(host, &got)?;
+            Some(got)
+        }
+    };
+    let options = WinRmOptions {
+        address,
+        port: host.port,
+        https: !host.winrm_http,
+        username: host.username.clone(),
+        domain: host.domain.clone(),
+        password: CoreSecret::from(password.as_str()),
+        pin,
+    };
+    let session = opnterm_winrm::open(options, dial, term_size(size))
+        .await
+        .map_err(winrm_failure)?;
+    Ok(Opened {
+        ssh: None,
+        session: Some(session),
+        hops: via.map(|(c, _)| c).into_iter().collect(),
+    })
+}
+
 /// Connects to `target` (through its jump hosts). `first` are the first
 /// hop's addresses, already checked against the relay's policy.
 pub async fn open(
@@ -247,32 +412,20 @@ pub async fn open(
 ) -> Result<Opened, Failure> {
     let mut hops = chain(target);
     let host = hops.pop().expect("a chain holds the host");
+    if host.protocol == Protocol::WinRm {
+        return powershell(&host, &hops, first, kind, size).await;
+    }
     let mut stream: Stream = Box::new(tcp(first, &hops.first().unwrap_or(&host).address).await?);
     let mut via: Vec<Arc<SshClient>> = Vec::new();
     for (i, hop) in hops.iter().enumerate() {
         let conn = ssh(stream, hop).await?;
         let next = hops.get(i + 1).unwrap_or(&host);
-        let origin = SocketAddr::from(([127, 0, 0, 1], 0));
-        let ch = conn
-            .open_direct_tcpip(&next.address, next.port, origin)
-            .await
-            .map_err(|e| {
-                Failure::Failed(format!(
-                    "{} could not connect on to {}: {e:?}",
-                    hop.address, next.address
-                ))
-            })?;
-        stream = Box::new(ch);
+        stream = onward(&conn, hop, next).await?;
         let before = std::mem::take(&mut via);
         via.push(Arc::new(conn.through(before)));
     }
     drop(hops);
-    let term_size = TermSize {
-        cols: size.cols,
-        rows: size.rows,
-        px_width: 0,
-        px_height: 0,
-    };
+    let term_size = term_size(size);
     match host.protocol {
         Protocol::Telnet => {
             drop(host);
@@ -283,9 +436,7 @@ pub async fn open(
                 hops: via,
             })
         }
-        Protocol::WinRm => Err(Failure::Failed(
-            "this server doesn\u{2019}t open PowerShell hosts yet".into(),
-        )),
+        Protocol::WinRm => unreachable!("opened above"),
         Protocol::Ssh => {
             let conn = ssh(stream, &host).await?;
             drop(host);
@@ -340,6 +491,81 @@ mod tests {
         assert_eq!(
             ssh_text("10.0.0.2", &SshError::Io("reset".into())),
             format!("10.0.0.2: {}", SshError::Io("reset".into()))
+        );
+    }
+
+    fn windows(known: &[(&str, &str)]) -> Target {
+        Target {
+            protocol: Protocol::WinRm,
+            port: 5986,
+            secret: Secret::Password {
+                password: "made-up".to_string().into(),
+            },
+            known_hosts: known
+                .iter()
+                .map(|(algorithm, fingerprint)| KnownKey {
+                    host: "WIN-01".into(),
+                    port: 5986,
+                    algorithm: (*algorithm).into(),
+                    fingerprint_sha256: (*fingerprint).into(),
+                })
+                .collect(),
+            ..t("win-01", None)
+        }
+    }
+
+    #[test]
+    fn a_certificate_is_trusted_changed_or_unknown() {
+        let host = windows(&[("ssh-ed25519", "SHA256:x"), ("x509-sha256", "ab")]);
+        assert_eq!(certificate_ok(&host, "ab"), Ok(()));
+        assert!(matches!(
+            certificate_ok(&host, "cd"),
+            Err(Failure::HostKeyChanged { expected, got, .. }) if expected == "ab" && got == "cd"
+        ));
+        let host = windows(&[("ssh-ed25519", "SHA256:x")]);
+        assert!(matches!(
+            certificate_ok(&host, "ab"),
+            Err(Failure::HostKeyUnknown { algorithm, other_key_types, .. })
+                if algorithm == "x509-sha256" && other_key_types == ["ssh-ed25519"]
+        ));
+    }
+
+    /// Every connection goes to the addresses that were checked, whatever
+    /// the host's name leads to by then.
+    #[tokio::test]
+    async fn powershell_never_looks_the_name_up_again() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = count.clone();
+        tokio::spawn(async move {
+            while let Ok((mut c, _)) = l.accept().await {
+                let _ = c.read(&mut [0; 4096]).await;
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let busy = b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let _ = c.write_all(busy).await;
+            }
+        });
+        let mut host = windows(&[]);
+        host.address = "win-01.invalid".into();
+        host.winrm_http = true;
+        for n in 1..=2 {
+            let size = Size { cols: 80, rows: 24 };
+            let e = open(host.clone(), &[addr], Kind::Terminal, size, None).await;
+            assert!(matches!(e, Err(Failure::Failed(_))));
+            assert!(count.load(std::sync::atomic::Ordering::SeqCst) >= n);
+        }
+        // Nothing answers at the checked address: said as such.
+        let size = Size { cols: 80, rows: 24 };
+        let closed = SocketAddr::from(([127, 0, 0, 1], 1));
+        let e = open(host, &[closed], Kind::Terminal, size, None).await;
+        let Err(Failure::Failed(why)) = e else {
+            panic!("it opened");
+        };
+        assert!(
+            why.starts_with("Nothing answered on the HTTP port."),
+            "{why}"
         );
     }
 

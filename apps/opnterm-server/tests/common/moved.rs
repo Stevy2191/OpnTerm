@@ -187,6 +187,23 @@ impl Moved {
         self.put_host(s, at, &h)
     }
 
+    /// A PowerShell host on 127.0.0.1, reached through `jump` if any.
+    pub fn windows(&self, s: &Server, at: &str, port: u16, jump: Option<Uuid>) -> Uuid {
+        let cred = login(self.ws, "CORP\\admin", "pw-made-up-2");
+        self.put(s, at, cred.id.0, &env(self.ws, "credential", &cred));
+        let mut h = host(self.ws, "win-01", Protocol::WinRm, "127.0.0.1", port);
+        h.settings.credential = CredentialChoice::Saved(cred.id);
+        h.settings.jump_host = Inheritable::Value(jump.map(HostId));
+        self.put_host(s, at, &h)
+    }
+
+    /// Trusts a certificate.
+    pub fn trust_certificate(&self, s: &Server, at: &str, port: u16, fingerprint: &str) {
+        let mut k = known(port, fingerprint);
+        k.algorithm = "x509-sha256".into();
+        self.put(s, at, Uuid::new_v4(), &env(self.ws, "known_host", k));
+    }
+
     /// An SSH host on 127.0.0.1 that signs in as [`ssh_host::USER`].
     pub fn ssh(&self, s: &Server, at: &str, port: u16) -> Uuid {
         self.ssh_as(s, at, port, &ops_login(self.ws))

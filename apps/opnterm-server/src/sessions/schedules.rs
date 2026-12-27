@@ -365,6 +365,9 @@ async fn check(state: &State, uid: &str, req: &ScheduleRequest) -> Result<Whose,
     allowed(state, uid).await?;
     req.schedule.check().map_err(AppError::bad_request)?;
     let (whose, _, h) = whose::of_host(state, uid, req.host).await?;
+    if h.protocol == Protocol::WinRm {
+        return Err(AppError::bad_request(super::NOT_ON_POWERSHELL));
+    }
     if h.protocol != Protocol::Ssh {
         return Err(AppError::bad_request("snippets run on SSH hosts"));
     }

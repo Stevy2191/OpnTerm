@@ -40,6 +40,9 @@ const LOG_LEVEL: &str = "hub";
 const LOG_KEEP_SECS: i64 = 90 * 24 * 60 * 60;
 const LOG_KEEP_ROWS: i64 = 10_000;
 const LOG_PAGE: i64 = 200;
+/// Why a schedule or a tunnel is refused on such a host.
+pub(crate) const NOT_ON_POWERSHELL: &str =
+    "Schedules and tunnels don't run on PowerShell hosts yet.";
 
 /// The server's X25519 key pair for server sessions, and the key derived
 /// from it that encrypts data at rest (snippet bodies and output).

@@ -680,6 +680,9 @@ pub async fn start(
         shared_by,
     } = hub::open::target(&state, &user.uid, host, use_).await?;
     let guest = shared_by.is_some();
+    if req.kind == Kind::Files && target.protocol == Protocol::WinRm {
+        return Err(AppError::bad_request(connect::NO_FILES));
+    }
     if req.kind == Kind::Files && target.protocol != Protocol::Ssh {
         return Err(AppError::bad_request("Files need an SSH host (SFTP)"));
     }

@@ -448,6 +448,9 @@ pub async fn put(
         whose_tunnels(&state, &user.uid, host).await?
     } else {
         let (whose, _, h) = whose::of_host(&state, &user.uid, host).await?;
+        if h.protocol == Protocol::WinRm {
+            return Err(AppError::bad_request(super::NOT_ON_POWERSHELL));
+        }
         if h.protocol != Protocol::Ssh {
             return Err(AppError::bad_request("tunnels go through SSH hosts"));
         }
