@@ -64,6 +64,13 @@ pub struct Target {
     /// the modern defaults.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub algorithms: Vec<String>,
+    /// PowerShell hosts: over HTTP instead of HTTPS.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub winrm_http: bool,
+    /// PowerShell hosts: the user's Windows domain, when it has one of its
+    /// own (not written with the name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +78,9 @@ pub struct Target {
 pub enum Protocol {
     Ssh,
     Telnet,
+    /// PowerShell remoting.
+    #[serde(rename = "winrm")]
+    WinRm,
 }
 
 /// A trusted host key, as the apps keep them.

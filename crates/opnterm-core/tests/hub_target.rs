@@ -283,3 +283,69 @@ fn the_server_is_offered_only_what_it_can_run() {
     );
     assert_eq!(got[1].snippets, [(up.id, "Up".into())]);
 }
+
+#[test]
+fn a_powershell_host_carries_its_domain_link_and_certificate() {
+    let w = ws();
+    let (mut h, mut snap) = one(&w);
+    h.protocol = Protocol::WinRm;
+    snap.credentials[0].domain = Some("CORP".into());
+    let mut cert = known("192.0.2.10", 5986, "ab12");
+    cert.algorithm = "x509-sha256".into();
+    snap.known_hosts = vec![cert, known("192.0.2.10", 22, "SHA256:ssh")];
+    let t = target_for(&h, &snap, &w, TargetUse::Session).unwrap();
+    assert_eq!((t.protocol, t.port), (ss::Protocol::WinRm, 5986));
+    assert_eq!(
+        (t.username.as_str(), t.domain.as_deref()),
+        ("ops", Some("CORP"))
+    );
+    assert_eq!(
+        t.secret,
+        ss::Secret::Password {
+            password: "pw-made-up-1".to_string().into()
+        }
+    );
+    assert!(!t.winrm_http);
+    assert_eq!(t.known_hosts.len(), 1);
+    assert_eq!(t.known_hosts[0].algorithm, "x509-sha256");
+
+    h.settings.winrm = WinRmLink::Http;
+    let t = target_for(&h, &snap, &w, TargetUse::Session).unwrap();
+    assert_eq!((t.port, t.winrm_http), (5985, true));
+}
+
+#[test]
+fn a_powershell_host_needs_a_saved_password() {
+    let w = ws();
+    let (mut h, mut snap) = one(&w);
+    h.protocol = Protocol::WinRm;
+    for kind in [
+        CredentialKind::VaultKey {
+            private_key: Secret::from("made up"),
+            passphrase: None,
+        },
+        CredentialKind::Agent {
+            socket: None,
+            key_hint: None,
+        },
+        CredentialKind::AskEveryTime,
+    ] {
+        snap.credentials[0].kind = kind;
+        let e = target_for(&h, &snap, &w, TargetUse::Session).unwrap_err();
+        assert!(e.contains("web"), "{e}");
+    }
+}
+
+#[test]
+fn a_powershell_host_is_no_jump_host() {
+    let w = ws();
+    let (h, mut snap) = one(&w);
+    let mut win = host(&w, "win-01", "192.0.2.20");
+    win.protocol = Protocol::WinRm;
+    win.settings.credential = h.settings.credential.clone();
+    let mut h = h;
+    h.settings.jump_host = Inheritable::Value(Some(win.id));
+    snap.hosts = vec![h.clone(), win];
+    let e = target_for(&h, &snap, &w, TargetUse::Session).unwrap_err();
+    assert!(e.contains("win-01"), "{e}");
+}

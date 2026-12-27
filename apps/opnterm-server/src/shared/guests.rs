@@ -262,6 +262,8 @@ fn shown(h: &Host, w: &OpenedWorkspace, id: Uuid, ws: Uuid, order_key: OrderKey)
         port: h.port,
         order_key,
         settings: HostSettings {
+            // Its port goes with it.
+            winrm: h.settings.winrm,
             device_profile: Inheritable::Value(
                 effective(h, &w.snap, &w.workspace).device_profile.value,
             ),

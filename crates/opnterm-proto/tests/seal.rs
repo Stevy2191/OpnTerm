@@ -19,6 +19,8 @@ fn secrets_stay_out_of_debug_output() {
         },
         known_hosts: vec![],
         jump: None,
+        winrm_http: false,
+        domain: None,
         algorithms: vec![],
     };
     assert!(!format!("{t:?}").contains("hunter2"));

@@ -5,13 +5,14 @@
 //! code, so a host means the same everywhere.
 
 use crate::algorithms::AlgorithmPolicy;
+use crate::forms::FieldError;
 use crate::forward::PortForward;
 use crate::ids::WorkspaceId;
 use crate::inherit::{
     EffectiveSettings, ResolvedCredential, folder_chain, resolve, through_server,
 };
 use crate::jump::{JumpError, JumpHop, jump_chain};
-use crate::model::{CredentialKind, Host, Protocol, Workspace};
+use crate::model::{CredentialKind, Host, Protocol, WinRmLink, Workspace};
 use crate::repo::{KnownHostEntry, WorkspaceSnapshot};
 use opnterm_proto::server_sessions as ss;
 use opnterm_proto::sharing::is_guest_workspace;
@@ -152,6 +153,7 @@ fn sealed_hop(
     let protocol = match host.protocol {
         Protocol::Ssh => ss::Protocol::Ssh,
         Protocol::Telnet => ss::Protocol::Telnet,
+        Protocol::WinRm => ss::Protocol::WinRm,
         p => {
             return Err(format!(
                 "{name} uses {}, which the server doesn\u{2019}t run",
@@ -163,8 +165,8 @@ fn sealed_hop(
         .effective_port()
         .ok_or_else(|| format!("{name} has no port"))?;
     let address = host.address.trim().to_string();
-    let (username, secret) = if protocol == ss::Protocol::Telnet {
-        (String::new(), ss::Secret::None)
+    let (username, domain, secret) = if protocol == ss::Protocol::Telnet {
+        (String::new(), None, ss::Secret::None)
     } else {
         let cred = match &settings.credential.value {
             ResolvedCredential::Saved(c) | ResolvedCredential::Own(c) => c,
@@ -177,6 +179,17 @@ fn sealed_hop(
                 return Err(format!("the saved credential of {name} is missing"));
             }
         };
+        if protocol == ss::Protocol::WinRm
+            && matches!(
+                cred.kind,
+                CredentialKind::VaultKey { .. } | CredentialKind::Agent { .. }
+            )
+        {
+            return Err(format!(
+                "{name} can\u{2019}t sign in with a key: {}",
+                FieldError::PasswordNeeded.message()
+            ));
+        }
         if cred.kind.secret_missing() {
             return Err(format!(
                 "the credential of {name} has no password or key saved"
@@ -207,7 +220,11 @@ fn sealed_hop(
                 ));
             }
         };
-        (cred.username.clone(), secret)
+        let domain = cred
+            .domain
+            .clone()
+            .filter(|d| protocol == ss::Protocol::WinRm && !d.trim().is_empty());
+        (cred.username.clone(), domain, secret)
     };
     let mine: Vec<KnownHostEntry> = known
         .iter()
@@ -222,7 +239,13 @@ fn sealed_hop(
         secret,
         known_hosts: known_keys(&mine),
         jump: jump.map(Box::new),
-        algorithms: algorithm_names(&settings.algorithms.value),
+        // Only SSH has any.
+        algorithms: match protocol {
+            ss::Protocol::WinRm => Vec::new(),
+            _ => algorithm_names(&settings.algorithms.value),
+        },
+        winrm_http: protocol == ss::Protocol::WinRm && host.settings.winrm == WinRmLink::Http,
+        domain,
     })
 }
 

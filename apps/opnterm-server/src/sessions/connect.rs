@@ -283,6 +283,9 @@ pub async fn open(
                 hops: via,
             })
         }
+        Protocol::WinRm => Err(Failure::Failed(
+            "this server doesn\u{2019}t open PowerShell hosts yet".into(),
+        )),
         Protocol::Ssh => {
             let conn = ssh(stream, &host).await?;
             drop(host);
@@ -324,6 +327,8 @@ mod tests {
             }],
             jump: jump.map(Box::new),
             algorithms: vec![],
+            winrm_http: false,
+            domain: None,
         }
     }
 

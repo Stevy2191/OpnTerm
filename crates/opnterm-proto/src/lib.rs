@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 /// 2: items are filed by workspace and sealed with its key (#131).
 /// 3: workspaces can be shared, and are then synced apart from the account.
-pub const API_VERSION: u32 = 3;
+pub const API_VERSION: u32 = 4;
 /// Sent by the client on every /v1 request except GET /v1/info.
 pub const API_VERSION_HEADER: &str = "OpnTerm-Api";
 

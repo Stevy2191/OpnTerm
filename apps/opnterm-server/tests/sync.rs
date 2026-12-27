@@ -359,7 +359,7 @@ fn request_limits() {
     let sent = s
         .client
         .post(format!("{}{ITEMS}", s.base))
-        .header("OpnTerm-Api", "3")
+        .header("OpnTerm-Api", "4")
         .header("Connection", "close")
         .bearer_auth(&at)
         .json(&json!({ "items": big }))
@@ -503,7 +503,7 @@ fn a_page_of_maximum_size_items_stays_under_both_caps() {
     let r = s
         .client
         .get(format!("{}{ITEMS}?since=0", s.base))
-        .header("OpnTerm-Api", "3")
+        .header("OpnTerm-Api", "4")
         .bearer_auth(&at)
         .send()
         .unwrap();
