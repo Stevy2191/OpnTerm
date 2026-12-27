@@ -5929,10 +5929,13 @@ version = "0.8.0"
 dependencies = [
  "alacritty_terminal",
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "getrandom 0.4.3",
  "opnterm-core",
  "psrp-rs",
+ "rand 0.10.4",
+ "rsa",
  "rustls",
  "sha2 0.11.3",
  "tokio",

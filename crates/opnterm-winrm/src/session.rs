@@ -30,6 +30,7 @@ use crate::{BoxFuture, Dial, WinRmError, WinRmOptions};
 
 /// For the host's `prompt` function.
 const PROMPT_LIMIT: Duration = Duration::from_secs(10);
+const KEY_LIMIT: Duration = Duration::from_secs(20);
 const COMPLETE_LIMIT: Duration = Duration::from_secs(3);
 /// For closing the shell on the host.
 const CLOSE_LIMIT: Duration = Duration::from_secs(10);
@@ -347,6 +348,7 @@ impl<T: PsrpTransport + Sync, L: Fn(&PsrpError) -> String + Send + Sync> Back<T,
 
     /// Until there are no more orders, or a script ends the session.
     async fn serve(&mut self, orders: &mut mpsc::UnboundedReceiver<Order>) -> psrp_rs::Result<()> {
+        self.key().await?;
         self.prompt().await?;
         loop {
             let order = match tokio::time::timeout(KEEP_ALIVE, orders.recv()).await {
@@ -383,6 +385,19 @@ impl<T: PsrpTransport + Sync, L: Fn(&PsrpError) -> String + Send + Sync> Back<T,
                 }
             }
         }
+    }
+
+    /// Agrees on the key that passwords are sent with. The library would do
+    /// so at the first password a script asks for, but while a command runs
+    /// it reads only what that command sends, and never sees the answer.
+    async fn key(&mut self) -> psrp_rs::Result<()> {
+        tokio::time::timeout(KEY_LIMIT, self.pool.request_session_key())
+            .await
+            .unwrap_or_else(|_| {
+                Err(PsrpError::Protocol(
+                    "The host did not agree on a key for passwords.".into(),
+                ))
+            })
     }
 
     async fn send(&self, msg: Msg) {

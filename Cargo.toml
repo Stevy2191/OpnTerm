@@ -33,6 +33,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 [profile.dev.package.argon2]
 opt-level = 3
 
+# Making an RSA key, which each PowerShell session does, takes seconds without.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+[profile.dev.package.crypto-primes]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3
+
 # The web client's WebAssembly (apps/opnterm-web/build.sh): small over fast.
 [profile.web]
 inherits = "release"

@@ -87,10 +87,10 @@ impl Calls {
                 let code = arguments.first().and_then(number).unwrap_or(0);
                 seen.exit = Some(code as i32);
             }
-            Some(WRITE_1 | WRITE_LINE_1 | WRITE_LINE_3) => {
+            Some(WRITE_1 | WRITE_LINE_1 | WRITE_LINE_2) => {
                 seen.writes.push_back((text(), String::new()));
             }
-            Some(WRITE_2 | WRITE_LINE_2) => {
+            Some(WRITE_2 | WRITE_LINE_3) => {
                 let colour = |at: usize| arguments.get(at).and_then(number);
                 seen.writes
                     .push_back((text(), escape(colour(0), colour(1))));
@@ -235,5 +235,30 @@ mod tests {
         assert_eq!(escape(Some(1), Some(14)), "\x1b[34;103m");
         assert_eq!(escape(Some(6), Some(2)), "\x1b[33;42m");
         assert_eq!(escape(Some(15), Some(99)), "\x1b[97m");
+    }
+
+    /// As Windows writes the call: the method and the list are objects.
+    fn seen(method: i64, arguments: &str) -> Calls {
+        let data = format!(
+            r#"<Obj RefId="0"><MS><I64 N="ci">1</I64><Obj N="mi" RefId="1"><TN RefId="0"><T>System.Management.Automation.Remoting.RemoteHostMethodId</T><T>System.Enum</T></TN><ToString>x</ToString><I32>{method}</I32></Obj><Obj N="mp" RefId="2"><TN RefId="1"><T>System.Collections.ArrayList</T><T>System.Object</T></TN><LST>{arguments}</LST></Obj></MS></Obj>"#
+        );
+        let calls = Calls::default();
+        calls.add(&PsrpMessage {
+            destination: psrp_rs::message::Destination::Client,
+            message_type: MessageType::PipelineHostCall,
+            rpid: Uuid::nil(),
+            pid: Uuid::nil(),
+            data,
+        });
+        calls
+    }
+
+    #[test]
+    fn the_calls_with_colours_are_known() {
+        let red = "<I32>12</I32><I32>0</I32><S>red</S>";
+        // Write2 and WriteLine3; WriteLine2 has only a text.
+        assert_eq!(seen(14, red).colours("red"), "\x1b[91m");
+        assert_eq!(seen(17, red).colours("red"), "\x1b[91m");
+        assert_eq!(seen(16, "<S>red</S>").colours("red"), "");
     }
 }

@@ -232,6 +232,15 @@ async fn messages_come_once_and_in_colour() {
         assert_eq!(shown.matches("\x1b[91mred\x1b[0m").count(), 1, "{shown:?}");
         let shown = t.run("Write-Host ('pl' + 'ain')").await;
         assert_eq!(shown.matches("\nplain").count(), 1, "{shown:?}");
+        t.close().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a Windows host"]
+async fn errors_come_once() {
+    for target in targets().await {
+        let mut t = Terminal::open(&target).await;
         let shown = t.run("Get-Item C:\\not-there").await;
         has(&shown, "\x1b[31m");
         assert_eq!(
@@ -247,7 +256,7 @@ async fn messages_come_once_and_in_colour() {
 
 #[tokio::test]
 #[ignore = "needs a Windows host"]
-async fn questions_are_answered() {
+async fn a_password_is_answered() {
     for target in targets().await {
         let mut t = Terminal::open(&target).await;
         t.keys("$s = Read-Host -AsSecureString 'Key'; \"<$($s.Length)>\"\r")
@@ -256,18 +265,36 @@ async fn questions_are_answered() {
         t.keys("made-up\r").await;
         let shown = t.wait("<7>").await;
         assert!(!shown.contains("made-up"), "{shown:?}");
-        t.prompt().await;
+        t.close().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a Windows host"]
+async fn a_question_is_answered() {
+    for target in targets().await {
+        let mut t = Terminal::open(&target).await;
         t.keys("$n = Read-Host 'Name'; \"<$n>\"\r").await;
         t.wait("Name: ").await;
         t.keys("é日\r").await;
         t.wait("<é日>").await;
-        t.prompt().await;
-        t.keys("Remove-Item C:\\Windows\\win.ini -WhatIf:$false -Confirm\r")
-            .await;
+        t.close().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a Windows host"]
+async fn a_confirmation_is_answered() {
+    for target in targets().await {
+        let mut t = Terminal::open(&target).await;
+        // A file of its own: a wrong answer would delete it.
+        t.run("$f = (New-TemporaryFile).FullName").await;
+        t.keys("Remove-Item $f -Confirm\r").await;
         t.wait("[N] No").await;
         t.keys("n\r").await;
         t.prompt().await;
-        has(&t.run("Test-Path C:\\Windows\\win.ini").await, "True");
+        has(&t.run("\"<$(Test-Path $f)>\"").await, "<True>");
+        t.run("Remove-Item $f").await;
         t.close().await;
     }
 }

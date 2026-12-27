@@ -5,11 +5,15 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD as BASE64;
 use opnterm_core::session::{CloseReason, SessionEvent, SessionHandle, SessionInput, TermSize};
 use opnterm_winrm::{script, session};
+use psrp_rs::crypto::SessionKey;
 use psrp_rs::fragment::{Reassembler, encode_message};
 use psrp_rs::message::{Destination, MessageType, PsrpMessage};
-use psrp_rs::{PsObject, PsValue, PsrpError, PsrpTransport, Result, to_clixml};
+use psrp_rs::{PsObject, PsValue, PsrpError, PsrpTransport, Result, parse_clixml, to_clixml};
+use rsa::{BoxedUint, Pkcs1v15Encrypt, PublicKey};
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 
@@ -28,12 +32,36 @@ enum Did {
     Stop,
 }
 
+/// What the host's end of a session encrypts passwords with.
+const KEY: [u8; 32] = [7; 32];
+
+/// [`KEY`] for the client that sent this public key (MS-PSRP 2.2.2.3 and 4).
+fn wrapped_key(message: &PsrpMessage) -> String {
+    let values = parse_clixml(&message.data).unwrap();
+    let text = values[0].as_object().unwrap().get("PublicKey").unwrap();
+    let blob = BASE64.decode(text.as_str().unwrap()).unwrap();
+    let exponent = u32::from_le_bytes(blob[16..20].try_into().unwrap());
+    let modulus = BoxedUint::from_le_slice(&blob[20..], 2048).unwrap();
+    let public = PublicKey::new(modulus, BoxedUint::from(exponent)).unwrap();
+    let mut key = public
+        .encrypt(&mut rand::rng(), Pkcs1v15Encrypt, &KEY)
+        .unwrap();
+    key.reverse();
+    let mut wrapped = vec![1, 2, 0, 0, 0x10, 0x66, 0, 0, 0, 0xa4, 0, 0];
+    wrapped.extend(key);
+    BASE64.encode(wrapped)
+}
+
 type Script = dyn Fn(&Fake, Did) + Send + Sync;
 
 /// A host that does what its script says.
 #[derive(Clone)]
 struct Fake {
     inbox: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    /// What belongs to no command: as over WinRM, it can't be read while a
+    /// command runs.
+    aside: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    running: Arc<Mutex<bool>>,
     arrived: Arc<Notify>,
     sent: Arc<Mutex<Vec<PsrpMessage>>>,
     ids: Arc<Mutex<(Uuid, Uuid, u64)>>,
@@ -48,6 +76,8 @@ impl Fake {
     fn new(script: impl Fn(&Fake, Did) + Send + Sync + 'static) -> Self {
         let fake = Self {
             inbox: Arc::default(),
+            aside: Arc::default(),
+            running: Arc::default(),
             arrived: Arc::default(),
             sent: Arc::default(),
             ids: Arc::new(Mutex::new((Uuid::nil(), Uuid::nil(), 1))),
@@ -66,7 +96,10 @@ impl Fake {
             ids.2 += 1;
             *ids
         };
-        let pool = matches!(kind, MessageType::RunspacePoolState);
+        let pool = matches!(
+            kind,
+            MessageType::RunspacePoolState | MessageType::EncryptedSessionKey
+        );
         let message = PsrpMessage {
             destination: Destination::Client,
             message_type: kind,
@@ -75,7 +108,8 @@ impl Fake {
             data: to_clixml(&value),
         };
         let bytes = encode_message(id, &message.encode());
-        self.inbox.lock().unwrap().push_back(bytes);
+        let inbox = if pool { &self.aside } else { &self.inbox };
+        inbox.lock().unwrap().push_back(bytes);
         self.arrived.notify_one();
     }
 
@@ -84,6 +118,7 @@ impl Fake {
     }
 
     fn state(&self, state: i32) {
+        *self.running.lock().unwrap() = false;
         let state = PsObject::new().with("PipelineState", PsValue::I32(state));
         self.send(MessageType::PipelineState, PsValue::Object(state));
     }
@@ -123,7 +158,12 @@ impl Fake {
 impl PsrpTransport for Fake {
     async fn send_fragment(&self, bytes: &[u8]) -> Result<()> {
         self.check()?;
-        self.note(bytes);
+        for message in self.note(bytes) {
+            if message.message_type == MessageType::PublicKey {
+                let key = PsObject::new().with("EncryptedSessionKey", wrapped_key(&message).into());
+                self.send(MessageType::EncryptedSessionKey, PsValue::Object(key));
+            }
+        }
         Ok(())
     }
 
@@ -140,6 +180,7 @@ impl PsrpTransport for Fake {
     async fn execute_pipeline(&mut self, bytes: &[u8], _: Uuid) -> Result<()> {
         self.check()?;
         let message = self.note(bytes).remove(0);
+        *self.running.lock().unwrap() = true;
         {
             let mut ids = self.ids.lock().unwrap();
             (ids.0, ids.1) = (message.rpid, message.pid);
@@ -161,6 +202,11 @@ impl PsrpTransport for Fake {
         loop {
             self.check()?;
             if let Some(bytes) = self.inbox.lock().unwrap().pop_front() {
+                return Ok(bytes);
+            }
+            if !*self.running.lock().unwrap()
+                && let Some(bytes) = self.aside.lock().unwrap().pop_front()
+            {
                 return Ok(bytes);
             }
             self.arrived.notified().await;
@@ -287,8 +333,8 @@ async fn errors_and_messages_are_shown() {
         fake.call(22, vec!["careful".into()]);
         // Write-Host -ForegroundColor Red
         let colours = |f| vec![PsValue::I32(f), PsValue::I32(0), "loud".into()];
-        fake.call(16, colours(12));
-        fake.call(16, colours(7));
+        fake.call(17, colours(12));
+        fake.call(17, colours(7));
         fake.done();
     });
     let mut t = Terminal::open(&fake).await;
@@ -353,7 +399,7 @@ async fn a_scripts_questions_are_answered() {
     t.wait("thanks").await;
 }
 
-/// Neither shown nor sent as it is: it waits for the session's key.
+/// Neither shown nor sent as it is, and the command goes on.
 #[tokio::test]
 async fn passwords_are_neither_shown_nor_sent_in_the_clear() {
     // -AsSecureString without and with a text, and Get-Credential.
@@ -368,10 +414,15 @@ async fn passwords_are_neither_shown_nor_sent_in_the_clear() {
         },
     ];
     for ask in question {
-        let fake = Fake::new(move |fake, did| {
-            if let Did::Start(_) = did {
-                ask(fake);
+        let fake = Fake::new(move |fake, did| match did {
+            Did::Start(_) => ask(fake),
+            Did::Answer(data) => {
+                let sealed = SessionKey::from_bytes(KEY).encrypt_secure_string("made-up");
+                assert!(data.contains(&BASE64.encode(sealed)), "{data}");
+                fake.output("thanks");
+                fake.done();
             }
+            Did::Stop => {}
         });
         let mut t = Terminal::open(&fake).await;
         t.keys("ask\r").await;
@@ -380,20 +431,9 @@ async fn passwords_are_neither_shown_nor_sent_in_the_clear() {
         t.keys("made-up\r").await;
         let shown = t.wait("*******").await;
         assert!(!shown.contains("made-up"));
-        let has_key = || {
-            let sent = fake.sent.lock().unwrap();
-            assert!(sent.iter().all(|m| !m.data.contains("made-up")));
-            sent.iter()
-                .any(|m| m.message_type == MessageType::PublicKey)
-        };
-        let waiting = async {
-            while !has_key() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(20), waiting)
-            .await
-            .expect("no key was exchanged");
+        t.wait("thanks").await;
+        let sent = fake.sent.lock().unwrap();
+        assert!(sent.iter().all(|m| !m.data.contains("made-up")));
     }
 }
 
