@@ -22,6 +22,12 @@ allow = [
     # smoltcp, the WireGuard networks' TCP/IP stack (opnterm-wg).
     "0BSD",
 ]
+# Mozilla's list of trusted certificates, through winrm-rs: a permissive data
+# licence, not code.
+exceptions = [
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+]
 
 [bans]
 multiple-versions = "warn"
