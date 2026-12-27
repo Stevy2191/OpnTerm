@@ -79,6 +79,11 @@ impl Target {
 }
 
 async fn targets() -> Vec<Target> {
+    // CI runs ignored tests too, and has no Windows host.
+    if setting("HOST").is_none() {
+        eprintln!("NOT tested: OPNTERM_WINRM_HOST is not set");
+        return Vec::new();
+    }
     let mut targets = vec![Target {
         https: false,
         pin: None,
