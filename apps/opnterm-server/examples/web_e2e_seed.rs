@@ -287,6 +287,21 @@ async fn main() {
     for h in [&modern, &keyed, &kbd, &telnet, &telnet_via, &tmux] {
         items.push(item(v, ws.0, h.id.0, RecordKind::Host, h));
     }
+    // OPNTERM_SEED_NEWER=1: a host whose type this version doesn't know.
+    if std::env::var_os("OPNTERM_SEED_NEWER").is_some() {
+        let h = host(
+            ws,
+            "from-the-future",
+            Protocol::Ssh,
+            "127.0.0.1",
+            2222,
+            "a6",
+            HostSettings::default(),
+        );
+        let mut json = serde_json::to_value(&h).expect("a host");
+        json["protocol"] = "hologram".into();
+        items.push(item(v, ws.0, h.id.0, RecordKind::Host, &json));
+    }
     let r = push_items(&c, &shared, &PushRequest { items })
         .await
         .expect("the items stored");

@@ -51,7 +51,7 @@ with Browser(1400, 900) as b:
     assert texts(b, ".modal-foot button") == ["Delete…", "Cancel", "Save"], texts(b, ".modal-foot button")
     assert rect(b, ".modal.host-editor")[0] == 900, rect(b, ".modal.host-editor")
     protos = b.js("[...window.__field('Protocol').querySelectorAll('.segment')].map(s => [s.innerText, s.disabled])")
-    assert [p for p, off in protos if not off] == ["SSH", "Telnet"], protos
+    assert [p for p, off in protos if not off] == ["SSH", "Telnet", "PowerShell"], protos
     assert [p for p, off in protos if off] == ["RDP", "VNC", "Serial"], protos
     assert b.js("window.__segval('Protocol')") == "SSH"
     assert b.js("window.__segval('Sign in as')") == "Saved credential"
