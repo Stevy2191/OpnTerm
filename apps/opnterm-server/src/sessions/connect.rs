@@ -339,17 +339,35 @@ fn certificate_ok(host: &Target, got: &str) -> Result<(), Failure> {
     }
 }
 
-/// [`open`] for a PowerShell host.
-async fn powershell(
-    host: &Target,
-    hops: &[Target],
-    first: &[SocketAddr],
-    kind: Kind,
-    size: Size,
-) -> Result<Opened, Failure> {
-    if kind == Kind::Files {
-        return Err(Failure::Failed(NO_FILES.into()));
+/// A PowerShell host that showed the certificate trusted for it; nobody has
+/// signed in to it yet.
+pub struct Ready {
+    options: WinRmOptions,
+    dial: Arc<WinRmDial>,
+}
+
+impl Ready {
+    /// Runs a script in a session of its own (see [`opnterm_winrm::run_script`]).
+    pub async fn run(
+        self,
+        body: &str,
+        values: &std::collections::BTreeMap<String, String>,
+        log: &mut (dyn FnMut(String) + Send),
+        stop: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Option<u32>, WinRmError> {
+        opnterm_winrm::run_script(self.options, self.dial, body, values, log, stop).await
     }
+}
+
+/// Reaches the PowerShell host `target` (through its jump hosts) and checks
+/// its certificate. `first` as for [`open`].
+pub async fn ready(target: Target, first: &[SocketAddr]) -> Result<Ready, Failure> {
+    let mut hops = chain(target);
+    let host = hops.pop().expect("a chain holds the host");
+    reach(&host, &hops, first).await
+}
+
+async fn reach(host: &Target, hops: &[Target], first: &[SocketAddr]) -> Result<Ready, Failure> {
     let Secret::Password { password } = &host.secret else {
         return Err(Failure::SignIn(
             "PowerShell hosts sign in with a password.".into(),
@@ -368,7 +386,7 @@ async fn powershell(
     let address = host.address.trim().to_string();
     let dial = Arc::new(WinRmDial {
         first: first.to_vec(),
-        hop: via.clone(),
+        hop: via,
         address: address.clone(),
         port: host.port,
     });
@@ -391,13 +409,29 @@ async fn powershell(
         password: CoreSecret::from(password.as_str()),
         pin,
     };
+    Ok(Ready { options, dial })
+}
+
+/// [`open`] for a PowerShell host.
+async fn powershell(
+    host: &Target,
+    hops: &[Target],
+    first: &[SocketAddr],
+    kind: Kind,
+    size: Size,
+) -> Result<Opened, Failure> {
+    if kind == Kind::Files {
+        return Err(Failure::Failed(NO_FILES.into()));
+    }
+    let Ready { options, dial } = reach(host, hops, first).await?;
+    let hops = dial.hop.iter().map(|(c, _)| c.clone()).collect();
     let session = opnterm_winrm::open(options, dial, term_size(size))
         .await
         .map_err(winrm_failure)?;
     Ok(Opened {
         ssh: None,
         session: Some(session),
-        hops: via.map(|(c, _)| c).into_iter().collect(),
+        hops,
     })
 }
 

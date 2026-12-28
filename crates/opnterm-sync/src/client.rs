@@ -37,7 +37,8 @@ fn to_value<B: Serialize>(b: &B) -> Result<Value, SyncError> {
 /// Turns a non-success answer into an error. Gateway errors without an API
 /// error body (a proxy in front of a stopped server) count as network
 /// errors.
-fn error_of(status: u16, body: Value) -> SyncError {
+/// The error an answer with `status` and `body` says.
+pub fn error_of(status: u16, body: Value) -> SyncError {
     match serde_json::from_value::<ApiError>(body) {
         Ok(e) => SyncError::Api(e),
         Err(_) if matches!(status, 502..=504) => {

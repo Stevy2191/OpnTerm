@@ -18,6 +18,7 @@ pub mod live;
 pub mod monitor;
 pub mod schedules;
 mod screen;
+pub mod scripts;
 pub mod tunnels;
 pub(crate) mod whose;
 mod work;

@@ -57,7 +57,7 @@ pub use admin_recovery::{
     admin_recovery_enable, admin_recovery_notice, admin_recovery_prepare, enroll_admin_recovery,
     request_admin_recovery,
 };
-pub use client::ServerClient;
+pub use client::{ServerClient, error_of};
 #[cfg(feature = "store")]
 pub use engine::{AccountStore, SharedStore};
 pub use engine::{

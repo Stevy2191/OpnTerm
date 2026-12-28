@@ -26,11 +26,12 @@ use opnterm_web_core::core::model::{Host, Protocol};
 use opnterm_web_core::core::output_name::{NameVars, expand};
 use opnterm_web_core::core::scripts::{self, HOST_SCRIPT_WARNING, Script};
 use opnterm_web_core::dest::DestFile;
-use opnterm_web_core::run::ScriptEnd;
 use opnterm_web_core::run::device::{DeviceFile, DeviceHost};
+use opnterm_web_core::run::host::PlanError;
 use opnterm_web_core::run::run_history::{
     DEFAULT_PARALLEL, LocalHistory, RunEntry, RunKind, RunTarget, TargetState, duration_text,
 };
+use opnterm_web_core::run::{ScriptEnd, runs_on, runs_on_text};
 use opnterm_web_core::script::{Stop, run_device_script, run_host_script};
 use opnterm_web_core::transfer::save_bytes;
 use uuid::Uuid;
@@ -62,6 +63,9 @@ struct Live {
     sudo: bool,
     sudo_password: Option<Zeroizing<String>>,
     parallel: usize,
+    /// The approved requests of its PowerShell hosts (#110): the server
+    /// wants them, and uses them up.
+    approvals: HashMap<HostId, Uuid>,
     stop: Stop,
     /// Where each host's files (device scripts) or output (host scripts)
     /// are saved (#21).
@@ -230,15 +234,6 @@ pub(crate) async fn forget(user: Uuid) {
     crate::run_book::forget();
 }
 
-/// Whether a script of this kind runs on `host`.
-fn runs_on(on_host: bool, host: &Host) -> bool {
-    match host.protocol {
-        Protocol::Ssh => true,
-        Protocol::Telnet => !on_host,
-        _ => false,
-    }
-}
-
 /// Starts a run; its id.
 fn start(ctx: Ctx, live: Live) -> Uuid {
     let names: Vec<(HostId, String)> = live
@@ -304,6 +299,7 @@ pub(crate) fn start_built_in(
         sudo: false,
         sudo_password: None,
         parallel: DEFAULT_PARALLEL,
+        approvals: HashMap::new(),
         stop: Stop::default(),
         save,
     };
@@ -431,14 +427,16 @@ fn start_host(ctx: Ctx, id: Uuid, index: usize, live: Rc<Live>) {
             );
         }
     };
-    if !runs_on(live.script.kind.on_host(), &h) {
-        let why = if live.script.kind.on_host() {
-            "Host scripts run on SSH hosts."
-        } else {
-            "Device scripts run on SSH and Telnet hosts."
-        };
-        return host_done(ctx, id, index, ScriptEnd::Failed(why.into()));
+    let kind = live.script.kind;
+    if !runs_on(kind, h.protocol) {
+        let why = runs_on_text(kind).into();
+        return host_done(ctx, id, index, ScriptEnd::Failed(why));
     }
+    if live.sudo && h.protocol == Protocol::WinRm {
+        let why = PlanError::SudoOnWindows.to_string();
+        return host_done(ctx, id, index, ScriptEnd::Failed(why));
+    }
+    let approval = live.approvals.get(&host).copied();
     let sudo = if live.sudo {
         match h
             .settings
@@ -500,6 +498,7 @@ fn start_host(ctx: Ctx, id: Uuid, index: usize, live: Rc<Live>) {
                 &live.values,
                 sudo.as_ref(),
                 &run_id,
+                approval,
                 &mut log,
                 &live.stop,
             )
@@ -729,12 +728,11 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
         let Some(s) = current() else {
             return Vec::new();
         };
-        let on_host = s.kind.on_host();
         ctx.with_ws_tracked(|w| {
             let mut hosts: Vec<Host> = w
                 .hosts
                 .iter()
-                .filter(|h| runs_on(on_host, h))
+                .filter(|h| runs_on(s.kind, h.protocol))
                 .cloned()
                 .collect();
             hosts.sort_by_key(|h| h.name.to_lowercase());
@@ -766,6 +764,7 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
                 .iter()
                 .filter(|h| {
                     c.contains(&h.id)
+                        && h.protocol != Protocol::WinRm
                         && opnterm_web_core::core::inherit::sudo_password_in(h, &w.folders)
                             .is_none()
                 })
@@ -841,6 +840,11 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
                     return;
                 }
             };
+            let (approvals, approved) = crate::approvals::by_host(approved, |h| {
+                ctx.with_workspace(ws, |w| w.host(h).map(|h| h.protocol))
+                    .flatten()
+                    == Some(Protocol::WinRm)
+            });
             crate::approvals::ran(ctx, approved);
             let id = start(
                 ctx,
@@ -852,6 +856,7 @@ fn NewRun(on_started: impl Fn(Uuid) + Copy + Send + Sync + 'static) -> impl Into
                     sudo: with_sudo,
                     sudo_password: (with_sudo && !typed.is_empty()).then(|| Zeroizing::new(typed)),
                     parallel: parallel.get_untracked(),
+                    approvals,
                     stop: Stop::default(),
                     save: destination.map_or(RunSave::WithRun, RunSave::One),
                 },

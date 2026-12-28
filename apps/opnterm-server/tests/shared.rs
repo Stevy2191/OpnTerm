@@ -1056,6 +1056,12 @@ fn one_shared_host_is_used_through_the_server_only() {
     assert_eq!((st, &v["status"]), (200, &json!("started")), "{v}");
     assert_eq!(v["session"]["host"], json!(guest));
     assert_eq!((w.running(ben), w.running(ann)), (1, 0));
+    // But no scripts of his on it.
+    let script = json!({"host": guest, "body": "Get-Date"});
+    let (st, v) =
+        w.s.post_auth("/v1/server-sessions/script", &ben.at, &script);
+    assert_eq!(st, 403, "{v}");
+    assert!(v.to_string().contains("shared with you"), "{v}");
 
     // It follows the original.
     let mut h = common::moved::host(

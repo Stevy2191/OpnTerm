@@ -27,8 +27,8 @@ use opnterm_core::hub_target::TargetUse;
 use opnterm_core::session::{CloseReason, SessionEvent, SessionInput, TermSize};
 use opnterm_core::terminal_behaviour::connection_lost;
 use opnterm_proto::server_sessions::{
-    Kind, Notice, Protocol, Running as RunningInfo, RunningList, Size, StartRequest, StartResponse,
-    Target,
+    Kind, Notice, Protocol, Running as RunningInfo, RunningList, SCRIPTS_PER_USER, Size,
+    StartRequest, StartResponse, Target,
 };
 use opnterm_proto::{Empty, ErrorCode};
 use opnterm_ssh::client::SshClient;
@@ -238,8 +238,61 @@ impl Drop for Viewer {
     }
 }
 
+/// A script running for the web page ([`super::scripts`]).
+pub struct Script {
+    user: String,
+    workspace: Uuid,
+    /// Turns true when it is to stop.
+    stop: watch::Sender<bool>,
+    why: OnceLock<String>,
+}
+
+impl Script {
+    /// Asks it to stop (the first reason wins).
+    pub fn end(&self, why: &str) {
+        let _ = self.why.set(why.into());
+        self.stop.send_replace(true);
+    }
+
+    pub fn stop(&self) -> watch::Receiver<bool> {
+        self.stop.subscribe()
+    }
+
+    /// Why it was asked to stop.
+    pub fn why(&self) -> String {
+        self.why.get().cloned().unwrap_or_else(|| "stopped".into())
+    }
+}
+
+/// A script's place among those running; given back when dropped.
+pub struct ScriptPlace {
+    state: State,
+    id: Uuid,
+    pub script: Arc<Script>,
+}
+
+impl ScriptPlace {
+    /// Takes one for `user`, on a host of `workspace`, while there is room.
+    pub fn take(state: &State, user: &str, workspace: Uuid) -> Option<ScriptPlace> {
+        let id = Uuid::new_v4();
+        let script = state.live.add_script(id, user, workspace)?;
+        Some(ScriptPlace {
+            state: state.clone(),
+            id,
+            script,
+        })
+    }
+}
+
+impl Drop for ScriptPlace {
+    fn drop(&mut self) {
+        lock(&self.state.live.inner).scripts.remove(&self.id);
+    }
+}
+
 #[derive(Default)]
 struct Inner {
+    scripts: HashMap<Uuid, Arc<Script>>,
     running: HashMap<Uuid, Arc<Running>>,
     /// Starts under way, per account (they count against the limits).
     starting: HashMap<String, usize>,
@@ -322,6 +375,25 @@ impl Live {
         })
     }
 
+    pub(super) fn add_script(&self, id: Uuid, user: &str, workspace: Uuid) -> Option<Arc<Script>> {
+        let mut i = lock(&self.inner);
+        if i.scripts.values().filter(|s| s.user == user).count() >= SCRIPTS_PER_USER {
+            return None;
+        }
+        let script = Arc::new(Script {
+            user: user.into(),
+            workspace,
+            stop: watch::channel(false).0,
+            why: OnceLock::new(),
+        });
+        i.scripts.insert(id, script.clone());
+        Some(script)
+    }
+
+    fn scripts(&self) -> Vec<Arc<Script>> {
+        lock(&self.inner).scripts.values().cloned().collect()
+    }
+
     fn insert(&self, r: Arc<Running>) {
         lock(&self.inner).running.insert(r.id, r);
     }
@@ -364,6 +436,9 @@ impl Live {
         for r in self.all().into_iter().filter(|r| r.user == user) {
             r.end(reason);
         }
+        for s in self.scripts().iter().filter(|s| s.user == user) {
+            s.end(reason);
+        }
     }
 
     /// Ends the sessions on hosts of workspace `ws`: `user`'s, or everyone's.
@@ -371,6 +446,11 @@ impl Live {
         for r in self.all() {
             if r.workspace == ws && user.is_none_or(|u| r.user == u) {
                 r.end(reason);
+            }
+        }
+        for s in self.scripts() {
+            if s.workspace == ws && user.is_none_or(|u| s.user == u) {
+                s.end(reason);
             }
         }
     }
@@ -389,6 +469,9 @@ impl Live {
         for r in self.all() {
             r.end(reason);
         }
+        for s in self.scripts() {
+            s.end(reason);
+        }
     }
 
     /// Ends every session and waits (a few seconds at most) until they
@@ -396,7 +479,7 @@ impl Live {
     pub async fn end_all(&self, reason: &str) {
         self.end_every(reason);
         let deadline = tokio::time::Instant::now() + END_GRACE + Duration::from_secs(1);
-        while self.len() > 0 && tokio::time::Instant::now() < deadline {
+        while self.len() + self.scripts().len() > 0 && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
@@ -441,7 +524,8 @@ impl Live {
 pub async fn sweep(state: &State) {
     state.live.sweep_idle(now());
     let running = state.live.all();
-    if running.is_empty() {
+    let scripts = state.live.scripts();
+    if running.is_empty() && scripts.is_empty() {
         return;
     }
     let allowed = state
@@ -460,6 +544,11 @@ pub async fn sweep(state: &State) {
     for r in running {
         if !users.contains(&r.user) {
             r.end("the account was disabled");
+        }
+    }
+    for s in scripts {
+        if !users.contains(&s.user) {
+            s.end("the account was disabled");
         }
     }
 }
@@ -593,7 +682,7 @@ impl From<Failure> for StartResponse {
     }
 }
 
-fn failure_note(f: &Failure) -> String {
+pub(super) fn failure_note(f: &Failure) -> String {
     match f {
         Failure::HostKeyUnknown { .. } => "host key not trusted yet".into(),
         Failure::HostKeyChanged { .. } => "host key changed".into(),
@@ -952,6 +1041,30 @@ mod tests {
         r.end("one");
         r.end("two");
         assert_eq!(r.stop.borrow().as_deref(), Some("one"));
+    }
+
+    #[test]
+    fn scripts_are_counted_and_end_with_the_sessions() {
+        let live = Live::new(cfg(1, 1));
+        let (one, two) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mine: Vec<_> = (0..SCRIPTS_PER_USER)
+            .map(|_| live.add_script(Uuid::new_v4(), "a", one).unwrap())
+            .collect();
+        assert!(live.add_script(Uuid::new_v4(), "a", one).is_none());
+        // They take none of the places for sessions.
+        assert!(live.reserve("a").is_ok());
+        let b = live.add_script(Uuid::new_v4(), "b", two).unwrap();
+        let ended = |s: &Script| *s.stop.borrow();
+
+        live.end_workspace(Some("b"), one, "another workspace");
+        assert!(!ended(&b));
+        live.end_user("a", "gone");
+        assert!(mine.iter().all(|s| ended(s) && s.why() == "gone"));
+        assert!(!ended(&b));
+        live.end_workspace(None, two, "deleted");
+        assert!(ended(&b));
+        live.end_every("later");
+        assert_eq!(b.why(), "deleted", "the first reason wins");
     }
 
     #[test]

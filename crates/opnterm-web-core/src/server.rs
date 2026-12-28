@@ -14,12 +14,14 @@ use std::rc::Rc;
 
 use futures::StreamExt;
 use futures::channel::mpsc;
+use futures::future::{Either, select};
 use opnterm_core::hub_target::SERVER_ONLY;
 use opnterm_core::model::Protocol;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::session::{CloseReason, TermSize};
 use opnterm_proto::server_sessions::{
-    Control, Kind, Notice, Purpose, Running, RunningList, Size, TicketRequest, close,
+    Control, Kind, Notice, Purpose, Running, RunningList, ScriptEnd, ScriptLine, ScriptRequest,
+    Size, StartResponse, TicketRequest, close,
 };
 use opnterm_proto::{ErrorCode, paths};
 use opnterm_ssh::auth::SshError;
@@ -33,6 +35,7 @@ use wasm_bindgen::prelude::*;
 use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket};
 
 use crate::connect::ConnectPlan;
+use crate::lines::Lines;
 use crate::relay::{CloseNote, ws_url};
 use crate::session::{Ask, ChangedKey, Event, Input, Net, Session, SftpConn, ssh_error};
 
@@ -95,6 +98,176 @@ fn hop_name(plan: &ConnectPlan, host: &str, port: u16) -> String {
         .map_or_else(|| host.to_string(), |h| h.name.clone())
 }
 
+/// Why the server has no key to connect with after asking.
+enum NotTrusted {
+    /// The person said no.
+    No(String),
+    Unavailable(String),
+}
+
+/// Asks about a host key the server saw for the first time, and saves and
+/// syncs it: the server reads the trusted keys from the workspace. `asked`:
+/// it was already, and asking again would not help.
+async fn trust(
+    plan: &ConnectPlan,
+    ask: &Rc<dyn Ask>,
+    status: HostKeyStatus,
+    asked: bool,
+) -> Result<(), NotTrusted> {
+    let HostKeyStatus::Unknown {
+        host,
+        port,
+        algorithm,
+        fingerprint,
+        ..
+    } = &status
+    else {
+        return Ok(());
+    };
+    let name = hop_name(plan, host, *port);
+    let entry = KnownHostEntry {
+        host: host.clone(),
+        port: *port,
+        algorithm: algorithm.clone(),
+        fingerprint_sha256: fingerprint.clone(),
+    };
+    if asked || !ask.host_key(&name, status).await {
+        return Err(NotTrusted::No(ssh_error(&name, SshError::HostKeyRejected)));
+    }
+    save_trusted(ask, entry).await
+}
+
+/// Asks whether to replace a changed key (its host, port, the saved one and
+/// the new one), as [`trust`] does for a new one.
+async fn replace(
+    plan: &ConnectPlan,
+    ask: &Rc<dyn Ask>,
+    (host, port, expected, got): (String, u16, String, String),
+    asked: bool,
+) -> Result<(), NotTrusted> {
+    let name = hop_name(plan, &host, port);
+    let Some(changed) = changed_key(plan, &host, port, &expected, &got) else {
+        return Err(NotTrusted::Unavailable(format!(
+            "the host key of {name} changed"
+        )));
+    };
+    let entry = KnownHostEntry {
+        host: changed.host.clone(),
+        port,
+        algorithm: changed.algorithm.clone(),
+        fingerprint_sha256: got,
+    };
+    if asked || !ask.host_key_changed(&name, changed).await {
+        return Err(NotTrusted::No(ssh_error(&name, SshError::HostKeyRejected)));
+    }
+    save_trusted(ask, entry).await
+}
+
+async fn save_trusted(ask: &Rc<dyn Ask>, entry: KnownHostEntry) -> Result<(), NotTrusted> {
+    ask.save_trusted(entry).await.map_err(|e| {
+        NotTrusted::Unavailable(format!("the host key you trusted was not saved: {e}"))
+    })
+}
+
+/// How long the server may be silent: it sends an empty line every 15
+/// seconds.
+const SILENCE_MS: u32 = 60_000;
+
+/// Runs a script on `plan`'s PowerShell host, through the server: `body`
+/// with its `values`. A certificate is asked about as by [`start`]. Its exit
+/// status, or why it did not end. Dropping the future stops the script.
+pub async fn run_script(
+    net: &Net,
+    plan: &ConnectPlan,
+    ask: &Rc<dyn Ask>,
+    req: &ScriptRequest,
+    log: &mut dyn FnMut(String),
+) -> Result<u32, String> {
+    if !ask.send_changes().await {
+        // It would connect with the old address or login.
+        return Err(
+            "The server doesn\u{2019}t have this browser\u{2019}s latest changes yet.".into(),
+        );
+    }
+    let (mut asked, mut replaced) = (false, false);
+    loop {
+        let refused = match script_once(net, req, log).await? {
+            Ok(status) => return Ok(status),
+            Err(refused) => refused,
+        };
+        let settled = match refused {
+            StartResponse::HostKeyUnknown {
+                host,
+                port,
+                algorithm,
+                fingerprint,
+                other_key_types,
+            } => {
+                let status = HostKeyStatus::Unknown {
+                    host,
+                    port,
+                    algorithm,
+                    fingerprint,
+                    other_key_types,
+                };
+                trust(plan, ask, status, std::mem::replace(&mut asked, true)).await
+            }
+            StartResponse::HostKeyChanged {
+                host,
+                port,
+                expected,
+                got,
+            } => {
+                let changed = (host, port, expected, got);
+                replace(plan, ask, changed, std::mem::replace(&mut replaced, true)).await
+            }
+            StartResponse::Failed { message } => return Err(message),
+            StartResponse::Started { .. } => return Err("an unexpected answer".into()),
+        };
+        settled.map_err(|(NotTrusted::No(e) | NotTrusted::Unavailable(e))| e)?;
+    }
+}
+
+/// One try of [`run_script`]: the script's exit status, or what the server
+/// says a session's start would.
+async fn script_once(
+    net: &Net,
+    req: &ScriptRequest,
+    log: &mut dyn FnMut(String),
+) -> Result<Result<u32, StartResponse>, String> {
+    let access = opnterm_sync::fresh_access(&net.client, &net.shared)
+        .await
+        .map_err(|e| e.user_message())?;
+    let mut answer =
+        crate::fetch::post_streaming(paths::SERVER_SESSIONS_SCRIPT, req, access.expose())
+            .await
+            .map_err(|e| e.user_message())?;
+    let mut lines = Lines::default();
+    let lost = || "The connection to the server was lost. The script was stopped.".to_string();
+    loop {
+        let wait = crate::browser::sleep_ms(SILENCE_MS);
+        let piece = match select(Box::pin(answer.next()), Box::pin(wait)).await {
+            Either::Left((Ok(piece), _)) => piece,
+            _ => return Err(lost()),
+        };
+        let (got, over) = match piece {
+            Some(piece) => (lines.feed(&piece)?, false),
+            None => (lines.finish()?, true),
+        };
+        for line in got {
+            match line {
+                ScriptLine::Out(text) => log(text),
+                ScriptLine::End(ScriptEnd::Status(status)) => return Ok(Ok(status)),
+                ScriptLine::End(ScriptEnd::Error(why)) => return Err(why),
+                ScriptLine::Refused(refused) => return Ok(Err(refused)),
+            }
+        }
+        if over {
+            return Err(lost());
+        }
+    }
+}
+
 /// Starts a session of `kind` on the server for `plan`'s host, which the
 /// server reads from the workspace it was handed (#131). A host key the
 /// server saw for the first time is asked about here, as when connecting
@@ -150,26 +323,11 @@ pub async fn start(
                 expected,
                 got,
             }) if plan.protocol == Protocol::WinRm && !plan.server_only => {
-                let name = hop_name(plan, &host, port);
-                let Some(changed) = changed_key(plan, &host, port, &expected, &got) else {
-                    return Ok(StartOutcome::Unavailable(format!(
-                        "the host key of {name} changed"
-                    )));
-                };
-                let entry = KnownHostEntry {
-                    host: changed.host.clone(),
-                    port,
-                    algorithm: changed.algorithm.clone(),
-                    fingerprint_sha256: got,
-                };
-                if replaced || !ask.host_key_changed(&name, changed).await {
-                    return Err(ssh_error(&name, SshError::HostKeyRejected));
-                }
-                replaced = true;
-                if let Err(e) = ask.save_trusted(entry).await {
-                    return Ok(StartOutcome::Unavailable(format!(
-                        "the host key you trusted was not saved: {e}"
-                    )));
+                let changed = (host, port, expected, got);
+                match replace(plan, ask, changed, replaced).await {
+                    Ok(()) => replaced = true,
+                    Err(NotTrusted::No(e)) => return Err(e),
+                    Err(NotTrusted::Unavailable(e)) => return Ok(StartOutcome::Unavailable(e)),
                 }
             }
             // Connecting from the page asks whether to replace the key.
@@ -186,32 +344,17 @@ pub async fn start(
                 fingerprint,
                 other_key_types,
             }) => {
-                let name = hop_name(plan, &host, port);
-                if asked {
-                    return Err(ssh_error(&name, SshError::HostKeyRejected));
-                }
-                asked = true;
                 let status = HostKeyStatus::Unknown {
-                    host: host.clone(),
-                    port,
-                    algorithm: algorithm.clone(),
-                    fingerprint: fingerprint.clone(),
-                    other_key_types,
-                };
-                if !ask.host_key(&name, status).await {
-                    return Err(ssh_error(&name, SshError::HostKeyRejected));
-                }
-                let entry = KnownHostEntry {
                     host,
                     port,
                     algorithm,
-                    fingerprint_sha256: fingerprint,
+                    fingerprint,
+                    other_key_types,
                 };
-                // The server reads the trusted keys from the workspace.
-                if let Err(e) = ask.save_trusted(entry).await {
-                    return Ok(StartOutcome::Unavailable(format!(
-                        "the host key you trusted was not saved: {e}"
-                    )));
+                match trust(plan, ask, status, asked).await {
+                    Ok(()) => asked = true,
+                    Err(NotTrusted::No(e)) => return Err(e),
+                    Err(NotTrusted::Unavailable(e)) => return Ok(StartOutcome::Unavailable(e)),
                 }
             }
         }

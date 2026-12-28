@@ -228,6 +228,64 @@ pub enum StartResponse {
     },
 }
 
+/// The longest script [`ScriptRequest`] takes, in bytes.
+pub const SCRIPT_MAX: usize = 256 * 1024;
+/// The most bytes of all its values together, with their names.
+pub const SCRIPT_VALUES_MAX: usize = 64 * 1024;
+/// Scripts an account may have running at once.
+pub const SCRIPTS_PER_USER: usize = 32;
+
+/// `POST /v1/server-sessions/script`: runs a script on a PowerShell host of a
+/// workspace the server was handed, for the web page. The answer is one
+/// [`ScriptLine`] a line, as they come, with empty lines in between so that a
+/// proxy keeps it open. Closing the request stops the script.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptRequest {
+    pub host: Uuid,
+    /// The script, ready to run.
+    pub body: String,
+    /// What its `param()` block gets.
+    #[serde(default)]
+    pub values: std::collections::BTreeMap<String, String>,
+    /// An approved request (#110), when an approval rule holds running
+    /// scripts on this host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Uuid>,
+}
+
+impl std::fmt::Debug for ScriptRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ScriptRequest")
+            .field("host", &self.host)
+            .field("body", &"<redacted>")
+            .field("values", &"<redacted>")
+            .field("approval", &self.approval)
+            .finish()
+    }
+}
+
+/// One line of the answer to a [`ScriptRequest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptLine {
+    /// Output.
+    Out(String),
+    /// It is over. Last.
+    End(ScriptEnd),
+    /// It never ran: what a session's start would say (a certificate to
+    /// check, or why it failed). The only line.
+    Refused(StartResponse),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptEnd {
+    /// Its exit status.
+    Status(u32),
+    /// Why it stopped before its end.
+    Error(String),
+}
+
 /// A session running on the server.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Running {

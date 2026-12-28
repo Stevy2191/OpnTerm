@@ -655,6 +655,28 @@ pub(crate) fn cancel_mine(ctx: Ctx, id: Uuid) {
     });
 }
 
+/// Those of the approved requests `ids` that are for a host the server acts
+/// on (`server`), by host, and the rest.
+pub(crate) fn by_host(
+    ids: Vec<Uuid>,
+    server: impl Fn(HostId) -> bool,
+) -> (HashMap<HostId, Uuid>, Vec<Uuid>) {
+    let mut there = HashMap::new();
+    let mut rest = Vec::new();
+    for id in ids {
+        let host = inbox()
+            .with_untracked(|i| i.get(id).and_then(|r| r.host))
+            .map(HostId);
+        match host.filter(|h| server(*h)) {
+            Some(h) => {
+                there.insert(h, id);
+            }
+            None => rest.push(id),
+        }
+    }
+    (there, rest)
+}
+
 /// Says the approved requests `ids` ran (a request the server already
 /// took stays as it is).
 pub(crate) fn ran(ctx: Ctx, ids: Vec<Uuid>) {

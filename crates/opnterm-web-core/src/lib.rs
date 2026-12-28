@@ -62,6 +62,8 @@ mod hub_move_tests;
 pub mod import;
 pub mod join;
 pub mod keys;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod lines;
 pub mod lock;
 pub mod look;
 pub mod metrics;

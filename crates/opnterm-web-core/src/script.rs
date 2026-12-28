@@ -13,11 +13,15 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use futures::future::{Either, select};
+use opnterm_core::model::Protocol;
 use opnterm_core::scripts::Script;
 use opnterm_core::session::TermSize;
+use opnterm_proto::server_sessions::ScriptRequest;
 use opnterm_run::ScriptEnd;
 use opnterm_run::device::{DeviceHost, DeviceRun, DeviceStep};
-use opnterm_run::host::{HostOs, HostOutput, SudoPassword, cancel_command, plan, sudo_refused};
+use opnterm_run::host::{
+    HostOs, HostOutput, SudoPassword, cancel_command, plan, sudo_refused, winrm_plan,
+};
 use opnterm_ssh::sftp::Remote;
 use russh::ChannelMsg;
 
@@ -59,7 +63,8 @@ async fn or_stop<T>(fut: impl std::future::Future<Output = T>, stop: &Stop) -> O
     }
 }
 
-/// Runs a host script on the SSH host of `plan`.
+/// Runs a host script on the host of `plan`: an SSH host, or a PowerShell
+/// host through the server, which `approval` is for (#110).
 #[allow(clippy::too_many_arguments)]
 pub async fn run_host_script(
     net: &Net,
@@ -69,11 +74,30 @@ pub async fn run_host_script(
     values: &BTreeMap<String, String>,
     sudo: Option<&SudoPassword>,
     run_id: &str,
+    approval: Option<uuid::Uuid>,
     log: &mut dyn FnMut(String),
     stop: &Stop,
 ) -> ScriptEnd {
-    if plan_.protocol != opnterm_core::model::Protocol::Ssh {
-        return ScriptEnd::Failed("Host scripts run on SSH hosts.".into());
+    if !opnterm_run::runs_on(script.kind, plan_.protocol) {
+        return ScriptEnd::Failed(opnterm_run::runs_on_text(script.kind).into());
+    }
+    if plan_.protocol == Protocol::WinRm {
+        let (body, values) = match winrm_plan(script, values, sudo.is_some()) {
+            Ok(p) => p,
+            Err(e) => return ScriptEnd::Failed(e.to_string()),
+        };
+        let req = ScriptRequest {
+            host: plan_.host.0,
+            body,
+            values,
+            approval,
+        };
+        let ran = crate::server::run_script(net, plan_, &ask, &req, log);
+        return match or_stop(ran, stop).await {
+            None => ScriptEnd::Cancelled,
+            Some(Ok(status)) => ScriptEnd::Exited(Some(status)),
+            Some(Err(e)) => ScriptEnd::Failed(e),
+        };
     }
     let conn = match or_stop(session::connect_ssh(net, plan_, ask), stop).await {
         None => return ScriptEnd::Cancelled,

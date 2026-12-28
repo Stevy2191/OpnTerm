@@ -652,6 +652,111 @@ fn powershell_hosts_follow_the_servers_rules() {
     );
 }
 
+fn run_script(s: &Server, a: &str, host: Uuid, more: Value) -> (u16, Value) {
+    let mut body = json!({
+        "host": host,
+        "body": "param($Name) 'body-made-up'",
+        "values": {"Name": "value-made-up"},
+    });
+    body.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    s.post_auth("/v1/server-sessions/script", a, &body)
+}
+
+#[test]
+fn a_script_is_checked_like_a_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path(), &[("RUST_LOG", "debug")]);
+    let win = windows::Windows::start();
+    let m = moved::Moved::new(&s, &a, me);
+    let host = m.windows(&s, &a, win.port, None);
+
+    // A certificate nobody has trusted yet comes back, as for a session.
+    let (st, v) = run_script(&s, &a, host, json!({}));
+    assert_eq!(st, 200, "{v}");
+    let refused = &v["refused"];
+    assert_eq!(
+        (&refused["status"], &refused["fingerprint"]),
+        (&json!("host_key_unknown"), &json!(win.fingerprint)),
+        "{v}"
+    );
+    assert_eq!(win.requests(), 0);
+    // Trusted: it gets as far as signing in, which this host can't do.
+    m.trust_certificate(&s, &a, win.port, &win.fingerprint);
+    let (st, v) = run_script(&s, &a, host, json!({}));
+    assert_eq!(st, 200, "{v}");
+    let why = v["end"]["error"].as_str().unwrap();
+    assert!(!why.is_empty() && !why.contains("made-up"), "{why}");
+    assert!(win.requests() > 0);
+
+    // Larger than it takes.
+    let long = "x".repeat(ss::SCRIPT_MAX + 1);
+    let (st, v) = run_script(&s, &a, host, json!({ "body": long }));
+    assert_eq!(st, 400, "{v}");
+    assert!(v.to_string().contains("256 KiB"), "{v}");
+    let (st, v) = run_script(&s, &a, host, json!({ "values": {"Name": long} }));
+    assert_eq!(st, 400, "{v}");
+    // Only PowerShell hosts.
+    let telnet = m.telnet(&s, &a, 23);
+    let (st, v) = run_script(&s, &a, telnet, json!({}));
+    assert_eq!(st, 400, "{v}");
+    // Nobody's host.
+    let nobodys = run_script(&s, &a, Uuid::new_v4(), json!({}));
+    assert_eq!(nobodys.0, 404, "{nobodys:?}");
+
+    // Another account: the host might as well not exist.
+    let (st, v) = s.post_auth("/v1/admin/invites", &a, &json!({}));
+    assert_eq!(st, 200, "{v}");
+    let invite = v["token"].as_str().unwrap().to_string();
+    let other = Account::new("other@example.com");
+    let (st, reg) = s.post("/v1/register", &other.register_body(None, Some(&invite)));
+    assert_eq!(st, 200, "{reg}");
+    let ben = access(&reg);
+    let ben_id = Uuid::parse_str(reg["user"]["id"].as_str().unwrap()).unwrap();
+    moved::Moved::new(&s, &ben, ben_id);
+    assert_eq!(run_script(&s, &ben, host, json!({})), nobodys);
+
+    // Held by an approval rule.
+    let rule = Uuid::new_v4();
+    let (st, v) = s.put_auth(
+        &format!("/v1/approvals/rules/{rule}"),
+        &a,
+        &json!({"id": rule, "name": "Prod", "on": true, "kinds": ["snippet"],
+                "scope": {"on": "all"}, "approvers": {"admins": true},
+                "count": 1, "wait_secs": 3600}),
+    );
+    assert_eq!(st, 200, "{v}");
+    let before = win.requests();
+    let (st, v) = run_script(&s, &a, host, json!({}));
+    assert_eq!(
+        (st, v["code"].as_str()),
+        (403, Some("approval_needed")),
+        "{v}"
+    );
+    assert_eq!(win.requests(), before);
+
+    // Neither the script, its values nor the password is in the log, the
+    // admin's list or the database.
+    let (st, listed) = s.get_auth("/v1/admin/server-sessions-log", &a);
+    assert_eq!(st, 200);
+    assert!(listed.to_string().contains("script, failed"), "{listed}");
+    assert!(!listed.to_string().contains("made-up"), "{listed}");
+    let said = s.output().join("\n");
+    assert!(said.contains("/v1/server-sessions/script"), "{said}");
+    assert!(!said.contains("made-up"), "{said}");
+    s.stop();
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        let p = entry.unwrap().path();
+        if p.is_file() {
+            let bytes = std::fs::read(&p).unwrap();
+            for secret in [&b"body-made-up"[..], b"value-made-up"] {
+                assert!(!bytes.windows(secret.len()).any(|w| w == secret));
+            }
+        }
+    }
+}
+
 #[test]
 fn a_new_host_key_comes_back_to_the_app() {
     let dir = tempfile::tempdir().unwrap();

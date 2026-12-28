@@ -2,8 +2,10 @@
 """PowerShell (WinRM) hosts: one is added, HTTP is asked about before it is
 used and the port follows. Only the server opens such a host, so the page
 asks about its certificate, also when it changes, and never tries the
-relay; without server sessions it says so. A host of a type that only a
-newer version knows is greyed among the others."""
+relay; without server sessions it says so. A PowerShell script runs there
+through the server, its output shown as it comes, and Cancel closes the
+request. A host of a type that only a newer version knows is greyed among
+the others."""
 import json
 import os
 import socket
@@ -90,6 +92,42 @@ def fill(b, label, value):
 
 def asked(b):
     return b.js("window.__asked.filter(q => q.includes('Use HTTP?')).length")
+
+
+def ctrl_k(b):
+    for t in ("rawKeyDown", "keyUp"):
+        b.call("Input.dispatchKeyEvent", type=t, modifiers=2, key="k", code="KeyK",
+               windowsVirtualKeyCode=75)
+
+
+def palette(b, title, ready):
+    ctrl_k(b)
+    b.wait("document.activeElement?.classList.contains('palette-input')", "the palette")
+    b.js("""(() => { const i = document.querySelector('.palette-input');
+        i.value = %s; i.dispatchEvent(new Event('input', {bubbles: true})); })()""" % json.dumps(title.lower()))
+    b.wait("document.querySelector('.palette-item.current .palette-title')?.innerText == %s" % json.dumps(title),
+           "%s in the palette" % title)
+    b.js("document.querySelector('.palette-input').dispatchEvent("
+         "new KeyboardEvent('keydown', {key: 'Enter', bubbles: true, cancelable: true}))")
+    b.wait(ready, "the %s page" % title)
+
+
+def run_on(b, script, host):
+    """Starts `script` on `host` from the run form."""
+    b.js("""(() => { const s = document.querySelector('#run-script');
+        s.value = [...s.options].find(o => o.innerText.startsWith(%s)).value;
+        s.dispatchEvent(new Event('change', {bubbles: true})); })()""" % json.dumps(script))
+    box = "document.querySelector('#run-hosts input[data-host=%s]')" % json.dumps(host)
+    b.wait("!!" + box, "%s offered for %s" % (host, script))
+    b.js(box + ".click()")
+    b.wait("document.querySelector('#run-hosts legend').innerText.includes('(1 checked)')", "the host checked")
+    b.js("""document.querySelectorAll('input[data-param]').forEach(i => { i.value = 'web';
+        i.dispatchEvent(new Event('input', {bubbles: true})); })""")
+    b.js("document.querySelector('#run-start').click()")
+
+
+def outcome(b, wanted, timeout=45):
+    b.wait("document.querySelector('#run-outcome')?.innerText == %s" % json.dumps(wanted), wanted, timeout)
 
 
 def open_terminal(b, name):
@@ -192,5 +230,74 @@ with Browser(1300, 900) as b:
     assert any("server-sessions" in c for c in calls), calls
     assert not any("relay" in c for c in calls), calls
     print("6 off says so; the relay was never tried")
-    b.assert_clean("7")
+
+    # Scripts: the real server first, which meets another certificate again.
+    with tempfile.TemporaryDirectory() as d:
+        paths = [os.path.join(d, n) for n in ("greet.ps1", "tidy.sh")]
+        for path, text in zip(paths, ("# @param who Who\n\"hello {who}\"\n", "#!/bin/sh\necho hi\n")):
+            with open(path, "w") as f:
+                f.write(text)
+        b.js("document.querySelector('.page-tab').click(); document.activeElement?.blur()")  # a terminal would take Ctrl+K
+        palette(b, "Scripts", "!!document.querySelector('.scripts-page')")
+        b.set_files("#script-import", paths)
+        b.wait("(document.querySelector('#script-note')?.innerText || '').includes('Imported')", "the import")
+    b.js("[...document.querySelectorAll('.script-row')].find(r => r.querySelector('.script-name')"
+         ".innerText.trim() == 'tidy').click()")
+    b.wait("document.querySelector('#script-name')?.value == 'tidy'", "tidy picked")
+    b.js("document.querySelector('#script-run').click()")
+    b.wait("!!document.querySelector('#run-hosts input[data-host=\"modern\"]')", "the run form")
+    assert not b.js("!!document.querySelector('#run-hosts input[data-host=\"win-01\"]')"), \
+        "a shell script offered a PowerShell host"
+    win.ctx = context("a")
+    run_on(b, "greet", "win-01")
+    b.wait(DIALOG + ".includes('the certificate has changed')", "the changed certificate", 45)
+    b.click(".dialog button", "Replace saved certificate…")
+    b.wait("!!document.querySelector('.dialog button.danger')", "the second click")
+    b.click(".dialog button", "Replace and connect")
+    outcome(b, "Failed", 60)
+    assert not b.js("!!document.querySelector('.dialog')"), "asked again about a replaced certificate"
+    b.shot("w52-8-script-refused.png")
+    print("7 a script asked about the certificate:", b.js("document.querySelector('.scripts-main').innerText")[-200:])
+
+    # There is no Windows here: an answer in its place, piece by piece.
+    b.js("""(() => { window.__sent = []; window.__closed = 0; const f = window.fetch;
+        window.fetch = function (r) {
+            if (!String(r.url || r).endsWith('/v1/server-sessions/script')) return f.apply(this, arguments);
+            r.clone().text().then(t => window.__sent.push(JSON.parse(t)));
+            return Promise.resolve(new Response(new ReadableStream({start(c) {
+                const bytes = new TextEncoder();
+                window.__say = t => c.enqueue(bytes.encode(t));
+                window.__end = () => c.close();
+                r.signal.addEventListener('abort', () => {
+                    window.__closed += 1; try { c.error(r.signal.reason); } catch (e) {} });
+            }}))); }; })()""")
+    log = "(document.querySelector('#run-log')?.innerText || '')"
+    b.js("document.querySelector('#run-new-button').click()")
+    b.wait("!!document.querySelector('#run-new')", "the run form")
+    run_on(b, "greet", "win-01")
+    b.wait("window.__sent.length == 1", "the request")
+    sent = b.js("window.__sent[0]")
+    assert "hello web" in sent["body"] and sent["values"] == {"who": "web"}, sent
+    assert not sent.get("approval"), sent
+    b.js("window.__say('\\n{\"out\":\"hello')")
+    b.js("window.__say(' web\\\\n\"}\\n')")
+    b.wait(log + ".includes('hello web')", "the output before the end")
+    assert b.js("document.querySelector('#run-outcome').innerText") == "Running"
+    b.js("window.__say('{\"end\":{\"status\":0}}\\n'); window.__end()")
+    outcome(b, "Done")
+    b.shot("w52-9-script-done.png")
+    print("8 a script's output came as it ran")
+
+    b.js("window.__closed = 0; document.querySelector('#run-new-button').click()")
+    b.wait("!!document.querySelector('#run-new')", "the run form")
+    run_on(b, "greet", "win-01")
+    b.wait("window.__sent.length == 2", "the second request")
+    b.js("window.__say('{\"out\":\"started\\\\n\"}\\n')")
+    b.wait(log + ".includes('started')", "the second script started")
+    assert b.js("window.__closed") == 0
+    b.js("document.querySelector('#run-cancel').click()")
+    outcome(b, "Cancelled")
+    b.wait("window.__closed == 1", "the request closed")
+    print("9 Cancel closed the request")
+    b.assert_clean("10")
 print("w52_powershell passed")

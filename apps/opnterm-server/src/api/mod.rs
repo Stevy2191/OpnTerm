@@ -25,6 +25,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
+use opnterm_proto::server_sessions as ss;
 use opnterm_proto::{API_VERSION, API_VERSION_HEADER, ErrorCode, paths, sync_limits};
 use serde::de::DeserializeOwned;
 use std::net::{IpAddr, SocketAddr};
@@ -182,6 +183,13 @@ pub fn router(state: State) -> Router {
         .route("/v1/admin/orphans/{id}", post(shared::members::name_owner))
         .route(paths::SERVER_SESSIONS, get(sessions::status))
         .route(paths::SERVER_SESSIONS_START, post(sessions::live::start))
+        .route(
+            paths::SERVER_SESSIONS_SCRIPT,
+            // Twice its size, for what JSON escapes.
+            post(sessions::scripts::run).layer(DefaultBodyLimit::max(
+                2 * (ss::SCRIPT_MAX + ss::SCRIPT_VALUES_MAX),
+            )),
+        )
         .route(paths::SERVER_SESSIONS_RUNNING, get(sessions::live::list))
         .route(
             "/v1/server-sessions/running/{id}",

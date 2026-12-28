@@ -169,6 +169,8 @@ pub mod paths {
     pub const ADMIN_SERVER_SESSIONS_LOG: &str = "/v1/admin/server-sessions-log";
     /// `POST` a [`super::server_sessions::StartRequest`]: start a session.
     pub const SERVER_SESSIONS_START: &str = "/v1/server-sessions/start";
+    /// Running a script on a PowerShell host (POST).
+    pub const SERVER_SESSIONS_SCRIPT: &str = "/v1/server-sessions/script";
     /// `GET`: this account's sessions running on the server.
     pub const SERVER_SESSIONS_RUNNING: &str = "/v1/server-sessions/running";
     /// `GET` with `?ticket=`: the WebSocket of one attachment. Like

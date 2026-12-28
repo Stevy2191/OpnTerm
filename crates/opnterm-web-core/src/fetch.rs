@@ -9,7 +9,10 @@ use send_wrapper::SendWrapper;
 use serde_json::Value;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{AbortSignal, Headers, Request, RequestInit, RequestRedirect, Response};
+use web_sys::{
+    AbortController, AbortSignal, Headers, ReadableStreamDefaultReader, Request, RequestInit,
+    RequestRedirect, Response,
+};
 
 /// Talks to the server that served the page (same origin), so the browser's
 /// own TLS and origin rules apply and no other server can be reached.
@@ -157,4 +160,82 @@ pub fn send_on_unload(method: Method, path: &str, bearer: &str) {
         // The promise is dropped: the page is going away.
         let _ = window.fetch_with_request(&request);
     }
+}
+
+/// An answer read as it comes. Dropping it closes the request.
+pub(crate) struct Streaming {
+    reader: ReadableStreamDefaultReader,
+    _abort: AbortOnDrop,
+}
+
+struct AbortOnDrop(AbortController);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Streaming {
+    /// The next piece, or `None` at the end.
+    pub(crate) async fn next(&mut self) -> Result<Option<Vec<u8>>, SyncError> {
+        let read = JsFuture::from(self.reader.read()).await.map_err(network)?;
+        let get = |name: &str| js_sys::Reflect::get(&read, &name.into()).map_err(network);
+        if get("done")?.is_truthy() {
+            return Ok(None);
+        }
+        Ok(Some(js_sys::Uint8Array::new(&get("value")?).to_vec()))
+    }
+}
+
+/// POSTs `body` for an answer that comes bit by bit and may take any time.
+/// A refusal is the error it says. Dropping the future closes the request.
+pub(crate) async fn post_streaming(
+    path: &str,
+    body: &impl serde::Serialize,
+    bearer: &str,
+) -> Result<Streaming, SyncError> {
+    let headers = Headers::new().map_err(network)?;
+    for (name, value) in [
+        (API_VERSION_HEADER, API_VERSION.to_string()),
+        ("Authorization", format!("Bearer {bearer}")),
+        ("Content-Type", "application/json".into()),
+    ] {
+        headers.set(name, &value).map_err(network)?;
+    }
+    let text = serde_json::to_string(body).map_err(|e| SyncError::Protocol(e.to_string()))?;
+    let abort = AbortOnDrop(AbortController::new().map_err(network)?);
+    let init = RequestInit::new();
+    init.set_method("POST");
+    init.set_redirect(RequestRedirect::Error);
+    init.set_signal(Some(&abort.0.signal()));
+    init.set_body(&JsValue::from_str(&text));
+    init.set_headers(&headers);
+    let request = Request::new_with_str_and_init(path, &init).map_err(network)?;
+    let window = web_sys::window().ok_or_else(|| SyncError::Network("no window".into()))?;
+    let response: Response = JsFuture::from(window.fetch_with_request(&request))
+        .await
+        .map_err(network)?
+        .dyn_into()
+        .map_err(network)?;
+    if !response.ok() {
+        let text = JsFuture::from(response.text().map_err(network)?)
+            .await
+            .map_err(network)?;
+        let said = text
+            .as_string()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(Value::Null);
+        return Err(opnterm_sync::error_of(response.status(), said));
+    }
+    let reader = response
+        .body()
+        .ok_or_else(|| SyncError::Protocol("an empty answer".into()))?
+        .get_reader()
+        .dyn_into()
+        .map_err(|e| network(e.into()))?;
+    Ok(Streaming {
+        reader,
+        _abort: abort,
+    })
 }
