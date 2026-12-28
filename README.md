@@ -3,7 +3,7 @@
 # OpnTerm
 
 **A fast, native terminal and connection manager, written in Rust.** Keep all your SSH
-and Telnet hosts in one organised sidebar, with credentials in an encrypted vault, and
+and Telnet hosts in one organized sidebar, with credentials in an encrypted vault, and
 open them in tabs and split panes next to a local shell.
 
 [![CI](https://github.com/Stevy2191/OpnTerm/actions/workflows/ci.yml/badge.svg)](https://github.com/Stevy2191/OpnTerm/actions/workflows/ci.yml)
@@ -29,6 +29,24 @@ The Mac app isn't notarized yet, so the first launch needs a right-click > **Ope
 Windows, SmartScreen may ask you to click **More info** > **Run anyway**.
 **[docs/INSTALLING.md](docs/INSTALLING.md)** has the steps for each system, updating,
 and how to verify your download.
+
+## Install the server with Docker (optional)
+
+The apps work on their own. To sync between devices, use OpnTerm in a browser, or keep
+sessions running with your computer off, host the server on any Linux machine (amd64 or
+arm64) with Docker and Compose v2:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/stevy2191/opnterm/main/deploy/install.sh | bash
+```
+
+The script asks where to install, which port to use (8740 by default) and how people will
+reach the server: your own reverse proxy, automatic HTTPS with Caddy, or your local network
+only. It shows what it will do before it writes anything, then creates `compose.yml` and
+`.env`, starts the container and sets up your admin account. Run it again to upgrade.
+
+The image is `ghcr.io/stevy2191/opnterm-server`. **[docs/SERVER.md](docs/SERVER.md)** has
+every option, reverse proxy setup, backups and restoring.
 
 ## Your first connection in five steps
 
@@ -60,9 +78,9 @@ host once you're in.
   one big with the rest stacked). Type into several panes at once with the shared
   keyboard.
 - Local shell tabs: your login shell, or PowerShell on Windows.
-- Output coloured by device type (Cisco IOS, Junos, Linux), auto-detected per session.
+- Output colored by device type (Cisco IOS, Junos, Linux), auto-detected per session.
 - Snippets: send the commands you use often to one tab or many, with `{placeholders}`.
-- Five skins, from Default Dark to Copper Circuit and Cursed, 10 colour themes (Nord,
+- Five skins, from Default Dark to Copper Circuit and Cursed, 10 color themes (Nord,
   Dracula, Catppuccin and more), and you can make your own.
 
 **SSH and more**
@@ -77,7 +95,7 @@ host once you're in.
 - Save the configs of a whole folder of switches to a NAS, an SFTP server or a folder
   in one click.
 
-**Organising**
+**Organizing**
 - Folders inside folders, with defaults that hosts inherit, and saved credentials.
 - A Dashboard with status, CPU, memory, disk and Docker for every host, kept on this
   computer only.
@@ -96,7 +114,7 @@ host once you're in.
   workspace can be left out (Settings > Security).
 
 **Server (optional)**
-- Host your own server in Docker: accounts, invites and two-factor sign-in.
+- Host your own server [in Docker](#install-the-server-with-docker-optional): accounts, invites and two-factor sign-in.
 - Sync hosts, folders and credentials between your computers, encrypted. The server can
   read the workspaces you hand to it, so it can run sessions, tunnels, checks and
   scheduled snippets with your devices off. Local workspaces never leave your computer.
@@ -128,7 +146,7 @@ The full list is in **[docs/FEATURES.md](docs/FEATURES.md)**, and what's next is
     <td width="50%"><a href="docs/screenshots/credentials.png"><img src="docs/screenshots/credentials.png" alt="Saved credentials and which folders use them"></a><br><sub>Saved credentials, shared by folders</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" alt="Appearance settings: skins, colour themes and accent colour"></a><br><sub>Settings</sub></td>
+    <td width="50%"><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" alt="Appearance settings: skins, color themes and accent color"></a><br><sub>Settings</sub></td>
     <td width="50%"><a href="docs/screenshots/light.png"><img src="docs/screenshots/light.png" alt="The Default Light skin"></a><br><sub>Default Light skin</sub></td>
   </tr>
   <tr>
