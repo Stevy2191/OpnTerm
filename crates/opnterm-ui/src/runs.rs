@@ -22,8 +22,9 @@ use opnterm_core::config_targets::RunSave;
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::Protocol;
 use opnterm_core::run_history::{LocalHistory, RunEntry, RunKind, RunTarget, TargetState};
-use opnterm_core::scripts::{Script, ScriptKind};
+use opnterm_core::scripts::Script;
 use opnterm_run::device::{DeviceFile, DeviceHost};
+use opnterm_run::host::PlanError;
 use opnterm_state::AppData;
 use opnterm_state::host_draft::connect_plan;
 use tokio::sync::watch;
@@ -332,17 +333,18 @@ fn host_job(
         .iter()
         .find(|h| h.id == host)
         .ok_or("The host was deleted.")?;
-    match (req.script.kind, h.protocol) {
-        (ScriptKind::Rhai, Protocol::Ssh | Protocol::Telnet) => {}
-        (ScriptKind::Rhai, _) => return Err("Device scripts run on SSH and Telnet hosts.".into()),
-        (_, Protocol::Ssh) => {}
-        _ => return Err("Host scripts run on SSH hosts.".into()),
+    if !opnterm_run::runs_on(req.script.kind, h.protocol) {
+        return Err(opnterm_run::runs_on_text(req.script.kind).into());
+    }
+    let sudo = req.sudo && req.script.kind.on_host();
+    if sudo && h.protocol == Protocol::WinRm {
+        return Err(PlanError::SudoOnWindows.to_string());
     }
     // Nowhere to save: said before signing in.
     req.save.of(host)?;
     let plan = connect_plan(h, snap, ws);
     let dialer = crate::networks::dialer(d, &plan);
-    let sudo = match req.sudo && req.script.kind.on_host() {
+    let sudo = match sudo {
         false => None,
         true => match &opnterm_core::inherit::sudo_password_in(h, &snap.folders) {
             Some(p) => Some(Zeroizing::new(p.expose().to_string())),

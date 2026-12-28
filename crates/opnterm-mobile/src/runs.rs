@@ -30,6 +30,8 @@ use opnterm_core::run_history::{
 };
 use opnterm_core::scripts::Script;
 use opnterm_run::device::{DeviceFile, DeviceHost, safe_file_name};
+use opnterm_run::host::PlanError;
+use opnterm_run::{runs_on, runs_on_text};
 use tokio::sync::watch;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -234,7 +236,7 @@ pub struct RunTargetChoice {
     pub address: String,
     /// The folder's path ("" for none).
     pub folder: String,
-    /// It has a saved sudo password.
+    /// It has a saved sudo password, or has no sudo (a PowerShell host).
     pub has_sudo_password: bool,
 }
 
@@ -260,15 +262,6 @@ pub(crate) fn summary(e: &RunEntry, live: bool) -> RunSummary {
             .collect::<Vec<_>>()
             .join(", "),
         deletable: !live && opnterm_core::run_book::deletable(e),
-    }
-}
-
-/// Whether a script (host script or not) runs on a host of `protocol`.
-fn runs_on(on_host: bool, protocol: Protocol) -> bool {
-    match protocol {
-        Protocol::Ssh => true,
-        Protocol::Telnet => !on_host,
-        _ => false,
     }
 }
 
@@ -310,8 +303,7 @@ impl Core {
         })
     }
 
-    /// The hosts script `script_id` can run on (host scripts: SSH; device
-    /// scripts: SSH and Telnet), by folder then name.
+    /// The hosts script `script_id` can run on, by folder then name.
     pub fn run_targets(&self, script_id: String) -> Result<Vec<RunTargetChoice>, MobileError> {
         let sid = parse_id(&script_id)?;
         let data = self.data();
@@ -322,11 +314,10 @@ impl Core {
             let Some(s) = snap.scripts.iter().find(|s| s.id.0 == sid) else {
                 continue;
             };
-            let on_host = s.kind.on_host();
             let mut v: Vec<RunTargetChoice> = snap
                 .hosts
                 .iter()
-                .filter(|h| runs_on(on_host, h.protocol))
+                .filter(|h| runs_on(s.kind, h.protocol))
                 .map(|h| RunTargetChoice {
                     host_id: h.id.0.to_string(),
                     name: h.name.clone(),
@@ -336,8 +327,8 @@ impl Core {
                         .map(|f| opnterm_state::library::folder_path(snap, "", Some(f)))
                         .map(|p| p.trim_start_matches(" \u{203a} ").to_string())
                         .unwrap_or_default(),
-                    has_sudo_password: opnterm_core::inherit::sudo_password_in(h, &snap.folders)
-                        .is_some(),
+                    has_sudo_password: h.protocol == Protocol::WinRm
+                        || opnterm_core::inherit::sudo_password_in(h, &snap.folders).is_some(),
                 })
                 .collect();
             v.sort_by_key(|c| (c.folder.to_lowercase(), c.name.to_lowercase()));
@@ -704,12 +695,11 @@ impl Core {
         let h = snap
             .and_then(|s| s.hosts.iter().find(|h| h.id == host))
             .ok_or("The host was deleted.")?;
-        if !runs_on(live.script.kind.on_host(), h.protocol) {
-            return Err(if live.script.kind.on_host() {
-                "Host scripts run on SSH hosts.".into()
-            } else {
-                "Device scripts run on SSH and Telnet hosts.".into()
-            });
+        if !runs_on(live.script.kind, h.protocol) {
+            return Err(runs_on_text(live.script.kind).into());
+        }
+        if live.sudo && h.protocol == Protocol::WinRm {
+            return Err(PlanError::SudoOnWindows.to_string());
         }
         let sudo = if live.sudo {
             match opnterm_core::inherit::sudo_password_in(h, &folders)
@@ -814,13 +804,5 @@ mod tests {
             "hostname sw1\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn host_scripts_need_ssh() {
-        assert!(runs_on(true, Protocol::Ssh));
-        assert!(!runs_on(true, Protocol::Telnet));
-        assert!(runs_on(false, Protocol::Telnet));
-        assert!(!runs_on(false, Protocol::Serial));
     }
 }

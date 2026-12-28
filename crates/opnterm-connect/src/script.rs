@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 use opnterm_core::scripts::Script;
 use opnterm_core::session::{SessionEvent, SessionInput, TermSize};
 use opnterm_run::device::{DeviceHost, DeviceRun, DeviceStep};
-use opnterm_run::host::{HostOs, HostOutput, SudoPassword, cancel_command, plan, sudo_refused};
+use opnterm_run::host::{
+    HostOs, HostOutput, SudoPassword, cancel_command, plan, sudo_refused, winrm_plan,
+};
 use opnterm_ssh::client::{SshClient, StreamEnd};
 use opnterm_ssh::sftp::Remote;
 use tokio::sync::watch;
@@ -39,7 +41,7 @@ async fn stopped(mut stop: watch::Receiver<bool>) {
     }
 }
 
-/// Runs a host script on `target` (an SSH host).
+/// Runs a host script on `target` (an SSH host, or a PowerShell host).
 #[allow(clippy::too_many_arguments)]
 pub async fn run_host_script(
     target: &Target,
@@ -51,6 +53,9 @@ pub async fn run_host_script(
     mut log: impl FnMut(String) + Send,
     stop: watch::Receiver<bool>,
 ) -> ScriptEnd {
+    if target.is_winrm() {
+        return run_on_winrm(target, prompter, script, values, sudo.is_some(), log, stop).await;
+    }
     let signed_in = tokio::select! {
         r = open_client(target, prompter) => r,
         () = stopped(stop.clone()) => return ScriptEnd::Cancelled,
@@ -62,6 +67,38 @@ pub async fn run_host_script(
     let end = run_on_client(&client, script, values, sudo, run_id, &mut log, stop).await;
     client.close().await;
     end
+}
+
+/// [`run_host_script`] on a PowerShell host: in a session of its own, with
+/// nothing copied to the host.
+async fn run_on_winrm(
+    target: &Target,
+    prompter: Arc<dyn CredentialPrompter>,
+    script: &Script,
+    values: &BTreeMap<String, String>,
+    sudo: bool,
+    mut log: impl FnMut(String) + Send,
+    stop: watch::Receiver<bool>,
+) -> ScriptEnd {
+    let (body, values) = match winrm_plan(script, values, sudo) {
+        Ok(p) => p,
+        Err(e) => return ScriptEnd::Failed(e.to_string()),
+    };
+    let ready = tokio::select! {
+        r = crate::winrm::ready(target, &prompter) => r,
+        () = stopped(stop.clone()) => return ScriptEnd::Cancelled,
+    };
+    let ready = match ready {
+        Ok(r) => r,
+        Err(e) => return ScriptEnd::Failed(crate::winrm_error_text(&e)),
+    };
+    let dial = ready.dial.clone();
+    let mut lines = |line: String| log(line + "\n");
+    match opnterm_winrm::run_script(ready.options, dial, &body, &values, &mut lines, stop).await {
+        Ok(Some(status)) => ScriptEnd::Exited(Some(status)),
+        Ok(None) => ScriptEnd::Cancelled,
+        Err(e) => ScriptEnd::Failed(crate::winrm_error_text(&ready.dial.explain(e))),
+    }
 }
 
 /// [`run_host_script`] on a signed-in connection.

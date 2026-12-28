@@ -19,6 +19,8 @@ use crate::{Dial, WinRmError, WinRmOptions};
 
 /// The width tables in the log are made for.
 const COLUMNS: u16 = 120;
+/// How long signing in may take.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Runs `body` in a session of its own, with `values` as its named
 /// parameters. Nothing is copied to the host. `log` gets each line it writes.
@@ -40,7 +42,9 @@ pub async fn run_script(
     let (side, msgs) = HostSide::unattended();
     let mut early = stop.clone();
     let pool = tokio::select! {
-        pool = client::open(&client, &opts, &tunnel, &side) => pool?,
+        pool = tokio::time::timeout(SIGN_IN_TIMEOUT, client::open(&client, &opts, &tunnel, &side)) => {
+            pool.map_err(|_| WinRmError::Io("The host took too long to sign in.".into()))??
+        }
         () = stopped(&mut early) => return Ok(None),
     };
     run(pool, side, msgs, body, values, log, stop)

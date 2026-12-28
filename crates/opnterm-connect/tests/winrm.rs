@@ -6,14 +6,19 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
-use opnterm_connect::{ConnectError, CredentialPrompter, Target, WinRmError, test_connection};
+use opnterm_connect::script::{ScriptEnd, run_host_script};
+use opnterm_connect::{
+    ConnectError, CredentialPrompter, NeverPrompt, Target, WinRmError, test_connection,
+};
 use opnterm_core::ids::*;
 use opnterm_core::inherit::{EffectiveSettings, resolve};
 use opnterm_core::jump::JumpHop;
 use opnterm_core::model::*;
 use opnterm_core::order::OrderKey;
 use opnterm_core::repo::KnownHostEntry;
+use opnterm_core::scripts::{ScriptKind, new_script};
 use opnterm_core::secret::Secret;
+use opnterm_run::host::PlanError;
 use opnterm_ssh::client::{Prompter, SshError};
 use opnterm_ssh::known_hosts::HostKeyStatus;
 use russh::keys::PrivateKey;
@@ -437,4 +442,53 @@ async fn a_jump_host_that_gets_no_further_is_named() {
         matches!(&error, ConnectError::Jump { host, .. } if host == "bastion"),
         "{error:?}"
     );
+}
+
+/// Runs a PowerShell script on `target`: how it ended.
+async fn script(target: &Target, sudo: bool, stopped: bool) -> ScriptEnd {
+    let mut script = new_script(WorkspaceId::new(), "s", ScriptKind::PowerShell);
+    script.body = "Get-Date".into();
+    let (_keep, stop) = tokio::sync::watch::channel(stopped);
+    let sudo = sudo.then(|| zeroize::Zeroizing::new("made-up".to_string()));
+    let prompter = Arc::new(NeverPrompt::new());
+    let values = Default::default();
+    run_host_script(
+        target,
+        prompter,
+        &script,
+        &values,
+        sudo.as_ref(),
+        "ab12cd34",
+        |_| {},
+        stop,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_script_asks_nothing() {
+    let (port, got) = listener(true).await;
+    // No login saved.
+    let mut nobody = windows(port);
+    nobody.settings = HostSettings::default();
+    let to = target(nobody, vec![], vec![]);
+    let ScriptEnd::Failed(why) = script(&to, false, false).await else {
+        panic!("it ran");
+    };
+    assert!(!why.is_empty());
+    assert_eq!(requests(&got), 0);
+
+    // A login, and a certificate nobody has trusted.
+    let to = target(windows(port), vec![], vec![]);
+    let ScriptEnd::Failed(why) = script(&to, false, false).await else {
+        panic!("it ran");
+    };
+    assert!(why.contains("certificate isn't trusted yet"), "{why}");
+    assert_eq!(requests(&got), 0);
+
+    assert_eq!(
+        script(&to, true, false).await,
+        ScriptEnd::Failed(PlanError::SudoOnWindows.to_string())
+    );
+    assert_eq!(script(&to, false, true).await, ScriptEnd::Cancelled);
 }

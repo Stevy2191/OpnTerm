@@ -1238,6 +1238,67 @@ mod tests {
         assert!(e.to_string().contains("sign in with a password"), "{e}");
     }
 
+    /// One run over an SSH and a PowerShell host, with nothing listening.
+    #[test]
+    fn a_run_goes_over_both_kinds_of_host() {
+        let (_dir, core) = core();
+        core.create_vault("correct horse".into()).unwrap();
+        let hosts: Vec<String> = ["ssh", "winrm", "telnet"]
+            .into_iter()
+            .map(|protocol| {
+                core.save_host(HostInput {
+                    protocol: protocol.into(),
+                    address: "127.0.0.1".into(),
+                    port: Some(1),
+                    ..input(protocol)
+                })
+                .unwrap()
+            })
+            .collect();
+        let script = core
+            .save_script(crate::scripts::ScriptInput {
+                id: None,
+                workspace_id: None,
+                name: "s".into(),
+                description: String::new(),
+                kind: "powershell".into(),
+                body: "Get-Date".into(),
+                profile: None,
+            })
+            .unwrap();
+        let targets = core.run_targets(script.clone()).unwrap();
+        let names: Vec<_> = targets
+            .iter()
+            .map(|t| (t.name.as_str(), t.has_sudo_password))
+            .collect();
+        assert_eq!(names, [("ssh", false), ("winrm", true)]);
+
+        for (sudo, said) in [(false, "Nothing answered"), (true, "Linux and macOS")] {
+            let run = core
+                .clone()
+                .start_run(crate::runs::RunInput {
+                    script_id: script.clone(),
+                    host_ids: hosts[..2].to_vec(),
+                    values: Default::default(),
+                    sudo,
+                    sudo_password: Some("made-up".into()),
+                    parallel: 2,
+                    destination_id: None,
+                })
+                .unwrap();
+            let mut ended = Vec::new();
+            for _ in 0..200 {
+                ended = core.run_detail(run.clone()).unwrap().hosts;
+                if ended.iter().all(|h| h.tone == "bad" || h.state == "Failed") {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(ended.iter().all(|h| h.state == "Failed"), "{ended:?}");
+            assert!(ended[1].log.contains(said), "{ended:?}");
+        }
+    }
+
     fn input(name: &str) -> HostInput {
         HostInput {
             id: None,

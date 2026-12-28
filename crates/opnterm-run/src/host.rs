@@ -73,6 +73,8 @@ pub enum PlanError {
     NeedsPosix(ScriptKind),
     SudoOnWindows,
     PythonParamsOnWindows,
+    /// A PowerShell host (WinRM) runs nothing else.
+    NeedsPowerShell(ScriptKind),
 }
 
 impl std::fmt::Display for PlanError {
@@ -91,6 +93,9 @@ impl std::fmt::Display for PlanError {
             PlanError::PythonParamsOnWindows => f.write_str(
                 "Python scripts with parameters run on Linux and macOS hosts; this host runs Windows.",
             ),
+            PlanError::NeedsPowerShell(k) => {
+                write!(f, "PowerShell hosts run PowerShell scripts, not {}.", k.label())
+            }
         }
     }
 }
@@ -229,6 +234,31 @@ pub fn plan(
         command,
         stdin,
     })
+}
+
+/// What to run on a PowerShell host (WinRM), where nothing is copied: the
+/// script with `{name}` filled in, and the values for its `param()` block.
+/// They go over as they are, never as command text.
+pub fn winrm_plan(
+    script: &Script,
+    values: &BTreeMap<String, String>,
+    sudo: bool,
+) -> Result<(String, BTreeMap<String, String>), PlanError> {
+    if script.kind != ScriptKind::PowerShell {
+        return Err(PlanError::NeedsPowerShell(script.kind));
+    }
+    if sudo {
+        return Err(PlanError::SudoOnWindows);
+    }
+    let named = parameters(script)
+        .into_iter()
+        .map(|p| match values.get(&p.name) {
+            Some(v) => Ok((p.name, v.clone())),
+            None => Err(PlanError::MissingValue(p.name)),
+        })
+        .collect::<Result<_, _>>()?;
+    let body = render(&script.body, values).map_err(|m| PlanError::MissingValue(m.0))?;
+    Ok((body, named))
 }
 
 /// Stops a run that was cancelled and removes its file (POSIX hosts): the

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! "Run on…" (#19): runs a library script on chosen hosts. The script, the
-//! hosts (by folder; host scripts on SSH hosts, device scripts on SSH and
+//! hosts (by folder; host scripts on SSH hosts, PowerShell ones also on
+//! PowerShell hosts, device scripts on SSH and
 //! Telnet hosts), the values of its parameters, sudo (host scripts; a
 //! host's saved sudo password, else the one typed here), how many hosts
 //! at once, and where a device script's files go. Run starts it and shows
@@ -69,11 +70,7 @@ impl Focusable for RunDialog {
 
 /// Whether a script of `kind` runs on `host`.
 pub fn runs_on(kind: ScriptKind, host: &Host) -> bool {
-    match host.protocol {
-        Protocol::Ssh => true,
-        Protocol::Telnet => !kind.on_host(),
-        _ => false,
-    }
+    opnterm_run::runs_on(kind, host.protocol)
 }
 
 impl RunDialog {
@@ -197,6 +194,7 @@ impl RunDialog {
             .iter()
             .filter(|h| {
                 self.checked.contains(&h.id)
+                    && h.protocol != Protocol::WinRm
                     && opnterm_core::inherit::sudo_password_in(h, &folders).is_none()
             })
             .count()
@@ -401,10 +399,10 @@ impl Render for RunDialog {
             .overflow_y_scroll();
         if groups.is_empty() {
             list = list.child(caption(
-                if script.kind.on_host() {
-                    "No SSH hosts in this workspace."
-                } else {
-                    "No SSH or Telnet hosts in this workspace."
+                match script.kind {
+                    ScriptKind::Rhai => "No SSH or Telnet hosts in this workspace.",
+                    ScriptKind::PowerShell => "No SSH or PowerShell hosts in this workspace.",
+                    _ => "No SSH hosts in this workspace.",
                 },
                 &theme,
             ));
@@ -705,6 +703,8 @@ mod tests {
     fn host_scripts_run_on_ssh_device_scripts_on_ssh_and_telnet() {
         assert!(runs_on(ScriptKind::Bash, &host(Protocol::Ssh)));
         assert!(!runs_on(ScriptKind::Bash, &host(Protocol::Telnet)));
+        assert!(runs_on(ScriptKind::PowerShell, &host(Protocol::WinRm)));
+        assert!(!runs_on(ScriptKind::Bash, &host(Protocol::WinRm)));
         assert!(runs_on(ScriptKind::Rhai, &host(Protocol::Ssh)));
         assert!(runs_on(ScriptKind::Rhai, &host(Protocol::Telnet)));
         assert!(!runs_on(ScriptKind::Rhai, &host(Protocol::Serial)));

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::scripts::{Script, ScriptEncoding, ScriptKind, new_script};
-use opnterm_run::host::{HostOs, PlanError, file_name, plan, sudo_refused};
+use opnterm_run::host::{HostOs, PlanError, file_name, plan, sudo_refused, winrm_plan};
 use zeroize::Zeroizing;
 
 fn script(kind: ScriptKind, body: &str) -> Script {
@@ -210,4 +210,31 @@ fn the_command_prints_its_pid_first() {
     let p = plan(&s, &BTreeMap::new(), HostOs::Posix, Some(&pw), "1").unwrap();
     assert!(p.command.contains("then g="), "{}", p.command);
     assert!(p.command.contains("sh -c '\\''g="), "{}", p.command);
+}
+
+#[test]
+fn a_powershell_host_gets_the_script_and_its_values_as_they_are() {
+    let odd = "it's \"$(whoami)\" `n\nnext";
+    let s = script(
+        ScriptKind::PowerShell,
+        "# @param Name Who\nparam($Name)\nGet-Service {service}; $Name\n",
+    );
+    let v = values(&[("Name", odd), ("service", "Spooler"), ("other", "x")]);
+    let (body, named) = winrm_plan(&s, &v, false).unwrap();
+    assert_eq!(
+        body,
+        "# @param Name Who\nparam($Name)\nGet-Service Spooler; $Name\n"
+    );
+    assert_eq!(named, values(&[("Name", odd), ("service", "Spooler")]));
+
+    assert_eq!(
+        winrm_plan(&s, &values(&[("Name", odd)]), false),
+        Err(PlanError::MissingValue("service".into()))
+    );
+    assert_eq!(winrm_plan(&s, &v, true), Err(PlanError::SudoOnWindows));
+    let sh = script(ScriptKind::Bash, "true");
+    assert_eq!(
+        winrm_plan(&sh, &v, false),
+        Err(PlanError::NeedsPowerShell(ScriptKind::Bash))
+    );
 }

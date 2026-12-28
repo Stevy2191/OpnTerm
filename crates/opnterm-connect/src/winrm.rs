@@ -18,8 +18,8 @@ use opnterm_winrm::{BoxFuture, CERT_ALGORITHM, Dial, Io, WinRmError, WinRmOption
 use tokio::net::TcpStream;
 
 use crate::{
-    ConnectError, CredentialPrompter, Dialer, Opened, channel_to, connect_hops, ours, port_of,
-    timed_out,
+    ConnectError, CredentialPrompter, Dialer, Opened, Target, channel_to, connect_hops, jumps_of,
+    ours, port_of, timed_out,
 };
 
 /// How long a host has to take a direct connection.
@@ -86,7 +86,7 @@ pub(crate) struct WinRmDial {
 
 impl WinRmDial {
     /// `error`, or what is known better about it.
-    fn explain(&self, error: WinRmError) -> ConnectError {
+    pub(crate) fn explain(&self, error: WinRmError) -> ConnectError {
         let why = self
             .why
             .lock()
@@ -226,6 +226,26 @@ pub(crate) async fn winrm_options(
         known,
         network,
     })
+}
+
+/// [`winrm_options`] for a saved host.
+pub(crate) async fn ready(
+    target: &Target,
+    prompter: &Arc<dyn CredentialPrompter>,
+) -> Result<Ready, ConnectError> {
+    let Target::Remote {
+        host,
+        settings,
+        known_hosts,
+        jumps,
+        dialer,
+        ..
+    } = target
+    else {
+        return Err(ConnectError::Io("A host is needed.".into()));
+    };
+    let jumps = jumps_of(jumps)?;
+    winrm_options(host, settings, known_hosts, jumps, dialer, prompter).await
 }
 
 /// Whether the certificate `got` is the trusted one; an unknown one is asked
