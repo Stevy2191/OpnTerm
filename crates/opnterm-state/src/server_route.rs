@@ -15,6 +15,9 @@ pub enum RouteError {
     /// The account (or the server) runs as many sessions as allowed: the
     /// tab stops and lists them, to end one (#116).
     AtLimit(String),
+    /// A Windows host refused the login: the tab stops, and isn't tried
+    /// again by itself, which could lock the account.
+    SignInRefused(String),
     /// The server runs no sessions for the account (an older server's
     /// setting): this device connects by itself, with nothing to say.
     Direct,
@@ -24,7 +27,7 @@ impl RouteError {
     /// What the tab says as it connects from this device instead.
     pub fn note(self) -> Option<String> {
         match self {
-            Self::Unavailable(why) | Self::AtLimit(why) => Some(why),
+            Self::Unavailable(why) | Self::AtLimit(why) | Self::SignInRefused(why) => Some(why),
             Self::Direct => None,
         }
     }
@@ -39,7 +42,9 @@ impl From<String> for RouteError {
 impl From<RouteError> for String {
     fn from(e: RouteError) -> Self {
         match e {
-            RouteError::Unavailable(why) | RouteError::AtLimit(why) => why,
+            RouteError::Unavailable(why)
+            | RouteError::AtLimit(why)
+            | RouteError::SignInRefused(why) => why,
             RouteError::Direct => "this device connects by itself".into(),
         }
     }
@@ -169,6 +174,7 @@ impl ServerRoute {
             Err(StartError::HostKeyChanged { host, .. }) => {
                 Err(format!("the host key of {host} changed").into())
             }
+            Err(StartError::SignInRefused(why)) => Err(RouteError::SignInRefused(why)),
             Err(StartError::Failed(m)) => Err(format!("the server could not connect: {m}").into()),
         }
     }

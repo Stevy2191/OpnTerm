@@ -858,6 +858,14 @@ impl Session {
                         self.finish(why);
                         return;
                     }
+                    // Not from the phone either: it could lock the account.
+                    Err(RouteError::SignInRefused(why)) => {
+                        if let Some(core) = core.upgrade() {
+                            core.note_on_server(&host_id, None);
+                        }
+                        self.give_up(why);
+                        return;
+                    }
                     Err(RouteError::Unavailable(why)) => {
                         if let Some(core) = core.upgrade() {
                             core.note_on_server(&host_id, None);
@@ -878,12 +886,19 @@ impl Session {
         let opened = match opnterm_connect::open(&target, size, prompter).await {
             Ok(o) => o,
             Err(e) => {
+                // A refused sign-in on Windows is not tried again by itself.
+                let stop = winrm && !opnterm_connect::worth_retrying(&e);
                 // A host only the server connects to: why it did not (#131).
-                self.finish(match (e, note) {
+                let why = match (e, note) {
                     (opnterm_connect::ConnectError::ServerOnly, Some(why)) => why,
                     (e, _) if winrm => opnterm_connect::winrm_error_text(&e),
                     (e, _) => e.to_string(),
-                });
+                };
+                if stop {
+                    self.give_up(why);
+                } else {
+                    self.finish(why);
+                }
                 return;
             }
         };
@@ -986,6 +1001,13 @@ impl Session {
         if let Some(b) = bytes {
             self.send(b);
         }
+    }
+
+    /// Ends as [`Self::finish`], with no more tries: another would need the
+    /// user.
+    fn give_up(&self, reason: String) {
+        self.state().retry = Default::default();
+        self.finish(reason);
     }
 
     fn finish(&self, reason: String) {
@@ -1851,30 +1873,37 @@ mod retry_tests {
     /// A session to a port nobody listens on (a host that went away for
     /// good), set to "Reconnect on its own", whose first try already failed.
     fn gone() -> (tempfile::TempDir, Arc<Core>, Arc<Session>, Receiver<String>) {
+        gone_with(|_| {})
+    }
+
+    /// The same with another host.
+    fn gone_with(
+        change: impl FnOnce(&mut crate::HostInput),
+    ) -> (tempfile::TempDir, Arc<Core>, Arc<Session>, Receiver<String>) {
         let dir = tempfile::tempdir().unwrap();
         let core = Core::open(dir.path().to_string_lossy().into_owned()).unwrap();
         core.create_vault("correct horse".into()).unwrap();
-        let id = core
-            .save_host(crate::HostInput {
-                id: None,
-                name: "gone".into(),
-                address: "127.0.0.1".into(),
-                port: Some(1),
-                protocol: "ssh".into(),
-                username: "u".into(),
-                password: Some("p".into()),
-                network: crate::NetworkChoice::Inherit,
-                workspace_id: None,
-                tmux: None,
-                private_key: None,
-                key_passphrase: None,
-                jump_host_id: None,
-                about: None,
-                credential_id: None,
-                sections: None,
-                winrm_http: None,
-            })
-            .unwrap();
+        let mut host = crate::HostInput {
+            id: None,
+            name: "gone".into(),
+            address: "127.0.0.1".into(),
+            port: Some(1),
+            protocol: "ssh".into(),
+            username: "u".into(),
+            password: Some("p".into()),
+            network: crate::NetworkChoice::Inherit,
+            workspace_id: None,
+            tmux: None,
+            private_key: None,
+            key_passphrase: None,
+            jump_host_id: None,
+            about: None,
+            credential_id: None,
+            sections: None,
+            winrm_http: None,
+        };
+        change(&mut host);
+        let id = core.save_host(host).unwrap();
         let (tx, rx) = channel();
         let session = core
             .clone()
@@ -1908,6 +1937,92 @@ mod retry_tests {
         // Closing the tab stops it.
         session.disconnect();
         assert!(rx.recv_timeout(Duration::from_secs(6)).is_err());
+    }
+
+    /// In place of a Windows host on HTTP that refuses every login: its port
+    /// and how many it refused.
+    fn refusing() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // "NTLMSSP", type 2: no target, session security, a challenge.
+        let mut challenge = b"NTLMSSP\0\x02\0\0\0".to_vec();
+        challenge.extend([0; 8]);
+        challenge.extend(0xE288_8235u32.to_le_bytes());
+        challenge.extend([7; 8]);
+        challenge.extend([0; 8]);
+        // The target info: a computer and a domain name ("W"), and its end.
+        challenge.extend([16, 0, 16, 0, 48, 0, 0, 0]);
+        challenge.extend([1, 0, 2, 0, b'W', 0, 2, 0, 2, 0, b'W', 0, 0, 0, 0, 0]);
+        let challenge = STANDARD.encode(challenge);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let refused = Arc::new(AtomicUsize::new(0));
+        let count = refused.clone();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let (challenge, count) = (challenge.clone(), count.clone());
+                std::thread::spawn(move || {
+                    loop {
+                        let mut head = Vec::new();
+                        while !head.ends_with(b"\r\n\r\n") {
+                            let mut b = [0];
+                            if c.read_exact(&mut b).is_err() {
+                                return;
+                            }
+                            head.push(b[0]);
+                        }
+                        let head = String::from_utf8(head).unwrap().to_lowercase();
+                        let value = |name: &str| {
+                            let l = head.lines().find(|l| l.starts_with(name))?;
+                            Some(l[name.len()..].trim().to_string())
+                        };
+                        let length = value("content-length:").map_or(0, |v| v.parse().unwrap());
+                        let _ = c.read_exact(&mut vec![0; length]);
+                        // The base64 of "NTLMSSP\0" and type 1 or 3, in lower case.
+                        let token = value("authorization:").unwrap_or_default();
+                        let offer = if token.contains("tlrmtvntuaab") {
+                            format!("Negotiate {challenge}")
+                        } else {
+                            if token.contains("tlrmtvntuaad") {
+                                count.fetch_add(1, Ordering::SeqCst);
+                            }
+                            "Negotiate".into()
+                        };
+                        let answer = format!(
+                            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: {offer}\r\n\
+                             Content-Length: 0\r\n\r\n"
+                        );
+                        let _ = c.write_all(answer.as_bytes());
+                    }
+                });
+            }
+        });
+        (port, refused)
+    }
+
+    #[test]
+    fn a_login_windows_refuses_is_not_tried_again() {
+        use std::sync::atomic::Ordering;
+        let (port, refused) = refusing();
+        let (_dir, _core, session, rx) = gone_with(|h| {
+            h.protocol = "winrm".into();
+            h.winrm_http = Some(true);
+            h.port = Some(port);
+        });
+        assert_eq!(refused.load(Ordering::SeqCst), 1);
+        session.state().end = EndKind::Lost;
+        session.finish("Connection lost".into());
+        let one = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(one.ends_with("Reconnecting by itself (try 1)"), "{one}");
+        // The password was changed meanwhile, say: more tries could lock the
+        // account.
+        let two = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(two.starts_with("Windows refused the sign-in."), "{two}");
+        assert!(!two.contains("Reconnecting"), "{two}");
+        assert!(rx.recv_timeout(Duration::from_secs(6)).is_err());
+        assert_eq!(refused.load(Ordering::SeqCst), 2);
     }
 
     #[test]

@@ -81,6 +81,8 @@ pub enum StartOutcome {
     /// The account (or the server) runs as many sessions as allowed: the
     /// tab lists them to end one, and doesn't connect as usual (#116).
     AtLimit(String),
+    /// A Windows host refused the login: not to be tried again by itself.
+    SignInRefused(String),
 }
 
 fn size_of(s: TermSize) -> Size {
@@ -221,10 +223,39 @@ pub async fn run_script(
                 let changed = (host, port, expected, got);
                 replace(plan, ask, changed, std::mem::replace(&mut replaced, true)).await
             }
-            StartResponse::Failed { message } => return Err(message),
+            StartResponse::Failed { message } | StartResponse::SignInRefused { message } => {
+                return Err(message);
+            }
             StartResponse::Started { .. } => return Err("an unexpected answer".into()),
         };
         settled.map_err(|(NotTrusted::No(e) | NotTrusted::Unavailable(e))| e)?;
+    }
+}
+
+/// Scripts this page runs at once. Each keeps a request open, and a browser
+/// opens about six to one server: the others are for everything else.
+const SCRIPTS_AT_ONCE: usize = 4;
+
+thread_local! {
+    static SCRIPTS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// One of the [`SCRIPTS_AT_ONCE`], free again when dropped.
+struct Slot;
+
+impl Slot {
+    async fn take() -> Slot {
+        while SCRIPTS.get() >= SCRIPTS_AT_ONCE {
+            crate::browser::sleep_ms(200).await;
+        }
+        SCRIPTS.set(SCRIPTS.get() + 1);
+        Slot
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        SCRIPTS.set(SCRIPTS.get() - 1);
     }
 }
 
@@ -235,6 +266,7 @@ async fn script_once(
     req: &ScriptRequest,
     log: &mut dyn FnMut(String),
 ) -> Result<Result<u32, StartResponse>, String> {
+    let _slot = Slot::take().await;
     let access = opnterm_sync::fresh_access(&net.client, &net.shared)
         .await
         .map_err(|e| e.user_message())?;
@@ -316,6 +348,7 @@ pub async fn start(
             Err(StartError::Off) => return Ok(StartOutcome::Off),
             Err(StartError::AtLimit(why)) => return Ok(StartOutcome::AtLimit(why)),
             Err(StartError::Failed(m)) => return Err(m),
+            Err(StartError::SignInRefused(m)) => return Ok(StartOutcome::SignInRefused(m)),
             // The browser never connects to this one, so it is asked here.
             Err(StartError::HostKeyChanged {
                 host,
@@ -574,6 +607,7 @@ pub async fn open_sftp(
         StartOutcome::Running(r) => r,
         // Files connect as usual, even at the limit.
         StartOutcome::Unavailable(why) | StartOutcome::AtLimit(why) => return Ok(Err(Some(why))),
+        StartOutcome::SignInRefused(why) => return Err(why),
         StartOutcome::Off => return Ok(Err(None)),
     };
     let end = |net: &Net| {
@@ -980,7 +1014,9 @@ impl Commands {
                 id: r.id,
                 gone: Cell::new(false),
             }),
-            StartOutcome::Unavailable(why) | StartOutcome::AtLimit(why) => Err(why),
+            StartOutcome::Unavailable(why)
+            | StartOutcome::AtLimit(why)
+            | StartOutcome::SignInRefused(why) => Err(why),
             StartOutcome::Off => Err(SERVER_ONLY.into()),
         }
     }

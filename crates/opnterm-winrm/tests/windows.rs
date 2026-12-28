@@ -338,6 +338,23 @@ async fn tab_completes() {
 
 #[tokio::test]
 #[ignore = "needs a Windows host"]
+async fn the_users_variables_are_left_alone() {
+    for target in targets().await {
+        let mut t = Terminal::open(&target).await;
+        t.run("$Errors = 'mine1'; $Found = 'mine2'; $Line = 'mine3'; $Block = 'mine4'")
+            .await;
+        t.keys("Get-Ser\t").await;
+        t.wait("Get-Service").await;
+        t.keys("\x03").await;
+        t.prompt().await;
+        let shown = t.run("\"<$Errors $Found $Line $Block>\"").await;
+        has(&shown, "<mine1 mine2 mine3 mine4>");
+        t.close().await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a Windows host"]
 async fn a_wrong_password_is_tried_once() {
     for target in targets().await {
         let start = "(Get-Date).ToString('o')";

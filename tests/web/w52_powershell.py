@@ -13,6 +13,7 @@ import ssl
 import sys
 import tempfile
 import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import Browser  # noqa: E402
@@ -54,13 +55,20 @@ class Windows:
 
     def __init__(self):
         self.ctx = context("a")
-        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = 0
+        self.listen()
+
+    def listen(self):
+        self.listener = socket.create_server(("127.0.0.1", self.port))
         self.port = self.listener.getsockname()[1]
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
         while True:
-            c, _ = self.listener.accept()
+            try:
+                c, _ = self.listener.accept()
+            except OSError:
+                return
             threading.Thread(target=self._one, args=(c,), daemon=True).start()
 
     def _one(self, c):
@@ -217,6 +225,36 @@ with Browser(1300, 900) as b:
     assert not b.js("!!document.querySelector('.dialog')"), "asked again about a replaced certificate"
     print("5 the changed certificate replaced")
 
+    # Nothing on the HTTPS port: how to set it up, or HTTP.
+    win.listener.shutdown(socket.SHUT_RDWR)
+    win.listener.close()
+    confirm = "(document.querySelector('.modal.confirm')?.innerText || '')"
+    b.js("window.__autoconfirm = false")
+    b.click(".tabview:not(.hidden) button", "Reconnect")
+    b.wait(confirm + ".includes('win-01 did not answer')", "the ways on", 45)
+    assert "Copy setup command" in b.js(confirm), b.js(confirm)
+    assert b.js("(() => { const f = document.querySelector('.modal.confirm .modal-foot'); return f.scrollWidth <= f.clientWidth; })()"), "a button sticks out"
+    b.shot("w52-6b-no-https.png")
+    b.click(".modal.confirm .confirm-other", "Use HTTP for this host")
+    b.wait(confirm + ".includes(%s)" % json.dumps(HTTP), "the question about HTTP")
+    b.click(".modal.confirm .confirm-no", "Cancel")
+    b.wait("!document.querySelector('.modal.confirm')", "the question closed")
+    b.js("window.__autoconfirm = true")
+    win.listen()
+    print("5b no answer over HTTPS offers the ways on")
+
+    # A login Windows refuses is said once, and not tried again.
+    b.js("""(() => { const f = window.fetch; window.__real = f; window.fetch = function (r) {
+        const u = String(r.url || r); window.__calls.push(u);
+        return u.endsWith('/v1/server-sessions/start')
+            ? Promise.resolve(new Response('{"status":"sign_in_refused","message":"Windows refused the sign-in."}',
+                {headers: {'Content-Type': 'application/json'}}))
+            : f.apply(this, arguments); }; })()""")
+    b.click(".tabview:not(.hidden) button", "Reconnect")
+    b.wait("window.__screen(0).includes('Windows refused the sign-in.')", "the refusal", 45)
+    b.js("window.fetch = window.__real")
+    print("5c a refused login is said")
+
     # Only a server of another version says they are off.
     b.js("""(() => { const f = window.fetch; window.fetch = function (r) {
         const u = String(r.url || r); window.__calls.push(u);
@@ -299,5 +337,19 @@ with Browser(1300, 900) as b:
     outcome(b, "Cancelled")
     b.wait("window.__closed == 1", "the request closed")
     print("9 Cancel closed the request")
-    b.assert_clean("10")
+
+    # No more than four at once, or the browser has no connection left for
+    # anything else.
+    sent = b.js("window.__sent.length")
+    for _ in range(6):
+        b.js("document.querySelector('#run-new-button').click()")
+        b.wait("!!document.querySelector('#run-new')", "the run form")
+        run_on(b, "greet", "win-01")
+        b.wait("!document.querySelector('#run-new')", "the run started")
+    time.sleep(1)
+    assert b.js("window.__sent.length") == sent + 4, b.js("window.__sent.length") - sent
+    b.js("window.__say('{\"end\":{\"status\":0}}\\n'); window.__end()")
+    b.wait("window.__sent.length == %d" % (sent + 5), "the fifth once one ended")
+    print("10 four scripts at once")
+    b.assert_clean("11")
 print("w52_powershell passed")

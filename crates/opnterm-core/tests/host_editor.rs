@@ -321,6 +321,7 @@ fn a_powershell_host_has_a_connection_and_nothing_of_ssh() {
         RowId::SignInAs,
         RowId::JumpHosts,
         RowId::Network,
+        RowId::ProxyCommand,
         RowId::StatusChecks,
         RowId::StartupSnippet,
         RowId::HostKey,
@@ -329,7 +330,6 @@ fn a_powershell_host_has_a_connection_and_nothing_of_ssh() {
     }
     for id in [
         RowId::SudoPassword,
-        RowId::ProxyCommand,
         RowId::PortForwards,
         RowId::Tmux,
         RowId::AgentForwarding,

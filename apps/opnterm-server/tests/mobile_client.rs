@@ -520,6 +520,83 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
     again.disconnect();
 }
 
+/// Passes on what a session asks and why it closed.
+struct Told(std::sync::Mutex<std::sync::mpsc::Sender<Result<u64, String>>>);
+impl opnterm_mobile::SessionListener for Told {
+    fn on_screen_changed(&self) {}
+    fn on_prompt(&self, p: opnterm_mobile::Prompt) {
+        let opnterm_mobile::Prompt::HostKey { id, .. } = p else {
+            panic!("unexpected question: {p:?}");
+        };
+        let _ = self.0.lock().unwrap().send(Ok(id));
+    }
+    fn on_connected(&self) {}
+    fn on_closed(&self, reason: String) {
+        let _ = self.0.lock().unwrap().send(Err(reason));
+    }
+}
+
+/// The server's one try is all: the phone doesn't sign in too.
+#[test]
+fn a_login_windows_refused_the_server_is_not_tried_from_the_phone() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = b64(&[5u8; 32]);
+    let server = Server::start_with(
+        dir.path(),
+        &random_secret(),
+        &[
+            ("OPNTERM_SESSIONS_KEY", key.as_str()),
+            ("OPNTERM_RELAY_ALLOW", "127.0.0.1/32"),
+        ],
+    );
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let addr = ServerAddress::parse(&server.base).unwrap();
+    let c = ServerClient::new(HttpTransport::new(&addr, false).unwrap());
+    let tok = JoinToken::Setup(server.setup_token.clone().unwrap());
+    rt.block_on(create_account(&c, EMAIL, PW, "Mac", Some(tok)))
+        .unwrap();
+    let (_d, phone) = phone();
+    let ws = link(&phone, &server.base, "Phone");
+    phone.sync_servers();
+    let account = phone.linked_servers()[0].id.clone();
+    phone.answer_hand_over(account, true);
+    phone.sync_servers();
+    let win = windows::Windows::refusing();
+    let id = phone
+        .save_host(HostInput {
+            address: "127.0.0.1".into(),
+            port: Some(win.port),
+            protocol: "winrm".into(),
+            ..host("win-01", Some(ws))
+        })
+        .unwrap();
+    let connect = || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let told = std::sync::Arc::new(Told(std::sync::Mutex::new(tx)));
+        let s = phone.clone().connect(id.clone(), 80, 24, told).unwrap();
+        (s, rx)
+    };
+    let wait = std::time::Duration::from_secs(20);
+    // The server doesn't know the certificate, so the phone asks about it
+    // and connects itself.
+    let (s, rx) = connect();
+    s.answer_host_key(
+        rx.recv_timeout(wait).unwrap().expect("the certificate"),
+        true,
+    );
+    let why = rx.recv_timeout(wait).unwrap().unwrap_err();
+    assert!(why.starts_with("Windows refused the sign-in."), "{why}");
+    assert_eq!(win.refused(), 1);
+    // Now the server signs in.
+    let (_s, rx) = connect();
+    let why = rx.recv_timeout(wait).unwrap().unwrap_err();
+    assert!(why.starts_with("Windows refused the sign-in."), "{why}");
+    assert_eq!(win.refused(), 2);
+}
+
 /// The account's workspaces the server holds a key of, and whether the
 /// whole account is handed over.
 async fn on_the_hub(base: &str) -> (usize, bool) {

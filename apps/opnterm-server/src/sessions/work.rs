@@ -60,7 +60,9 @@ impl WorkError {
                 use crate::notify::{HOST_KEY, HOST_KEY_NEXT};
                 format!("{HOST_KEY}. {HOST_KEY_NEXT}")
             }
-            WorkError::Host(Failure::SignIn(m) | Failure::Failed(m)) => m.clone(),
+            WorkError::Host(Failure::SignIn(m) | Failure::Refused(m) | Failure::Failed(m)) => {
+                m.clone()
+            }
         }
     }
 

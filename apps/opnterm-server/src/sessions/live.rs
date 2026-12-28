@@ -678,6 +678,7 @@ impl From<Failure> for StartResponse {
             Failure::SignIn(message) | Failure::Failed(message) => {
                 StartResponse::Failed { message }
             }
+            Failure::Refused(message) => StartResponse::SignInRefused { message },
         }
     }
 }
@@ -686,7 +687,7 @@ pub(super) fn failure_note(f: &Failure) -> String {
     match f {
         Failure::HostKeyUnknown { .. } => "host key not trusted yet".into(),
         Failure::HostKeyChanged { .. } => "host key changed".into(),
-        Failure::SignIn(m) | Failure::Failed(m) => m.clone(),
+        Failure::SignIn(m) | Failure::Refused(m) | Failure::Failed(m) => m.clone(),
     }
 }
 

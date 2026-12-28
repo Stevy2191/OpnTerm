@@ -84,6 +84,7 @@ import uniffi.opnterm_mobile.certificateWords
 import uniffi.opnterm_mobile.KeyPage
 import uniffi.opnterm_mobile.sessionEndedKeepText
 import uniffi.opnterm_mobile.Prompt
+import uniffi.opnterm_mobile.winrmSetup
 
 @Composable
 fun TerminalScreen(state: AppState, open: OpenSession) {
@@ -291,14 +292,26 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                         shape = RoundedCornerShape(10.dp),
                         tonalElevation = 6.dp,
                     ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            val closed = status as SessionStatus.Closed
-                            val text = when {
-                                keptTab -> sessionEndedKeepText()
-                                else -> closed.reason
+                        val closed = status as SessionStatus.Closed
+                        val setup = remember(closed.reason) { winrmSetup(closed.reason) }
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                val text = when {
+                                    keptTab -> sessionEndedKeepText()
+                                    else -> closed.reason
+                                }
+                                Text(text, modifier = Modifier.widthIn(max = 220.dp))
+                                Button(onClick = { reconnectNow() }) { Text("Reconnect") }
                             }
-                            Text(text, modifier = Modifier.widthIn(max = 220.dp))
-                            Button(onClick = { reconnectNow() }) { Text("Reconnect") }
+                            // A PowerShell host that has no HTTPS yet.
+                            setup?.let { s ->
+                                val context = LocalContext.current
+                                Text(s.note, Modifier.widthIn(max = 340.dp), style = MaterialTheme.typography.bodySmall)
+                                TextButton(onClick = {
+                                    context.getSystemService(ClipboardManager::class.java)
+                                        .setPrimaryClip(ClipData.newPlainText("Setup command", s.command))
+                                }) { Text(s.copy) }
+                            }
                         }
                     }
                 }

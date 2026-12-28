@@ -757,6 +757,9 @@ p.caption { margin: 0; }
 .cred-row:hover td, .cred-row:focus-visible td { background: var(--hover); }
 .cred-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .modal.confirm { width: 400px; }
+/* Three long buttons take the room they need, on two lines where there is none. */
+.modal.confirm:has(.confirm-other) { width: 480px; }
+.modal.confirm .modal-foot { flex-wrap: wrap; justify-content: flex-end; }
 .confirm-text { display: flex; flex-direction: column; gap: 10px; padding: 20px; }
 .confirm-body { margin: 0; color: var(--muted); white-space: pre-line; }
 @media (max-width: 719px) {

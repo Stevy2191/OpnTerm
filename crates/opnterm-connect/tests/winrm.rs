@@ -332,7 +332,7 @@ async fn a_proxy_command_and_a_shared_host_are_refused() {
         .unwrap_err();
     assert_eq!(
         error.to_string(),
-        "PowerShell hosts can't use a proxy command yet."
+        "PowerShell hosts can't use a proxy command yet. In the host's settings, set Proxy command to None."
     );
 
     let mut host = windows(port);

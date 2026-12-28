@@ -226,6 +226,11 @@ pub enum StartResponse {
     Failed {
         message: String,
     },
+    /// A Windows host refused the login. Trying again, from here or from a
+    /// device, could lock the account: only when the person asks.
+    SignInRefused {
+        message: String,
+    },
 }
 
 /// The longest script [`ScriptRequest`] takes, in bytes.

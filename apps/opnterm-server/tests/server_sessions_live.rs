@@ -573,6 +573,24 @@ fn a_powershell_certificate_comes_back_to_the_app() {
     );
 }
 
+/// More tries could lock the account: the app is told to stop.
+#[test]
+fn a_login_windows_refuses_is_tried_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, me) = server(dir.path(), &[]);
+    let win = windows::Windows::refusing();
+    let m = moved::Moved::new(&s, &a, me);
+    let host = m.windows(&s, &a, win.port, None);
+    m.trust_certificate(&s, &a, win.port, &win.fingerprint);
+    let (st, v) = start_host(&s, &a, host, json!({}));
+    assert_eq!(
+        (st, v["status"].as_str()),
+        (200, Some("sign_in_refused")),
+        "{v}"
+    );
+    assert_eq!(win.refused(), 1);
+}
+
 #[test]
 fn a_changed_powershell_certificate_gets_nothing() {
     let dir = tempfile::tempdir().unwrap();

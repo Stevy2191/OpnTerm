@@ -47,6 +47,9 @@ pub enum StartError {
     },
     /// The server reached the host, but connecting or signing in failed.
     Failed(String),
+    /// A Windows host refused the login: neither this device nor an
+    /// automatic try signs in again, which could lock the account.
+    SignInRefused(String),
     /// The account (or the server) runs as many sessions as allowed: end
     /// one first (#116). The tab doesn't connect directly instead.
     AtLimit(String),
@@ -120,6 +123,7 @@ pub async fn start<T: Transport>(
             got,
         }),
         Ok(StartResponse::Failed { message }) => Err(StartError::Failed(message)),
+        Ok(StartResponse::SignInRefused { message }) => Err(StartError::SignInRefused(message)),
         Err(e) if e.code() == Some(opnterm_proto::ErrorCode::ServerSessionsBusy) => {
             Err(StartError::AtLimit(e.user_message()))
         }

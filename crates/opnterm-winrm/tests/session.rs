@@ -504,6 +504,8 @@ async fn tab_completes() {
     let fake = Fake::new(|fake, did| {
         let Did::Start(text) = did else { return };
         assert!(text.contains("TabExpansion2") && text.contains(">Get-Ser<"));
+        // In a scope of its own, or its variables replace the user's.
+        assert!(text.contains("&amp; { param($Line, $Cursor)"), "{text}");
         fake.output(PsValue::I32(0));
         fake.output(PsValue::I32(7));
         fake.output("Get-Service");

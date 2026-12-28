@@ -154,6 +154,9 @@ pub fn row_applies(id: RowId, protocol: Protocol) -> bool {
                         | R::OnDrop
                         | R::OnExit
                         | R::Network
+                        // Not used, but one for the folder's SSH hosts has
+                        // to be turned off here.
+                        | R::ProxyCommand
                         | R::StatusChecks
                         | R::HostKey
                 )

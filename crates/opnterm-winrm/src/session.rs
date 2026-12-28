@@ -40,17 +40,21 @@ const KEEP_ALIVE: Duration = Duration::from_secs(240);
 /// Drawn bytes sent as one piece.
 const PIECE: usize = 32 * 1024;
 
+// These two run in the session, where a variable of theirs would take the
+// place of the user's: `& { }` gives them a scope of their own.
+
 /// Tells whether a block ends too early.
-const IS_INCOMPLETE: &str = "param($Block) $Errors = $null; $Tokens = $null; \
+const IS_INCOMPLETE: &str = "& { param($Block) $Errors = $null; $Tokens = $null; \
     [void][System.Management.Automation.Language.Parser]::ParseInput(\
     $Block, [ref]$Tokens, [ref]$Errors); \
-    [bool]@($Errors | Where-Object { $_.IncompleteInput }).Count";
+    [bool]@($Errors | Where-Object { $_.IncompleteInput }).Count } $args[0]";
 
 /// The place and the length to replace, then the texts to put there.
-const COMPLETIONS: &str = "param($Line, $Cursor) \
+const COMPLETIONS: &str = "& { param($Line, $Cursor) \
     $Found = TabExpansion2 -inputScript $Line -cursorColumn $Cursor; \
     $Found.ReplacementIndex; $Found.ReplacementLength; \
-    $Found.CompletionMatches | Select-Object -First 250 | ForEach-Object { $_.CompletionText }";
+    $Found.CompletionMatches | Select-Object -First 250 | ForEach-Object { $_.CompletionText } } \
+    $args[0] $args[1]";
 
 /// Opens a PowerShell session.
 pub async fn open(
@@ -424,7 +428,7 @@ impl<T: PsrpTransport + Sync, L: Fn(&PsrpError) -> String + Send + Sync> Back<T,
         block: &str,
         cancel: &CancellationToken,
     ) -> psrp_rs::Result<bool> {
-        let command = Command::script(IS_INCOMPLETE).with_param("Block", block);
+        let command = Command::script(IS_INCOMPLETE).with_arg(block);
         let values = quiet(&mut self.pool, command, PROMPT_LIMIT, Some(cancel)).await?;
         Ok(values.last().and_then(PsValue::as_bool) == Some(true))
     }
@@ -436,8 +440,8 @@ impl<T: PsrpTransport + Sync, L: Fn(&PsrpError) -> String + Send + Sync> Back<T,
         cancel: &CancellationToken,
     ) -> psrp_rs::Result<Msg> {
         let command = Command::script(COMPLETIONS)
-            .with_param("Line", line)
-            .with_param("Cursor", i32::try_from(cursor).unwrap_or(i32::MAX));
+            .with_arg(line)
+            .with_arg(i32::try_from(cursor).unwrap_or(i32::MAX));
         let values = quiet(&mut self.pool, command, COMPLETE_LIMIT, Some(cancel)).await?;
         let mut values = values.iter();
         let mut place = || {

@@ -5128,6 +5128,12 @@ impl Shell {
                             (_, Err(RouteError::AtLimit(why))) => {
                                 return (Err(ConnectError::Io(why.clone())), None, Some(why));
                             }
+                            // Not from here either: it could lock the
+                            // account.
+                            (_, Err(RouteError::SignInRefused(_))) => {
+                                let refused = opnterm_connect::WinRmError::SignIn;
+                                return (Err(ConnectError::WinRm(refused)), None, None);
+                            }
                             (_, Err(RouteError::Unavailable(why))) => Some(why),
                             // Nothing to say: it connects by itself.
                             (_, Err(RouteError::Direct)) => None,

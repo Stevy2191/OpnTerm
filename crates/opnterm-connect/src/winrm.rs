@@ -29,7 +29,8 @@ const TCP_TIMEOUT: Duration = Duration::from_secs(10);
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Shown for a host with a proxy command.
-pub const NO_PROXY_COMMAND: &str = "PowerShell hosts can't use a proxy command yet.";
+pub const NO_PROXY_COMMAND: &str = "PowerShell hosts can't use a proxy command yet. In the host's \
+    settings, set Proxy command to None.";
 
 /// The way to the host. WinRM makes several connections, each the same way.
 enum Route {

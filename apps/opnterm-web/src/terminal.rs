@@ -33,6 +33,7 @@ use opnterm_web_core::core::terminal_behaviour::{
     AutoReconnect, ExitOutcome, KeepTab, SESSION_ENDED_KEEP, StartupOnce, connection_lost,
     history_gate, quick_action_bytes,
 };
+use opnterm_web_core::core::winrm_text;
 use opnterm_web_core::core::winrm_text::is_certificate;
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::keys::{self, Button, Mods};
@@ -2094,10 +2095,62 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
                     .with_value(|b| b.get(&id).is_some_and(|t| t.retry.active()));
                 if trying {
                     terms.ended(ctx, id, &CloseReason::Error(e));
+                } else if e.contains(winrm_text::NO_HTTPS_ANSWER) {
+                    offer_winrm_ways(ctx, terms, id, workspace, p.host, &p.target.name).await;
                 }
             }
         }
     });
+}
+
+/// Nothing answered on a PowerShell host's HTTPS port: how to set it up, or
+/// HTTP instead (asked about first).
+async fn offer_winrm_ways(
+    ctx: Ctx,
+    terms: Terms,
+    id: u32,
+    workspace: WorkspaceId,
+    host: HostId,
+    name: &str,
+) {
+    use crate::modal::{Answer, Ask, ask, ask_three};
+    let title = format!("{name} did not answer");
+    let body = format!("{} {}", winrm_text::NO_HTTPS_ANSWER, winrm_text::SETUP_NOTE);
+    let mut q = Ask::new(&title, &body, winrm_text::COPY_SETUP, false).no("Close");
+    if ctx.can_edit(workspace) {
+        q = q.other(winrm_text::HTTP_FOR_HOST);
+    }
+    match ask_three(q.careful()).await {
+        Answer::Yes => match browser::copy(winrm_text::HTTPS_SETUP).await {
+            Ok(()) => crate::toast::show("Setup command copied", None),
+            Err(e) => ctx.error.set(Some(e)),
+        },
+        Answer::Other => {
+            let warning = Ask::new(
+                "Use HTTP?",
+                winrm_text::HTTP_WARNING,
+                winrm_text::USE_HTTP,
+                false,
+            );
+            if !ask(warning).await {
+                return;
+            }
+            // The host as it is now, not as it was when the tab connected.
+            let now = ctx.with_workspace(workspace, |w| w.host(host).cloned());
+            let Some(mut h) = now.flatten() else {
+                ctx.error.set(Some(
+                    "The host was deleted, or its workspace is locked.".into(),
+                ));
+                return;
+            };
+            h.use_winrm_http();
+            ctx.change(Change::Host(Box::new(h)), move |r| match r {
+                Ok(_) => reconnect_as(ctx, terms, id, false),
+                Err(e) => ctx.error.set(Some(format!("Could not save the host: {e}"))),
+            });
+        }
+        Answer::No => {}
+    }
 }
 
 /// A closed tab's session `sid` on the server: ends it, keeps it, or asks,
@@ -2252,6 +2305,11 @@ async fn open_somewhere(
                 return server::attach(net, r.id, size, events)
                     .await
                     .map(|(s, _)| s);
+            }
+            // More tries could lock the account: they end here.
+            StartOutcome::SignInRefused(why) => {
+                terms.connected(id);
+                return Err(why);
             }
             StartOutcome::Unavailable(why) if p.needs_server() => return Err(why),
             StartOutcome::Unavailable(why) => {

@@ -843,8 +843,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   there yet, so a domain that blocks NTLM refuses it.
 - **Connection** is **HTTPS** (port 5986, the default) or **HTTP** (5985). Windows Server
   listens only on HTTP until it has a certificate: when 5986 doesn't answer, OpnTerm says
-  so and shows a command to run on the machine that sets HTTPS up. It never changes to
-  HTTP by itself, and choosing it asks first.
+  so and offers **Copy setup command**, which sets HTTPS up when run on the machine in
+  PowerShell as administrator. It never changes to HTTP by itself, and choosing it asks
+  first.
 - The first HTTPS connection shows the certificate's SHA-256 fingerprint to trust, like
   an SSH host key; a changed certificate is refused until you replace the saved one.
 - History with the arrow keys, Tab completion, Ctrl+C, colours, pasting several lines,
@@ -854,7 +855,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   themselves (`diskpart`, `python`), as with `Enter-PSSession`. Files, Docker, Services,
   tunnels, metrics and scheduled snippets are for SSH hosts. For those, use OpenSSH on
   the machine. The Dashboard shows whether the host is up.
-- Jump hosts and WireGuard networks work; proxy commands don't. From inside a session a
+- Jump hosts and WireGuard networks work; proxy commands don't (where the folder has
+  one, set the host's **Proxy command** to None). From inside a session a
   network share may be refused, because Windows doesn't pass your sign-in on.
 - A local account other than the built-in Administrator may be refused, or get only
   standard rights: Windows limits local accounts over the network. The error names the

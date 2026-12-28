@@ -19,8 +19,8 @@ PowerShell hosts through it.
 - **Add a Windows machine once and open PowerShell on it** from the desktop, the web page or
   the phone, with nothing to install on it. Pick **PowerShell** as the host's protocol. It
   uses WinRM, over HTTPS (port 5986) unless you choose HTTP (5985).
-- **HTTPS is not on by default in Windows Server.** When it doesn't answer, OpnTerm shows the
-  command that sets it up. The first connection asks you to trust the machine's certificate.
+- **HTTPS is not on by default in Windows Server.** When it doesn't answer, OpnTerm offers
+  the command that sets it up. The first connection asks you to trust the machine's certificate.
 - **Run PowerShell scripts** from your library on these hosts, beside SSH hosts in the same
   run, with parameters, live output and Cancel.
 

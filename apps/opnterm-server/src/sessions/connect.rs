@@ -58,6 +58,8 @@ pub enum Failure {
     },
     /// Signing in failed (the credential, or questions the host asks).
     SignIn(String),
+    /// A Windows host refused the login: more tries could lock the account.
+    Refused(String),
     Failed(String),
 }
 
@@ -309,7 +311,7 @@ impl Dial for WinRmDial {
 
 fn winrm_failure(e: WinRmError) -> Failure {
     match e {
-        WinRmError::SignIn => Failure::SignIn(e.to_string()),
+        WinRmError::SignIn => Failure::Refused(e.to_string()),
         e => Failure::Failed(e.to_string()),
     }
 }

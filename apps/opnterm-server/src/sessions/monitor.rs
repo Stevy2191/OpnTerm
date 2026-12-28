@@ -356,9 +356,9 @@ async fn check(state: &State, k: &Watched) -> Result<HostSample, Option<String>>
                 return Ok(sample(
                     k.host,
                     match f {
-                        Failure::HostKeyUnknown { .. } | Failure::SignIn(_) => {
-                            HostStatus::NeedsSignIn
-                        }
+                        Failure::HostKeyUnknown { .. }
+                        | Failure::SignIn(_)
+                        | Failure::Refused(_) => HostStatus::NeedsSignIn,
                         Failure::HostKeyChanged { .. } => HostStatus::HostKeyChanged,
                         Failure::Failed(_) => HostStatus::Down,
                     },

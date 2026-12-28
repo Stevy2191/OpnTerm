@@ -126,6 +126,30 @@ pub fn winrm_http_warning() -> String {
     opnterm_core::winrm_text::HTTP_WARNING.into()
 }
 
+/// What to do when a PowerShell host doesn't answer over HTTPS.
+#[derive(uniffi::Record, Debug, Clone, PartialEq)]
+pub struct WinRmSetup {
+    pub note: String,
+    /// Sets HTTPS up, to be run on the host.
+    pub command: String,
+    /// The button that copies it.
+    pub copy: String,
+}
+
+/// That help, when `reason` is why a session closed for it.
+#[uniffi::export]
+pub fn winrm_setup(reason: String) -> Option<WinRmSetup> {
+    use opnterm_core::winrm_text as w;
+    reason.contains(w::NO_HTTPS_ANSWER).then(|| WinRmSetup {
+        note: format!(
+            "{} Or set Connection to HTTP in the host's settings.",
+            w::SETUP_NOTE
+        ),
+        command: w::HTTPS_SETUP.into(),
+        copy: w::COPY_SETUP.into(),
+    })
+}
+
 /// The host buttons that work for a protocol ("ssh", "telnet"...), in
 /// order; none for a protocol that is not known.
 #[uniffi::export]

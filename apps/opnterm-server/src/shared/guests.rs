@@ -60,13 +60,14 @@ pub(crate) fn closed(e: AppError) -> AppError {
 
 /// A failed connection to a shared host, as the person may read it.
 pub(crate) fn failure(f: Failure) -> Failure {
-    Failure::Failed(
-        match f {
-            Failure::HostKeyUnknown { .. } | Failure::HostKeyChanged { .. } => NEW_KEY,
-            Failure::SignIn(_) | Failure::Failed(_) => NO_ANSWER,
+    match f {
+        Failure::HostKeyUnknown { .. } | Failure::HostKeyChanged { .. } => {
+            Failure::Failed(NEW_KEY.into())
         }
-        .into(),
-    )
+        // Still not to be tried again by itself.
+        Failure::Refused(_) => Failure::Refused(NO_ANSWER.into()),
+        Failure::SignIn(_) | Failure::Failed(_) => Failure::Failed(NO_ANSWER.into()),
+    }
 }
 
 // ----- what is shared with someone -----
