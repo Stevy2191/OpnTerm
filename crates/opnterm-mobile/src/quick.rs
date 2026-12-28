@@ -17,7 +17,7 @@ use crate::networks::NetworkChoice;
 pub struct QuickInput {
     pub address: String,
     pub port: Option<u16>,
-    /// "ssh" or "telnet".
+    /// "ssh", "telnet" or "winrm" (PowerShell, over HTTPS).
     pub protocol: String,
     pub username: String,
     /// A password, or empty to be asked.
@@ -45,9 +45,14 @@ impl Core {
         }
         let protocol = match input.protocol.as_str() {
             "telnet" => Protocol::Telnet,
+            "winrm" => Protocol::WinRm,
             _ => Protocol::Ssh,
         };
-        let key = input.private_key.trim().to_string();
+        let key = match protocol {
+            // It signs in with a password only.
+            Protocol::WinRm => String::new(),
+            _ => input.private_key.trim().to_string(),
+        };
         if !key.is_empty() {
             let pass = (!input.passphrase.is_empty()).then_some(input.passphrase.as_str());
             opnterm_ssh::keys::public_key_of(&key, pass).map_err(crate::keys::key_error)?;
@@ -70,6 +75,7 @@ impl Core {
                 about: None,
                 credential_id: None,
                 sections: None,
+                winrm_http: None,
             })?;
             return self
                 .hosts()?
@@ -92,7 +98,8 @@ impl Core {
         let ws = Self::unlocked_local(&data)?;
         drop(data);
         let mut host = opnterm_core::quick::quick_host(&t, ws);
-        if protocol == Protocol::Ssh && (!input.password.is_empty() || !key.is_empty()) {
+        let signs_in = matches!(protocol, Protocol::Ssh | Protocol::WinRm);
+        if signs_in && (!input.password.is_empty() || !key.is_empty()) {
             let kind = if key.is_empty() {
                 CredentialKind::VaultPassword {
                     password: Secret::from(input.password),

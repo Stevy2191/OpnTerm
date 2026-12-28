@@ -115,8 +115,8 @@ fun QuickConnectSheet(state: AppState, onClose: () -> Unit) {
         ) {
             Text("Quick connect", style = MaterialTheme.typography.titleLarge)
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("ssh" to "SSH", "telnet" to "Telnet").forEachIndexed { i, (v, l) ->
-                    SegmentedButton(selected = protocol == v, onClick = { protocol = v }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(l) }
+                listOf("ssh" to "SSH", "telnet" to "Telnet", "winrm" to "PowerShell").forEachIndexed { i, (v, l) ->
+                    SegmentedButton(selected = protocol == v, onClick = { protocol = v; if (v != "ssh") useKey = false }, shape = SegmentedButtonDefaults.itemShape(i, 3)) { Text(l, maxLines = 1) }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -127,14 +127,14 @@ fun QuickConnectSheet(state: AppState, onClose: () -> Unit) {
                 )
                 OutlinedTextField(
                     port, { port = it.filter(Char::isDigit).take(5) }, label = { Text("Port") },
-                    placeholder = { Text(if (protocol == "ssh") "22" else "23") }, singleLine = true,
+                    placeholder = { Text(defaultPortOf(protocol).toString()) }, singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(0.45f),
                 )
             }
-            if (protocol == "ssh") {
+            if (protocol != "telnet") {
                 OutlinedTextField(username, { username = it }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                if (protocol == "ssh") SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     listOf(false to "Password", true to "Key").forEachIndexed { i, (k, l) ->
                         SegmentedButton(selected = useKey == k, onClick = { useKey = k }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(l) }
                     }

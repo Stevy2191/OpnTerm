@@ -9,8 +9,8 @@ use opnterm_core::algorithms::AlgorithmPolicy;
 use opnterm_core::forms::{parse_font_size, parse_inheritable, parse_scrollback};
 use opnterm_core::forward::{ForwardKind, PortForward, validate_forwards};
 use opnterm_core::host_editor::{
-    Row, Section, Target, applies, back_text, from_text, rows, search, section_summary,
-    serial_only, ssh_only,
+    Row, Section, Target, applies, back_text, from_text, row_applies, rows, search,
+    section_summary, serial_only, ssh_only, winrm_only,
 };
 use opnterm_core::ids::SnippetId;
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
@@ -756,6 +756,10 @@ pub struct EditorRow {
     pub field: String,
     /// Only for SSH hosts.
     pub ssh_only: bool,
+    /// PowerShell hosts have it.
+    pub powershell: bool,
+    /// Only PowerShell hosts have it.
+    pub powershell_only: bool,
 }
 
 pub(crate) fn editor_row(r: &Row) -> EditorRow {
@@ -766,6 +770,8 @@ pub(crate) fn editor_row(r: &Row) -> EditorRow {
         help: r.help.into(),
         field: r.field.map(|f| format!("{f:?}")).unwrap_or_default(),
         ssh_only: ssh_only(r.id),
+        powershell: row_applies(r.id, Protocol::WinRm),
+        powershell_only: winrm_only(r.id),
     }
 }
 
@@ -989,7 +995,9 @@ mod tests {
         assert!(!r.iter().any(|r| r.id.starts_with("Serial")));
         let keep = r.iter().find(|r| r.id == "Keepalive").unwrap();
         assert_eq!(keep.section, "Connection");
-        assert!(keep.ssh_only);
+        assert!(keep.ssh_only && !keep.powershell);
+        let link = r.iter().find(|r| r.id == "WinRmLink").unwrap();
+        assert!(link.powershell && link.powershell_only);
         assert_eq!(keep.field, "Keepalive");
         assert_eq!(r.iter().find(|r| r.id == "Address").unwrap().field, "");
     }

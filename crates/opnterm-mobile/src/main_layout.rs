@@ -68,6 +68,64 @@ pub(crate) fn protocol_of(name: &str) -> Option<Protocol> {
     })
 }
 
+/// A host's type as the page names it ("PowerShell"), or what to do about
+/// one that only a newer version knows.
+#[uniffi::export]
+pub fn protocol_label(protocol: String) -> String {
+    protocol_of(&protocol).map_or(protocol, |p| p.label().to_string())
+}
+
+/// Said on a host of a type that only a newer version knows.
+#[uniffi::export]
+pub fn update_to_open() -> String {
+    opnterm_core::model::UPDATE_TO_OPEN.into()
+}
+
+/// The words about PowerShell hosts and their certificates, the same in
+/// every app.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HostKeyWords {
+    pub title: String,
+    pub text: String,
+    /// The fingerprint, for comparing by eye.
+    pub digits: String,
+    pub note: String,
+}
+
+/// The question about a certificate seen for the first time; `None`: the
+/// host showed an SSH key.
+#[uniffi::export]
+pub fn certificate_words(
+    host: String,
+    port: u16,
+    algorithm: String,
+    fingerprint: String,
+) -> Option<HostKeyWords> {
+    use opnterm_core::winrm_text as w;
+    if !w::is_certificate(&algorithm) {
+        return None;
+    }
+    let address = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let (title, mut lines) = w::certificate_text(&host, &address, &fingerprint);
+    let digits = lines.pop().unwrap_or_default();
+    Some(HostKeyWords {
+        title,
+        text: lines.join(" "),
+        digits,
+        note: w::CERTIFICATE_NOTE.into(),
+    })
+}
+
+/// Asked before a PowerShell host is set to HTTP.
+#[uniffi::export]
+pub fn winrm_http_warning() -> String {
+    opnterm_core::winrm_text::HTTP_WARNING.into()
+}
+
 /// The host buttons that work for a protocol ("ssh", "telnet"...), in
 /// order; none for a protocol that is not known.
 #[uniffi::export]

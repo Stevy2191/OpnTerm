@@ -49,6 +49,7 @@ pub use never_prompt::{
 pub use opnterm_winrm::WinRmError;
 use tokio::sync::mpsc;
 pub use tunnel::{Fetched, TargetSource, TunnelHandle, tunnel};
+pub use winrm::winrm_error_text;
 
 /// Covers the TCP connect, SSH handshake and authentication (R10).
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -78,6 +79,13 @@ pub enum Target {
         /// host) is made. A proxy command for that connection wins.
         dialer: Dialer,
     },
+}
+
+impl Target {
+    /// Whether it is a PowerShell host.
+    pub fn is_winrm(&self) -> bool {
+        matches!(self, Target::Remote { host, .. } if host.protocol == Protocol::WinRm)
+    }
 }
 
 /// Follows the state of a tab's port forwards. It closes once they stop

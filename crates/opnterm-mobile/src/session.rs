@@ -874,12 +874,14 @@ impl Session {
                 }
             }
         };
+        let winrm = target.is_winrm();
         let opened = match opnterm_connect::open(&target, size, prompter).await {
             Ok(o) => o,
             Err(e) => {
                 // A host only the server connects to: why it did not (#131).
                 self.finish(match (e, note) {
                     (opnterm_connect::ConnectError::ServerOnly, Some(why)) => why,
+                    (e, _) if winrm => opnterm_connect::winrm_error_text(&e),
                     (e, _) => e.to_string(),
                 });
                 return;
@@ -1593,17 +1595,18 @@ impl CredentialPrompter for NoAsk {
 }
 
 /// Why a test failed, in words; a question it would have asked says so.
-pub(crate) fn test_error_text(e: &opnterm_connect::ConnectError) -> String {
+pub(crate) fn test_error_text(e: &opnterm_connect::ConnectError, winrm: bool) -> String {
     use opnterm_connect::ConnectError;
     use opnterm_ssh::client::SshError;
     match e {
+        ConnectError::Ssh(_) if winrm => opnterm_connect::winrm_error_text(e),
         ConnectError::Ssh(SshError::HostKeyRejected) => {
             "Its host key isn't trusted yet: connect once to check and trust it, then test.".into()
         }
         ConnectError::Cancelled => {
             "It asks for a password that isn't saved: connecting asks for it.".into()
         }
-        ConnectError::Jump { host, error } => format!("{host}: {}", test_error_text(error)),
+        ConnectError::Jump { host, error } => format!("{host}: {}", test_error_text(error, false)),
         other => other.to_string(),
     }
 }
@@ -1869,6 +1872,7 @@ mod retry_tests {
                 about: None,
                 credential_id: None,
                 sections: None,
+                winrm_http: None,
             })
             .unwrap();
         let (tx, rx) = channel();

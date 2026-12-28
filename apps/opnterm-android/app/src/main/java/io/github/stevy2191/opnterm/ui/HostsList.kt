@@ -37,6 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -52,6 +53,8 @@ import uniffi.opnterm_mobile.HostAction
 import uniffi.opnterm_mobile.fitActions
 import uniffi.opnterm_mobile.hostActions
 import uniffi.opnterm_mobile.hostMoreMenu
+import uniffi.opnterm_mobile.protocolLabel
+import uniffi.opnterm_mobile.updateToOpen
 import uniffi.opnterm_mobile.leaveHostLabel
 import uniffi.opnterm_mobile.shareHostLabel
 import uniffi.opnterm_mobile.FolderInfo
@@ -96,7 +99,7 @@ sealed interface ListRow {
 /** The list's filter (the Filter button). */
 data class HostFilter(
     val tags: Set<String> = emptySet(),
-    /** "ssh", "telnet". */
+    /** "ssh", "telnet", "winrm". */
     val protocols: Set<String> = emptySet(),
     /** "up", "down", "unchecked". */
     val status: Set<String> = emptySet(),
@@ -378,14 +381,16 @@ internal fun HostRow(
     var menu by remember { mutableStateOf(false) }
     var more by remember { mutableStateOf(false) }
     val share = onShare?.let { run -> shareEntry(h)?.let { it to run } }
+    // A type only a newer version knows: it can only be deleted here.
+    val newer = h.protocol == "unknown"
     val shape = RoundedCornerShape(10.dp)
-    Box(Modifier.padding(horizontal = 8.dp, vertical = 3.dp)) {
+    Box(Modifier.padding(horizontal = 8.dp, vertical = 3.dp).alpha(if (newer) 0.55f else 1f)) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.surfaceVariant, shape)
                 .combinedClickable(
-                    onClick = { if (selecting) onSelect() else if (h.canConnect) onOpen() else onEdit() },
+                    onClick = { if (selecting) onSelect() else if (newer) menu = true else if (h.canConnect) onOpen() else onEdit() },
                     onLongClick = { if (selecting) onSelect() else menu = true },
                 )
                 .padding(start = (4 + 18 * depth).dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
@@ -403,8 +408,8 @@ internal fun HostRow(
                         if (pinned) Icon(Icons.Filled.PushPin, "Pinned", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
                     }
                     val who = h.username?.takeIf { "username" in parts }?.let { "$it@" } ?: ""
-                    val port = if ("port" in parts && h.port.toInt() != defaultPortOf(h.protocol)) ":${h.port}" else ""
-                    val line = if ("address" in parts) "$who${h.address}$port" else who.removeSuffix("@")
+                    val port = if ("port" in parts && h.port.toInt() != defaultPortOf(h.protocol, h.winrmHttp)) ":${h.port}" else ""
+                    val line = if (newer) updateToOpen() else if ("address" in parts) "$who${h.address}$port" else who.removeSuffix("@")
                     if (line.isNotEmpty()) {
                         Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
@@ -417,9 +422,9 @@ internal fun HostRow(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if ("pills" in parts) {
+                    if ("pills" in parts && !newer) {
                         // The buttons below are the tools; the pill says what the host speaks.
-                        FlowRow { FeaturePill(h.protocol.uppercase(), null) }
+                        FlowRow { FeaturePill(protocolLabel(h.protocol), null) }
                     }
                 }
                 if (connected) StatusDot(Connected)
@@ -445,7 +450,7 @@ internal fun HostRow(
                 }
             }
             // The button row: those that apply to the host, as many as fit.
-            if (onFeature != null && !selecting && reorder == null) {
+            if (onFeature != null && !selecting && reorder == null && !newer) {
                 BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 8.dp, start = 4.dp)) {
                     val room = ((maxWidth.value + 6) / (40 + 6)).toInt().coerceAtLeast(2)
                     val actions = fitActions(h.about.actions.ifEmpty { hostActions(h.protocol) }, room.toUInt())
@@ -473,11 +478,11 @@ internal fun HostRow(
             if (h.hasDocker() && onFeature != null) {
                 DropdownMenuItem(text = { Text("Docker") }, onClick = { menu = false; onFeature("docker") })
             }
-            DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin to top") }, onClick = { menu = false; onPin() })
-            share?.let { (label, run) -> DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; run() }) }
+            if (!newer) DropdownMenuItem(text = { Text(if (pinned) "Unpin" else "Pin to top") }, onClick = { menu = false; onPin() })
+            share?.takeIf { !newer || h.guest }?.let { (label, run) -> DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; run() }) }
             // Not for a User of a shared workspace (#131).
             if (h.canEdit) {
-                DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
+                if (!newer) DropdownMenuItem(text = { Text("Edit") }, onClick = { menu = false; onEdit() })
                 DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; onDelete() })
             }
         }
@@ -526,8 +531,9 @@ private fun HostMoreMenu(
     }
 }
 
-fun defaultPortOf(protocol: String) = when (protocol) {
+fun defaultPortOf(protocol: String, winrmHttp: Boolean = false) = when (protocol) {
     "ssh" -> 22
     "telnet" -> 23
+    "winrm" -> if (winrmHttp) 5985 else 5986
     else -> -1
 }

@@ -80,6 +80,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.lazy.items
 import uniffi.opnterm_mobile.EndKind
+import uniffi.opnterm_mobile.certificateWords
 import uniffi.opnterm_mobile.KeyPage
 import uniffi.opnterm_mobile.sessionEndedKeepText
 import uniffi.opnterm_mobile.Prompt
@@ -502,20 +503,22 @@ internal fun PromptDialog(open: OpenSession, prompt: Prompt) {
     when (prompt) {
         is Prompt.HostKey -> {
             val changed = prompt.otherKeyTypes.isNotEmpty()
+            val cert = remember(prompt.id) { certificateWords(prompt.host, prompt.port, prompt.algorithm, prompt.fingerprint) }
             AlertDialog(
                 onDismissRequest = {},
-                title = { Text(if (changed) "Warning: the host's key type changed" else "New host") },
+                title = { Text(cert?.title ?: if (changed) "Warning: the host's key type changed" else "New host") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            if (changed) {
+                            cert?.text ?: if (changed) {
                                 "${prompt.host} used to show a ${prompt.otherKeyTypes.joinToString()} key and now shows ${prompt.algorithm}. " +
                                     "That can mean someone is intercepting the connection. Only trust it if you know the server changed."
                             } else {
                                 "First connection to ${prompt.host}:${prompt.port}. Check that this fingerprint is the server's:"
                             },
                         )
-                        Text("${prompt.algorithm}\n${prompt.fingerprint}", fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                        Text(cert?.digits ?: "${prompt.algorithm}\n${prompt.fingerprint}", fontFamily = FontFamily.Monospace, fontSize = 13.sp)
+                        cert?.let { Text(it.note) }
                     }
                 },
                 confirmButton = {

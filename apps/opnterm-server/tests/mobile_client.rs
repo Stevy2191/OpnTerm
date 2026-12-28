@@ -49,6 +49,7 @@ fn host(name: &str, workspace_id: Option<String>) -> HostInput {
         about: None,
         credential_id: None,
         sections: None,
+        winrm_http: None,
     }
 }
 
@@ -480,6 +481,7 @@ fn a_phone_runs_a_host_on_the_server_and_attaches_again() {
             about: None,
             credential_id: None,
             sections: None,
+            winrm_http: None,
         })
         .unwrap();
     let h = phone

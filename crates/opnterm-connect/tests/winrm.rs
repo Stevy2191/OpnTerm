@@ -257,6 +257,10 @@ async fn a_changed_certificate_is_a_changed_key() {
     );
     assert!(yes.asked.lock().unwrap().is_empty());
     assert_eq!(requests(&got), 0);
+    // In words, for the phone and script runs.
+    let words = opnterm_connect::winrm_error_text(&error);
+    assert!(words.contains("different certificate"), "{words}");
+    assert!(!words.contains("host key"), "{words}");
 }
 
 #[tokio::test]

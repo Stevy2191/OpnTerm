@@ -233,6 +233,34 @@ class EndToEndTest {
         rule.onNodeWithContentDescription("Cancel").performClick()
         waitFor { rule.onAllNodes(hasText("Search settings")).fetchSemanticsNodes().isEmpty() }
 
+        // A PowerShell host: no key to sign in with, HTTP only after a yes,
+        // then its row in the list. Deleted again, the rest counts one host.
+        rule.onNodeWithContentDescription("New host").performClick()
+        waitForText("Search settings")
+        rule.onNodeWithText("PowerShell").performScrollTo().performClick()
+        waitForText("HTTPS")
+        rule.onNodeWithText("Key").assertDoesNotExist()
+        shot("1c-powershell-host")
+        enter("Name", "winbox")
+        enter("Address", "winbox.example")
+        enter("Username", "EXAMPLE\\admin")
+        rule.onNodeWithText("HTTP").performScrollTo().performClick()
+        waitForText("Use HTTP?")
+        shot("1d-powershell-http")
+        rule.onNodeWithText("Use HTTP").performClick()
+        waitFor { rule.onAllNodes(hasText("Use HTTP?")).fetchSemanticsNodes().isEmpty() }
+        shot("1e-powershell-filled")
+        rule.onNodeWithText("Save").performClick()
+        waitForText("EXAMPLE\\admin@winbox.example")
+        shot("1f-powershell-list")
+        rule.onNodeWithText("winbox").performTouchInput { longClick() }
+        waitForText("Delete")
+        rule.onNodeWithText("Delete").performClick()
+        waitForText("Delete winbox?")
+        waitFor { rule.onAllNodes(hasText("Delete")).fetchSemanticsNodes().size == 1 }
+        rule.onNodeWithText("Delete").performClick()
+        waitFor { rule.onAllNodes(hasText("winbox")).fetchSemanticsNodes().isEmpty() }
+
         // Connect, trust the key
         rule.onNodeWithText("fixture").performClick()
         waitForText("Trust and connect", 60_000)

@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -64,6 +65,7 @@ import uniffi.opnterm_mobile.NetworkChoice
 import uniffi.opnterm_mobile.NetworkPick
 import uniffi.opnterm_mobile.basicsSection
 import uniffi.opnterm_mobile.moreSettingsTitle
+import uniffi.opnterm_mobile.winrmHttpWarning
 
 @Composable
 private fun Caption(text: String) {
@@ -94,12 +96,14 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
     val about = host?.about
     var name by rememberSaveable { mutableStateOf(host?.name ?: "") }
     var address by rememberSaveable { mutableStateOf(host?.address ?: "") }
-    var protocol by rememberSaveable { mutableStateOf(host?.protocol?.takeIf { it == "telnet" } ?: "ssh") }
+    var protocol by rememberSaveable { mutableStateOf(host?.protocol?.takeIf { it == "telnet" || it == "winrm" } ?: "ssh") }
+    var winrmHttp by rememberSaveable { mutableStateOf(host?.winrmHttp ?: false) }
+    var askHttp by rememberSaveable { mutableStateOf(false) }
     var port by rememberSaveable { mutableStateOf(host?.port?.toString() ?: "") }
     var username by rememberSaveable { mutableStateOf(host?.username ?: "") }
     var password by rememberSaveable { mutableStateOf("") }
     // Sign in with: "password", "key", "credential" or "none".
-    var signIn by rememberSaveable { mutableStateOf(about?.signIn?.takeIf { host?.protocol == "ssh" } ?: "password") }
+    var signIn by rememberSaveable { mutableStateOf(about?.signIn?.takeIf { host?.protocol == "ssh" || host?.protocol == "winrm" } ?: "password") }
     var credentialId by rememberSaveable { mutableStateOf(about?.credentialId ?: "") }
     var newKey by remember { mutableStateOf<String?>(null) }
     var shownKey by remember { mutableStateOf(host?.publicKey) }
@@ -203,6 +207,20 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
     }
     val parents = sameWs.filter { !below(it) }.sortedBy { it.name.lowercase() }
 
+    // PowerShell signs in with a password only.
+    val winrm = protocol == "winrm"
+    val signsIn = protocol == "ssh" || winrm
+    fun changeProtocol(to: String) {
+        // The port follows, unless it is one of the host's own.
+        if (port.toIntOrNull() == defaultPortOf(protocol, winrmHttp)) port = ""
+        protocol = to
+        if (to == "winrm" && signIn == "key") signIn = "password"
+    }
+    fun changeLink(http: Boolean) {
+        if (port.toIntOrNull() == defaultPortOf("winrm", winrmHttp)) port = ""
+        winrmHttp = http
+    }
+
     fun input(): HostInput = HostInput(
         id = host?.id,
         name = name,
@@ -211,7 +229,7 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
         protocol = protocol,
         username = username,
         password = when {
-            protocol != "ssh" || signIn != "password" -> null
+            !signsIn || signIn != "password" -> null
             host == null || host.publicKey != null -> password
             else -> password.ifEmpty { null }
         },
@@ -225,7 +243,7 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
             else -> null
         },
         keyPassphrase = if (signIn == "key" && newKey != null) passphrase else null,
-        jumpHostId = if (protocol == "ssh" && jump != (host?.jumpHostId ?: "")) jump else null,
+        jumpHostId = if (signsIn && jump != (host?.jumpHostId ?: "")) jump else null,
         about = HostAboutInput(
             folderId = folderId,
             tags = tags + tagText.split(',').map { it.trim() }.filter { it.isNotEmpty() },
@@ -245,19 +263,19 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
         ),
         sections = draft?.input(),
         credentialId = when {
-            protocol != "ssh" -> null
+            !signsIn -> null
             signIn == "credential" -> credentialId
             signIn == "none" -> ""
             else -> null
         },
+        winrmHttp = if (winrm) winrmHttp else null,
     )
-    val canSave = address.isNotBlank() && (protocol != "ssh" || when (signIn) {
+    val canSave = address.isNotBlank() && (!signsIn || when (signIn) {
         "key" -> shownKey != null
         "credential" -> credentialId.isNotEmpty()
         else -> true
     })
 
-    val ssh = protocol == "ssh"
     val allSnippets by state.snippets.collectAsStateWithLifecycle()
     val wsSnippets = allSnippets.filter { it.workspaceId == ws }
 
@@ -268,8 +286,18 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
         val d = draft
         when (r.id) {
             "Protocol" -> SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("ssh" to "SSH", "telnet" to "Telnet").forEachIndexed { i, (value, label) ->
-                    SegmentedButton(selected = protocol == value, onClick = { protocol = value }, shape = SegmentedButtonDefaults.itemShape(i, 2)) { Text(label) }
+                listOf("ssh" to "SSH", "telnet" to "Telnet", "winrm" to "PowerShell").forEachIndexed { i, (value, label) ->
+                    SegmentedButton(selected = protocol == value, onClick = { changeProtocol(value) }, shape = SegmentedButtonDefaults.itemShape(i, 3)) { Text(label, maxLines = 1) }
+                }
+            }
+            "WinRmLink" -> SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                listOf(false to "HTTPS", true to "HTTP").forEachIndexed { i, (http, label) ->
+                    SegmentedButton(
+                        selected = winrmHttp == http,
+                        // HTTP is asked about each time it is chosen.
+                        onClick = { if (http && !winrmHttp) askHttp = true else changeLink(http) },
+                        shape = SegmentedButtonDefaults.itemShape(i, 2),
+                    ) { Text(label) }
                 }
             }
             "NameFolder" -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -301,7 +329,7 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                 )
                 OutlinedTextField(
                     port, { port = it.filter(Char::isDigit).take(5) },
-                    label = { Text("Port") }, placeholder = { Text(if (ssh) "22" else "23") },
+                    label = { Text("Port") }, placeholder = { Text(defaultPortOf(protocol, winrmHttp).toString()) },
                     singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.weight(0.45f),
                 )
@@ -309,8 +337,10 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
             "SignInAs" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     // ----- Sign in with -----
                     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                        listOf("password" to "Password", "key" to "Key", "credential" to "Saved", "none" to "None").forEachIndexed { i, (v, l) ->
-                            SegmentedButton(selected = signIn == v, onClick = { signIn = v }, shape = SegmentedButtonDefaults.itemShape(i, 4)) { Text(l, maxLines = 1) }
+                        val ways = listOf("password" to "Password", "key" to "Key", "credential" to "Saved", "none" to "None")
+                            .filter { !winrm || it.first != "key" }
+                        ways.forEachIndexed { i, (v, l) ->
+                            SegmentedButton(selected = signIn == v, onClick = { signIn = v }, shape = SegmentedButtonDefaults.itemShape(i, ways.size)) { Text(l, maxLines = 1) }
                         }
                     }
                     when (signIn) {
@@ -502,7 +532,13 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
             } else {
                 Caption("Save the host first, then add tunnels on its server.")
             }
-            "HostKey" -> Caption("Checked each time it connects: you are asked before a new key is trusted, and warned if it changes. Forgetting a key is on the desktop.")
+            "HostKey" -> Caption(
+                if (winrm) {
+                    "The certificate is checked each time it connects over HTTPS: you are asked before a new one is trusted, and warned if it changes. Forgetting one is on the desktop."
+                } else {
+                    "Checked each time it connects: you are asked before a new key is trusted, and warned if it changes. Forgetting a key is on the desktop."
+                },
+            )
             "AlgorithmLists" -> Caption("The lists of ciphers and key exchanges are set on the desktop and kept as they are here.")
             else -> if (info != null && d != null) {
                 DraftRow(r.id, info, d, profiles, agentHint, wsSnippets)
@@ -536,11 +572,11 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
     val basics = remember { basicsSection() }
     val sectionRows = { section: String ->
         (editorRows.filter { it.section == section } + PHONE_ROWS.filter { it.section == section })
-            .filter { rowShown(it, ssh) }
+            .filter { rowShown(it, protocol) }
     }
     val found = remember(term) { state.core.hostEditorSearch(term).toSet() }
-    val matches = editorRows.filter { it.id in found && rowShown(it, ssh) } +
-        PHONE_ROWS.filter { rowShown(it, ssh) && (it.label.contains(term, true) || it.help.contains(term, true)) }
+    val matches = editorRows.filter { it.id in found && rowShown(it, protocol) } +
+        PHONE_ROWS.filter { rowShown(it, protocol) && (it.label.contains(term, true) || it.help.contains(term, true)) }
     val current = editorSections.firstOrNull { it.id == page }
     val goBack = { if (term.isNotEmpty()) search = "" else if (page != null) page = null else onDismiss() }
 
@@ -584,6 +620,15 @@ fun HostEditor(state: AppState, host: HostInfo?, onDismiss: () -> Unit, onSave: 
                 }
             }
         }
+    }
+    if (askHttp) {
+        AlertDialog(
+            onDismissRequest = { askHttp = false },
+            title = { Text("Use HTTP?") },
+            text = { Text(winrmHttpWarning()) },
+            confirmButton = { TextButton(onClick = { askHttp = false; changeLink(true) }) { Text("Use HTTP") } },
+            dismissButton = { TextButton(onClick = { askHttp = false }) { Text("Cancel") } },
+        )
     }
     if (newFolder) {
         var folderName by remember { mutableStateOf("") }

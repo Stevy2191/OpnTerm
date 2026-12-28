@@ -474,7 +474,7 @@ private fun HostFilterDialog(hosts: List<HostInfo>, filter: HostFilter, onChange
                 }
                 Text("Protocol", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("ssh" to "SSH", "telnet" to "Telnet").forEach { (v, l) ->
+                    listOf("ssh" to "SSH", "telnet" to "Telnet", "winrm" to "PowerShell").forEach { (v, l) ->
                         FilterChip(
                             selected = v in filter.protocols,
                             onClick = { onChange(filter.copy(protocols = if (v in filter.protocols) filter.protocols - v else filter.protocols + v)) },

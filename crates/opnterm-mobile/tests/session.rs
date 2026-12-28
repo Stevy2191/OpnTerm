@@ -139,6 +139,7 @@ fn host(core: &Core, password: Option<&str>) -> String {
         about: None,
         credential_id: None,
         sections: None,
+        winrm_http: None,
     })
     .unwrap()
 }
@@ -385,6 +386,7 @@ fn services_list_act_through_sudo_and_read_logs() {
         about: None,
         credential_id: None,
         sections: None,
+        winrm_http: None,
     };
     let id = core.save_host(input.clone()).unwrap();
     let (listener, events) = Listener::new();
@@ -646,6 +648,7 @@ fn signs_in_with_an_ssh_key_and_keeps_it_on_edit() {
         about: None,
         credential_id: None,
         sections: None,
+        winrm_http: None,
     };
     // A wrong passphrase is refused when saving.
     let mut wrong = input(None, Some(key.clone()));
@@ -715,6 +718,7 @@ fn connects_through_a_jump_host() {
             about: None,
             credential_id: None,
             sections: None,
+            winrm_http: None,
         })
         .unwrap();
     let h = core
@@ -755,6 +759,7 @@ fn connects_through_a_jump_host() {
         about: None,
         credential_id: None,
         sections: None,
+        winrm_http: None,
     };
     assert!(core.save_host(bad.clone()).is_err());
     bad.jump_host_id = Some(String::new());
@@ -829,6 +834,7 @@ fn docker_list_act_through_sudo_and_read() {
         about: None,
         credential_id: None,
         sections: None,
+        winrm_http: None,
     };
     let id = core.save_host(input.clone()).unwrap();
     let (listener, events) = Listener::new();
@@ -1274,6 +1280,7 @@ fn a_tunnel_runs_the_hosts_forwards_and_stops() {
             jump_host_id: None,
             about: None,
             credential_id: None,
+            winrm_http: None,
             sections: Some(opnterm_mobile::HostSectionsInput {
                 keepalive: String::new(),
                 scrollback: String::new(),

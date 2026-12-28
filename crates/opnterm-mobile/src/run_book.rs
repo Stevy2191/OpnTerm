@@ -746,6 +746,7 @@ mod tests {
                 about: None,
                 credential_id: None,
                 sections: None,
+                winrm_http: None,
             })
             .unwrap();
         let snippet = core

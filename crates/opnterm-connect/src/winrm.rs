@@ -272,6 +272,21 @@ async fn check(
     Ok(Some(entry))
 }
 
+/// `e` in words for a PowerShell host, whose "host key" is a certificate.
+pub fn winrm_error_text(e: &ConnectError) -> String {
+    match e {
+        ConnectError::Ssh(SshError::HostKeyMismatch { .. }) => {
+            opnterm_core::winrm_text::certificate_changed_text()
+                .1
+                .into()
+        }
+        ConnectError::Ssh(SshError::HostKeyRejected) => {
+            "The host's certificate isn't trusted yet: connect once to check and trust it.".into()
+        }
+        other => other.to_string(),
+    }
+}
+
 /// Runs the signing in for as long as it may take.
 async fn in_time<T>(
     signing_in: impl Future<Output = Result<T, WinRmError>>,

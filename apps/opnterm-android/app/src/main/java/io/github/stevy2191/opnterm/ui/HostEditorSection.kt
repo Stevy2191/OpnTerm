@@ -87,16 +87,20 @@ fun SearchRows(rows: List<EditorRow>, sections: List<EditorSection>, none: Strin
 }
 
 /** Whether the editor shows row `r` for this kind of host. */
-fun rowShown(r: EditorRow, ssh: Boolean): Boolean = ssh || !r.sshOnly
+fun rowShown(r: EditorRow, protocol: String): Boolean = when (protocol) {
+    "ssh" -> !r.powershellOnly
+    "winrm" -> r.powershell
+    else -> !r.sshOnly && !r.powershellOnly
+}
 
 /**
  * Rows of the phone that are not in the shared model: the pin, this host's
  * snippets and its tunnels on the server. They show at the end of their section.
  */
 val PHONE_ROWS = listOf(
-    EditorRow("Pin", "Look", "Pin to top", "Pinned hosts come first in the list and show on Home (this phone).", "", false),
-    EditorRow("Snippets", "Terminal", "Snippets for this host", "Those only for it, and how many show for every host.", "", false),
-    EditorRow("ServerTunnels", "Forwarding", "Tunnels on the server", "The server listens on a port and forwards each connection through this host, also with the phone off.", "", true),
+    EditorRow("Pin", "Look", "Pin to top", "Pinned hosts come first in the list and show on Home (this phone).", "", false, true, false),
+    EditorRow("Snippets", "Terminal", "Snippets for this host", "Those only for it, and how many show for every host.", "", false, true, false),
+    EditorRow("ServerTunnels", "Forwarding", "Tunnels on the server", "The server listens on a port and forwards each connection through this host, also with the phone off.", "", true, false, false),
 )
 
 /**

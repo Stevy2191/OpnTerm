@@ -7,9 +7,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use opnterm_connect::Target;
+use opnterm_core::forms::HostForm;
 use opnterm_core::ids::{CredentialId, HostId, NetworkId, WorkspaceId};
 use opnterm_core::model::{
-    Credential, CredentialChoice, CredentialKind, Host, HostSettings, Protocol, WorkspaceKind,
+    Credential, CredentialChoice, CredentialKind, Host, HostSettings, Protocol, WinRmLink,
+    WorkspaceKind,
 };
 use opnterm_core::network::NetworkKey;
 use opnterm_core::order::OrderKey;
@@ -34,13 +36,16 @@ pub struct HostInfo {
     pub name: String,
     pub address: String,
     pub port: u16,
-    /// "ssh", "telnet", "serial", "rdp" or "vnc".
+    /// "ssh", "telnet", "winrm" (PowerShell), "serial", "rdp", "vnc", or
+    /// "unknown": a type that only a newer version has.
     pub protocol: String,
+    /// A PowerShell host set to HTTP instead of HTTPS.
+    pub winrm_http: bool,
     /// The folder path ("Datacenter / Core"), `None` at the top level.
     pub folder: Option<String>,
     /// The username of the host's own credential, if it has one.
     pub username: Option<String>,
-    /// Phones can open SSH and Telnet hosts.
+    /// Phones can open SSH, Telnet and PowerShell hosts.
     pub can_connect: bool,
     /// The host's own Network setting.
     pub network: NetworkChoice,
@@ -79,7 +84,7 @@ pub struct HostInput {
     pub name: String,
     pub address: String,
     pub port: Option<u16>,
-    /// "ssh" or "telnet".
+    /// "ssh", "telnet" or "winrm".
     pub protocol: String,
     pub username: String,
     /// `None` keeps the saved password when editing; `Some("")` removes it.
@@ -115,6 +120,9 @@ pub struct HostInput {
     /// them.
     #[uniffi(default = None)]
     pub sections: Option<crate::host_sections::HostSectionsInput>,
+    /// A PowerShell host: HTTP instead of HTTPS; `None` leaves it.
+    #[uniffi(default = None)]
+    pub winrm_http: Option<bool>,
 }
 
 #[derive(uniffi::Object)]
@@ -164,10 +172,16 @@ fn parse_protocol(s: &str) -> Result<Protocol, MobileError> {
     match s {
         "ssh" => Ok(Protocol::Ssh),
         "telnet" => Ok(Protocol::Telnet),
+        "winrm" => Ok(Protocol::WinRm),
         other => Err(MobileError::Invalid(format!(
             "unsupported protocol: {other}"
         ))),
     }
+}
+
+/// Whether the phone opens and changes hosts of this kind.
+pub(crate) fn on_phones(p: Protocol) -> bool {
+    matches!(p, Protocol::Ssh | Protocol::Telnet | Protocol::WinRm)
 }
 
 /// Ids of quick-connect hosts (not saved): this, then what was typed.
@@ -259,6 +273,7 @@ impl Core {
                 address: h.address.clone(),
                 port: h.effective_port().unwrap_or(0),
                 protocol: protocol_name(h.protocol).into(),
+                winrm_http: h.settings.winrm == WinRmLink::Http,
                 folder: path(h.folder),
                 username: match &h.settings.credential {
                     CredentialChoice::Own(c) if !c.username.is_empty() => Some(c.username.clone()),
@@ -270,7 +285,7 @@ impl Core {
                         .filter(|u| !u.is_empty()),
                     _ => None,
                 },
-                can_connect: matches!(h.protocol, Protocol::Ssh | Protocol::Telnet),
+                can_connect: on_phones(h.protocol),
                 network: host_choice(h),
                 workspace_id: ws.0.to_string(),
                 workspace: name.to_string(),
@@ -451,6 +466,7 @@ impl Core {
                 })
                 .unwrap_or(0),
             protocol: protocol_name(t.protocol).into(),
+            winrm_http: t.winrm == WinRmLink::Http,
             folder: None,
             username: t.user.clone(),
             can_connect: true,
@@ -512,7 +528,9 @@ impl Core {
                 &target,
                 Arc::new(crate::session::NoAsk),
             ))
-            .map_err(|e| MobileError::Invalid(crate::session::test_error_text(&e)))
+            .map_err(|e| {
+                MobileError::Invalid(crate::session::test_error_text(&e, target.is_winrm()))
+            })
     }
 }
 
@@ -552,12 +570,9 @@ impl Core {
             }
             None => None,
         };
-        // The editor here offers SSH and Telnet only: saving would make any
-        // other kind one of those.
-        if existing
-            .as_ref()
-            .is_some_and(|h| !matches!(h.protocol, Protocol::Ssh | Protocol::Telnet))
-        {
+        // The editor here offers SSH, Telnet and PowerShell only: saving
+        // would make any other kind one of those.
+        if existing.as_ref().is_some_and(|h| !on_phones(h.protocol)) {
             return Err(MobileError::Invalid(
                 "This kind of host is changed in the desktop app.".into(),
             ));
@@ -580,7 +595,14 @@ impl Core {
         };
         host.address = address;
         host.protocol = protocol;
-        host.port = input.port.filter(|p| Some(*p) != protocol.default_port());
+        if let Some(http) = input.winrm_http {
+            host.settings.winrm = if http {
+                WinRmLink::Http
+            } else {
+                WinRmLink::Https
+            };
+        }
+        host.port = input.port.filter(|p| Some(*p) != host.default_port());
         // An unchanged setting is kept even when its network was deleted.
         if let Some(on) = input.tmux {
             host.settings.tmux = opnterm_core::model::Inheritable::Value(on);
@@ -612,7 +634,9 @@ impl Core {
         if host_choice(&host) != input.network || existing.is_none() {
             host.settings.network = setting_of(&input.network, &snap.networks)?;
         }
-        if let (Protocol::Ssh, Some(c)) = (protocol, &input.credential_id) {
+        let winrm = protocol == Protocol::WinRm;
+        let signs_in = winrm || protocol == Protocol::Ssh;
+        if let (true, Some(c)) = (signs_in, &input.credential_id) {
             host.settings.credential = if c.is_empty() {
                 CredentialChoice::Inherit
             } else {
@@ -624,7 +648,7 @@ impl Core {
                 }
                 CredentialChoice::Saved(cid)
             };
-        } else if protocol == Protocol::Ssh {
+        } else if signs_in {
             let (old_password, old_key) = match &host.settings.credential {
                 CredentialChoice::Own(c) => match &c.kind {
                     CredentialKind::VaultPassword { password } => (Some(password.clone()), None),
@@ -640,7 +664,9 @@ impl Core {
                 .key_passphrase
                 .as_ref()
                 .map(|p| (!p.is_empty()).then(|| Secret::from(p.clone())));
+            // PowerShell takes no key: one kept from SSH goes.
             let key = match &input.private_key {
+                _ if winrm => None,
                 Some(k) if k.trim().is_empty() => None,
                 Some(k) => {
                     let k = k.trim().to_string();
@@ -656,9 +682,9 @@ impl Core {
                 Some(p) => Some(Secret::from(p)),
                 None => old_password,
             };
-            let id = match &host.settings.credential {
-                CredentialChoice::Own(c) => c.id,
-                _ => CredentialId::new(),
+            let (id, domain) = match &host.settings.credential {
+                CredentialChoice::Own(c) => (c.id, c.domain.clone()),
+                _ => (CredentialId::new(), None),
             };
             host.settings.credential = CredentialChoice::Own(Box::new(Credential {
                 notes: String::new(),
@@ -666,7 +692,8 @@ impl Core {
                 workspace: ws,
                 name: format!("{} login", host.name),
                 username: input.username.trim().to_string(),
-                domain: None,
+                // A Windows domain set on the desktop stays.
+                domain,
                 kind: match (key, password) {
                     (Some((private_key, passphrase)), _) => CredentialKind::VaultKey {
                         private_key,
@@ -676,6 +703,9 @@ impl Core {
                     (None, None) => CredentialKind::AskEveryTime,
                 },
             }));
+        }
+        if let Some(e) = HostForm::from_host(&host).sign_in_error(&snap.credentials) {
+            return Err(MobileError::Invalid(e.message().into()));
         }
         Ok(host)
     }
@@ -1028,8 +1058,8 @@ impl Core {
         let host = snap.hosts.iter().find(|h| h.id.0 == uuid)?;
         let plan = connect_plan(host, snap, ws);
         Some(crate::session::Behaviour {
-            sudo_off: !plan.sudo_autofill,
-            su_on: plan.settings.su_autofill.value,
+            sudo_off: !plan.sudo_autofill || host.protocol == Protocol::WinRm,
+            su_on: plan.settings.su_autofill.value && host.protocol != Protocol::WinRm,
             startup: plan.startup.clone(),
             auto_reconnect: plan.settings.on_drop.value == opnterm_core::model::OnDrop::Reconnect,
             close_on_exit: plan.settings.on_exit.value == opnterm_core::model::OnExit::CloseTab,
@@ -1078,7 +1108,7 @@ impl Core {
                     .ok_or(MobileError::NotFound)?
             }
         };
-        if !matches!(host.protocol, Protocol::Ssh | Protocol::Telnet) {
+        if !on_phones(host.protocol) {
             return Err(MobileError::Invalid(format!(
                 "{} hosts can't be opened on Android yet",
                 protocol_name(host.protocol)
@@ -1146,6 +1176,68 @@ mod tests {
         assert_eq!(core.hosts().unwrap()[0].protocol, "serial");
     }
 
+    #[test]
+    fn powershell_hosts_are_saved_and_open() {
+        let (_dir, core) = core();
+        core.create_vault("correct horse".into()).unwrap();
+        let new = HostInput {
+            protocol: "winrm".into(),
+            port: Some(5986),
+            ..input("win-01")
+        };
+        let id = core.save_host(new).unwrap();
+        let h = &core.hosts().unwrap()[0];
+        assert_eq!((h.protocol.as_str(), h.port), ("winrm", 5986));
+        assert!(h.can_connect && !h.winrm_http && !h.tmux);
+        let (target, hint, _, _) = core.target(&id, Some("ls".into())).unwrap();
+        let Target::Remote { host, command, .. } = target else {
+            panic!("not a remote target")
+        };
+        assert_eq!((host.protocol, host.port), (Protocol::WinRm, None));
+        assert!(command.is_none());
+        assert!(hint.is_none() || hint.as_deref() == Some("admin"));
+        // Sudo is of Unix.
+        let b = core.behaviour_of(&id).unwrap();
+        assert!(b.sudo_off && !b.su_on);
+
+        // To HTTP: the default port follows, and the password stays.
+        let http = HostInput {
+            id: Some(id.clone()),
+            protocol: "winrm".into(),
+            winrm_http: Some(true),
+            password: None,
+            ..input("win-01")
+        };
+        core.save_host(http).unwrap();
+        let h = &core.hosts().unwrap()[0];
+        assert!(h.winrm_http);
+        assert_eq!(h.port, 5985);
+        assert_eq!(h.about.sign_in, "password");
+
+        // A saved key signs in nowhere here.
+        let key = opnterm_core::model::Credential {
+            notes: String::new(),
+            id: CredentialId::new(),
+            workspace: Core::unlocked_local(&core.data()).unwrap(),
+            name: "key".into(),
+            username: "admin".into(),
+            domain: None,
+            kind: CredentialKind::VaultKey {
+                private_key: Secret::from("pem"),
+                passphrase: None,
+            },
+        };
+        core.data().save_credential(&key).unwrap();
+        let keyed = HostInput {
+            id: Some(id),
+            protocol: "winrm".into(),
+            credential_id: Some(key.id.0.to_string()),
+            ..input("win-01")
+        };
+        let e = core.save_host(keyed).unwrap_err();
+        assert!(e.to_string().contains("sign in with a password"), "{e}");
+    }
+
     fn input(name: &str) -> HostInput {
         HostInput {
             id: None,
@@ -1164,6 +1256,7 @@ mod tests {
             about: None,
             credential_id: None,
             sections: None,
+            winrm_http: None,
         }
     }
 
