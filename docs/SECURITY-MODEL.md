@@ -73,6 +73,34 @@ How OpnTerm protects your secrets. To report a vulnerability, see
 - **Lines in a `.conf` that could run commands** (`PostUp`, `PreDown` and the like) are
   listed as not used and never run.
 
+## PowerShell hosts (WinRM)
+
+- **The certificate is what you trusted.** The first HTTPS connection reads the
+  machine's certificate before anything is sent and shows its SHA-256 fingerprint; the
+  sign-in then accepts that certificate only. Another one, also between the check and the
+  sign-in, is refused with no password sent. Trust is saved and synced like an SSH host
+  key, and names and issuers are not checked: a self-signed certificate is as good as
+  any other once you compared it. There is no "accept any certificate".
+- **NTLM sign-in only, for now.** The password itself is never sent, and Basic sign-in is
+  not offered. NTLM is an old protocol: whoever can take part in a sign-in can try to
+  guess a weak password from it. Over HTTPS that is only the machine you trusted.
+  Kerberos is planned. A refused sign-in is not tried again, so OpnTerm doesn't lock an
+  account out.
+- **HTTP proves nothing about the machine.** The session is still encrypted with the
+  sign-in's keys, and unencrypted messages are refused, but nothing shows which machine
+  answered, and someone on the network could attack the sign-in or pass it on. OpnTerm
+  asks before a host is set to HTTP and never changes to it by itself.
+- **A private proxy on the same machine.** The library that speaks WinRM connects by
+  address, so OpnTerm gives each session a SOCKS proxy on `127.0.0.1` to go through its
+  own jump hosts, networks and rules. It has a random password, reaches that one host and
+  port only, and ends with the session.
+- **Your sign-in stays there.** It is not passed on from the Windows machine to others
+  (no CredSSP). Passwords, answers to hidden questions and script parameters are never
+  logged and never part of an error.
+- **From the web page the server does it all.** It makes the connection and reads the
+  session, as for any [session on the server](#the-server-and-its-workspaces); a new
+  certificate is asked about on the page, and a run nobody watches never trusts one.
+
 ## Server workspaces
 
 - **One password, two keys.** On your computer the master password goes through

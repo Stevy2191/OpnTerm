@@ -34,7 +34,7 @@ and how to verify your download.
 
 1. **Set a master password** on first launch, and store the **recovery key** it shows
    somewhere safe. It's the only way back in if you forget the password.
-2. **Add a host**: click **+ New host**, enter its address, and pick SSH or Telnet. Or
+2. **Add a host**: click **+ New host**, enter its address, and pick SSH, Telnet or PowerShell. Or
    bring hosts in with **Scan network** or **Import SSH config**.
 3. **Save a credential**: a password, a private key or your SSH agent. Set it on a
    folder and every host inside inherits it.
@@ -73,6 +73,7 @@ host once you're in.
 - tmux sessions that survive a dropped connection, and a session browser.
 - Serial consoles over a USB console cable (desktop), with Send Break and a speed you can
   change while connected.
+- PowerShell on Windows machines over WinRM, with nothing to install on them.
 - Telnet for switches and routers, and an SFTP file manager with a built-in **file editor**.
 - Save the configs of a whole folder of switches to a NAS, an SFTP server or a folder
   in one click.

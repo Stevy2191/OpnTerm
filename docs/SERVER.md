@@ -812,7 +812,7 @@ lines in `/opt/opnterm/.env`, then `docker compose up -d` in `/opt/opnterm`:
 |---|---|---|
 | `OPNTERM_RELAY_ALLOW` | empty | Networks to allow, such as `192.168.1.0/24, 10.0.5.0/24`. When set, only these, and the built-in rules no longer apply (the server's own machine is then reached only if its address is listed). |
 | `OPNTERM_RELAY_DENY` | empty | Networks never to connect to; wins over the allow list. |
-| `OPNTERM_RELAY_PORTS` | any | Ports to allow, such as `22, 23, 2200-2299`. |
+| `OPNTERM_RELAY_PORTS` | any | Ports to allow, such as `22, 23, 2200-2299`. PowerShell hosts need `5986` (HTTPS) and `5985` (HTTP) in it. |
 | `OPNTERM_RELAY_TELNET` | `true` | `false` turns Telnet off in the browser. |
 | `OPNTERM_RELAY_MAX_PER_USER` | `10` | Open connections per account. |
 | `OPNTERM_RELAY_MAX_TOTAL` | `200` | Open connections on the whole server. |
@@ -865,7 +865,7 @@ project's own.
   user confirms it (they pinned the old one).
 
 - **Running sessions.** The server connects to the host itself (SSH, also through
-  jump hosts, or Telnet) and keeps each terminal's screen and scrollback in memory.
+  jump hosts, Telnet, or PowerShell over WinRM) and keeps each terminal's screen and scrollback in memory.
   Closing a tab or the app ends the session, keeps it running or asks, as set in
   Settings > Terminal > **When I close a server tab** (a session that runs tmux keeps
   running). The **Server** page (the
@@ -883,6 +883,10 @@ project's own.
   (`OPNTERM_RELAY_ALLOW`, `OPNTERM_RELAY_DENY`, `OPNTERM_RELAY_PORTS`, Telnet).
   The server only connects to hosts whose key the workspace already trusts: a new
   key is checked by you on your device first, and a changed one is refused.
+- **PowerShell hosts (WinRM).** The web page opens them, and runs PowerShell scripts on
+  them, only through the server, with the login saved for the host. If you set
+  `OPNTERM_RELAY_PORTS`, add `5986`, and `5985` for hosts set to HTTP. A script stops when
+  its page is closed or its run is cancelled.
 - **Limits**, in `.env`:
 
   | Variable | Default | |
@@ -922,7 +926,7 @@ project's own.
   reachable by anyone who can reach that port, with no sign-in of its own: put it
   behind a firewall or VPN unless the service behind it has its own.
 - **Monitoring.** For hosts with **Collect metrics** on, the server runs the
-  Dashboard's check every minute (SSH: status and metrics; Telnet: up or down),
+  Dashboard's check every minute (SSH: status and metrics; Telnet and PowerShell: up or down),
   keeps the samples 30 days (every one for a day, then one per 15 minutes) and
   serves them to the apps, which show the server's sample when they haven't
   checked the host themselves in the last 3 minutes. A host's Metrics page fills

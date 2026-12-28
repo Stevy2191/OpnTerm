@@ -637,7 +637,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   and PowerShell gets them as `-name value`. **Run with sudo** runs it as root with
   the host's saved sudo password, or one typed for the hosts without one (sent to sudo
   on its input, never on the command line). Windows hosts (OpenSSH) run PowerShell and
-  Python scripts.
+  Python scripts. PowerShell hosts (WinRM) run PowerShell scripts, in the same run as SSH
+  hosts if you like: nothing is copied to them, the parameters fill the script's
+  `param()` block, and there is no sudo. The web page runs them through the server.
 - **Device scripts** (Rhai) run on SSH and Telnet hosts, switches and routers
   included: `send("show running-config")` types a command into a terminal session and
   returns its output once the prompt is back (pages are turned, a changed prompt such
@@ -832,6 +834,35 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 
 **Telnet**
 - Plain Telnet for switches, routers and other gear that still needs it
+
+**PowerShell (Windows hosts)**
+- **PowerShell** as a host's protocol opens a PowerShell session on a Windows machine
+  over WinRM (PowerShell remoting), with no OpenSSH on it, on the desktop, the web page
+  and Android. It signs in with a password, for a local or a domain account (NTLM; the
+  credential's **Domain** field, or `CORP\admin` as the user name). Kerberos is not
+  there yet, so a domain that blocks NTLM refuses it.
+- **Connection** is **HTTPS** (port 5986, the default) or **HTTP** (5985). Windows Server
+  listens only on HTTP until it has a certificate: when 5986 doesn't answer, OpnTerm says
+  so and shows a command to run on the machine that sets HTTPS up. It never changes to
+  HTTP by itself, and choosing it asks first.
+- The first HTTPS connection shows the certificate's SHA-256 fingerprint to trust, like
+  an SSH host key; a changed certificate is refused until you replace the saved one.
+- History with the arrow keys, Tab completion, Ctrl+C, colours, pasting several lines,
+  snippets, and the questions a script asks (`Read-Host`, confirmations, hidden
+  passwords).
+- **What doesn't work:** full-screen programs, and programs that ask for input
+  themselves (`diskpart`, `python`), as with `Enter-PSSession`. Files, Docker, Services,
+  tunnels, metrics and scheduled snippets are for SSH hosts. For those, use OpenSSH on
+  the machine. The Dashboard shows whether the host is up.
+- Jump hosts and WireGuard networks work; proxy commands don't. From inside a session a
+  network share may be refused, because Windows doesn't pass your sign-in on.
+- A local account other than the built-in Administrator may be refused, or get only
+  standard rights: Windows limits local accounts over the network. The error names the
+  Windows setting; OpnTerm doesn't change it.
+- The web page opens these hosts only through the server
+  ([server sessions](SERVER.md#server-sessions)), with a login saved for the host.
+- A host type that only a newer OpnTerm knows is listed greyed, "Update OpnTerm to open
+  this host", and is left as it is.
 
 **SSH keys on Android**
 - In a host's editor, **SSH key** instead of Password: **Make a key** (Ed25519) and

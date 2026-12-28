@@ -13,6 +13,7 @@ Back to the [README](../README.md).
 | **4** | Gateway: reach home and private networks with no port forwarding (see below) | In progress: WireGuard networks in the apps done |
 | **1c** | RDP | Later (Microsoft's Windows App, the Remote Desktop client, covers it for now) |
 | **1d** | Serial console (USB console cables) in the desktop app | Done (0.8.0) |
+| **1f** | PowerShell on Windows hosts over WinRM (#163), on the desktop, the web page and Android | Done, for the next release; Kerberos sign-in later |
 | **5** | VNC | Planned |
 | **6** | Working together: shared workspaces with members and roles, and sharing one host without its login | Shared workspaces done (0.8.0); terminal sharing next |
 | **7** | Automation scripts | Planned |

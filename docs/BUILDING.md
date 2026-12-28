@@ -2,7 +2,7 @@
 
 Back to the [README](../README.md).
 
-You need a recent stable Rust toolchain (see `rust-version` in `Cargo.toml`).
+You need a recent stable Rust toolchain (1.100 or later; see `rust-version` in `Cargo.toml`).
 
 ```sh
 git clone https://github.com/Stevy2191/OpnTerm
