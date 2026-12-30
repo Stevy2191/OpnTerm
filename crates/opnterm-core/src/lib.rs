@@ -30,6 +30,7 @@ pub mod history_point;
 pub mod host_editor;
 pub mod hub_target;
 pub mod ids;
+pub mod import_apps;
 pub mod inherit;
 pub mod json;
 pub mod jump;

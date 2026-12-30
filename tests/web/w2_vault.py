@@ -64,7 +64,7 @@ with Browser(1100, 700) as b:
     assert not leaked, f"readable in the cache: {leaked}"
     print("7 cache keys:", keys, "| nothing readable in it")
 
-    b.settings("Lock")
+    b.account("Lock")
     b.wait("document.querySelector('h1')?.innerText == 'Locked'", "the locked screen")
     assert "modern-key" not in b.js("document.body.innerText")
     assert b.js("navigator.clipboard.readText()", await_promise=True) == ""
@@ -76,7 +76,7 @@ with Browser(1100, 700) as b:
     b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts after unlocking")
     print("10 unlocked")
 
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
     time.sleep(0.3)
     left = b.js(CACHE % ("getAllKeys", "g.result"), await_promise=True) or []
@@ -99,7 +99,7 @@ with Browser(1100, 700) as b:
     print("12 a reload keeps the session: locked, then unlocked with the master password")
 
     # Signed out, a reload asks to sign in (the cookie went with the session).
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
     b.call("Page.reload")
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'"

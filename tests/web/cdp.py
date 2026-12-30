@@ -138,12 +138,11 @@ window.__screen = (i) => [...document.querySelectorAll('.tabview:not(.hidden)')]
 """
 
 VISIBLE = "[...document.querySelectorAll('.tabview:not(.hidden)')]"
-# The Settings and Credentials buttons: on the rail on a wide window, in the
-# drawer's foot on a phone.
-SETTINGS_BUTTON = ("(document.querySelector('.rail-btn[aria-haspopup]')"
-                   " || document.querySelector('.side-foot .settings'))")
-CREDENTIALS_BUTTON = ("(document.querySelector('.rail-btn[aria-label=\"Credentials\"]')"
-                      " || document.querySelector('.side-foot .ghost'))")
+# The menu's items (the bar on a wide window, the drawer's tiles on a phone)
+# and the account button.
+SETTINGS_BUTTON = "document.querySelector('[data-nav=settings]')"
+CREDENTIALS_BUTTON = "document.querySelector('[data-nav=credentials]')"
+ACCOUNT_BUTTON = "document.querySelector('.account-btn')"
 
 
 class Page:
@@ -321,24 +320,24 @@ class Page:
                 ".find(b => b.innerText.trim() == 'Cancel').click()")
 
     def credentials(self):
-        """Opens the Credentials page: the rail's button (a phone has it in the drawer)."""
+        """Opens the Credentials page from the menu."""
         self.js(CREDENTIALS_BUTTON + ".click()")
         self.wait("!!document.querySelector('.cred-page')", "the Credentials page")
 
-    def settings(self, item):
-        """Picks `item` in the Settings button's menu."""
-        self.js(SETTINGS_BUTTON + ".click()")
-        self.wait("!!document.querySelector('.menu')", "the Settings menu")
+    def account(self, item):
+        """Picks `item` (Lock, Sign out, ...) in the account menu."""
+        self.js(ACCOUNT_BUTTON + ".click()")
+        self.wait("!!document.querySelector('.menu')", "the account menu")
         self.js(f"window.__item({json.dumps(item)})")
 
     def open_settings(self, section="General"):
-        """Opens Settings (from the Settings button's menu) on the page `section`."""
+        """Opens Settings (from the menu) on the page `section`."""
         # Older names of sections that moved or were renamed (page 5).
         section = {"Account": "Workspaces", "Account and security": "Workspaces",
                    "Workspace": "Workspaces", "Backup destinations": "Backups",
                    "Notifications": "General"}.get(section, section)
         if not self.js("!!document.querySelector('.settings-page')"):
-            self.settings("Settings\u2026")
+            self.js(SETTINGS_BUTTON + ".click()")
             self.wait("!!document.querySelector('.settings-page')", "Settings")
         # On a phone a page hides the list: its back arrow shows it again.
         if self.js("!!document.querySelector('.settings-nav.hidden')"):
@@ -397,6 +396,14 @@ class Page:
         self.close_settings()
         if tab >= 0:
             self.js("document.querySelectorAll('.tabstrip .tab:not(.page-tab) .tab-name')[%d].click()" % tab)
+
+    def press(self, selector, what, timeout=30):
+        """Clicks a button once it can be pressed. The lock screen's are off
+        while a sync that began before locking is still running, and a click
+        on one that is off does nothing."""
+        self.wait("(() => { const e = document.querySelector(%s); return !!e && !e.disabled; })()"
+                  % json.dumps(selector), what, timeout)
+        self.js("document.querySelector(%s).click()" % json.dumps(selector))
 
     def sign_in(self, password=PASSWORD, wait=True):
         """Signs in; after a reload the page resumes its session locked

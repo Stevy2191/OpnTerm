@@ -80,7 +80,9 @@ Out of scope:
   Cmd/Ctrl+Enter after a short delay, so a stray keystroke cannot accept it.
 - **Files from other people are untrusted input.** Imports never replace a saved host
   key, never add a key of a new type for a host you already trust, and only trust a
-  file's other host keys if you tick the box for it. Encrypted exports use Argon2id
+  file's other host keys if you tick the box for it. A key file another app's export
+  names is read only from this computer, never from a network share, and only kept if it
+  is a private key. Encrypted exports use Argon2id
   and XChaCha20-Poly1305 with a passphrase of at least 12 characters. Skin packages
   are size- and file-count-limited, refuse links, absolute paths and `..`, and may
   only contain TOML, license texts and fonts. Highlighting patterns use a linear-time

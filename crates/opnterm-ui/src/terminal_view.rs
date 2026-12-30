@@ -213,6 +213,8 @@ pub struct TerminalView {
     closed_at: Option<(String, chrono::DateTime<chrono::Local>)>,
     /// A session has been attached (so a reconnect gets that line).
     had_session: bool,
+    /// Its session was told to end so it can connect again.
+    restarting: bool,
     /// How the session ended, for the banner (`None` while connected).
     ended: Option<Ended>,
     /// A lost connection is tried again by itself (host tabs set to
@@ -463,6 +465,7 @@ impl TerminalView {
             limit: None,
             closed_at: None,
             had_session: false,
+            restarting: false,
             ended: None,
             auto_reconnect: false,
             exit_setting: None,
@@ -818,6 +821,32 @@ impl TerminalView {
             self.ended = Some(Ended::Stopped);
         }
         cx.emit(TerminalEvent::ReconnectRequested { auto: false });
+    }
+
+    /// Reconnect from the tab's menu: a session still running ends first.
+    /// A host that no longer answers takes seconds to close, so that is
+    /// waited for only when asked (`wait`: its port forwards must let go
+    /// of their ports).
+    pub fn restart(&mut self, wait: bool, cx: &mut Context<Self>) {
+        if self.outbox.is_some() && self.closed.is_none() {
+            self.restarting = true;
+            self.send(SessionInput::Close);
+            if wait {
+                self.show_note_for("Reconnecting\u{2026}".into(), COPIED_NOTE_FOR, cx);
+            } else {
+                self._pump = Task::ready(());
+                let closed = opnterm_core::session::CloseReason::RemoteClosed;
+                self.apply(
+                    Batch {
+                        data: Vec::new(),
+                        closed: Some(closed),
+                    },
+                    cx,
+                );
+            }
+        } else {
+            self.reconnect(cx);
+        }
     }
 
     /// Ends the session and keeps the tab ("Close port").
@@ -1606,6 +1635,15 @@ impl TerminalView {
             self.outbox = None;
             self.selecting = false;
             self.sudo_offer = false;
+            // Ended to connect again (the tab's menu): whatever the host's
+            // settings say about a session that ends.
+            if std::mem::take(&mut self.restarting) {
+                self.ended = Some(Ended::Stopped);
+                cx.emit(TerminalEvent::Closed(text));
+                self.reconnect(cx);
+                cx.notify();
+                return;
+            }
             match session_end(&reason) {
                 SessionEnd::Ended { error } => {
                     self.ended = Some(Ended::Done { error });

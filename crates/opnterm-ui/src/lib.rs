@@ -92,7 +92,7 @@ pub use connector::{Connector, ConnectorHandle, ExecDone, ExecResult, TestDone};
 pub use credentials::{CredentialDialog, CredentialsDialog, CredentialsView, InstallDialog};
 pub use dashboard::{DashboardEvent, DashboardView};
 pub use dialogs::{
-    Choice, ChoiceDialog, ConfirmDialog, Dismissed, HostKeyChangedDialog, PromptDialog,
+    Choice, ChoiceDialog, ConfirmDialog, Dismissed, HostKeyChangedDialog, NameDialog, PromptDialog,
     PromptRequest,
 };
 pub use discovery::DiscoveryView;
@@ -122,7 +122,7 @@ pub use sidebar::{SidebarEvent, SidebarView, TunnelMark};
 pub use snippets_panel::{SnippetsEvent, SnippetsPanel};
 pub use ssh_config_dialog::SshConfigDialog;
 pub use status_bar::{skinned_status_bar, status_bar};
-pub use tabs::{EDITOR_TITLE_GAP, TabStrip, toggle_shared};
+pub use tabs::{ClosedTabs, EDITOR_TITLE_GAP, TabStrip, close_tab_menus, toggle_shared};
 pub use terminal_view::{RemoteExec, TabBehaviour, TerminalEvent, TerminalView, Throughput};
 pub use text_field::{TextField, TextFieldEvent};
 pub use theme::Theme;
@@ -140,6 +140,27 @@ pub use vault_dialogs::{
 #[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
 #[action(namespace = opnterm, no_json)]
 pub struct GoToTab(pub usize);
+
+/// Something done to one tab, from its right-click menu.
+#[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
+#[action(namespace = opnterm, no_json)]
+pub struct OnTab(pub opnterm_state::TabId, pub TabAct);
+
+/// What [`OnTab`] does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabAct {
+    /// Asks for a name.
+    Rename,
+    /// Opens the same host (or a local shell) again.
+    Duplicate,
+    /// Ends its session and connects again in the same tab.
+    Reconnect,
+}
+
+/// The tab row's +: a picker for what to open, under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq, gpui::Action)]
+#[action(namespace = opnterm, no_json)]
+pub struct PickNewTab(pub f32, pub f32);
 
 gpui::actions!(
     opnterm,
@@ -160,6 +181,8 @@ gpui::actions!(
         NewLocalTab,
         /// Close the active tab of the focused pane.
         CloseTab,
+        /// Open the terminal closed last again.
+        ReopenTab,
         /// Split the focused pane; the new pane goes to the right.
         SplitRight,
         /// Split the focused pane; the new pane goes below.

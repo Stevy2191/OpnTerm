@@ -83,9 +83,9 @@ with Browser(1300, 900) as b:
     b.wait(HOSTS, "signed in and unlocked with the passkey", 30)
     print("4 a passkey sign-in in a fresh browser opened the vault: no email, no password, no code")
 
-    b.settings("Lock")
+    b.account("Lock")
     b.wait("!!document.querySelector('.account-unlock')", "the lock screen's passkey button")
-    b.js("document.querySelector('.account-unlock').click()")
+    b.press(".account-unlock", "the passkey button to be ready")
     b.wait(HOSTS, "unlocked with the passkey", 30)
     print("5 the lock screen unlocked with the passkey")
 
@@ -118,7 +118,7 @@ with Browser(1300, 900) as b:
     b.wait("!!document.querySelector('.account-unlock')", "the passkey button after a refresh", 15)
     b.call("Page.removeScriptToEvaluateOnNewDocument", identifier=slow["identifier"])
     b.shot("w27-2-locked.png")
-    b.js("document.querySelector('.account-unlock').click()")
+    b.press(".account-unlock", "the passkey button to be ready")
     b.wait(HOSTS, "unlocked with the passkey after a refresh", 30)
     print("6 after a refresh too, also when the server's info comes late; no sign-in screen flashes by")
 

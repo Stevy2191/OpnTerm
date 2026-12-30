@@ -45,7 +45,7 @@ def got_in(b, plays, what):
 
 
 def unlock(b, plays, what):
-    b.settings("Lock")
+    b.account("Lock")
     b.wait("document.querySelector('h1')?.innerText == 'Locked'", "the locked screen")
     watch(b)
     b.js("document.querySelector('input[type=password]').value = %s; document.querySelector('form button[type=submit]').click()"
@@ -108,7 +108,7 @@ with Browser(1200, 800) as b:
     watch(b)
     b.sign_in(wait=False)
     got_in(b, False, "unlocking with Off after a reload")
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
     watch(b)
     b.sign_in(wait=False)

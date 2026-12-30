@@ -7,6 +7,7 @@ use crate::export::{
     ConflictPolicy, ExportBundle, ExportError, ExportOptions, ImportPreview, MIN_PASSPHRASE_CHARS,
     read_export,
 };
+use crate::import_apps::{ReadKey, UNKNOWN_FILE_TEXT, read_app_export};
 use crate::repo::WorkspaceSnapshot;
 use crate::secret::Secret;
 
@@ -229,6 +230,8 @@ pub struct ImportFlow {
     bytes: Vec<u8>,
     bundle: Option<ExportBundle>,
     preview: Option<ImportPreview>,
+    /// What to know about another app's file, for the preview.
+    pub notes: Vec<String>,
 }
 
 impl Default for ImportFlow {
@@ -242,13 +245,23 @@ impl Default for ImportFlow {
             bytes: Vec::new(),
             bundle: None,
             preview: None,
+            notes: Vec::new(),
         }
     }
 }
 
 impl ImportFlow {
-    /// A file was read (or reading it failed).
-    pub fn file_read(&mut self, bytes: std::io::Result<Vec<u8>>, existing: &WorkspaceSnapshot) {
+    /// A file was read (or reading it failed): OpnTerm's own, or another
+    /// app's (`crate::import_apps`, which says what `file_name` and
+    /// `read_key` are for).
+    pub fn file_read(
+        &mut self,
+        file_name: &str,
+        bytes: std::io::Result<Vec<u8>>,
+        existing: &WorkspaceSnapshot,
+        read_key: ReadKey,
+    ) {
+        self.notes.clear();
         let bytes = match bytes {
             Ok(b) => b,
             Err(e) => {
@@ -263,6 +276,17 @@ impl ImportFlow {
                 self.bytes = bytes;
                 self.error = None;
                 self.step = ImportStep::Passphrase;
+            }
+            Err(ExportError::NotAnOpntermFile) => {
+                match read_app_export(file_name, &bytes, read_key) {
+                    Some(Ok(i)) => {
+                        self.notes = i.notes;
+                        self.bundle_read(Ok(i.bundle), existing);
+                    }
+                    Some(Err(e)) => self.error = Some(e),
+                    None => self.error = Some(UNKNOWN_FILE_TEXT.into()),
+                }
+                zeroize::Zeroize::zeroize(&mut { bytes });
             }
             r => self.bundle_read(r, existing),
         }

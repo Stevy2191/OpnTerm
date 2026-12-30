@@ -844,7 +844,7 @@ impl SidebarView {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
-    /// Imports an `.opnterm` file into `w`, inside `folder` when given.
+    /// Imports an `.opnterm` file or another app's export into `w`, inside `folder` when given.
     pub fn import(&mut self, w: WorkspaceId, folder: Option<FolderId>, cx: &mut Context<Self>) {
         let data = self.data.read(cx);
         if !data.is_unlocked(w) {
@@ -1271,7 +1271,7 @@ impl SidebarView {
     }
 
     /// A starting point in an empty workspace, as on the web page: New
-    /// host, Import SSH config and Scan network as buttons.
+    /// host, the two imports and Scan network as buttons.
     fn getting_started(
         &self,
         i: usize,
@@ -1311,6 +1311,13 @@ impl SidebarView {
                 "start-import-ssh",
                 "Import SSH config\u{2026}",
                 MenuItem::ImportSshConfig,
+                ButtonKind::Secondary,
+                cx,
+            ))
+            .child(start(
+                "start-import",
+                "Import from another app\u{2026}",
+                MenuItem::Import,
                 ButtonKind::Secondary,
                 cx,
             ))

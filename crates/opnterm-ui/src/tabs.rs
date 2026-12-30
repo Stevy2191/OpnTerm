@@ -3,19 +3,22 @@
 //! title bar, then the layout picker, the Shared keyboard button and the
 //! Snippets button (mockups `DesktopSplit.dc.html`, `SharedKeyboard.dc.html`).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use gpui::AppContext as _;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, CursorStyle, Div, Entity, FontWeight, Global, Hsla, InteractiveElement,
-    IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, px,
+    IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window, anchored, canvas, deferred, div, px,
 };
 use opnterm_skin::TabShape;
 use opnterm_state::{
-    ForwardMark, LayoutPreset, PaneId, SplitDir, Tab, TabEntry, TabKind, TabStatus, Workbench,
+    ForwardMark, LayoutPreset, PaneId, SplitDir, Tab, TabColor, TabEntry, TabKind, TabStatus,
+    Workbench,
 };
 
-use crate::NewLocalTab;
 use crate::theme::{Theme, metrics as m};
 
 /// The Discovery tab's mark (a target: devices found around you).
@@ -34,6 +37,249 @@ const RUNS_GLYPH: &str = "\u{25b8}";
 struct TabMenu(Option<(opnterm_state::TabId, Point<Pixels>)>);
 
 impl Global for TabMenu {}
+
+/// How many closed terminals can be opened again (the window keeps them).
+#[derive(Default)]
+pub struct ClosedTabs(pub usize);
+
+impl Global for ClosedTabs {}
+
+/// The tabs of a row that has too many to show: where it is scrolled to.
+#[derive(Default)]
+struct Row {
+    scroll: ScrollHandle,
+    /// The tab last scrolled to: only a newly shown one is scrolled to, so
+    /// the wheel can look at the others.
+    /// With its place and the length of the row's names, which move it.
+    shown: Option<(opnterm_state::TabId, usize, usize)>,
+    /// How many tabs are not wholly in sight.
+    hidden: usize,
+    /// Its width when last drawn.
+    width: Pixels,
+}
+
+/// The scrolled rows (the tab row and the panes' headers), and the list of
+/// a row's tabs that is open.
+#[derive(Default)]
+struct Rows {
+    rows: HashMap<RowKey, Row>,
+    list: Option<(RowKey, Point<Pixels>)>,
+}
+
+thread_local! {
+    /// Kept beside the app's globals: rows are drawn while the workbench
+    /// is borrowed from them.
+    static ROWS: RefCell<Rows> = RefCell::default();
+}
+
+/// The window's tab row (`None`) or a pane's header.
+type RowKey = Option<PaneId>;
+
+/// A color the user marked a tab with, in the skin's shade.
+fn mark_color(c: TabColor, theme: &Theme) -> Hsla {
+    match c {
+        TabColor::Red => theme.ansi[1],
+        TabColor::Yellow => theme.ansi[3],
+        TabColor::Green => theme.ansi[2],
+        TabColor::Blue => theme.ansi[4],
+        TabColor::Purple => theme.ansi[5],
+    }
+}
+
+/// `tabs` in one line that scrolls sideways when they do not fit, with a
+/// button for the list of all of them then. Names stay readable: tabs do
+/// not shrink.
+pub(crate) fn scrolled_tabs(
+    key: RowKey,
+    pane: PaneId,
+    tabs: Vec<Stateful<Div>>,
+    wb: &Workbench,
+    workbench: &Entity<Workbench>,
+    theme: &Theme,
+) -> Div {
+    let entries = wb.entries(pane);
+    let at = wb
+        .pane(pane)
+        .and_then(|(_, active)| active)
+        .and_then(|a| entries.iter().position(|e| e.members.contains(&a)))
+        .filter(|at| *at < tabs.len())
+        .map(|at| {
+            let names = entries.iter().filter_map(|e| wb.tab(e.lead));
+            (entries[at].lead, at, names.map(|t| t.label().len()).sum())
+        });
+    let panes = wb.pane_ids();
+    let (scroll, hidden, open) = ROWS.with_borrow_mut(|rows| {
+        rows.rows
+            .retain(|k, _| k.is_none_or(|p| panes.contains(&p)));
+        let open = rows.list.filter(|l| l.0 == key).map(|l| l.1);
+        let row = rows.rows.entry(key).or_default();
+        if row.shown != at {
+            row.shown = at;
+            if let Some((_, i, _)) = at {
+                row.scroll.scroll_to_item(i);
+            }
+        }
+        (row.scroll.clone(), row.hidden, open)
+    });
+    let n = tabs.len();
+    let line = div()
+        .id(("tab-line", key.map_or(0, |p| p.0)))
+        .flex()
+        .flex_row()
+        .min_w_0()
+        .h_full()
+        .items_end()
+        .gap(px(if key.is_none() { m::TAB_GAP } else { 0.0 }))
+        .overflow_x_scroll()
+        .track_scroll(&scroll)
+        .children(tabs);
+    // Counted once the tabs are laid out; the button shows a frame later.
+    let count = canvas(
+        move |_, window, _| {
+            let view = scroll.bounds();
+            let x = scroll.offset().x;
+            let now = (0..n)
+                .filter_map(|i| scroll.bounds_for_item(i))
+                .filter(|b| {
+                    b.left() + x < view.left() - px(10.0) || b.right() + x > view.right() + px(10.0)
+                })
+                .count();
+            let changed = ROWS.with_borrow_mut(|rows| {
+                let Some(row) = rows.rows.get_mut(&key) else {
+                    return false;
+                };
+                // Narrower (a split, the window): the shown tab stays in
+                // sight.
+                let resized = std::mem::replace(&mut row.width, view.size.width) != view.size.width;
+                if let Some((_, i, _)) = row.shown.filter(|_| resized) {
+                    row.scroll.scroll_to_item(i);
+                }
+                std::mem::replace(&mut row.hidden, now) != now || resized
+            });
+            if changed {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_0();
+    let mut out = div()
+        .flex()
+        .flex_row()
+        .min_w_0()
+        .h_full()
+        .items_end()
+        .child(line)
+        .child(count);
+    if hidden > 0 {
+        out = out.child(
+            div()
+                .id(("tab-list-button", key.map_or(0, |p| p.0)))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .h_full()
+                .px(px(8.0))
+                .text_size(px(12.0))
+                .text_color(theme.text_muted)
+                .cursor(CursorStyle::PointingHand)
+                .hover(|s| s.text_color(theme.text))
+                .child(format!("+{hidden} \u{25be}"))
+                .tooltip(crate::widgets::tooltip("All tabs"))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |e, window, cx| {
+                    cx.stop_propagation();
+                    ROWS.with_borrow_mut(|r| r.list = Some((key, e.position())));
+                    window.refresh();
+                }),
+        );
+    }
+    out.children(open.map(|at| tab_list(&entries, at, pane, wb, workbench, theme)))
+}
+
+/// Every tab of a row by its full name; a click shows it.
+fn tab_list(
+    entries: &[TabEntry],
+    at: Point<Pixels>,
+    pane: PaneId,
+    wb: &Workbench,
+    workbench: &Entity<Workbench>,
+    theme: &Theme,
+) -> AnyElement {
+    let shown = wb.pane(pane).and_then(|(_, active)| active);
+    let mut list = menu_box("tab-list", theme)
+        .max_h(px(420.0))
+        .overflow_y_scroll()
+        .on_mouse_down_out(|_, window, _| {
+            ROWS.with_borrow_mut(|r| r.list = None);
+            window.refresh();
+        });
+    for (i, e) in entries.iter().enumerate() {
+        let Some(tab) = wb.tab(e.lead) else { continue };
+        let (lead, workbench) = (e.lead, workbench.clone());
+        let dot = match (tab.color, tab.kind) {
+            (Some(c), _) => mark_color(c, theme),
+            (None, TabKind::Host(_)) => status_color(&tab.status, theme),
+            _ => gpui::transparent_black(),
+        };
+        list = list.child(
+            menu_item(("tab-list-item", i), theme)
+                .gap(px(8.0))
+                .when(shown.is_some_and(|s| e.members.contains(&s)), |d| {
+                    d.text_color(theme.accent)
+                })
+                .child(div().flex_shrink_0().size(px(7.0)).rounded_full().bg(dot))
+                .child(tab.label())
+                .on_click(move |_, window, cx| {
+                    ROWS.with_borrow_mut(|r| r.list = None);
+                    workbench.update(cx, |w, cx| {
+                        w.activate_entry(lead);
+                        cx.notify();
+                    });
+                    window.refresh();
+                }),
+        );
+    }
+    deferred(anchored().position(at).snap_to_window().child(list))
+        .with_priority(1)
+        .into_any_element()
+}
+
+/// A menu's panel.
+fn menu_box(id: &'static str, theme: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .occlude()
+        .flex()
+        .flex_col()
+        .min_w(px(190.0))
+        .p(px(4.0))
+        .rounded(px(8.0))
+        .bg(theme.bg_panel)
+        .border_1()
+        .border_color(theme.border)
+        .shadow_lg()
+        .text_color(theme.text)
+        .font_family(theme.ui_font.clone())
+        .text_size(theme.ui_size)
+}
+
+/// One line of a menu.
+fn menu_item(id: impl Into<gpui::ElementId>, theme: &Theme) -> Stateful<Div> {
+    let hover = theme.accent_soft;
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .h(px(28.0))
+        .px(px(10.0))
+        .rounded(px(5.0))
+        .whitespace_nowrap()
+        .cursor(CursorStyle::PointingHand)
+        .hover(move |s| s.bg(hover))
+}
 
 /// What a tab carries while dragged from the tab row onto a pane (#122).
 #[derive(Clone, Debug)]
@@ -78,7 +324,18 @@ impl gpui::Render for TabDragPreview {
     }
 }
 
-/// A tab's right-click menu: Close tab, and for a tab that runs on the
+/// Closes a tab's menu or the list of tabs. Returns whether one was open.
+pub fn close_tab_menus(cx: &mut App) -> bool {
+    let list = ROWS.with_borrow_mut(|r| r.list.take()).is_some();
+    let menu = cx.try_global::<TabMenu>().is_some_and(|m| m.0.is_some());
+    if menu {
+        cx.set_global(TabMenu(None));
+    }
+    list || menu
+}
+
+/// A tab's right-click menu: its name and color, open it again, move it,
+/// close it and others, and for a tab that runs on the
 /// server, Close and end session / Close, keep running (#116).
 fn tab_menu(
     tab: &Tab,
@@ -89,61 +346,83 @@ fn tab_menu(
 ) -> AnyElement {
     #[derive(Clone, Copy)]
     enum Item {
+        Act(crate::TabAct),
         SplitRight,
         SplitDown,
         Close,
+        CloseOthers,
+        CloseRight,
+        Reopen,
         CloseEnding,
         CloseKeeping,
     }
-    let mut items = Vec::new();
+    // `None`: a line between the groups.
+    let mut items = vec![Some((Item::Act(crate::TabAct::Rename), "Rename\u{2026}"))];
+    let mut more = Vec::new();
+    if matches!(tab.kind, TabKind::Local | TabKind::Host(_)) {
+        more.push(Some((
+            Item::Act(crate::TabAct::Duplicate),
+            "Open again in a new tab",
+        )));
+    }
+    if matches!(tab.kind, TabKind::Host(_)) {
+        more.push(Some((Item::Act(crate::TabAct::Reconnect), "Reconnect")));
+    }
     // Moving the tab into a new pane needs another tab left behind and
     // room for a pane.
     let wb = workbench.read(cx);
     if let Some(p) = wb.pane_of(tab.id).filter(|p| wb.entries(*p).len() > 1) {
         if wb.has_room(p, SplitDir::Horizontal) {
-            items.push((Item::SplitRight, "Move to new pane on the right"));
+            more.push(Some((Item::SplitRight, "Move to new pane on the right")));
         }
         if wb.has_room(p, SplitDir::Vertical) {
-            items.push((Item::SplitDown, "Move to new pane below"));
+            more.push(Some((Item::SplitDown, "Move to new pane below")));
         }
     }
-    items.push((Item::Close, "Close tab"));
+    if !more.is_empty() {
+        items.push(None);
+        items.extend(more);
+    }
+    items.push(None);
+    items.push(Some((Item::Close, "Close tab")));
     if tab.on_server {
-        items.push((Item::CloseEnding, "Close and end session"));
-        items.push((Item::CloseKeeping, "Close, keep running"));
+        items.push(Some((Item::CloseEnding, "Close and end session")));
+        items.push(Some((Item::CloseKeeping, "Close, keep running")));
     }
     let id = tab.id;
-    let mut list = div()
-        .id("tab-menu")
-        .occlude()
-        .flex()
-        .flex_col()
-        .min_w(px(190.0))
-        .p(px(4.0))
-        .rounded(px(8.0))
-        .bg(theme.bg_panel)
-        .border_1()
-        .border_color(theme.border)
-        .shadow_lg()
-        .text_color(theme.text)
-        .font_family(theme.ui_font.clone())
-        .text_size(theme.ui_size)
-        .on_mouse_down_out(|_, window, cx| {
-            cx.set_global(TabMenu(None));
-            window.refresh();
-        });
-    for (i, (item, label)) in items.into_iter().enumerate() {
+    let row = wb.pane_of(id).map(|p| wb.entries(p)).unwrap_or_default();
+    if row.len() > 1 {
+        items.push(Some((Item::CloseOthers, "Close other tabs")));
+        if row.last().is_some_and(|e| !e.members.contains(&id)) {
+            items.push(Some((Item::CloseRight, "Close tabs to the right")));
+        }
+    }
+    if cx.try_global::<ClosedTabs>().is_some_and(|c| c.0 > 0) {
+        items.push(None);
+        items.push(Some((Item::Reopen, "Reopen closed tab")));
+    }
+    let mut list = menu_box("tab-menu", theme).on_mouse_down_out(|_, window, cx| {
+        cx.set_global(TabMenu(None));
+        window.refresh();
+    });
+    for (i, item) in items.into_iter().enumerate() {
+        // The colors go under Rename.
+        if i == 1 {
+            list = list.child(color_row(tab, workbench, theme));
+        }
+        let Some((item, label)) = item else {
+            list = list.child(
+                div()
+                    .my(px(4.0))
+                    .h(px(1.0))
+                    .flex_shrink_0()
+                    .bg(theme.border),
+            );
+            continue;
+        };
         let workbench = workbench.clone();
         list = list.child(
-            div()
-                .id(("tab-menu-item", i))
-                .flex()
-                .items_center()
-                .h(px(28.0))
-                .px(px(10.0))
-                .rounded(px(5.0))
-                .cursor(CursorStyle::PointingHand)
-                .hover(|s| s.bg(theme.accent_soft))
+            menu_item(("tab-menu-item", i), theme)
                 .child(label)
                 .on_click(move |_, window, cx| {
                     cx.set_global(TabMenu(None));
@@ -157,6 +436,14 @@ fn tab_menu(
                             if let Some(pane) = w.pane_of(id) {
                                 w.split_moving(id, pane, dir, false);
                             }
+                            cx.notify();
+                        }),
+                        Item::Act(act) => {
+                            window.dispatch_action(Box::new(crate::OnTab(id, act)), cx)
+                        }
+                        Item::Reopen => window.dispatch_action(Box::new(crate::ReopenTab), cx),
+                        Item::CloseOthers | Item::CloseRight => workbench.update(cx, |w, cx| {
+                            w.request_close_others(id, matches!(item, Item::CloseRight));
                             cx.notify();
                         }),
                         Item::Close => workbench.update(cx, |w, cx| {
@@ -179,6 +466,50 @@ fn tab_menu(
     deferred(anchored().position(at).snap_to_window().child(list))
         .with_priority(1)
         .into_any_element()
+}
+
+/// The colors a tab can be marked with; the one it has takes it off.
+fn color_row(tab: &Tab, workbench: &Entity<Workbench>, theme: &Theme) -> Div {
+    let mut row = div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(6.0))
+        .h(px(28.0))
+        .px(px(10.0))
+        .child(div().mr(px(4.0)).child("Color"));
+    for (i, c) in TabColor::ALL.into_iter().enumerate() {
+        let (id, on) = (tab.id, tab.color == Some(c));
+        let workbench = workbench.clone();
+        row = row.child(
+            div()
+                .id(("tab-color", i))
+                .size(px(16.0))
+                .rounded_full()
+                .border_2()
+                .border_color(if on {
+                    theme.text
+                } else {
+                    gpui::transparent_black()
+                })
+                .bg(mark_color(c, theme))
+                .cursor(CursorStyle::PointingHand)
+                .tooltip(crate::widgets::tooltip(if on {
+                    "No color"
+                } else {
+                    c.label()
+                }))
+                .on_click(move |_, window, cx| {
+                    cx.set_global(TabMenu(None));
+                    workbench.update(cx, |w, cx| {
+                        w.set_color(id, (!on).then_some(c));
+                        cx.notify();
+                    });
+                    window.refresh();
+                }),
+        );
+    }
+    row
 }
 
 /// Renders the tabs of the focused pane of a [`Workbench`], plus a "new tab"
@@ -231,7 +562,7 @@ fn pane_tab(active: bool, focused: bool, theme: &Theme) -> Div {
         .items_center()
         .gap(px(6.0))
         .px(px(8.0))
-        .min_w(px(if active { 110.0 } else { 34.0 }))
+        .flex_shrink_0()
         .max_w(px(180.0))
         .border_r_1()
         .border_color(theme.border)
@@ -270,7 +601,10 @@ fn tab_element(
         .h(px(m::TAB_HEIGHT))
         .flex()
         .flex_row()
+        .relative()
+        .flex_shrink_0()
         .min_w(px(m::TAB_MIN_WIDTH))
+        .max_w(px(m::TAB_MAX_WIDTH))
         .items_center()
         .gap(px(m::TAB_INNER_GAP))
         .px(px(m::TAB_PADDING_X))
@@ -400,10 +734,23 @@ fn tab_element(
             el.child(if gold_finger { on_chip(dot) } else { dot })
         }
     };
+    if let Some(c) = tab.color {
+        el = el.child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left(px(6.0))
+                .right(px(6.0))
+                .h(px(3.0))
+                .rounded_full()
+                .bg(mark_color(c, theme)),
+        );
+    }
     // An editor's title is its file, then its host, more quietly.
-    let (title, host) = match (tab.kind, tab.title.rsplit_once(EDITOR_TITLE_GAP)) {
+    let name = tab.label();
+    let (title, host) = match (tab.kind, name.rsplit_once(EDITOR_TITLE_GAP)) {
         (TabKind::Editor(_), Some((file, host))) => (file.to_string(), Some(host.to_string())),
-        _ => (tab.title.clone(), None),
+        _ => (name.clone(), None),
     };
     el = el
         .child(
@@ -531,13 +878,23 @@ pub(crate) fn entry_tab(
     let attention = entry.members.iter().any(|m| wb.needs_attention(*m));
     let lone = entry.members.len() == 1;
     let entity = workbench.clone();
-    let title: SharedString = tab.title.clone().into();
+    let title: SharedString = tab.label().into();
+    let (dropped, line) = (workbench.clone(), theme.accent);
     Some(
         tab_element(tab, here, attention, lone, place, workbench, theme)
             .id(("tab", id.0))
-            // A pane's tabs get narrow: the whole title.
-            .when(place != TabPlace::Row, |d| {
-                d.tooltip(crate::widgets::tooltip(title.clone()))
+            // A long name is cut: the whole of it.
+            .tooltip(crate::widgets::tooltip(title.clone()))
+            // Another tab dropped here takes its place.
+            .drag_over::<DraggedTab>(move |s, _, _, _| s.bg(line.opacity(0.22)))
+            .on_drop(move |item: &DraggedTab, window, cx| {
+                cx.stop_propagation();
+                cx.set_global(TabDrag::None);
+                dropped.update(cx, |w, cx| {
+                    w.drop_on(item.tab, id);
+                    cx.notify();
+                });
+                window.refresh();
             })
             .on_drag(DraggedTab { tab: id, title }, |item, _, _, cx| {
                 cx.set_global(TabDrag::Tab(item.tab));
@@ -549,12 +906,15 @@ pub(crate) fn entry_tab(
                 cx.set_global(TabMenu(Some((id, e.position))));
                 window.refresh();
             })
-            .on_click(move |_, _, cx| {
+            .on_click(move |e, window, cx| {
                 cx.stop_propagation();
                 entity.update(cx, |w, cx| {
                     w.activate_entry(id);
                     cx.notify();
                 });
+                if e.click_count() == 2 {
+                    window.dispatch_action(Box::new(crate::OnTab(id, crate::TabAct::Rename)), cx);
+                }
             }),
     )
 }
@@ -647,11 +1007,11 @@ impl RenderOnce for TabStrip {
             strip = strip.child(split_tab(title, page, &self.workbench, &theme));
         }
         let pane = wb.focused();
-        strip = strip.children(
-            entries
-                .iter()
-                .filter_map(|e| entry_tab(e, pane, TabPlace::Row, wb, &self.workbench, &theme)),
-        );
+        let tabs: Vec<Stateful<Div>> = entries
+            .iter()
+            .filter_map(|e| entry_tab(e, pane, TabPlace::Row, wb, &self.workbench, &theme))
+            .collect();
+        strip = strip.child(scrolled_tabs(None, pane, tabs, wb, &self.workbench, &theme));
         // A tab's right-click menu, while open and its tab still is.
         let menu = cx
             .try_global::<TabMenu>()
@@ -746,9 +1106,14 @@ impl RenderOnce for TabStrip {
                     .text_color(theme.text_muted)
                     .hover(|s| s.text_color(theme.text))
                     .child("+")
-                    .on_click(|_, window, cx| {
+                    .tooltip(crate::widgets::tooltip("Open a host or a shell"))
+                    .on_click(|e, window, cx| {
                         cx.stop_propagation();
-                        window.dispatch_action(Box::new(NewLocalTab), cx);
+                        let at = e.position();
+                        window.dispatch_action(
+                            Box::new(crate::PickNewTab(at.x.into(), at.y.into())),
+                            cx,
+                        );
                     }),
             )
             .child(div().flex_1())

@@ -543,23 +543,22 @@ fn pane_card(pane: PaneId, active: Option<TabId>, body: AnyElement, cx: &Ctx) ->
         );
     }
     // The pane's own tabs (#135).
-    let mut tabs = div()
-        .flex()
-        .flex_row()
-        .flex_1()
-        .h_full()
-        .min_w_0()
-        .overflow_hidden();
-    for e in cx.wb.entries(pane) {
-        tabs = tabs.children(crate::tabs::entry_tab(
-            &e,
-            pane,
-            crate::tabs::TabPlace::Pane { focused },
-            cx.wb,
-            cx.entity,
-            theme,
-        ));
-    }
+    let tabs = cx
+        .wb
+        .entries(pane)
+        .iter()
+        .filter_map(|e| {
+            crate::tabs::entry_tab(
+                e,
+                pane,
+                crate::tabs::TabPlace::Pane { focused },
+                cx.wb,
+                cx.entity,
+                theme,
+            )
+        })
+        .collect();
+    let tabs = crate::tabs::scrolled_tabs(Some(pane), pane, tabs, cx.wb, cx.entity, theme).flex_1();
     head = head.child(tabs);
     let full = cx.full == Some(pane);
     let entity = cx.entity.clone();

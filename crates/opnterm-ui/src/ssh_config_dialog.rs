@@ -57,11 +57,15 @@ impl Focusable for SshConfigDialog {
 /// What a key file is, for the rows (`None`: missing or unreadable).
 fn check_key(path: &std::path::Path) -> Option<KeyCheck> {
     let text = read_key_file(path).ok()?;
-    Some(match key_needs_passphrase(&text) {
+    Some(check_key_text(&text))
+}
+
+pub(crate) fn check_key_text(text: &str) -> KeyCheck {
+    match key_needs_passphrase(text) {
         Some(false) => KeyCheck::NoPassphrase,
         Some(true) => KeyCheck::NeedsPassphrase,
         None => KeyCheck::NotAKey,
-    })
+    }
 }
 
 impl SshConfigDialog {

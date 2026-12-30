@@ -5479,6 +5479,7 @@ dependencies = [
  "ipnet",
  "opnterm-proto",
  "opnterm-vault",
+ "roxmltree 0.21.2",
  "rusqlite",
  "serde",
  "serde_json",

@@ -322,7 +322,7 @@ with Browser(1400, 950) as b:
     b.js("document.querySelector('#create-invite').click()")
     web = b.wait("document.querySelector('#invite-web')?.value", "the invite link")
     b.close_settings()
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait("!!document.querySelector('input[autocomplete=username]')", "the sign-in screen")
     b.call("Page.navigate", url=web)
     b.wait(f"({H1} || '').startsWith('Create')", "the invite's create screen")

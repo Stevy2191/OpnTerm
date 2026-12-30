@@ -97,7 +97,7 @@ with Browser(1100, 800) as b:
     print("7 the first workspace takes hosts")
     b.shot("w8-4-vault.png")
 
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
     b.js("""(() => { const e = document.querySelector('input[autocomplete=username]');
         e.value = %s; e.dispatchEvent(new Event('input', {bubbles: true}));
@@ -148,7 +148,7 @@ with Browser(1100, 800) as b:
 
     # Signing in again: the old password no longer works, the new one does,
     # without a code.
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
 
     def sign_in(pw):
@@ -166,7 +166,7 @@ with Browser(1100, 800) as b:
 
     # Forgot master password: the recovery key from step 3 sets a new one.
     THIRD = "third test master password"
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
     b.click("button", "Forgot master password?")
     b.wait(f"{H1} == 'Forgot master password'", "the reset screen")
@@ -197,7 +197,7 @@ with Browser(1100, 800) as b:
 
     # The server has its admin now: its address shows the sign-in. Sign out
     # first, or the resume cookie brings back the session, locked.
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
     b.call("Page.navigate", url=f"{URL}/")
     b.wait(f"{H1} == 'Sign in'", "the sign-in screen")
@@ -244,7 +244,7 @@ with Browser(1100, 800) as b:
     admin_tab("Invites")
     b.js("document.querySelector('#create-invite').click()")
     invite = b.wait("document.querySelector('#invite-web')?.value", "the invite link")
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
     PERSON = "person@example.com"
     PERSON_PW = "the invited person's password"
@@ -267,7 +267,7 @@ with Browser(1100, 800) as b:
     b.js("document.querySelector('.dialog button.secondary')?.click()")
     print("17 the invited person was told, with the same fingerprint, and takes part")
 
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
     b.click("button", "Forgot master password?")
     b.wait(f"{H1} == 'Forgot master password'", "the reset screen")
@@ -292,7 +292,7 @@ with Browser(1100, 800) as b:
     b.shot("w8-7-code.png")
     print("19 the admin approved: a one-time code")
 
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
     b.click("button", "Forgot master password?")
     b.wait(f"{H1} == 'Forgot master password'", "the reset screen")

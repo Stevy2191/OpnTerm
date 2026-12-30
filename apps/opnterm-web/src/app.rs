@@ -219,10 +219,16 @@ pub(crate) struct Ctx {
     /// The host drawer is open (over the sessions; on a phone, over
     /// everything).
     pub(crate) side_open: RwSignal<bool>,
+    /// The host drawer is kept open beside the page (not on a phone).
+    pub(crate) side_pinned: RwSignal<bool>,
+    /// The menu shows names, not only icons.
+    pub(crate) menu_names: RwSignal<bool>,
+    /// Who is signed in, for the account menu.
+    pub(crate) me: RwSignal<Option<crate::nav::Me>>,
     /// The workspace the drawer shows, as kept in the browser ("all" on a
     /// older "all" falls back to the first; see `view::drawer_choice`).
     pub(crate) drawer_ws: RwSignal<Option<String>>,
-    /// An open menu (right-click, or the Settings button).
+    /// An open menu (right-click, or the account button).
     pub(crate) menu: RwSignal<Option<crate::frame::Menu>>,
     /// Counts sync requests, so only the latest one's timer syncs.
     sync_ticket: StoredValue<u32>,
@@ -345,6 +351,9 @@ impl Ctx {
             pane: RwSignal::new(Pane::Empty),
             dialogs: RwSignal::new(Vec::new()),
             side_open: RwSignal::new(false),
+            side_pinned: RwSignal::new(crate::nav::pinned_at_start()),
+            menu_names: RwSignal::new(crate::nav::names_at_start()),
+            me: RwSignal::new(None),
             drawer_ws: RwSignal::new(crate::frame::kept_drawer_choice()),
             menu: RwSignal::new(None),
             sync_ticket: StoredValue::new(0),
@@ -444,6 +453,7 @@ impl Ctx {
 
     fn reset_view(&self) {
         self.pane.set(Pane::Empty);
+        self.me.set(None);
         self.metrics_tabs.set(Vec::new());
         self.disc.reset();
         self.on_server.clear();
@@ -994,11 +1004,11 @@ pub fn App() -> impl IntoView {
     leptos::task::spawn_local(resume(ctx));
     crate::join::watch_server(ctx);
     recheck_server(ctx);
-    // The drawer is closed until asked for, on a phone and on a wider
-    // screen alike (and again when the screen changes between them).
+    // The drawer is closed until asked for, unless it is pinned on a wider
+    // screen (and again when the screen changes between them).
     Effect::new(move |_| {
         terms.phone.track();
-        ctx.side_open.set(false);
+        ctx.side_open.set(crate::frame::pinned(ctx));
     });
     crate::terminal::watch_sharing(terms);
     crate::welcome::keep_animation_choice(ctx);
@@ -1012,13 +1022,15 @@ pub fn App() -> impl IntoView {
             class:signed-in=in_vault
             class:phone=move || terms.phone.get()
             class:side-closed=move || !ctx.side_open.get()
+            class:side-pinned=move || ctx.side_pinned.get() && !terms.phone.get()
+            class:menu-named=move || ctx.menu_names.get()
         >
             <Show when=wide>
                 <crate::frame::TitleBar />
             </Show>
             <div class="frame-body" class:hidden=move || !in_vault()>
             <Show when=wide>
-                <crate::frame::Rail />
+                <crate::nav::Rail />
             </Show>
             <Show when=in_vault>
                 <crate::frame::Sidebar />
@@ -1029,7 +1041,7 @@ pub fn App() -> impl IntoView {
                 class="main"
                 on:mousedown=move |_| {
                     if !terms.phone.get_untracked() && ctx.side_open.get_untracked() {
-                        ctx.side_open.set(false);
+                        crate::frame::close_drawer(ctx);
                     }
                 }
             >

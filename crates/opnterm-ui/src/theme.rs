@@ -20,6 +20,7 @@ pub mod metrics {
     pub const TAB_HEIGHT: f32 = 30.0;
     /// A tab never shrinks below this width.
     pub const TAB_MIN_WIDTH: f32 = 72.0;
+    pub const TAB_MAX_WIDTH: f32 = 220.0;
     /// Horizontal padding inside a tab.
     pub const TAB_PADDING_X: f32 = 14.0;
     /// Gap between tabs, and between a tab's contents.

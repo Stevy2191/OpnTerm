@@ -85,7 +85,7 @@ with Browser(1400, 900) as b:
     b.js("window.__row('modern').querySelector('.term-btn').click()")
     b.wait("(" + NAMES + ").length == 1", "a tab")
     b.wait("!!sessionStorage.getItem('opnterm.open-tabs')", "the list")
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
     assert b.js("sessionStorage.getItem('opnterm.open-tabs')") is None, "kept after signing out"
     print("5 signing out drops the list")

@@ -19,7 +19,7 @@ use crate::discovery::DiscoveryPrefs;
 use crate::prefs::{DEFAULT_SCROLLBACK, TerminalPrefs};
 use crate::scrollbar::ScrollBarMode;
 use crate::sidebar::SidebarScope;
-use opnterm_core::ids::WorkspaceId;
+use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::look::{Look, SYSTEM, clean_accent};
 use opnterm_core::nmap::NmapPrefs;
 use opnterm_skin::{Builtin, UnlockAnimation};
@@ -217,6 +217,9 @@ pub struct Settings {
     pub serial_plugged: opnterm_core::serial::PluggedSetting,
     /// Adapters that open by themselves ("Always open this adapter").
     pub serial_always: Vec<String>,
+    /// The saved hosts opened last, the latest first (this device only):
+    /// the tab row's + lists them first.
+    pub recent_hosts: Vec<HostId>,
     /// Settings > Terminal > "When I close a server tab" (#116): closing a
     /// tab that runs on the server ends its session there, keeps it, or
     /// asks. Quitting follows it too.
@@ -299,6 +302,7 @@ impl Default for Settings {
             host_stats: TerminalPrefs::DEFAULT.host_stats,
             serial_plugged: Default::default(),
             serial_always: Vec::new(),
+            recent_hosts: Vec::new(),
             close_server_tab: CloseServerTab::End,
             server_page_list: ServerPageList::Running,
             sidebar_width: None,
@@ -321,7 +325,17 @@ impl Default for Settings {
     }
 }
 
+/// How many hosts [`Settings::recent_hosts`] keeps.
+const MAX_RECENT_HOSTS: usize = 8;
+
 impl Settings {
+    /// Puts `host` first in the hosts opened last.
+    pub fn note_opened(&mut self, host: HostId) {
+        self.recent_hosts.retain(|h| *h != host);
+        self.recent_hosts.insert(0, host);
+        self.recent_hosts.truncate(MAX_RECENT_HOSTS);
+    }
+
     /// Idle time before the vault locks; zero means never (see
     /// [`AUTO_LOCK_NEVER`]).
     pub fn auto_lock(&self) -> Duration {
@@ -426,6 +440,7 @@ const KNOWN: &[&str] = &[
     "host_stats",
     "serial_plugged",
     "serial_always",
+    "recent_hosts",
     "close_server_tab",
     "server_page_list",
     "sidebar_width",
@@ -565,6 +580,9 @@ impl SettingsFile {
                         .collect()
                 })
                 .unwrap_or_default(),
+            recent_hosts: get("recent_hosts")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
             close_server_tab: get("close_server_tab")
                 .and_then(Value::as_str)
                 .map_or(d.close_server_tab, CloseServerTab::from_key),
@@ -683,6 +701,7 @@ impl SettingsFile {
         obj.insert("warn_multiline_paste".into(), json!(s.warn_multiline_paste));
         obj.insert("serial_plugged".into(), json!(s.serial_plugged.key()));
         obj.insert("serial_always".into(), json!(s.serial_always));
+        obj.insert("recent_hosts".into(), json!(s.recent_hosts));
         obj.insert("login_unlock".into(), json!(s.login_unlock));
         obj.insert(
             "login_unlock_skip".into(),

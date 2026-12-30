@@ -207,7 +207,7 @@ with Browser(1300, 800) as b:
     print("8c connecting with a session running: picked it from the list, attached")
 
     # Locked: terminals hidden, still running after unlocking.
-    b.settings("Lock")
+    b.account("Lock")
     b.wait("document.querySelector('h1')?.innerText == 'Locked'", "the locked screen")
     assert b.js("document.querySelector('.sessions').classList.contains('hidden')")
     b.js("document.querySelector('input[type=password]').value = %s; document.querySelector('form button[type=submit]').click()"
@@ -228,7 +228,7 @@ with Browser(1300, 800) as b:
     # before signing out, or the server can end the session first and the
     # request is refused (a 401 in the console).
     time.sleep(1.5)
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
     assert b.js("document.querySelectorAll('.xterm').length") == 0, "terminals left after signing out"
     print("10 closed a tab; signing out ended the rest")

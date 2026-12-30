@@ -68,6 +68,7 @@ mod nmap;
 mod run_again;
 mod serial;
 mod server_tabs;
+mod tab_menu;
 mod tunnels;
 use crate::prompter::GpuiPrompter;
 use crate::runtime::Runtime;
@@ -685,6 +686,8 @@ struct Opening {
     approval: Vec<uuid::Uuid>,
     /// The picker of a new pane it takes the place of (#133).
     into: Option<TabId>,
+    /// The name and color of the closed tab it opens again.
+    look: Option<opnterm_state::Tab>,
 }
 
 /// The port forwards running on a terminal tab's connection.
@@ -742,6 +745,8 @@ struct Shell {
     /// Hosts opened with quick connect (not saved), by id: their tabs plan
     /// their connections from here.
     quick_hosts: HashMap<HostId, opnterm_core::model::Host>,
+    /// Terminals closed, the latest last, to open again.
+    closed_tabs: Vec<tab_menu::ClosedTab>,
     /// Recent quick-connect targets (this computer only).
     recents: opnterm_core::quick::Recents,
     /// Quick-connect tabs that were already offered "Save as host".
@@ -1101,6 +1106,7 @@ impl Shell {
             next_capture: 0,
             snippet_runs: HashMap::new(),
             quick_hosts: HashMap::new(),
+            closed_tabs: Vec::new(),
             recents: recents_path()
                 .map(|p| opnterm_core::quick::Recents::load(&p))
                 .unwrap_or_default(),
@@ -1578,9 +1584,9 @@ impl Shell {
             }
             let title = match t.kind.tool() {
                 Some(tool) if tool != ToolKind::Terminal => {
-                    format!("{} \u{b7} {}", t.title, tool.label())
+                    format!("{} \u{b7} {}", t.label(), tool.label())
                 }
-                _ => t.title.clone(),
+                _ => t.label(),
             };
             v.push(Entry {
                 kind: Kind::Tab,
@@ -1915,6 +1921,11 @@ impl Shell {
             T::ImportSshConfig,
         ));
         v.push(action(
+            "Import hosts\u{2026}",
+            "From OpnTerm, PuTTY, Termix or Remote Desktop Manager",
+            T::Import,
+        ));
+        v.push(action(
             "Open serial console\u{2026}",
             "A USB console cable on this computer",
             T::Serial,
@@ -1939,6 +1950,11 @@ impl Shell {
             ));
         }
         let view = cx.new(|cx| opnterm_ui::Palette::new(v, cx));
+        self.show_picker(view, cx);
+    }
+
+    /// Shows a palette and does what is picked in it.
+    fn show_picker(&mut self, view: Entity<opnterm_ui::Palette>, cx: &mut Context<Self>) {
         cx.subscribe(&view, |this, _, pick: &opnterm_ui::PalettePick, cx| {
             if pick.split && this.pick_in_split(&pick.target, cx) {
                 return;
@@ -1996,6 +2012,7 @@ impl Shell {
             T::ImportSshConfig => self
                 .sidebar
                 .update(cx, |s, cx| s.import_ssh_config_current(cx)),
+            T::Import => self.sidebar.update(cx, |s, cx| s.import_current(cx)),
             T::Serial => self.show_serial_ports(cx),
             T::Lock => self.lock(false, cx),
             T::Quick(t) => {
@@ -3251,9 +3268,12 @@ impl Shell {
     /// A tab with running forwards asked to close: confirm first, since
     /// closing it stops the tunnels.
     fn confirm_close(&mut self, cx: &mut Context<Self>) {
-        let Some(tab) = self.workbench.update(cx, |w, _| w.take_close_request()) else {
-            return;
-        };
+        while let Some(tab) = self.workbench.update(cx, |w, _| w.take_close_request()) {
+            self.confirm_close_of(tab, cx);
+        }
+    }
+
+    fn confirm_close_of(&mut self, tab: TabId, cx: &mut Context<Self>) {
         if let Some(view) = self.content.editors.get(&tab).cloned() {
             return self.confirm_close_editor(tab, view, cx);
         }
@@ -3261,7 +3281,7 @@ impl Shell {
             .workbench
             .read(cx)
             .tab(tab)
-            .map_or_else(String::new, |t| t.title.clone());
+            .map_or_else(String::new, |t| t.label());
         let statuses = self
             .forward_runs
             .get(&tab)
@@ -3441,6 +3461,7 @@ impl Shell {
             .filter(|(t, _)| !open.contains(t))
             .map(|(t, h)| (*t, h.clone()))
             .collect();
+        self.keep_closed(&closed_hosts, cx);
         self.host_tabs.retain(|t, _| open.contains(t));
         self.forget_closed_serial(&open);
         self.pending_quick.retain(|t, _| open.contains(t));
@@ -4650,6 +4671,7 @@ impl Shell {
             plain,
             approval,
             into,
+            look,
         } = how;
         let name = self
             .find_host(workspace, host, cx)
@@ -4666,6 +4688,12 @@ impl Shell {
             })
         });
         let tab = tab?;
+        if let Some(l) = look {
+            self.tabs_look(tab, &l, cx);
+        }
+        if !self.quick_hosts.contains_key(&host) {
+            AppSettings::update_quietly(cx, |s| s.note_opened(host));
+        }
         // A plain tab is never offered a session that runs already.
         let fresh = server.is_none() && tmux.is_none() && run.is_none() && !plain;
         self.host_tabs.insert(
@@ -5769,6 +5797,11 @@ impl Render for Shell {
             .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 this.touch();
                 opnterm_ui::tips::key_pressed(e, window, cx);
+                if e.keystroke.key == "escape" && opnterm_ui::close_tab_menus(cx) {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 this.drawer_escape(e, window, cx);
             }))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
@@ -5925,6 +5958,15 @@ impl Render for Shell {
                 this.update(cx, |w| {
                     w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
                 });
+            }))
+            .on_action(cx.listener(|this, a: &opnterm_ui::OnTab, _, cx| {
+                this.on_tab(a.0, a.1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &opnterm_ui::ReopenTab, _, cx| {
+                this.reopen_tab(cx);
+            }))
+            .on_action(cx.listener(|this, a: &opnterm_ui::PickNewTab, _, cx| {
+                this.pick_new_tab(gpui::point(px(a.0), px(a.1)), cx);
             }))
             .on_action(
                 cx.listener(|this, _: &opnterm_ui::CloseTabChoosing, _, cx| {

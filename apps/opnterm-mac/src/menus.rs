@@ -14,9 +14,9 @@ use opnterm_ui::{
     ImportHosts, ImportSshConfig, LockVault, NewHostHere, NewLocalTab, NextTab, OpenDashboard,
     OpenDiscovery, OpenDockerTool, OpenFilesHere, OpenNmap, OpenRuns, OpenScripts,
     OpenSerialConsole, OpenServer, OpenServicesTool, OpenSettings, OpenTmuxSessions, Paste,
-    PreviousTab, Quit, RestoreFromBackup, SaveTabAsHost, ScanNetwork, SplitDown, SplitRight,
-    SwitchAccount, ToggleFullPane, ToggleSharedKeyboard, ToggleSidebar, ToggleSnippets, ZoomIn,
-    ZoomOut, ZoomReset,
+    PreviousTab, Quit, ReopenTab, RestoreFromBackup, SaveTabAsHost, ScanNetwork, SplitDown,
+    SplitRight, SwitchAccount, ToggleFullPane, ToggleSharedKeyboard, ToggleSidebar, ToggleSnippets,
+    ZoomIn, ZoomOut, ZoomReset,
 };
 
 /// Key context of the terminal view; its bindings only apply there.
@@ -40,6 +40,7 @@ fn mac_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-t", NewLocalTab, None),
         KeyBinding::new("cmd-n", NewHostHere, None),
         KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-shift-t", ReopenTab, None),
         KeyBinding::new("cmd-d", SplitRight, None),
         KeyBinding::new("cmd-shift-d", SplitDown, None),
         // ⇧⌘[ arrives either as shift+"[" or as "{", depending on the layout.
@@ -93,6 +94,7 @@ fn other_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-t", NewLocalTab, None),
         KeyBinding::new("ctrl-shift-h", NewHostHere, None),
         KeyBinding::new("ctrl-shift-w", CloseTab, None),
+        KeyBinding::new("ctrl-shift-z", ReopenTab, None),
         KeyBinding::new("ctrl-shift-d", SplitRight, None),
         KeyBinding::new("ctrl-shift-e", SplitDown, None),
         KeyBinding::new("ctrl-pageup", PreviousTab, None),
@@ -162,6 +164,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("New Tab", NewLocalTab),
                 MenuItem::action("New Host\u{2026}", NewHostHere),
                 MenuItem::action("Close Tab", CloseTab),
+                MenuItem::action("Reopen Closed Tab", ReopenTab),
                 MenuItem::action("Open Serial Console\u{2026}", OpenSerialConsole),
                 MenuItem::action("Save Tab as Host\u{2026}", SaveTabAsHost),
                 MenuItem::separator(),
@@ -240,8 +243,8 @@ mod tests {
     fn bindings_parse() {
         // KeyBinding::new panics on a malformed keystroke; both tables are
         // built on every platform so the macOS one is checked here too.
-        assert_eq!(mac_bindings().len(), 43);
-        assert_eq!(other_bindings().len(), 48);
+        assert_eq!(mac_bindings().len(), 44);
+        assert_eq!(other_bindings().len(), 49);
         assert_eq!(app_menus().len(), 5);
     }
 

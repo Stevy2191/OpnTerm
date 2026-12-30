@@ -18,7 +18,7 @@ use opnterm_web_core::browser;
 use opnterm_web_core::core::files::{ClickMode, click_selection};
 use opnterm_web_core::core::hub_target::server_only;
 use opnterm_web_core::core::ids::{FolderId, HostId, SnippetId, WorkspaceId};
-use opnterm_web_core::core::main_layout::{HostAction, RailItem, ToolKind, fit_actions};
+use opnterm_web_core::core::main_layout::{HostAction, ToolKind, fit_actions};
 use opnterm_web_core::core::tabs::{PaneId, SplitDir, TabId};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::metrics;
@@ -36,21 +36,6 @@ pub(crate) fn sidebar_icon() -> impl IntoView {
         <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
             <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" />
             <line x1="6" y1="3" x2="6" y2="13" stroke="currentColor" />
-        </svg>
-    }
-}
-
-/// The Settings button: a gear.
-fn gear_icon() -> impl IntoView {
-    view! {
-        <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
-            <path
-                d="M13.40 6.51 L15.12 6.92 L15.12 9.08 L13.40 9.49 L12.87 10.76 L13.80 12.27 L12.27 13.80 L10.76 12.87 L9.49 13.40 L9.08 15.12 L6.92 15.12 L6.51 13.40 L5.24 12.87 L3.73 13.80 L2.20 12.27 L3.13 10.76 L2.60 9.49 L0.88 9.08 L0.88 6.92 L2.60 6.51 L3.13 5.24 L2.20 3.73 L3.73 2.20 L5.24 3.13 L6.51 2.60 L6.92 0.88 L9.08 0.88 L9.49 2.60 L10.76 3.13 L12.27 2.20 L13.80 3.73 L12.87 5.24 Z"
-                fill="none"
-                stroke="currentColor"
-                stroke-linejoin="round"
-            />
-            <circle cx="8" cy="8" r="2.4" fill="none" stroke="currentColor" />
         </svg>
     }
 }
@@ -77,14 +62,14 @@ pub(crate) enum Target {
     Tab(u32),
     /// A snippet's card in the snippets panel.
     Snippet(WorkspaceId, SnippetId),
-    /// The Settings button's menu.
-    Settings,
+    /// The account button's menu.
+    Account,
     /// The title bar's workspace picker.
     Workspaces,
 }
 
 /// An open menu: what it is for and where (the page's coordinates); `up`
-/// opens it above the point (the Settings button sits at the bottom).
+/// opens it above the point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Menu {
     pub(crate) target: Target,
@@ -127,7 +112,7 @@ fn select_target(ctx: Ctx, target: Target) {
         }
         Target::Workspace(ws) => ctx.workspace.set(Some(ws)),
         Target::Snippet(ws, _) => ctx.workspace.set(Some(ws)),
-        Target::Tab(_) | Target::Settings | Target::Workspaces => {}
+        Target::Tab(_) | Target::Account | Target::Workspaces => {}
     }
 }
 
@@ -154,6 +139,14 @@ pub(crate) fn getting_started(ctx: Ctx, ws: WorkspaceId) -> impl IntoView {
                     on:click=move |_| open_in(ctx, ws, Dialog::ImportSsh(None))
                 >
                     "Import SSH config\u{2026}"
+                </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    id="start-import"
+                    on:click=move |_| open_in(ctx, ws, Dialog::Import(None))
+                >
+                    "Import from another app\u{2026}"
                 </button>
                 {ctx.disc.allowed().then(|| view! {
                     <button
@@ -206,9 +199,17 @@ pub(crate) fn leave_drawer(ctx: Ctx) {
     }
 }
 
-/// A tab or page was opened: the drawer over it closes, on any screen.
+/// A tab or page was opened: the drawer over it closes, on any screen,
+/// unless it is pinned beside the page.
 pub(crate) fn close_drawer(ctx: Ctx) {
-    ctx.side_open.set(false);
+    if !pinned(ctx) {
+        ctx.side_open.set(false);
+    }
+}
+
+/// The drawer is pinned: never on a phone, where it covers everything.
+pub(crate) fn pinned(ctx: Ctx) -> bool {
+    ctx.side_pinned.get_untracked() && !ctx.terms.phone.get_untracked()
 }
 
 pub(crate) fn open_terminal(ctx: Ctx, ws: WorkspaceId, host: HostId) {
@@ -573,6 +574,8 @@ enum Item {
         edits: bool,
         act: Rc<dyn Fn()>,
     },
+    /// Who or what the menu is about, on its first line.
+    Head(String),
     /// Shown, but can't be picked now.
     Off(String),
     /// One of a list to pick from, the current one ticked.
@@ -620,7 +623,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
         | Target::Folder(ws, _)
         | Target::Workspace(ws)
         | Target::Snippet(ws, _) => ws,
-        Target::Tab(_) | Target::Settings | Target::Workspaces => return items,
+        Target::Tab(_) | Target::Account | Target::Workspaces => return items,
     };
     if !ctx.can_edit(ws) {
         items.retain(|i| !matches!(i, Item::Act { edits: true, .. }));
@@ -943,17 +946,24 @@ fn all_items(ctx: Ctx, target: Target) -> Vec<Item> {
             }));
             v
         }
-        Target::Settings => vec![
-            act(format!("{}\u{2026}", word_now("settings")), move || {
-                ctx.settings_home();
-                leave_drawer(ctx);
-            }),
-            Item::Line,
-            act(word_now("lock"), move || ctx.lock()),
-            act("Sign out", move || {
+        Target::Account => {
+            // Tracked: just after unlocking it comes a moment later.
+            let me = ctx.me.get();
+            let page =
+                |at: SettingsPage| act(format!("{}\u{2026}", at.label()), move || ctx.settings(at));
+            let mut v: Vec<Item> = me.iter().map(|m| Item::Head(m.name.clone())).collect();
+            v.push(page(SettingsPage::Security));
+            if me.is_some_and(|m| m.admin) {
+                v.push(page(SettingsPage::UsersInvites));
+                v.push(page(SettingsPage::ServerUpdates));
+            }
+            v.push(Item::Line);
+            v.push(act(word_now("lock"), move || ctx.lock()));
+            v.push(act("Sign out", move || {
                 leptos::task::spawn_local(ctx.sign_out())
-            }),
-        ],
+            }));
+            v
+        }
     }
 }
 
@@ -1034,6 +1044,8 @@ pub(crate) fn MenuView() -> impl IntoView {
                     </button>
                 }
                 .into_any(),
+                Item::Head(label) => view! { <div class="menu-head" title=label.clone()>{label.clone()}</div> }
+                    .into_any(),
                 Item::Off(label) => view! {
                     <button type="button" role="menuitem" class="menu-item" disabled=true>
                         {label}
@@ -1084,8 +1096,49 @@ fn host_tones(ctx: Ctx, monitor: Monitor) -> HashMap<HostId, &'static str> {
     })
 }
 
-/// The sidebar: the title and its hide button, the search, every
-/// workspace's tree, and New host, Credentials and Settings at the foot.
+/// The host drawer's title on a wider screen, with its pin and close
+/// buttons.
+#[component]
+fn DrawerHead() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let on = move || ctx.side_pinned.get();
+    let tip = move || {
+        if on() {
+            "Unpin: close by itself again"
+        } else {
+            "Keep this panel open beside the page"
+        }
+    };
+    view! {
+        <div class="drawer-head">
+            "Hosts"
+            <span class="spacer"></span>
+            <button
+                type="button"
+                class="icon-btn drawer-pin"
+                class:on=on
+                title=tip
+                aria-label="Keep open"
+                aria-pressed=move || on().to_string()
+                on:click=move |_| crate::nav::toggle_pin(ctx)
+            >
+                <span class="mask-ico i-pin" aria-hidden="true"></span>
+            </button>
+            <button
+                type="button"
+                class="icon-btn drawer-close"
+                title="Close (Ctrl+Shift+B)"
+                aria-label="Close the hosts panel"
+                on:click=move |_| ctx.side_open.set(false)
+            >
+                "\u{d7}"
+            </button>
+        </div>
+    }
+}
+
+/// The sidebar: the title (on a phone with the menu's tiles), the search,
+/// every workspace's tree, and New host at the foot.
 #[component]
 pub(crate) fn Sidebar() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -1146,13 +1199,14 @@ pub(crate) fn Sidebar() -> impl IntoView {
             // screen.
             <Show
                 when=move || terms.phone.get()
-                fallback=move || view! { <div class="drawer-head">"Hosts"</div> }
+                fallback=move || view! { <DrawerHead /> }
             >
                 <div class="side-title">
                     <span class="brand">"OpnTerm"</span>
                     <crate::admin::VersionBadge />
                     <span class="spacer"></span>
                     <crate::notices::Bell />
+                    <crate::nav::AccountButton />
                     <button
                         type="button"
                         class="icon-btn hide-side"
@@ -1163,6 +1217,7 @@ pub(crate) fn Sidebar() -> impl IntoView {
                         {sidebar_icon()}
                     </button>
                 </div>
+                <crate::nav::Tiles />
             </Show>
             <div class="side-search">
                 <input
@@ -1265,34 +1320,6 @@ pub(crate) fn Sidebar() -> impl IntoView {
                     }
                 >
                     {move || format!("+ {}", look.word("new_host"))}
-                </button>
-                </Show>
-                // On a wider screen Credentials and Settings are on the rail.
-                <Show when=move || terms.phone.get()>
-                <button
-                    type="button"
-                    class="ghost"
-                    class:current=move || {
-                        terms.active.get().is_none() && ctx.pane.get() == Pane::Credentials
-                    }
-                    on:click=move |_| crate::credentials::open(ctx)
-                >
-                    "Credentials"
-                </button>
-                <span class="spacer"></span>
-                <button
-                    type="button"
-                    class="icon-btn settings"
-                    title=move || look.word("settings")
-                    aria-label=move || look.word("settings")
-                    aria-haspopup="menu"
-                    on:click=move |ev: web_sys::MouseEvent| {
-                        ev.stop_propagation();
-                        let (x, y) = anchor(&ev);
-                        ctx.menu.set(Some(Menu { target: Target::Settings, x, y, up: true }));
-                    }
-                >
-                    {gear_icon()}
                 </button>
                 </Show>
             </div>
@@ -1417,18 +1444,6 @@ fn WorkspacePicker(picking: RwSignal<bool>, choice: Signal<Option<WorkspaceId>>)
             </Show>
         </div>
     }
-}
-
-/// The top-left corner of the clicked element.
-fn anchor(ev: &web_sys::MouseEvent) -> (f64, f64) {
-    use wasm_bindgen::JsCast;
-    ev.current_target()
-        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-        .map(|e| {
-            let r = e.get_bounding_client_rect();
-            (r.left(), r.top() - 4.0)
-        })
-        .unwrap_or((0.0, 0.0))
 }
 
 /// Enter in the search: the first host that matches gets a terminal.
@@ -1890,7 +1905,7 @@ pub(crate) fn card_button(ctx: Ctx, ws: WorkspaceId, id: HostId, a: HostAction) 
 }
 
 /// The bottom-left corner of the clicked element (a menu opens below it).
-fn below(ev: &web_sys::MouseEvent) -> (f64, f64) {
+pub(crate) fn below(ev: &web_sys::MouseEvent) -> (f64, f64) {
     use wasm_bindgen::JsCast;
     ev.current_target()
         .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
@@ -1902,8 +1917,8 @@ fn below(ev: &web_sys::MouseEvent) -> (f64, f64) {
 }
 
 /// The title bar: the workspace picker, the connect box (the palette,
-/// which connects to `user@host` too) and, on the right, notifications and
-/// the version.
+/// which connects to `user@host` too) and, on the right, notifications, the
+/// version and the account menu.
 #[component]
 pub(crate) fn TitleBar() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -1948,111 +1963,9 @@ pub(crate) fn TitleBar() -> impl IntoView {
             <div class="appbar-end">
                 <crate::notices::Bell />
                 <crate::admin::VersionBadge />
+                <crate::nav::AccountButton />
             </div>
         </header>
-    }
-}
-
-/// What a rail button does: the drawer follows `Drawer::on_rail` (Hosts
-/// toggles it, the others close it).
-fn rail_pick(ctx: Ctx, item: RailItem, ev: &web_sys::MouseEvent) {
-    let mut drawer = opnterm_web_core::core::main_layout::Drawer {
-        open: ctx.side_open.get_untracked(),
-        // Pinning is on the desktop only.
-        pinned: false,
-    };
-    drawer.on_rail(item);
-    ctx.side_open.set(drawer.open);
-    match item {
-        // The Nmap page is on the desktop only.
-        RailItem::Hosts | RailItem::Nmap => {}
-        RailItem::Dashboard => show_page(ctx, Pane::Dashboard),
-        RailItem::Discovery => match shown_workspace(ctx) {
-            Some(ws) if ctx.disc.open.get_untracked().is_none() => {
-                crate::discovery::open(ctx, ws, None)
-            }
-            _ => show_page(ctx, Pane::Discovery),
-        },
-        RailItem::Credentials => crate::credentials::open(ctx),
-        RailItem::Settings => {
-            // Its menu (Settings, Lock, Sign out), beside the rail.
-            use wasm_bindgen::JsCast;
-            let (x, y) = ev
-                .current_target()
-                .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-                .map(|e| {
-                    let r = e.get_bounding_client_rect();
-                    (r.right() + 6.0, r.bottom())
-                })
-                .unwrap_or((0.0, 0.0));
-            ctx.menu.set(Some(Menu {
-                target: Target::Settings,
-                x,
-                y,
-                up: true,
-            }));
-        }
-    }
-}
-
-/// The icon rail: Hosts (the drawer), Dashboard, Discovery, Credentials,
-/// and Settings at the bottom.
-#[component]
-pub(crate) fn Rail() -> impl IntoView {
-    let ctx = expect_context::<Ctx>();
-    let terms = ctx.terms;
-    let look = expect_context::<Look>();
-    let page = move |p: fn(Pane) -> bool| {
-        !ctx.side_open.get() && terms.active.get().is_none() && p(ctx.pane.get())
-    };
-    let current = move |item: RailItem| match item {
-        RailItem::Hosts => ctx.side_open.get(),
-        RailItem::Nmap => false,
-        RailItem::Dashboard => page(|p| matches!(p, Pane::Empty | Pane::Dashboard)),
-        RailItem::Discovery => page(|p| p == Pane::Discovery),
-        RailItem::Credentials => page(|p| p == Pane::Credentials),
-        RailItem::Settings => page(|p| p == Pane::Settings),
-    };
-    let button = move |item: RailItem| {
-        let (tip, icon) = match item {
-            RailItem::Hosts => ("Hosts (Ctrl+Shift+B)", "i-rail-hosts"),
-            RailItem::Dashboard => ("Dashboard (Ctrl+Shift+0)", "i-rail-dashboard"),
-            RailItem::Discovery => ("Discovery", "i-rail-discovery"),
-            RailItem::Nmap => ("", ""),
-            RailItem::Credentials => ("Credentials", "i-rail-credentials"),
-            RailItem::Settings => ("", "i-rail-settings"),
-        };
-        let tip = move || {
-            if item == RailItem::Settings {
-                look.word("settings").to_string()
-            } else {
-                tip.to_string()
-            }
-        };
-        view! {
-            <button
-                type="button"
-                class="rail-btn"
-                class:current=move || current(item)
-                title=tip
-                aria-label=tip
-                aria-pressed=move || current(item).to_string()
-                aria-haspopup=(item == RailItem::Settings).then_some("menu")
-                on:click=move |ev: web_sys::MouseEvent| {
-                    ev.stop_propagation();
-                    rail_pick(ctx, item, &ev);
-                }
-            >
-                <span class=format!("mask-ico {icon}") aria-hidden="true"></span>
-            </button>
-        }
-    };
-    view! {
-        <nav class="rail" aria-label="Main">
-            {RailItem::TOP.into_iter().map(button).collect_view()}
-            <span class="spacer"></span>
-            {button(RailItem::Settings)}
-        </nav>
     }
 }
 
@@ -2209,7 +2122,10 @@ pub(crate) fn TabRow() -> impl IntoView {
                     "+"
                 </button>
             </nav>
-            <crate::server_page::ServerButton />
+            // On a wider screen Server is in the menu.
+            <Show when=move || terms.phone.get()>
+                <crate::server_page::ServerButton menu=false />
+            </Show>
             <crate::terminal::SharedButton />
             <crate::terminal::LayoutPicker />
             <button

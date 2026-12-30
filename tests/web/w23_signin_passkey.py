@@ -93,9 +93,9 @@ with Browser(1300, 900) as b:
     b.close_settings()
     print("6 passkey unlock turned on with the master password and the passkey (no PRF)")
 
-    b.settings("Lock")
+    b.account("Lock")
     b.wait("!!document.querySelector('.device-unlock')", "the lock screen's passkey button")
-    b.js("document.querySelector('.device-unlock').click()")
+    b.press(".device-unlock", "the passkey button to be ready")
     b.wait(HOSTS, "unlocked with the passkey", 30)
     print("7 the lock screen unlocked with the sign-in passkey, no master password")
 
@@ -126,9 +126,9 @@ with Browser(1300, 900) as b:
     # Removing the passkey removed passkey unlock's server part: after the
     # password sign-in, the lock screen's button says so and turns it off.
     b.sign_in()
-    b.settings("Lock")
+    b.account("Lock")
     b.wait("!!document.querySelector('.device-unlock')", "the lock screen's passkey button")
-    b.js("document.querySelector('.device-unlock').click()")
+    b.press(".device-unlock", "the passkey button to be ready")
     b.wait("(document.querySelector('.banner.err, .err')?.innerText || '').includes('no longer works')",
            "passkey unlock gone", 30)
     assert not b.js("!!document.querySelector('.device-unlock')")

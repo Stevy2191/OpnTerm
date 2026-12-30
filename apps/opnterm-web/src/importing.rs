@@ -19,6 +19,7 @@ use opnterm_web_core::core::export_flow::{
     mismatch_warning, policy_label, preview_counts, preview_notes, trust_host_keys_label,
 };
 use opnterm_web_core::core::ids::{FolderId, WorkspaceId};
+use opnterm_web_core::core::import_apps::{IMPORT_FILES_TEXT, UNKNOWN_FILE_TEXT, read_app_export};
 use opnterm_web_core::core::repo::WorkspaceSnapshot;
 use opnterm_web_core::core::ssh_config_import::{ConfigRow, config_add_label, config_found_text};
 use opnterm_web_core::import::{
@@ -469,7 +470,7 @@ fn policy_of(v: &str) -> ConflictPolicy {
 }
 
 /// Import…: an `.opnterm` file (from Export workspace, or the app's
-/// Export…), its passphrase if it has one, then the app's preview and
+/// Export…) or an export of PuTTY, Termix or Remote Desktop Manager, its passphrase if it has one, then the app's preview and
 /// choices. From the workspace's menu it can also go into a new
 /// workspace.
 #[component]
@@ -483,6 +484,8 @@ pub(crate) fn ImportDialog(folder: Option<FolderId>) -> impl IntoView {
     let bytes = StoredValue::new(Vec::<u8>::new());
     let bundle = StoredValue::new_local(None::<ExportBundle>);
     let preview = RwSignal::new(None::<ImportPreview>);
+    // What to know about another app's file.
+    let notes = RwSignal::new(Vec::<String>::new());
     let pass = RwSignal::new(String::new());
     let policy = RwSignal::new(policy_value(ConflictPolicy::KeepBoth).to_string());
     let trust = RwSignal::new(false);
@@ -518,7 +521,11 @@ pub(crate) fn ImportDialog(folder: Option<FolderId>) -> impl IntoView {
     let pick = move |ev: leptos::ev::Event| {
         let Some(file) = picked(&ev) else { return };
         error.set(None);
-        let stem = file.name().trim_end_matches(".opnterm").to_string();
+        let file_name = file.name();
+        let stem = file_name
+            .rsplit_once('.')
+            .map_or(file_name.as_str(), |(s, _)| s)
+            .to_string();
         leptos::task::spawn_local(async move {
             match browser::read_file(&file, MAX_IMPORT_FILE).await {
                 Ok(b) => {
@@ -531,6 +538,22 @@ pub(crate) fn ImportDialog(folder: Option<FolderId>) -> impl IntoView {
                         Err(ExportError::PassphraseRequired) => {
                             bytes.set_value(b);
                             let _ = step.try_set(Step::Passphrase);
+                        }
+                        // Another app's; a page can't read the key files
+                        // it names.
+                        Err(ExportError::NotAnOpntermFile) => {
+                            match read_app_export(&file_name, &b, &|_| None) {
+                                Some(Ok(i)) => {
+                                    let _ = notes.try_set(i.notes);
+                                    read(Ok(i.bundle));
+                                }
+                                Some(Err(e)) => {
+                                    let _ = error.try_set(Some(e));
+                                }
+                                None => {
+                                    let _ = error.try_set(Some(UNKNOWN_FILE_TEXT.into()));
+                                }
+                            }
                         }
                         r => read(r),
                     }
@@ -546,7 +569,7 @@ pub(crate) fn ImportDialog(folder: Option<FolderId>) -> impl IntoView {
             return;
         }
         match step.get_untracked() {
-            Step::Pick => error.set(Some("Choose an .opnterm file first.".into())),
+            Step::Pick => error.set(Some("Choose a file first.".into())),
             Step::Passphrase => {
                 let p = pass.get_untracked();
                 if p.is_empty() {
@@ -629,7 +652,7 @@ pub(crate) fn ImportDialog(folder: Option<FolderId>) -> impl IntoView {
             let conflicts = !p.conflicts.is_empty();
             view! {
                 <p class="import-counts"><strong>{preview_counts(&p)}</strong></p>
-                {preview_notes(&p).into_iter().map(|n| view! { <p class="muted">{n}</p> }).collect_view()}
+                {notes.get().into_iter().chain(preview_notes(&p)).map(|n| view! { <p class="muted">{n}</p> }).collect_view()}
                 {mismatch_warning(&p).map(|w| view! { <p class="banner warn">{w}</p> })}
                 {trust_host_keys_label(&p).map(|l| view! {
                     <label class="check">
@@ -661,10 +684,10 @@ pub(crate) fn ImportDialog(folder: Option<FolderId>) -> impl IntoView {
     let body = view! {
         {move || match step.get() {
             Step::Pick => view! {
-                <p class="muted">"Choose an .opnterm file exported from OpnTerm."</p>
+                <p class="muted">{IMPORT_FILES_TEXT}</p>
                 <label class="file">
                     "File"
-                    <input type="file" id="import-file" accept=".opnterm" on:change=pick />
+                    <input type="file" id="import-file" accept=".opnterm,.reg,.json,.rdm,.xml,.csv" on:change=pick />
                 </label>
             }.into_any(),
             Step::Passphrase => view! {

@@ -194,7 +194,7 @@ fn import_round_trip_restores_passwords() {
 
     // With credentials: passphrase, preview, apply.
     let mut flow = ImportFlow::default();
-    flow.file_read(Ok(with.clone()), data.snapshot(id).unwrap());
+    flow.file_read("f", Ok(with.clone()), data.snapshot(id).unwrap(), &|_| None);
     assert_eq!(flow.step, ImportStep::Passphrase);
     assert!(flow.submit_passphrase("wrong passphrase"));
     let r = read_export(flow.bytes(), Some("wrong passphrase"));
@@ -228,7 +228,7 @@ fn import_round_trip_restores_passwords() {
 
     // Without credentials: no passphrase, preview says "needs secret".
     let mut flow = ImportFlow::default();
-    flow.file_read(Ok(without), data.snapshot(id).unwrap());
+    flow.file_read("f", Ok(without), data.snapshot(id).unwrap(), &|_| None);
     assert_eq!(flow.step, ImportStep::Preview);
     let p = flow.preview().unwrap();
     assert_eq!(p.needs_secret, 1);
@@ -247,20 +247,22 @@ fn import_errors_are_clear() {
     newer.extend_from_slice(&99u16.to_be_bytes());
     newer.push(0);
     newer.extend_from_slice(b"{}");
-    flow.file_read(Ok(newer), &snap);
+    flow.file_read("f", Ok(newer), &snap, &|_| None);
     assert_eq!(
         flow.error.as_deref(),
         Some("This file was made by a newer version of OpnTerm. Update OpnTerm to import it.")
     );
     assert_eq!(flow.step, ImportStep::PickFile);
-    flow.file_read(Ok(b"hello".to_vec()), &snap);
+    flow.file_read("f", Ok(b"hello".to_vec()), &snap, &|_| None);
     assert_eq!(
         flow.error.as_deref(),
-        Some("This is not an OpnTerm export file.")
+        Some(opnterm_core::import_apps::UNKNOWN_FILE_TEXT)
     );
     flow.file_read(
+        "f",
         Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gone")),
         &snap,
+        &|_| None,
     );
     assert!(flow.error.as_deref().unwrap().contains("gone"));
     assert!(flow.take_bundle().is_none());

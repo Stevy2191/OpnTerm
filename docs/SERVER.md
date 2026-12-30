@@ -608,17 +608,24 @@ finds their way in the other:
   </tr>
 </table>
 
-- **The window:** the sidebar on the left (search, each workspace's host tree,
-  **+ New host**, **Credentials** and the Settings gear), the title bar with the
-  tabs (**Dashboard** first, a host's **Metrics**, then the terminals and Files) and
-  **Snippets**, and the status bar. The sidebar button hides the sidebar.
+- **The menu**, on the left, names each place: **Hosts**, **Dashboard**, **Scripts**,
+  **Runs**, **Discovery**, **Credentials**, **Server** (with the number of running
+  sessions) and **Settings**. **Collapse** leaves only the icons; the browser
+  remembers it.
+- **Hosts** opens the host list (search, the workspace's host tree and **+ New
+  host**) over the page. Its pin keeps it open beside the page.
+- **The title bar** has the workspace, the connect box, notifications, the version and
+  your **account** menu: Security, **Lock** and **Sign out**, and for an admin **Users &
+  invites** and **Server & updates**. Under it are the tabs (**Dashboard** first, a
+  host's **Metrics**, then the terminals and Files) and **Snippets**; the status bar is
+  at the bottom.
 - **Host rows** show the protocol, and a terminal and a Files button on hover; a
   right-click (a long press on a touch screen) opens the app's menus: Open terminal,
   Open files, Open metrics, Edit, Copy (the address, username, password or private
   key), Rename and Delete, and New host and New folder on a folder or a workspace.
 - **Dialogs** are the app's: the editor of hosts and folders, saved
   credentials, snippets, and confirmations.
-- **Settings** (the gear, or Ctrl+Shift+comma) has the app's sections: **General**
+- **Settings** (in the menu, or Ctrl+Shift+comma) has the app's sections: **General**
   (lock after inactivity, Sync now, passkey, Plain wording, Backup), **Appearance** (skin,
   interface and terminal size), **Account**, **Workspace**, and for an admin the
   server's: **Users and invites**, **Features**, **Sessions**, **Backups**,
@@ -626,7 +633,7 @@ finds their way in the other:
   defaults) is saved when you go to another section or click **Done**.
 - **Shortcuts** are the app's, with Ctrl+Shift (Cmd+Shift on a Mac): K searches the
   hosts, D and E split right and down, [ and ] go to the previous and next tab, 0
-  shows the Dashboard, comma opens Settings, B hides the sidebar, L locks;
+  shows the Dashboard, comma opens Settings, B opens and closes the host list, L locks;
   Ctrl+Alt+S shows the snippets. The browser keeps Ctrl+W and Ctrl+Shift+W, so a
   tab's x or its menu closes it.
 - **Signing in and unlocking** show the form on the left and, beside it, the
@@ -667,7 +674,8 @@ finds their way in the other:
   host editor below).
 - **Getting hosts in** (from 0.4.2): **Import SSH config…** in a workspace's or a
   folder's menu reads an SSH config file (`~/.ssh/config`), and **Import…** an
-  OpnTerm export from the apps or a browser, in the tab; both show what they would
+  OpnTerm export from the apps or a browser, or a file from PuTTY, Termix or Remote
+  Desktop Manager ([what comes over](FEATURES.md#hosts-from-other-apps)), in the tab; both show what they would
   add first. `Include` lines are listed but not followed, and a browser can't read
   key files, so imported hosts ask for their password until a key is added under
   Credentials. From a workspace's menu an import can go into a new workspace. **Export workspace…** writes the apps' export file, with or
@@ -712,7 +720,7 @@ finds their way in the other:
   skins you made yourself in the apps are not in the browser yet.
 - **Phones and tablets:** on a narrow screen (up to 700 px wide) the sidebar is a
   drawer that the title bar's sidebar button opens and that closes when a host
-  opens; one terminal shows at a time, with every open tab in the strip above it
+  opens, with the menu's pages as tiles at its top; one terminal shows at a time, with every open tab in the strip above it
   (the current one scrolled into view); the snippets open as a sheet; and a row of
   extra keys (Esc, Ctrl, Alt, Tab, the
   arrows, Home, End, Page Up and Down, and `| ~ / - :`) sits under the terminal. Tap
@@ -870,7 +878,7 @@ project's own.
   Closing a tab or the app ends the session, keeps it running or asks, as set in
   Settings > Terminal > **When I close a server tab** (a session that runs tmux keeps
   running). The **Server** page (the
-  web page's title bar **Server** button, which counts the running sessions;
+  web page's **Server** menu item, which counts the running sessions;
   the **Server** tab in the apps, from the tab bar or View > Server) lists a
   session kept running under **Running sessions** with **Attach** and **End** (the
   phone: **Sessions** > **On the server**), and a host with a

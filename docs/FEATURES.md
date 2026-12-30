@@ -8,6 +8,16 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   sight; drag one onto another pane to move it, or right-click it for its menu. The tab row
   at the top names the split (`web-01 · 2 panes`), and from a page it takes you back to it.
   With one pane the tabs are in the top row.
+- **Many tabs** (desktop): names stay readable. When they do not fit, the row scrolls (with
+  the wheel) and **+3 ▾** lists every tab by its full name. Drag a tab onto another to put
+  it there. A second terminal of a host is numbered: `web-01 (2)`.
+- **A tab's right-click menu** (desktop): **Rename** (or double-click the tab), a color, open
+  the same host again, **Reconnect**, move to a new pane, close the others or those to the
+  right, and **Reopen closed tab** (⇧⌘T; Ctrl+Shift+Z on Linux and Windows), which connects
+  again and keeps the tab's name and color. Names and colors last until the app closes.
+- **+** in the tab row (desktop) lists the hosts opened last, a shell on this computer, a
+  serial console, then every host; type to search or to connect to an address. ⌘T
+  (Ctrl+Shift+T) still opens a shell here at once.
 - **Panes** (desktop): drag the gap between two panes to resize them, and double-click it to
   make them equal; a layout button puts every size back. A pane has a smallest size, and Split
   only shows where there is room. The button in a pane's header makes it **fill the window**
@@ -1126,7 +1136,8 @@ you to approve sign-ins.
   `.opnterm` file with the folder tree, host settings, folder defaults and known host
   keys.
 - **Import…** into a workspace from the same workspace menu (or Shell > Import
-  Hosts…), or into a folder from the folder's menu.
+  Hosts…), or into a folder from the folder's menu. It also takes the files of
+  [other apps](#hosts-from-other-apps).
 - By default an export contains **no secrets**: credentials keep their name, username
   and type, and the importer marks them "needs secret".
 - Tick **Include passwords and keys** to add secrets. The whole file is then encrypted
@@ -1141,6 +1152,34 @@ you to approve sign-ins.
   trust is never imported.
 - The file format is versioned and documented in [docs/export-format.md](export-format.md),
   so other tools can read and write it. Newer versions of OpnTerm always import older files.
+
+### Hosts from other apps
+
+**Import…**, in the desktop app and on the web page, also reads what PuTTY, Termix and
+Remote Desktop Manager export, with folders, logins, notes and jump hosts. It says what it
+left out before anything is added. Passwords and keys in the file go into your encrypted
+credentials; delete the file afterwards, as anyone can read them in it.
+
+- **PuTTY**: on Windows, run
+  `reg export HKCU\Software\SimonTatham\PuTTY\Sessions putty.reg` and choose `putty.reg`.
+  On Linux, choose a file in `~/.putty/sessions`. SSH, Telnet and serial sessions come over,
+  with their port forwards (never started by importing). PuTTY saves no passwords. A key
+  file (`.ppk` too) without a passphrase is copied into the vault when it is on this
+  computer; one with a passphrase is used through the SSH agent. The web page can't read
+  key files.
+- **Termix**: Hosts > Import / Export > Export, the `.json` file. With credentials included
+  the passwords, keys and sudo passwords come over; without them the credentials come over
+  by name and are marked "needs secret". Termix's tunnels, SOCKS proxies and port knocking
+  are left out.
+- **Remote Desktop Manager**: File > Export, as `.rdm`, `.xml` or `.json` without a master
+  key, or as `.csv` (unzip it first). Passwords in `.rdm`, `.xml` and `.json` files are
+  encrypted by Remote Desktop Manager and can't be read, so only the user names come over;
+  a `.csv` file has them. SSH, Telnet and PuTTY entries and SSH gateways are read, and
+  linked and inherited credentials are followed.
+- Remote desktops (RDP, VNC), websites and other entries are left out and counted, as
+  OpnTerm can't open them yet.
+- Any other `.csv` file with a header row works too: `Host`, and if you like `Name`,
+  `Port`, `Group` (`Servers\Web`), `Username`, `Password` and `Description`.
 
 ### Back up and restore everything
 
