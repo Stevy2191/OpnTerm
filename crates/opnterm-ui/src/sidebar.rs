@@ -1950,7 +1950,7 @@ impl SidebarView {
     }
 
     /// An account's section: its sign-in state as a dot, "email · host",
-    /// and "Sign in" while signed out.
+    /// and "Sign in" while signed out, with a line on why its hosts still show.
     #[allow(clippy::too_many_arguments)]
     fn render_account_header(
         &self,
@@ -1963,6 +1963,7 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let status = self.data.read(cx).account_status(account);
+        let signed_out = status == Some(opnterm_state::ServerStatus::SignedOut);
         let note = crate::sync_runner::SyncRunner::hand_over_note(account, cx);
         let header = div()
             .id(("acct", index))
@@ -1997,27 +1998,34 @@ impl SidebarView {
                     .truncate()
                     .child(format!("{email} \u{b7} {host}")),
             )
-            .when(
-                status == Some(opnterm_state::ServerStatus::SignedOut),
-                |d| {
-                    d.child(
-                        div()
-                            .id(("acct-sign-in", index))
-                            .flex_shrink_0()
-                            .text_color(theme.accent)
-                            .cursor(CursorStyle::PointingHand)
-                            .child("Sign in")
-                            .tooltip(tooltip("Signed out - sign in again"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(SidebarEvent::SignInAgain(first))
-                            })),
-                    )
-                },
-            );
+            .when(signed_out, |d| {
+                d.child(
+                    div()
+                        .id(("acct-sign-in", index))
+                        .flex_shrink_0()
+                        .text_color(theme.accent)
+                        .cursor(CursorStyle::PointingHand)
+                        .child("Sign in")
+                        .tooltip(tooltip("Sign in to the server again"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SidebarEvent::SignInAgain(first))
+                        })),
+                )
+            });
         div()
             .flex()
             .flex_col()
             .child(header)
+            .when(signed_out, |d| {
+                d.child(
+                    div()
+                        .px(px(8.0))
+                        .pb(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(opnterm_state::signed_out_note()),
+                )
+            })
             // Not handed to the server yet (#131).
             .children(note.map(|(note, _)| {
                 div()
