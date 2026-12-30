@@ -1192,7 +1192,10 @@ impl FilesView {
 
     fn upload(&mut self, cx: &mut Context<Self>) {
         if !self.show_mac {
-            self.pick_and_upload(cx);
+            // Where one dialog cannot offer both (Linux), this one picks files
+            // and "Upload folder" picks folders.
+            let folders = cx.can_select_mixed_files_and_dirs();
+            self.pick_and_upload(true, folders, cx);
             return;
         }
         for e in self.local.chosen_entries() {
@@ -1207,12 +1210,20 @@ impl FilesView {
         }
     }
 
+    /// Upload whole folders, where the open panel cannot offer files and
+    /// folders together.
+    fn upload_folder(&mut self, cx: &mut Context<Self>) {
+        self.pick_and_upload(false, true, cx);
+    }
+
     /// Upload without the Mac side shown: choose files or folders in the
-    /// open panel and copy them into the server folder.
-    fn pick_and_upload(&mut self, cx: &mut Context<Self>) {
+    /// open panel and copy them into the server folder. Ask for both only if
+    /// `can_select_mixed_files_and_dirs`: elsewhere the panel then takes
+    /// folders alone.
+    fn pick_and_upload(&mut self, files: bool, directories: bool, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: true,
+            files,
+            directories,
             multiple: true,
             prompt: Some("Upload".into()),
         });
@@ -2866,7 +2877,8 @@ impl Render for FilesView {
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.bg_sidebar);
-        let buttons: Vec<(gpui::Stateful<gpui::Div>, bool, ToolAction)> = vec![
+        let mixed_picker = cx.can_select_mixed_files_and_dirs();
+        let mut buttons: Vec<(gpui::Stateful<gpui::Div>, bool, ToolAction)> = vec![
             {
                 let (b, e) = tool(
                     "files-upload",
@@ -2877,8 +2889,10 @@ impl Render for FilesView {
                 (
                     b.tooltip(tooltip(if self.show_mac {
                         format!("Copy the selected item on {THIS_COMPUTER} to the server folder")
-                    } else {
+                    } else if mixed_picker {
                         format!("Choose files or folders on {THIS_COMPUTER} to copy to the server folder")
+                    } else {
+                        format!("Choose files on {THIS_COMPUTER} to copy to the server folder")
                     })),
                     e,
                     FilesView::upload,
@@ -2961,6 +2975,24 @@ impl Render for FilesView {
                 )
             },
         ];
+        if !self.show_mac && !mixed_picker {
+            let (b, e) = tool(
+                "files-upload-folder",
+                "\u{2191} Upload folder",
+                ready,
+                ButtonKind::Secondary,
+            );
+            buttons.insert(
+                1,
+                (
+                    b.tooltip(tooltip(format!(
+                        "Choose folders on {THIS_COMPUTER} to copy to the server folder"
+                    ))),
+                    e,
+                    FilesView::upload_folder,
+                ),
+            );
+        }
         for (b, enabled, action) in buttons {
             bar = bar.child(if enabled {
                 b.on_click(cx.listener(move |this, _, _, cx| action(this, cx)))

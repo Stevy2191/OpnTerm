@@ -881,7 +881,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   files or folders from Finder onto the server pane, or onto a folder in it, to upload
   them. Upload and download files or whole folders with progress, new folder or file,
   rename, delete (with a confirmation), hidden files. Upload picks files with the
-  Mac's open panel and Download saves to Downloads; tick **Show this Mac** for a
+  Mac's open panel (on Linux and Windows, whose panels cannot offer both, **Upload**
+  picks files and **Upload folder** picks folders) and Download saves to Downloads; tick **Show this Mac** for a
   side-by-side view with your Mac's folders (remembered).
 - **Compress and Extract** on the server side, on the desktop, the web page and the
   phone (right-click, or long-press on the phone): **Compress...** packs the selected
