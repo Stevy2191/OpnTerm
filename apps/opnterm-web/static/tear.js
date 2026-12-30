@@ -7,10 +7,13 @@
 // used and how long a name is, never at what a password says. Decoration:
 // it stands still for people who ask for less motion, and Settings' "Off"
 // for the sign-in animation (`data-signin-anim` on the root) skips the end.
+// A skin with its own animation (`data-unlock`, Cursed) ends with that one.
+import { playBlood } from './blood.js?v=__V__';
 
 const SHADES = ' .:-=+*#%@';
 const TICK = 140;
 const still = matchMedia('(prefers-reduced-motion: reduce)');
+const off = () => document.documentElement.dataset.signinAnim === 'off';
 
 class Tear extends HTMLElement {
   static observedAttributes = ['data-refused'];
@@ -118,8 +121,9 @@ class Tear extends HTMLElement {
 
   /** Someone got in: the tear runs over the whole page and fades. */
   #sweep() {
-    if (still.matches || document.documentElement.dataset.signinAnim === 'off') return;
+    if (still.matches || off()) return;
     if (!document.querySelector('.window.signed-in')) return;
+    if (document.documentElement.dataset.unlock === 'real_blood') { playBlood(off); return; }
     const over = document.createElement('div');
     over.className = 'signin-anim';
     over.setAttribute('aria-hidden', 'true');
@@ -136,7 +140,7 @@ class Tear extends HTMLElement {
       art.textContent = this.textContent;
       if (n === 8 || !cover) over.classList.add('gone');
       // "Off" may arrive with the account's settings, just after signing in.
-      if (n >= 20 || document.documentElement.dataset.signinAnim === 'off') {
+      if (n >= 20 || off()) {
         clearInterval(t);
         over.remove();
       }

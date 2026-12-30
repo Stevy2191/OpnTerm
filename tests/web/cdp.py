@@ -232,7 +232,13 @@ class Page:
         """Waits until `expr` is truthy (wrap element lookups in !!)."""
         end = time.time() + timeout
         while time.time() < end:
-            v = self.js(expr)
+            try:
+                v = self.js(expr)
+            except RuntimeError as e:
+                # Asked while the page was reloading: not yet.
+                if "navigated or closed" not in str(e):
+                    raise
+                v = None
             if v:
                 return v
             time.sleep(0.1)

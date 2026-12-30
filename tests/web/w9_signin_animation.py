@@ -2,8 +2,8 @@
 """The torn edge beside the signed-out screens and the sign-in animation. The
 tear opens a little for a name, shuts for the password field (shown or not)
 and is still for people who ask for less motion. Once someone is in, it runs
-over the page and goes, on every skin with Match skin; with Off it does not,
-which this browser knows before anyone signs in. The choice is on the account
+over the page and goes, with Match skin; on Cursed Real blood plays instead,
+and a click or a key ends it. With Off nothing plays, which this browser knows before anyone signs in. The choice is on the account
 and survives a reload."""
 import json
 import os
@@ -31,26 +31,32 @@ def settled(b):
 
 def watch(b):
     """Notes from now on whether the animation shows."""
-    b.js("""(() => { window.__played = false; window.__watch?.disconnect();
+    b.js("""(() => { window.__played = window.__blood = false; window.__watch?.disconnect();
         window.__watch = new MutationObserver(() => {
-            if (document.querySelector('.signin-anim')) window.__played = true; });
+            if (document.querySelector('.signin-anim')) window.__played = true;
+            if (document.querySelector('.signin-anim.blood')) window.__blood = true; });
         window.__watch.observe(document.body, {childList: true}); })()""")
 
 
-def got_in(b, plays, what):
+def got_in(b, plays, what, blood=False):
     b.wait(ROWS, "the hosts", 60)
-    time.sleep(1.5)  # longer than it lasts
+    time.sleep(4 if blood else 1.5)  # longer than it lasts
+    assert b.js("window.__blood") == blood, what + ": the wrong animation"
     assert b.js("window.__played") == plays, what
     assert not b.js("!!document.querySelector('.signin-anim')"), what + ": it stayed"
 
 
-def unlock(b, plays, what):
+def unlock(b, plays, what, blood=False):
+    start_unlock(b)
+    got_in(b, plays, what, blood)
+
+
+def start_unlock(b):
     b.account("Lock")
     b.wait("document.querySelector('h1')?.innerText == 'Locked'", "the locked screen")
     watch(b)
     b.js("document.querySelector('input[type=password]').value = %s; document.querySelector('form button[type=submit]').click()"
          % json.dumps(PASSWORD))
-    got_in(b, plays, what)
 
 
 def general(b):
@@ -93,8 +99,21 @@ with Browser(1200, 800) as b:
     b.close_settings()
     unlock(b, True, "unlocking, Match skin")
     b.skin("cursed")
-    unlock(b, True, "unlocking on Cursed, Match skin")
-    print("3 it runs over the page after signing in and unlocking, and goes")
+    unlock(b, True, "unlocking on Cursed, Match skin", blood=True)
+    for how in ("click", "key"):
+        start_unlock(b)
+        b.wait("!!document.querySelector('.signin-anim.blood')", "Real blood", 60)
+        at = time.time()
+        if how == "click":
+            for kind in ("mousePressed", "mouseReleased"):
+                b.call("Input.dispatchMouseEvent", type=kind, x=600, y=400, button="left", clickCount=1)
+        else:
+            b.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+            b.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+        assert not b.js("!!document.querySelector('.signin-anim')"), "a %s did not end it" % how
+        assert time.time() - at < 2, "too slow to tell whether the %s ended it" % how
+    print("3 it runs over the page after signing in and unlocking, and goes; on Cursed it is Real blood, "
+          "which a click or a key ends")
 
     general(b)
     pick(b, "off")
@@ -121,7 +140,7 @@ with Browser(1200, 800) as b:
     pick(b, "")
     settled(b)
     b.close_settings()
-    unlock(b, True, "unlocking, Server default again")
+    unlock(b, True, "unlocking, Server default again", blood=True)  # still Cursed
     b.call("Page.reload")
     b.wait(READY, "the page again")
     b.sign_in(wait=False)

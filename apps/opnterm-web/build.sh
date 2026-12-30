@@ -87,7 +87,7 @@ cp "$HERE"/vendor/xterm.mjs "$HERE"/vendor/addon-fit.mjs "$HERE"/vendor/xterm.cs
 # Manager's "Cache Assets") or a browser can then never pair a new module
 # with old JavaScript after an update. The same build gives the same version.
 V="$(cd "$OUT" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
-for f in index.html main.js term.js; do
+for f in index.html main.js tear.js term.js; do
   sed -i.bak "s/__V__/$V/g" "$OUT/$f" && rm "$OUT/$f.bak"
 done
 if grep -rl "__V__" "$OUT" >/dev/null; then

@@ -638,7 +638,8 @@ finds their way in the other:
   tab's x or its menu closes it.
 - **Signing in and unlocking** show the form on the left and, beside it, the
   logo's torn edge in moving characters, in the skin's colours. The tear shuts while you
-  type your master password and runs over the page once you are in. **Off** (Settings >
+  type your master password and runs over the page once you are in (on Cursed, Real
+  blood plays instead, as in the desktop app; a click or a key ends it). **Off** (Settings >
   General, and the admin's default on the Sign-in tab of the server's settings) skips
   that last part, and a browser set to reduce motion shows the tear standing still. **Reloading the page** keeps you
   signed in but locked: the master password (or the passkey) opens it again, with no

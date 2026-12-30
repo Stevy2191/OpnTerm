@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The sign-in animation setting, as the web page reads it.
 //!
-//! On every skin the web page has one animation, the torn edge that runs over
-//! the page once someone is in (`apps/opnterm-web/static/tear.js`); "Off"
-//! turns it off. The setting is on the account and the admin sets the
+//! Once someone is in, Cursed plays Real Blood as the desktop app does
+//! (`apps/opnterm-web/static/blood.js`), and on every other skin the torn
+//! edge runs over the page (`static/tear.js`); "Off" turns both off. The setting is on the account and the admin sets the
 //! server's default (`opnterm_proto::AccountPreferences`), so the desktop
 //! app, which plays Real Blood on Cursed, follows it too. Stored values read
 //! exactly as before: `real_blood` (saved by an older page) is known;
@@ -16,7 +16,7 @@ use opnterm_proto::DEFAULT_SIGNIN_ANIMATION;
 pub const OFF: &str = "off";
 /// The id for "the skin's own animation".
 pub const MATCH_SKIN: &str = DEFAULT_SIGNIN_ANIMATION;
-/// Cursed's animation on the desktop: a saved choice the web still reads.
+/// Cursed's animation: a saved choice the web still reads.
 pub const REAL_BLOOD: &str = "real_blood";
 
 /// What the setting offers, in order: (id, label).
