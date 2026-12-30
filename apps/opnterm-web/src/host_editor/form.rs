@@ -352,13 +352,7 @@ impl Form {
         out.command_history = tri_of(&self.history.get_untracked());
         out.container_alerts = tri_of(&self.container_alerts.get_untracked());
         out.job_alerts = tri_of(&self.job_alerts.get_untracked());
-        out.device_profile = match self.device.get_untracked().as_str() {
-            "auto" => Inheritable::Value(DeviceProfile::Auto),
-            other => match other.strip_prefix("p:") {
-                Some(k) => Inheritable::Value(DeviceProfile::Named(k.to_string())),
-                None => Inheritable::Inherit,
-            },
-        };
+        out.device_profile = device_of(&self.device.get_untracked());
         out.route = match self.route.get_untracked().as_str() {
             "direct" => Inheritable::Value(Route::Direct),
             "server" => Inheritable::Value(Route::ViaServer),
@@ -455,11 +449,27 @@ impl Form {
         Ok(out)
     }
 
+    /// The Device type chosen, followed.
+    pub fn device_setting(&self) -> Inheritable<DeviceProfile> {
+        self.device.with(|d| device_of(d))
+    }
+
     /// Empties the password field. Called once a save is done, when the
     /// editor may be gone: then there is nothing to empty.
     pub fn clear_secrets(&self) {
         if let Some(i) = self.own_pw.try_get_untracked().flatten() {
             i.set_value("");
         }
+    }
+}
+
+/// The setting behind the Device type choice `v`.
+fn device_of(v: &str) -> Inheritable<DeviceProfile> {
+    match v {
+        "auto" => Inheritable::Value(DeviceProfile::Auto),
+        other => match other.strip_prefix("p:") {
+            Some(k) => Inheritable::Value(DeviceProfile::Named(k.to_string())),
+            None => Inheritable::Inherit,
+        },
     }
 }

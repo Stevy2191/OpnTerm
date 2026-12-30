@@ -44,7 +44,7 @@ impl Unsaved {
     }
 
     /// Saves what is unsaved; true when the section may be left.
-    fn save(self) -> bool {
+    pub(crate) fn save(self) -> bool {
         self.0
             .try_with_value(|s| s.as_ref().is_none_or(|s| s()))
             .unwrap_or(true)

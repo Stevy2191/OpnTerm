@@ -690,6 +690,9 @@ impl Render for CredentialsView {
                         let target = *target;
                         let (label, w) = match target {
                             DefaultFor::Workspace => (format!("{name} workspace"), self.workspace),
+                            DefaultFor::Kind => {
+                                (format!("{name} device type"), self.workspace)
+                            }
                             DefaultFor::Folder(_) => {
                                 (format!("\u{25b8} {name} folder"), self.workspace)
                             }
@@ -714,7 +717,7 @@ impl Render for CredentialsView {
                                         HostEditor::show_folder(data.clone(), modals.clone(), w, f, cx)
                                     })
                             }
-                            DefaultFor::Workspace => chip,
+                            DefaultFor::Workspace | DefaultFor::Kind => chip,
                         });
                     }
                     pane = pane.child(

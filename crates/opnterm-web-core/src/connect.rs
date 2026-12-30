@@ -788,6 +788,7 @@ mod parity {
         let src = |s: Source| match s {
             Source::Host => "host",
             Source::Folder(_) => "folder",
+            Source::Kind => "kind",
             Source::Workspace => "workspace",
             Source::App => "app",
         };

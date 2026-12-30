@@ -221,6 +221,7 @@ fn credential(p: Props) -> impl IntoView {
                     Kind::Host { .. } => "Inherit from folder".to_string(),
                     Kind::Folder { .. } => "Inherit from folder".to_string(),
                     Kind::Workspace => "Ask".to_string(),
+                    Kind::DeviceType => "As every host".to_string(),
                     Kind::Many { .. } => "Leave as it is".to_string(),
                 },
             ),
@@ -334,7 +335,7 @@ fn sudo(p: Props) -> impl IntoView {
     let above = Memo::new(move |_| {
         let at = Layer::Folder { parent: folder() };
         match kind {
-            Kind::Workspace => None,
+            Kind::Workspace | Kind::DeviceType => None,
             _ => env.ctx.with_ws_tracked(|w| sudo_above(w, at)).flatten(),
         }
     });
@@ -345,7 +346,7 @@ fn sudo(p: Props) -> impl IntoView {
             e.sudo_autofill.source,
         )
     });
-    let has_password = !matches!(kind, Kind::Workspace);
+    let has_password = !matches!(kind, Kind::Workspace | Kind::DeviceType);
     let note = move || {
         if kind.is_many() {
             return ().into_any();

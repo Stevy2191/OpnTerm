@@ -18,6 +18,7 @@ use gpui::{
     prelude::*, px,
 };
 use opnterm_core::about_app::{self, IssueKind};
+use opnterm_core::host_editor::{DEFAULTS_FOR, EVERY_HOST, defaults_for_text, kind_choices};
 use opnterm_core::ids::WorkspaceId;
 use opnterm_core::look::clean_accent;
 use opnterm_core::settings_nav::{self, Client, SettingsPage};
@@ -538,6 +539,8 @@ pub struct SettingsView {
     defaults: Option<(WorkspaceId, Entity<HostEditor>)>,
     /// The workspace Host defaults shows (`None`: the first unlocked one).
     defaults_ws: Option<WorkspaceId>,
+    /// The device type Host defaults shows (`None`: every host).
+    defaults_kind: Option<String>,
     /// "Copy" on About's Version row was clicked.
     version_copied: bool,
     /// The workspaces that keep a Touch ID item. Read from the keychain
@@ -621,6 +624,7 @@ impl SettingsView {
             pending_scroll: None,
             defaults: None,
             defaults_ws: None,
+            defaults_kind: None,
             version_copied: false,
             touch_id: Vec::new(),
             login_items: Vec::new(),
@@ -701,7 +705,9 @@ impl SettingsView {
         if !self.flush(cx) {
             return false;
         }
-        let rebuild_defaults = page != self.page || self.defaults.is_none();
+        // A row found by search is shown for every host.
+        let other_kind = row.is_some() && self.defaults_kind.take().is_some();
+        let rebuild_defaults = page != self.page || self.defaults.is_none() || other_kind;
         self.page = page;
         self.menu = None;
         self.search.update(cx, |f, cx| f.set_text("", cx));
@@ -748,7 +754,11 @@ impl SettingsView {
     fn open_defaults(&mut self, cx: &mut Context<Self>) {
         self.defaults = self.defaults_target(cx).map(|ws| {
             let (data, modals) = (self.data.clone(), self.modals.clone());
-            (ws, cx.new(|cx| HostEditor::defaults(data, modals, ws, cx)))
+            let kind = self.defaults_kind.clone();
+            (
+                ws,
+                cx.new(|cx| HostEditor::defaults(data, modals, ws, kind, cx)),
+            )
         });
     }
 
@@ -2617,7 +2627,51 @@ impl SettingsView {
             }
             col = col.child(div().flex().mt(px(14.0)).child(chips));
         }
-        col.child(editor)
+        // Whose defaults: every host's, or those of one device type.
+        let kinds = {
+            let lib = crate::Profiles::lib(cx);
+            let known = lib
+                .all()
+                .into_iter()
+                .map(|p| (p.id.clone(), p.name.clone()));
+            let d = self.data.read(cx);
+            d.workspace(ws)
+                .map(|w| kind_choices(known, &w.defaults))
+                .unwrap_or_default()
+        };
+        let current = self.defaults_kind.clone();
+        let name = current
+            .as_ref()
+            .and_then(|c| kinds.iter().find(|(k, _)| k == c))
+            .map(|(_, n)| n.clone());
+        let mut chips = segments(theme).flex_wrap();
+        let choices = std::iter::once((None, EVERY_HOST.to_string()))
+            .chain(kinds.into_iter().map(|(k, n)| (Some(k), n)));
+        for (i, (kind, label)) in choices.enumerate() {
+            let on = kind == current;
+            chips = chips.child(
+                segment(("defaults-kind", i), label, on, true, theme).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        if this.flush(cx) {
+                            this.defaults_kind = kind.clone();
+                            this.open_defaults(cx);
+                            cx.notify();
+                        }
+                    },
+                )),
+            );
+        }
+        col.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .mt(px(14.0))
+                .child(DEFAULTS_FOR)
+                .child(div().flex().child(chips))
+                .child(caption(defaults_for_text(name.as_deref()), theme)),
+        )
+        .child(editor)
     }
 
     fn page_view(

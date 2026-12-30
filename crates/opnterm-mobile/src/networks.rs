@@ -388,7 +388,7 @@ impl Core {
         let data = self.data();
         let ws = Self::unlocked_local(&data)?;
         let snap = data.snapshot(ws).ok_or(MobileError::Locked)?;
-        let defaults = data.workspace(ws).map(|w| &w.defaults.network);
+        let defaults = data.workspace(ws).map(|w| &w.defaults);
         let manager = shared_manager();
         let now = SystemTime::now();
         Ok(data

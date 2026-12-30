@@ -222,6 +222,7 @@ impl HostEditor {
                     match m {
                         CredentialMode::Inherit if ctx.target == Target::Many => "Leave as it is",
                         CredentialMode::Inherit if ctx.target == Target::Defaults => "Ask",
+                        CredentialMode::Inherit if ctx.target == Target::Kind => "As every host",
                         m => m.label(),
                     },
                     mode == m,
@@ -414,7 +415,7 @@ impl HostEditor {
         let above = opnterm_core::inherit::sudo_password_source(&without, &chain);
         let mut col = div().flex().flex_col().gap(px(8.0));
         // Host defaults hold no password: only the switch.
-        if ctx.target != Target::Defaults {
+        if !ctx.target.is_defaults() {
             let hint = match (self.form.settings.about.sudo_password.is_some(), &above) {
                 (true, _) => "Saved. Type to replace it.",
                 (false, Some(_)) if ctx.target != Target::Many => {

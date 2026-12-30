@@ -512,6 +512,9 @@ impl ImportMaps {
     /// their target was not imported), an own credential gets a new id, and
     /// forwards do not start on their own.
     pub fn remap_settings(&self, s: &mut HostSettings, ws: crate::ids::WorkspaceId) {
+        for kind in s.kinds.values_mut() {
+            self.remap_settings(kind, ws);
+        }
         s.start_tunnels = false;
         s.serial_auto_open = false;
         if let Inheritable::Value(Some(id)) = s.jump_host {

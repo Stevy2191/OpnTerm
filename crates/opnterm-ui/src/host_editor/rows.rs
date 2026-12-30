@@ -217,6 +217,9 @@ impl HostEditor {
         for (name, ids) in opnterm_core::settings_nav::host_defaults_sections() {
             col = col.child(heading(name, theme));
             for id in ids {
+                if !opnterm_core::host_editor::applies(self.target, id) {
+                    continue;
+                }
                 let Some(row) = opnterm_core::host_editor::rows()
                     .iter()
                     .find(|r| r.id == id)

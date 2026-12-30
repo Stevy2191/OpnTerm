@@ -1220,25 +1220,29 @@ mod tests {
         core.create_vault("correct horse".into()).unwrap();
         let pve = core.save_host(input("pve")).unwrap();
         let ws = core.hosts().unwrap()[0].workspace_id.clone();
-        let info = core.workspace_defaults(ws.clone()).unwrap();
+        let info = core.workspace_defaults(ws.clone(), String::new()).unwrap();
         assert!(info.scrollback.own.is_empty());
         assert_eq!(info.scrollback.inherited, "10000 lines \u{b7} App default");
         let same = crate::host_sections::unchanged(&info);
         // No change writes nothing.
         assert!(
             !core
-                .save_workspace_defaults(ws.clone(), same.clone())
+                .save_workspace_defaults(ws.clone(), String::new(), same.clone())
                 .unwrap()
         );
         let changed = HostSectionsInput {
             scrollback: "5000".into(),
             ..same.clone()
         };
-        assert!(core.save_workspace_defaults(ws.clone(), changed).unwrap());
+        assert!(
+            core.save_workspace_defaults(ws.clone(), String::new(), changed)
+                .unwrap()
+        );
         assert!(
             !core
                 .save_workspace_defaults(
                     ws.clone(),
+                    String::new(),
                     HostSectionsInput {
                         scrollback: "5000".into(),
                         ..same.clone()
@@ -1258,8 +1262,38 @@ mod tests {
             sections.scrollback.inherited,
             "5000 lines \u{b7} From Host defaults"
         );
+        // A type's own come before those of every host, on its hosts alone.
+        let linux = HostSectionsInput {
+            scrollback: "7000".into(),
+            ..same.clone()
+        };
+        assert!(
+            core.save_workspace_defaults(ws.clone(), "linux".into(), linux)
+                .unwrap()
+        );
+        let of = |kind: &str| {
+            let info = core.workspace_defaults(ws.clone(), kind.into()).unwrap();
+            (info.scrollback.own, info.scrollback.inherited)
+        };
+        assert_eq!(of("").0, "5000");
+        assert_eq!(of("linux").0, "7000");
+        assert_eq!(of("linux").1, "5000 lines \u{b7} From Host defaults");
+        assert_eq!(of("junos").0, "");
+        let kinds = core.workspace_default_kinds(ws.clone()).unwrap();
+        assert!(kinds.iter().any(|k| k.id == "linux" && k.name == "Linux"));
+        assert_eq!(
+            core.workspace_defaults_summary(ws.clone()).unwrap(),
+            "scrollback \u{b7} by device type"
+        );
+        assert!(
+            core.save_workspace_defaults(ws.clone(), "linux".into(), same.clone())
+                .unwrap()
+        );
         // Back to inherited.
-        assert!(core.save_workspace_defaults(ws.clone(), same).unwrap());
+        assert!(
+            core.save_workspace_defaults(ws.clone(), String::new(), same)
+                .unwrap()
+        );
         assert!(
             core.workspace_defaults_summary(ws)
                 .unwrap()

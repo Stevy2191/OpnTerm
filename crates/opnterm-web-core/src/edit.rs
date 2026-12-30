@@ -277,6 +277,9 @@ pub enum Change {
     KnownHost(WorkspaceId, KnownHostEntry),
     /// The workspace's defaults (what folders and hosts inherit).
     Defaults(WorkspaceId, Box<HostSettings>),
+    /// The workspace's defaults for one device type (`None`: every host).
+    /// The other types' stay as they are when it is saved.
+    DefaultsFor(WorkspaceId, Option<String>, Box<HostSettings>),
     /// A host, credential or snippet.
     Delete(WorkspaceId, Uuid),
     /// A folder with every folder and host inside it.
@@ -471,6 +474,16 @@ pub fn apply(
             check_ws(view, ws, ws)?;
             check_settings(view, ws, &d)?;
             put(cache, ws, RecordKind::WorkspaceDefaults, ws.0, json(&*d)?)
+        }
+        Change::DefaultsFor(ws, kind, d) => {
+            check_ws(view, ws, ws)?;
+            check_settings(view, ws, &d)?;
+            let now = view
+                .workspace(ws)
+                .map(|w| w.workspace_ref().defaults.clone())
+                .unwrap_or_default();
+            let all = opnterm_core::inherit::with_defaults_for(&now, kind.as_deref(), *d);
+            put(cache, ws, RecordKind::WorkspaceDefaults, ws.0, json(&all)?)
         }
         Change::Delete(ws, id) => {
             check_ws(view, ws, ws)?;

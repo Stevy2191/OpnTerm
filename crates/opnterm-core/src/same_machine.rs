@@ -6,7 +6,7 @@
 //! Only the device compares: nothing about hosts goes to a server.
 
 use crate::ids::{HostId, WorkspaceId};
-use crate::inherit::{folder_chain, resolve};
+use crate::inherit::{folder_chain, layers, resolve};
 use crate::jump::jump_chain;
 use crate::model::{Credential, CredentialChoice, Folder, Host, Protocol, Workspace};
 
@@ -42,11 +42,8 @@ pub struct MachineKey {
 /// set (Ask every time keeps a user name too, which resolving drops).
 fn user_of(space: &Space, host: &Host) -> String {
     let chain = folder_chain(space.folders, host.folder);
-    let layers = std::iter::once(&host.settings.credential)
-        .chain(chain.iter().map(|f| &f.defaults.credential))
-        .chain(std::iter::once(&space.workspace.defaults.credential));
-    for choice in layers {
-        match choice {
+    for (layer, _) in layers(host, &chain, &space.workspace.defaults) {
+        match &layer.credential {
             CredentialChoice::Inherit => continue,
             CredentialChoice::Saved(id) => {
                 return space

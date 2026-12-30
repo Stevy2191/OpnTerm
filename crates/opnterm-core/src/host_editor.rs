@@ -54,20 +54,63 @@ pub enum Target {
     Folder,
     /// The workspace's Host defaults.
     Defaults,
+    /// The workspace's Host defaults for one device type.
+    Kind,
     /// Several hosts at once: only what is changed is saved, to all of them.
     Many,
 }
 
 impl Target {
+    /// Host defaults, of every host or of one device type.
+    pub fn is_defaults(self) -> bool {
+        matches!(self, Target::Defaults | Target::Kind)
+    }
+
     /// Beside a value set here and not inherited.
     pub fn own_text(self) -> &'static str {
         match self {
             Target::Host => "Set on this host",
             Target::Folder => "Set on this folder",
             Target::Defaults => "Set in Host defaults",
+            Target::Kind => "Set for this device type",
             Target::Many => "Will be changed",
         }
     }
+}
+
+/// The label of the choice of whose Host defaults are shown, and its first
+/// choice.
+pub const DEFAULTS_FOR: &str = "Defaults for";
+pub const EVERY_HOST: &str = "Every host";
+
+/// Under that choice, for the device type `name` (`None`: every host).
+pub fn defaults_for_text(name: Option<&str>) -> String {
+    match name {
+        None => "Pick a device type to give its hosts their own defaults.".into(),
+        Some(n) => format!(
+            "For hosts whose Device type is {n}, new ones too. What is not set here comes from \
+             Every host. An auto-detected host does not count: set its Device type."
+        ),
+    }
+}
+
+/// The device types to offer there: `known` (key and name), then those
+/// `defaults` has settings for that are not known here (a type made on
+/// another computer).
+pub fn kind_choices(
+    known: impl IntoIterator<Item = (String, String)>,
+    defaults: &crate::model::HostSettings,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = known
+        .into_iter()
+        .map(|(k, name)| (crate::inherit::kind_key(&k), name))
+        .collect();
+    for (k, s) in &defaults.kinds {
+        if *s != Default::default() && !out.iter().any(|(o, _)| o == k) {
+            out.push((k.clone(), k.clone()));
+        }
+    }
+    out
 }
 
 /// Whether an editor of `target` has the row `id`.
@@ -80,6 +123,8 @@ pub fn applies(target: Target, id: RowId) -> bool {
             row(id).field.is_some() || matches!(id, NameFolder | ColourIcon | AlgorithmLists)
         }
         Target::Defaults => row(id).field.is_some() || id == AlgorithmLists,
+        // The type is what the defaults are for.
+        Target::Kind => applies(Target::Defaults, id) && id != DeviceType,
         Target::Many => {
             row(id).field.is_some()
                 || matches!(
@@ -267,6 +312,13 @@ static ROWS: &[Row] = &[
         field: None,
     },
     Row {
+        id: RowId::DeviceType,
+        section: Section::Basics,
+        label: "Device type",
+        help: "Gives it the Host defaults for its type, and decides how the output is coloured and how a switch's config is read.",
+        field: Some(InheritField::DeviceProfile),
+    },
+    Row {
         id: RowId::SignInAs,
         section: Section::Basics,
         label: "Sign in as",
@@ -356,13 +408,6 @@ static ROWS: &[Row] = &[
         label: "Notes",
         help: "",
         field: None,
-    },
-    Row {
-        id: RowId::DeviceType,
-        section: Section::Terminal,
-        label: "Device type",
-        help: "Decides how the output is coloured, and how a switch's config is read.",
-        field: Some(InheritField::DeviceProfile),
     },
     Row {
         id: RowId::SaveConfigsTo,
@@ -595,6 +640,7 @@ pub fn from_text(source: &Source, folders: &[Folder]) -> String {
             Some(f) => format!("From folder {}", f.name),
             None => "From its folder".into(),
         },
+        Source::Kind => "From device type defaults".into(),
         Source::Workspace => "From Host defaults".into(),
         Source::App => "App default".into(),
     }
@@ -605,6 +651,7 @@ pub fn from_text(source: &Source, folders: &[Folder]) -> String {
 pub fn back_text(above: &Source) -> &'static str {
     match above {
         Source::Folder(_) => "Use the folder\u{2019}s",
+        Source::Kind => "Use the device type\u{2019}s",
         Source::Workspace => "Use Host defaults",
         Source::Host | Source::App => "Use the app default",
     }

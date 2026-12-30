@@ -42,6 +42,30 @@ with Browser(1300, 900) as b:
     b.wait("document.querySelector('.settings-heading')?.innerText == 'Host defaults'", "Host defaults")
     b.wait("!!document.querySelector('.he-row[data-flash]')", "the Host defaults row scrolled to")
 
+    # Defaults for one device type: saved on their own, and what they leave out
+    # comes from every host's. A host gets them once it has the type.
+    b.js("window.__set('Scrollback', '5000')")
+    b.js("window.__pick('Defaults for', 'Linux')")
+    b.wait("document.querySelector('.defaults-for .caption')?.innerText.includes('Device type is Linux')", "Linux's defaults")
+    b.js("window.__tab('Terminal')")
+    b.wait("window.__label('Scrollback').querySelector('input').value == ''", "no scrollback of its own")
+    b.wait("window.__hrow('Scrollback').innerText.includes('From Host defaults')", "every host's scrollback")
+    b.js("window.__set('Scrollback', '7000')")
+    b.shot("w41-defaults-linux.png")
+    b.js("window.__pick('Defaults for', 'Every host')")
+    b.wait("window.__label('Scrollback').querySelector('input').value == '5000'", "every host's own, saved on leaving")
+    b.js("window.__pick('Defaults for', 'Linux')")
+    b.wait("window.__label('Scrollback').querySelector('input').value == '7000'", "Linux's own, saved on leaving")
+    b.row_menu("modern-key", "Edit\u2026")
+    b.wait("!!window.__label('Device type')?.offsetParent", "Device type on the first page")
+    b.js("window.__pick('Device type', 'Linux')")
+    b.wait("window.__hrow('Scrollback').innerText.includes('From device type defaults')", "the host follows its type")
+    b.shot("w41-host-linux.png")
+    b.cancel()
+    b.wait("!document.querySelector('.modal')", "the editor closed")
+    print("1b defaults for one device type")
+    b.open_settings("General")
+
     # An admin finds the server's pages; no match says so.
     search(b, "invite")
     b.wait("[...document.querySelectorAll('.settings-hit')].some(h => h.innerText.includes('Users & invites'))",

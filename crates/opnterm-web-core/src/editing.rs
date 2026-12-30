@@ -7,10 +7,13 @@ use crate::view::WorkspaceView;
 use opnterm_core::credentials::{credential_usage, signs_in_with, used_by_label};
 use opnterm_core::ids::{CredentialId, FolderId, HostId};
 use opnterm_core::inherit::{
-    EffectiveSettings, ResolvedCredential, Source, Sourced, folder_chain, resolve, source_label,
+    EffectiveSettings, ResolvedCredential, Source, Sourced, above, above_defaults, folder_chain,
+    resolve, source_label,
 };
 use opnterm_core::jump::jump_chain;
-use opnterm_core::model::{Folder, Host, HostSettings, Protocol, Workspace};
+use opnterm_core::model::{
+    DeviceProfile, Folder, Host, HostSettings, Inheritable, Protocol, Workspace,
+};
 use opnterm_core::order::{NodeRef, OrderKey, natural_cmp, sorted_children};
 
 /// Where a setting is edited, for what it would inherit.
@@ -25,6 +28,8 @@ pub enum Layer {
     Folder { parent: Option<FolderId> },
     /// The workspace's defaults: what the app does with nothing set.
     Workspace,
+    /// The workspace's defaults for one device type: what every host gets.
+    Kind,
 }
 
 /// What each setting the page edits would be when left on "Inherit".
@@ -127,18 +132,27 @@ fn credential_text(c: &Sourced<ResolvedCredential>, from: String) -> String {
     }
 }
 
-/// Everything `at` would resolve to with nothing set on it: what it
-/// inherits from the folders above, the workspace's Host defaults and the
-/// app's. The host editor's "from X" notes read this.
-pub fn effective_above(ws: &WorkspaceView, at: Layer) -> EffectiveSettings {
-    resolve_above(ws, at).0
+/// Everything `at` would resolve to with nothing set on it but its device
+/// type (`device`): what it inherits from the folders above, the workspace's
+/// Host defaults (for the type, then for every host) and the app's. The host
+/// editor's "from X" notes read this.
+pub fn effective_above(
+    ws: &WorkspaceView,
+    at: Layer,
+    device: &Inheritable<DeviceProfile>,
+) -> EffectiveSettings {
+    resolve_above(ws, at, device).0
 }
 
-fn resolve_above(ws: &WorkspaceView, at: Layer) -> (EffectiveSettings, HostId) {
+fn resolve_above(
+    ws: &WorkspaceView,
+    at: Layer,
+    device: &Inheritable<DeviceProfile>,
+) -> (EffectiveSettings, HostId) {
     let (id, folder) = match at {
         Layer::Host { id, folder } => (id, folder),
         Layer::Folder { parent } => (HostId(uuid::Uuid::nil()), parent),
-        Layer::Workspace => (HostId(uuid::Uuid::nil()), None),
+        Layer::Workspace | Layer::Kind => (HostId(uuid::Uuid::nil()), None),
     };
     let probe = Host {
         id,
@@ -149,25 +163,26 @@ fn resolve_above(ws: &WorkspaceView, at: Layer) -> (EffectiveSettings, HostId) {
         address: String::new(),
         port: None,
         order_key: OrderKey::first(),
-        settings: HostSettings::default(),
+        settings: HostSettings {
+            device_profile: device.clone(),
+            ..HostSettings::default()
+        },
     };
     let bare;
     let (chain, workspace): (Vec<_>, &Workspace) = match at {
-        Layer::Workspace => {
-            bare = Workspace {
-                defaults: HostSettings::default(),
-                ..ws.workspace_ref().clone()
-            };
+        Layer::Workspace | Layer::Kind => {
+            let kind = (at == Layer::Kind).then_some("");
+            bare = above_defaults(ws.workspace_ref(), kind);
             (Vec::new(), &bare)
         }
         _ => (folder_chain(&ws.folders, folder), ws.workspace_ref()),
     };
-    (resolve(&probe, &chain, workspace, &ws.credentials), id)
+    (above(&probe, &chain, workspace, &ws.credentials), id)
 }
 
 /// What `at` inherits.
-pub fn inherited(ws: &WorkspaceView, at: Layer) -> Inherited {
-    let (e, id) = resolve_above(ws, at);
+pub fn inherited(ws: &WorkspaceView, at: Layer, device: &Inheritable<DeviceProfile>) -> Inherited {
+    let (e, id) = resolve_above(ws, at, device);
     let from = |s| source_label(s, &ws.folders);
     let jump_name = match e.jump_host.value {
         Some(j) if j != id => ws
@@ -407,7 +422,7 @@ pub fn hosts_inside(ws: &WorkspaceView, folder: FolderId) -> Vec<Host> {
 /// Whose sudo password `at` uses without one of its own.
 pub fn sudo_above(ws: &WorkspaceView, at: Layer) -> Option<Source> {
     match at {
-        Layer::Workspace => None,
+        Layer::Workspace | Layer::Kind => None,
         Layer::Host { folder, .. } | Layer::Folder { parent: folder } => {
             folder_chain(&ws.folders, folder)
                 .iter()
@@ -617,11 +632,12 @@ mod tests {
                 id: HostId(Uuid::from_u128(99)),
                 folder: Some(web),
             },
+            &Inheritable::Inherit,
         );
         assert!(e.tmux.value);
         assert_eq!(e.tmux.source, Source::Folder(lab));
         // The workspace's own layer inherits only the app defaults.
-        let e = effective_above(&w, Layer::Workspace);
+        let e = effective_above(&w, Layer::Workspace, &Inheritable::Inherit);
         assert_eq!(e.tmux.source, Source::App);
         // The new synced field resolves to its app default, 60 s.
         assert_eq!(e.status_check_secs.value, Some(60));
@@ -636,6 +652,7 @@ mod tests {
                 id: HostId(Uuid::from_u128(11)),
                 folder: Some(FolderId(Uuid::from_u128(2))),
             },
+            &Inheritable::Inherit,
         );
         assert_eq!(
             i.credential,
@@ -650,9 +667,10 @@ mod tests {
                 id: HostId(Uuid::from_u128(10)),
                 folder: Some(FolderId(Uuid::from_u128(1))),
             },
+            &Inheritable::Inherit,
         );
         assert!(g.jump.starts_with("Direct connection"));
-        let top = inherited(&w, Layer::Workspace);
+        let top = inherited(&w, Layer::Workspace, &Inheritable::Inherit);
         assert_eq!(top.tmux, "Off (App default)");
         assert_eq!(top.device, "Auto-detect (App default)");
         assert!(
@@ -660,7 +678,7 @@ mod tests {
             "{}",
             top.credential
         );
-        let f = inherited(&w, Layer::Folder { parent: None });
+        let f = inherited(&w, Layer::Folder { parent: None }, &Inheritable::Inherit);
         assert_eq!(f.jump, "Direct connection (App default)");
 
         // The Terminal tab's settings.

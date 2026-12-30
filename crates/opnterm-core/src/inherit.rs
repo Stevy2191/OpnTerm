@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Settings inheritance: host -> folders (nearest first) -> workspace -> app defaults.
+//! Settings inheritance: host -> folders (nearest first) -> the workspace's
+//! defaults for the host's device type -> workspace -> app defaults.
 use crate::algorithms::AlgorithmPolicy;
 use crate::ids::SnippetId;
 use crate::ids::{CredentialId, FolderId, HostId, NetworkId};
@@ -12,6 +13,8 @@ use crate::model::{
 pub enum Source {
     Host,
     Folder(FolderId),
+    /// The workspace's defaults for the host's device type.
+    Kind,
     Workspace,
     App,
 }
@@ -118,6 +121,42 @@ pub fn folder_chain(folders: &[Folder], start: Option<FolderId>) -> Vec<&Folder>
     chain
 }
 
+/// The key of a device type in [`HostSettings::kinds`]: the profile's id.
+/// Hosts saved before profiles had ids hold the display name.
+pub fn kind_key(device: &str) -> String {
+    let key = device.trim().to_lowercase();
+    match key.as_str() {
+        "juniper junos" => "junos".into(),
+        "unifi edgeswitch" => "edgeswitch".into(),
+        _ => key.replace(' ', "-"),
+    }
+}
+
+/// What `host` takes its settings from, nearest first, without the app's
+/// defaults: itself, its folders (`chain`), the workspace's defaults for its
+/// device type, then the workspace's (`defaults`). The device type is the
+/// nearest one set; an auto-detected one is not known before connecting.
+pub fn layers<'a>(
+    host: &'a Host,
+    chain: &[&'a Folder],
+    defaults: &'a HostSettings,
+) -> Vec<(&'a HostSettings, Source)> {
+    let mut out = vec![(&host.settings, Source::Host)];
+    out.extend(chain.iter().map(|f| (&f.defaults, Source::Folder(f.id))));
+    let device = out
+        .iter()
+        .map(|(s, _)| *s)
+        .chain(std::iter::once(defaults))
+        .find_map(|s| s.device_profile.value());
+    if let Some(DeviceProfile::Named(name)) = device
+        && let Some(kind) = defaults.kinds.get(&kind_key(name))
+    {
+        out.push((kind, Source::Kind));
+    }
+    out.push((defaults, Source::Workspace));
+    out
+}
+
 fn pick<T: Clone>(
     layers: &[(&HostSettings, Source)],
     get: impl Fn(&HostSettings) -> &Inheritable<T>,
@@ -185,9 +224,7 @@ pub fn resolve(
     credentials: &[Credential],
 ) -> EffectiveSettings {
     let app = HostSettings::app_defaults();
-    let mut layers: Vec<(&HostSettings, Source)> = vec![(&host.settings, Source::Host)];
-    layers.extend(chain.iter().map(|f| (&f.defaults, Source::Folder(f.id))));
-    layers.push((&workspace.defaults, Source::Workspace));
+    let mut layers = layers(host, chain, &workspace.defaults);
     layers.push((&app, Source::App));
 
     EffectiveSettings {
@@ -233,6 +270,79 @@ pub fn resolve(
     }
 }
 
+/// What `host` inherits: every setting as it is with nothing set on the
+/// host, still as a host of the type it has. A host with no type of its own
+/// takes the one it inherits, so only its own type is carried over.
+pub fn above(
+    host: &Host,
+    chain: &[&Folder],
+    workspace: &Workspace,
+    credentials: &[Credential],
+) -> EffectiveSettings {
+    let mut bare = Host {
+        settings: HostSettings::default(),
+        ..host.clone()
+    };
+    let device = resolve(&bare, chain, workspace, credentials).device_profile;
+    bare.settings.device_profile = host.settings.device_profile.clone();
+    EffectiveSettings {
+        device_profile: device,
+        ..resolve(&bare, chain, workspace, credentials)
+    }
+}
+
+/// The Host defaults an editor of `kind` opens with: those of the device
+/// type, or of every host (`None`), without the other types'.
+pub fn defaults_for(defaults: &HostSettings, kind: Option<&str>) -> HostSettings {
+    match kind {
+        Some(k) => defaults
+            .kinds
+            .get(&kind_key(k))
+            .cloned()
+            .unwrap_or_default(),
+        None => HostSettings {
+            kinds: Default::default(),
+            ..defaults.clone()
+        },
+    }
+}
+
+/// `defaults` with those of `kind` (`None`: of every host) replaced by
+/// `edited`. The other types' stay as they are now.
+pub fn with_defaults_for(
+    defaults: &HostSettings,
+    kind: Option<&str>,
+    edited: HostSettings,
+) -> HostSettings {
+    match kind {
+        Some(k) => {
+            let mut out = defaults.clone();
+            let key = kind_key(k);
+            // Nothing set for a type nothing was ever set for.
+            if edited != HostSettings::default() || out.kinds.contains_key(&key) {
+                out.kinds.insert(key, edited);
+            }
+            out
+        }
+        None => HostSettings {
+            kinds: defaults.kinds.clone(),
+            ..edited
+        },
+    }
+}
+
+/// `workspace` as the Host defaults of `kind` see what is above them: a
+/// device type's inherit from every host's, and those from the app alone.
+pub fn above_defaults(workspace: &Workspace, kind: Option<&str>) -> Workspace {
+    Workspace {
+        defaults: match kind {
+            Some(_) => defaults_for(&workspace.defaults, None),
+            None => HostSettings::default(),
+        },
+        ..workspace.clone()
+    }
+}
+
 /// Whether the hosts of `workspace` connect through its server. What the
 /// server can't run connects from the device anyway:
 /// [`crate::hub_target::server_runs`].
@@ -245,10 +355,9 @@ pub fn through_server(workspace: &Workspace) -> bool {
 /// app's), else none.
 pub fn ignore_mounts(host: &Host, folders: &[Folder], defaults: &HostSettings) -> Vec<String> {
     let chain = folder_chain(folders, host.folder);
-    std::iter::once(&host.settings)
-        .chain(chain.iter().map(|f| &f.defaults))
-        .chain(std::iter::once(defaults))
-        .find_map(|s| match &s.ignore_mounts {
+    layers(host, &chain, defaults)
+        .into_iter()
+        .find_map(|(s, _)| match &s.ignore_mounts {
             Inheritable::Value(v) => Some(v.clone()),
             Inheritable::Inherit => None,
         })
@@ -280,11 +389,8 @@ pub struct MonitorScope {
 pub fn monitor_scope(host: &Host, folders: &[Folder], defaults: &HostSettings) -> MonitorScope {
     let chain = folder_chain(folders, host.folder);
     let app = HostSettings::app_defaults();
-    let layers: Vec<(&HostSettings, Source)> = std::iter::once((&host.settings, Source::Host))
-        .chain(chain.iter().map(|f| (&f.defaults, Source::Folder(f.id))))
-        .chain(std::iter::once((defaults, Source::Workspace)))
-        .chain(std::iter::once((&app, Source::App)))
-        .collect();
+    let mut layers = layers(host, &chain, defaults);
+    layers.push((&app, Source::App));
     MonitorScope {
         metrics: pick(&layers, |s| &s.metrics).value,
         ignore_mounts: pick(&layers, |s| &s.ignore_mounts).value,
@@ -324,6 +430,7 @@ pub fn source_label(source: &Source, folders: &[Folder]) -> String {
             Some(f) => format!("From folder “{}”", f.name),
             None => "From folder".into(),
         },
+        Source::Kind => "From device type defaults".into(),
         Source::Workspace => "From workspace defaults".into(),
         Source::App => "App default".into(),
     }

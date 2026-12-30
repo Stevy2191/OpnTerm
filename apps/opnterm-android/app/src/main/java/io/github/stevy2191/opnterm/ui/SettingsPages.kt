@@ -80,6 +80,7 @@ import uniffi.opnterm_mobile.SnippetInfo
 import uniffi.opnterm_mobile.WorkspaceInfo
 import uniffi.opnterm_mobile.aboutInfo
 import uniffi.opnterm_mobile.hostDefaultsSections
+import uniffi.opnterm_mobile.hostDefaultsFor
 import uniffi.opnterm_mobile.hostDefaultsIntro
 import uniffi.opnterm_mobile.settingsGroups
 
@@ -564,6 +565,9 @@ fun HostDefaultsContent(
     workspaceName: String?,
     workspaceChoices: List<Pair<String, String>>,
     onPickWorkspace: (String) -> Unit,
+    kind: String,
+    kinds: List<ProfileChoice>,
+    onPickKind: (String) -> Unit,
     sections: List<HostDefaultsSection>,
     info: HostSectionsInfo?,
     draft: SectionsDraft?,
@@ -586,11 +590,19 @@ fun HostDefaultsContent(
             }
             HorizontalDivider()
         }
+        val kindName = kinds.firstOrNull { it.id == kind }?.name ?: ""
+        val (forLabel, everyHost, forText) = remember(kindName) { hostDefaultsFor(kindName) }
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(forLabel, style = MaterialTheme.typography.titleSmall)
+            Picker(kindName.ifEmpty { everyHost }, listOf(everyHost to "") + kinds.map { it.name to it.id }, onPickKind)
+            Text(forText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        HorizontalDivider()
         if (info == null || draft == null) {
             PageNote(problem ?: "Loading…")
             return@SettingsPageFrame
         }
-        CompositionLocalProvider(LocalOwnLabel provides "Set for the workspace") {
+        CompositionLocalProvider(LocalOwnLabel provides if (kind.isEmpty()) "Set for the workspace" else "Set for this device type") {
             sections.forEach { s ->
                 if (s.rows.isEmpty()) return@forEach
                 Text(
@@ -599,7 +611,8 @@ fun HostDefaultsContent(
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
                 )
-                s.rows.forEach { r ->
+                // The type is what a type's defaults are for.
+                s.rows.filter { kind.isEmpty() || it.id != "DeviceType" }.forEach { r ->
                     Column(
                         anchor(defaultsKey(r)).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -636,20 +649,25 @@ fun HostDefaultsScreen(state: AppState, row: String?) {
     val ws = picked ?: initial ?: workspaces.firstOrNull()?.id
     val sections = remember { hostDefaultsSections() }
     val agentHint = remember { state.core.hostEditorAgentHint() }
-    var info by remember(ws) { mutableStateOf<HostSectionsInfo?>(null) }
-    var draft by remember(ws) { mutableStateOf<SectionsDraft?>(null) }
-    var start by remember(ws) { mutableStateOf<uniffi.opnterm_mobile.HostSectionsInput?>(null) }
+    var kind by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var kinds by remember(ws) { mutableStateOf<List<ProfileChoice>>(emptyList()) }
+    var info by remember(ws, kind) { mutableStateOf<HostSectionsInfo?>(null) }
+    var draft by remember(ws, kind) { mutableStateOf<SectionsDraft?>(null) }
+    var start by remember(ws, kind) { mutableStateOf<uniffi.opnterm_mobile.HostSectionsInput?>(null) }
     var profiles by remember { mutableStateOf<List<ProfileChoice>>(emptyList()) }
-    var problem by remember(ws) { mutableStateOf<String?>(null) }
+    var problem by remember(ws, kind) { mutableStateOf<String?>(null) }
     var leaving by remember { mutableStateOf<(() -> Unit)?>(null) }
     var reload by remember { mutableStateOf(0) }
-    LaunchedEffect(ws, reload) {
+    LaunchedEffect(ws, kind, reload) {
         val id = ws ?: return@LaunchedEffect
         runCatching {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { state.core.workspaceDefaults(id) to state.core.deviceProfiles() }
-        }.onSuccess { (i, p) ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                Triple(state.core.workspaceDefaults(id, kind), state.core.deviceProfiles(), state.core.workspaceDefaultKinds(id))
+            }
+        }.onSuccess { (i, p, k) ->
             info = i
             profiles = p
+            kinds = k
             draft = SectionsDraft(i).also { start = it.input() }
             problem = null
         }.onFailure { problem = it.message ?: "Unlock the workspace to see its Host defaults." }
@@ -658,7 +676,7 @@ fun HostDefaultsScreen(state: AppState, row: String?) {
     fun save(then: () -> Unit) {
         val id = ws ?: return
         val d = draft ?: return
-        runCatching { state.core.saveWorkspaceDefaults(id, d.input()) }
+        runCatching { state.core.saveWorkspaceDefaults(id, kind, d.input()) }
             .onSuccess { changed ->
                 if (changed) state.toast("Host defaults saved")
                 state.reloadHosts()
@@ -686,6 +704,8 @@ fun HostDefaultsScreen(state: AppState, row: String?) {
         workspaces.firstOrNull { it.id == ws }?.name,
         workspaces.map { it.name to it.id },
         { id -> if (dirty && id != ws) leaving = { picked = id } else picked = id },
+        kind, kinds,
+        { k -> if (dirty && k != kind) leaving = { kind = k } else kind = k },
         sections, info, draft, profiles, agentHint,
         allSnippets.filter { it.workspaceId == ws },
         problem, dirty,

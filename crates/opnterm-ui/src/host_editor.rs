@@ -22,7 +22,10 @@ use opnterm_core::host_editor::{
     sections_for, serial_only, shows,
 };
 use opnterm_core::ids::{CredentialId, FolderId, HostId, WorkspaceId};
-use opnterm_core::inherit::{EffectiveSettings, InheritField, clear_override};
+use opnterm_core::inherit::{
+    EffectiveSettings, InheritField, above_defaults, clear_override, defaults_for,
+    with_defaults_for,
+};
 use opnterm_core::model::{
     Credential, CredentialChoice, DEFAULT_CONFIG_NAME, Folder, Host, HostSettings, Inheritable,
     Protocol, Workspace,
@@ -154,6 +157,8 @@ pub struct HostEditor {
     /// from it is written, so an untouched page never reverts a change
     /// that synced in meanwhile.
     opened_defaults: Option<HostSettings>,
+    /// The device type these Host defaults are for (`None`: every host).
+    defaults_kind: Option<String>,
     test: TestState,
     test_started: Option<Instant>,
     /// What is edited: a host, a folder, Host defaults or several hosts.
@@ -463,6 +468,7 @@ impl HostEditor {
             errors: Vec::new(),
             dup_ok: false,
             opened_defaults: None,
+            defaults_kind: None,
             test: TestState::Idle,
             test_started: None,
             target: Target::Host,
@@ -475,20 +481,26 @@ impl HostEditor {
         }
     }
 
-    /// The workspace's Host defaults, as rows of the Settings page: the
+    /// The workspace's Host defaults (for the device type `kind`; `None`: for
+    /// every host), as rows of the Settings page: the
     /// host editor's own row widgets with the workspace as the target.
     pub fn defaults(
         data: Entity<AppData>,
         modals: Entity<ModalLayer>,
         workspace: WorkspaceId,
+        kind: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut form = HostForm::new_in(None);
         if let Some(w) = data.read(cx).workspace(workspace) {
-            form.settings = w.defaults.clone();
+            form.settings = defaults_for(&w.defaults, kind.as_deref());
         }
         let mut editor = Self::with_form(data, modals, workspace, None, form, cx);
-        editor.target = Target::Defaults;
+        editor.target = match kind {
+            Some(_) => Target::Kind,
+            None => Target::Defaults,
+        };
+        editor.defaults_kind = kind;
         editor.opened_defaults = Some(editor.form.settings.clone());
         editor
     }
@@ -793,8 +805,15 @@ impl HostEditor {
             return true;
         }
         let ws = self.workspace;
+        let kind = self.defaults_kind.clone();
         let r = self.data.update(cx, |d, cx| {
-            let r = d.save_workspace_defaults(ws, &settings);
+            // Over what is saved now: the other types' may have changed.
+            let now = d
+                .workspace(ws)
+                .map(|w| w.defaults.clone())
+                .unwrap_or_default();
+            let all = with_defaults_for(&now, kind.as_deref(), settings.clone());
+            let r = d.save_workspace_defaults(ws, &all);
             if r.is_ok() {
                 cx.notify();
             }
@@ -817,7 +836,7 @@ impl HostEditor {
 
     fn save(&mut self, cx: &mut Context<Self>) {
         match self.target {
-            Target::Defaults => {
+            Target::Defaults | Target::Kind => {
                 self.save_defaults(cx);
                 return;
             }
@@ -1288,10 +1307,9 @@ impl HostEditor {
     fn ctx(&self, cx: &App) -> Option<rows::Ctx> {
         let (ws, snap) = self.workspace(cx)?;
         let mut ws = ws.clone();
-        if self.target == Target::Defaults {
-            // The defaults inherit from the app alone: what a row falls back
-            // to is what it is with nothing set here.
-            ws.defaults = HostSettings::default();
+        if self.target.is_defaults() {
+            // What a row falls back to is what it is with nothing set here.
+            ws = above_defaults(&ws, self.defaults_kind.as_deref());
         }
         Some(rows::Ctx {
             ws,
@@ -1337,7 +1355,7 @@ impl Render for HostEditor {
         if self.target == Target::Many {
             self.sync_bulk(cx);
         }
-        if self.target == Target::Defaults {
+        if self.target.is_defaults() {
             return self.defaults_page(&theme, cx).into_any_element();
         }
         let s = theme.strings.clone();

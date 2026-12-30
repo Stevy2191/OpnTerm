@@ -4,7 +4,7 @@
 use opnterm_core::files::bytes_text;
 use opnterm_core::ids::NetworkId;
 use opnterm_core::inherit::EffectiveSettings;
-use opnterm_core::model::Inheritable;
+use opnterm_core::model::{HostSettings, Inheritable};
 use opnterm_core::network::{Network, NetworkRoute, UseNetwork, network_route};
 use opnterm_core::repo::WorkspaceSnapshot;
 
@@ -47,7 +47,7 @@ impl NetworkUsers {
 /// follow their folder or the workspace.
 pub fn network_users(
     snap: &WorkspaceSnapshot,
-    defaults: Option<&Inheritable<Option<NetworkId>>>,
+    defaults: Option<&HostSettings>,
     network: NetworkId,
 ) -> NetworkUsers {
     let names = |s: &Inheritable<Option<NetworkId>>| *s == Inheritable::Value(Some(network));
@@ -62,7 +62,8 @@ pub fn network_users(
             .iter()
             .filter(|f| names(&f.defaults.network))
             .count(),
-        workspace: defaults.is_some_and(names),
+        workspace: defaults
+            .is_some_and(|d| names(&d.network) || d.kinds.values().any(|k| names(&k.network))),
     }
 }
 
@@ -232,12 +233,24 @@ mod tests {
             }
         );
         assert_eq!(users.text().unwrap(), "2 hosts and 1 folder");
-        let ws = Inheritable::Value(Some(home));
+        let mut ws = HostSettings {
+            network: Inheritable::Value(Some(home)),
+            ..HostSettings::default()
+        };
         let users = network_users(&snap, Some(&ws), home);
         assert_eq!(
             users.text().unwrap(),
             "2 hosts, 1 folder and the workspace default"
         );
+        // The defaults for one device type count as the workspace's.
+        ws.network = Inheritable::Inherit;
+        assert!(!network_users(&snap, Some(&ws), home).workspace);
+        let kind = HostSettings {
+            network: Inheritable::Value(Some(home)),
+            ..HostSettings::default()
+        };
+        ws.kinds.insert("linux".into(), kind);
+        assert!(network_users(&snap, Some(&ws), home).workspace);
         assert_eq!(network_users(&snap, None, NetworkId::new()).text(), None);
     }
 

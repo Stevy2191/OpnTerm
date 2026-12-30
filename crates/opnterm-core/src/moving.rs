@@ -10,9 +10,10 @@
 
 use std::collections::HashSet;
 
+use crate::credentials::winning_credential;
 use crate::export::{ExportBundle, Selection, export_bundle};
 use crate::ids::{FolderId, HostId};
-use crate::inherit::{folder_chain, resolve};
+use crate::inherit::{Source, folder_chain, resolve};
 use crate::model::{CredentialChoice, Folder, Workspace};
 use crate::repo::WorkspaceSnapshot;
 
@@ -122,8 +123,15 @@ pub fn plan_move(
             f.defaults.credential = c;
         }
     }
-    for h in pinned.hosts.iter_mut() {
-        let top = hosts.contains(&h.id) && !h.folder.is_some_and(|f| folders.contains(&f));
+    for h in pinned.hosts.iter_mut().filter(|h| hosts.contains(&h.id)) {
+        // The defaults for its device type stay behind, whatever folder it
+        // moves with.
+        if let Some((Source::Kind, c)) = winning_credential(h, snap, ws) {
+            let c = c.clone();
+            h.settings.credential = c;
+            continue;
+        }
+        let top = !h.folder.is_some_and(|f| folders.contains(&f));
         if top
             && matches!(h.settings.credential, CredentialChoice::Inherit)
             && let Some(c) = inherited_from_staying(&snap.folders, h.folder, ws)

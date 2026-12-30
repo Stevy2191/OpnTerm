@@ -58,7 +58,10 @@ pub fn saved_logins(w: &Workspace, s: &WorkspaceSnapshot) -> Vec<String> {
         .map(|c| c.name.clone())
         .chain(hosts.map(|h| h.name.clone()))
         .chain(folders.map(|f| f.name.clone()))
-        .chain(own(&w.defaults.credential).then(|| w.name.clone()))
+        .chain(
+            (own(&w.defaults.credential) || w.defaults.kinds.values().any(|k| own(&k.credential)))
+                .then(|| w.name.clone()),
+        )
         .collect()
 }
 

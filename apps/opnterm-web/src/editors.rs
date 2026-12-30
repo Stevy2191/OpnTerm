@@ -25,6 +25,7 @@ use opnterm_web_core::core::bulk_edit::BulkEdit;
 use opnterm_web_core::core::credentials::{CredentialDraft, SignInKind, private_key_label};
 use opnterm_web_core::core::hub_target::server_only;
 use opnterm_web_core::core::ids::{CredentialId, FolderId, HostId, SnippetId, WorkspaceId};
+use opnterm_web_core::core::inherit::defaults_for;
 use opnterm_web_core::core::model::{
     Credential, Folder, HostSettings, Protocol, Snippet, SortMode,
 };
@@ -36,7 +37,9 @@ use opnterm_web_core::editing::{
     next_snippet_key,
 };
 use opnterm_web_core::editing::{check_folder_jump, hosts_inside};
-use opnterm_web_core::host_editor::Section;
+use opnterm_web_core::host_editor::{
+    DEFAULTS_FOR, EVERY_HOST, Section, defaults_for_text, kind_choices,
+};
 use opnterm_web_core::look;
 use opnterm_web_core::sync::members::NOT_SHARED;
 use std::rc::Rc;
@@ -530,9 +533,9 @@ fn FolderEditor(id: Option<FolderId>, parent: Option<FolderId>) -> impl IntoView
     let layer = Signal::derive(move || Layer::Folder {
         parent: parent_now.get(),
     });
-    let inh = inheritance(ctx, layer);
+    let inh = inheritance(ctx, layer, settings);
     let kind = Kind::Folder { parent: parent_now };
-    let env = Env::new(ctx, kind, layer);
+    let env = Env::new(ctx, kind, layer, settings);
     let props = Props {
         name,
         place: in_parent,
@@ -1531,17 +1534,74 @@ pub(crate) fn HostDefaults() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let ws = Memo::new(move |_| ctx.workspace_id());
     move || match ws.get() {
-        Some(ws) => view! { <WorkspaceDefaults ws=ws /> }.into_any(),
+        Some(ws) => view! { <DefaultsFor ws=ws /> }.into_any(),
         None => view! { <p class="muted">"No workspace is open."</p> }.into_any(),
     }
 }
 
+/// Whose defaults: every host's, or those of one device type. Another choice
+/// saves the shown ones first, and stays when they can't be saved.
 #[component]
-fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
+fn DefaultsFor(ws: WorkspaceId) -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let unsaved = use_context::<crate::settings::Unsaved>();
+    let kind = RwSignal::new(None::<String>);
+    let kinds = Memo::new(move |_| {
+        ctx.rev.track();
+        ctx.with_workspace(ws, |w| {
+            kind_choices(
+                opnterm_web_core::look::profile_choices(),
+                &w.workspace_ref().defaults,
+            )
+        })
+        .unwrap_or_default()
+    });
+    let name = move || {
+        let k = kind.get()?;
+        kinds.with(|l| l.iter().find(|(key, _)| *key == k).map(|(_, n)| n.clone()))
+    };
+    let options = move || {
+        std::iter::once((String::new(), EVERY_HOST.to_string()))
+            .chain(kinds.get())
+            .map(|(key, name)| {
+                let on = kind.get().unwrap_or_default() == key;
+                view! { <option value=key selected=on>{name}</option> }
+            })
+            .collect_view()
+    };
+    view! {
+        <div class="defaults-for">
+            <label>
+                {DEFAULTS_FOR}
+                <select
+                    prop:value=move || kind.get().unwrap_or_default()
+                    on:change=move |ev| {
+                        let v = event_target_value(&ev);
+                        if unsaved.is_none_or(|u| u.save()) {
+                            kind.set((!v.is_empty()).then_some(v));
+                        } else {
+                            kind.notify();
+                        }
+                    }
+                >
+                    {options}
+                </select>
+            </label>
+            <p class="caption">{move || defaults_for_text(name().as_deref())}</p>
+        </div>
+        {move || view! { <WorkspaceDefaults ws=ws kind=kind.get() /> }}
+    }
+}
+
+#[component]
+fn WorkspaceDefaults(ws: WorkspaceId, kind: Option<String>) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let Some((name, defaults)) = untrack(|| {
         ctx.with_workspace(ws, |w| {
-            (w.name().to_string(), w.workspace_ref().defaults.clone())
+            (
+                w.name().to_string(),
+                defaults_for(&w.workspace_ref().defaults, kind.as_deref()),
+            )
         })
     }) else {
         return view! { <p class="muted">"The vault is locked."</p> }.into_any();
@@ -1552,9 +1612,14 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
     let error = RwSignal::new(None::<String>);
     let saved = RwSignal::new(false);
     let saving = RwSignal::new(false);
-    let layer = Signal::derive(|| Layer::Workspace);
-    let inh = inheritance(ctx, layer);
-    let env = Env::new(ctx, Kind::Workspace, layer);
+    let (at, editing) = match kind {
+        Some(_) => (Layer::Kind, Kind::DeviceType),
+        None => (Layer::Workspace, Kind::Workspace),
+    };
+    let kind = StoredValue::new(kind);
+    let layer = Signal::derive(move || at);
+    let inh = inheritance(ctx, layer, settings);
+    let env = Env::new(ctx, editing, layer, settings);
     // The first section, or the one holding the row a search hit asked for.
     let section = RwSignal::new(
         untrack(|| ctx.settings_row.get())
@@ -1587,7 +1652,8 @@ fn WorkspaceDefaults(ws: WorkspaceId) -> impl IntoView {
         saving.set(true);
         pending.set_value(Some(d.clone()));
         let kept = d.clone();
-        ctx.change(Change::Defaults(ws, Box::new(d)), move |r| {
+        let change = Change::DefaultsFor(ws, kind.get_value(), Box::new(d));
+        ctx.change(change, move |r| {
             let _ = saving.try_set(false);
             let _ = pending.try_set_value(None);
             match r {

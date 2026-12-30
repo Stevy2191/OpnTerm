@@ -458,7 +458,7 @@ impl NetworksPane {
                 .workspaces()
                 .iter()
                 .find(|w| w.id == ws)
-                .map(|w| &w.defaults.network);
+                .map(|w| &w.defaults);
             let users = d
                 .snapshot(ws)
                 .map(|s| network_users(s, defaults, network.id))
@@ -640,7 +640,7 @@ impl Render for NetworksPane {
                             let has_key = self.keys.contains(&n.id);
                             let users = d
                                 .snapshot(w.id)
-                                .map(|s| network_users(s, Some(&w.defaults.network), n.id))
+                                .map(|s| network_users(s, Some(&w.defaults), n.id))
                                 .unwrap_or_default();
                             Listed {
                                 network: n.clone(),

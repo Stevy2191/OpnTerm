@@ -56,6 +56,8 @@ pub(crate) enum Kind {
         parent: Signal<Option<FolderId>>,
     },
     Workspace,
+    /// The workspace's defaults for one device type.
+    DeviceType,
     /// Several hosts, in `folder` when they share one.
     Many {
         folder: Option<FolderId>,
@@ -76,6 +78,7 @@ impl Kind {
             Kind::Host { .. } => Target::Host,
             Kind::Folder { .. } => Target::Folder,
             Kind::Workspace => Target::Defaults,
+            Kind::DeviceType => Target::Kind,
             Kind::Many { .. } => Target::Many,
         }
     }
@@ -85,7 +88,7 @@ impl Kind {
         match self {
             Kind::Host { folder } => folder.get(),
             Kind::Folder { parent } => parent.get(),
-            Kind::Workspace => None,
+            Kind::Workspace | Kind::DeviceType => None,
             Kind::Many { folder } => folder,
         }
     }
@@ -168,10 +171,11 @@ impl Props {
 
 /// What a layer inherits, as words, following the vault (a credential or
 /// folder edited over the editor shows at once).
-pub(crate) fn inheritance(ctx: Ctx, layer: Signal<Layer>) -> Memo<Option<Inherited>> {
+pub(crate) fn inheritance(ctx: Ctx, layer: Signal<Layer>, form: Form) -> Memo<Option<Inherited>> {
     Memo::new(move |_| {
         let at = layer.get();
-        ctx.with_ws_tracked(|w| inherited(w, at))
+        let device = form.device_setting();
+        ctx.with_ws_tracked(|w| inherited(w, at, &device))
     })
 }
 
@@ -388,8 +392,8 @@ pub(crate) fn HostEditor(
         folder: folder_now.get(),
     });
     let kind = Kind::Host { folder: folder_now };
-    let env = Env::new(ctx, kind, layer);
-    let inh = inheritance(ctx, layer);
+    let env = Env::new(ctx, kind, layer, settings);
+    let inh = inheritance(ctx, layer, settings);
     let mine = protocol_value(form.protocol);
     let unavailable: &'static [&'static str] = match mine {
         "rdp" => &["vnc", "serial"],

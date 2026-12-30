@@ -225,6 +225,11 @@ impl Core {
                             id: String::new(),
                             name,
                         },
+                        DefaultFor::Kind => CredentialDefault {
+                            kind: "device type".into(),
+                            id: String::new(),
+                            name,
+                        },
                         DefaultFor::Folder(f) => CredentialDefault {
                             kind: "folder".into(),
                             id: f.0.to_string(),

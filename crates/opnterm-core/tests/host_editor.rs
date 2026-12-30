@@ -127,6 +127,7 @@ fn the_basics_come_first_and_are_few() {
             RowId::Protocol,
             RowId::NameFolder,
             RowId::Address,
+            RowId::DeviceType,
             RowId::SignInAs,
             RowId::SudoPassword,
             RowId::JumpHosts,
@@ -191,6 +192,28 @@ fn a_value_says_whose_it_is() {
     );
     assert_eq!(back_text(&Source::Workspace), "Use Host defaults");
     assert_eq!(back_text(&Source::App), "Use the app default");
+    assert_eq!(back_text(&Source::Kind), "Use the device type\u{2019}s");
+    assert_eq!(from_text(&Source::Kind, &[]), "From device type defaults");
+}
+
+#[test]
+fn a_device_types_defaults_have_every_row_but_the_type() {
+    for r in rows() {
+        let want = applies(Target::Defaults, r.id) && r.id != RowId::DeviceType;
+        assert_eq!(applies(Target::Kind, r.id), want, "{:?}", r.id);
+    }
+    // A type made on another computer is offered once it has defaults.
+    let mut d = opnterm_core::model::HostSettings::default();
+    d.kinds.insert("gone".into(), Default::default());
+    let own = opnterm_core::model::HostSettings {
+        tmux: opnterm_core::model::Inheritable::Value(true),
+        ..Default::default()
+    };
+    d.kinds.insert("my-switch".into(), own);
+    let known = [("linux".to_string(), "Linux".to_string())];
+    let keys: Vec<String> = kind_choices(known, &d).into_iter().map(|k| k.0).collect();
+    assert_eq!(keys, ["linux", "my-switch"]);
+    assert!(defaults_for_text(Some("Linux")).contains("Device type is Linux"));
 }
 
 #[test]

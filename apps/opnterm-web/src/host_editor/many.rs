@@ -130,8 +130,14 @@ pub(crate) fn ManyEditor() -> impl IntoView {
     let saving = RwSignal::new(false);
     let section = RwSignal::new(Section::Basics);
     let layer = Signal::stored(Layer::Folder { parent: folder });
-    let env = Env::new(ctx, Kind::Many { folder }, layer);
-    let props = Props::bare(env, settings, about, inheritance(ctx, layer), error);
+    let env = Env::new(ctx, Kind::Many { folder }, layer, settings);
+    let props = Props::bare(
+        env,
+        settings,
+        about,
+        inheritance(ctx, layer, settings),
+        error,
+    );
     let has_first = Signal::derive(move || settings.jump.with(|j| j != "inherit" && j != "direct"));
     let props = Props { has_first, ..props };
     let save = move || {

@@ -676,3 +676,127 @@ fn a_serial_line_comes_from_the_folder_and_old_records_still_load() {
         SerialLine::default()
     );
 }
+
+fn named(key: &str) -> Inheritable<DeviceProfile> {
+    Inheritable::Value(DeviceProfile::Named(key.into()))
+}
+
+/// Defaults with a scrollback of 5000, and 7000 and tmux for Linux.
+fn with_linux(mut w: Workspace) -> Workspace {
+    w.defaults.scrollback = Inheritable::Value(5000);
+    let linux = HostSettings {
+        scrollback: Inheritable::Value(7000),
+        tmux: Inheritable::Value(true),
+        ..HostSettings::default()
+    };
+    w.defaults = with_defaults_for(&w.defaults, Some("linux"), linux);
+    w
+}
+
+#[test]
+fn a_device_types_defaults_reach_its_hosts_alone() {
+    let w = with_linux(ws());
+    let mut h = host(&w, None);
+    let e = resolve(&h, &[], &w, &[]);
+    assert_eq!(
+        (e.scrollback.value, e.scrollback.source),
+        (5000, Source::Workspace)
+    );
+    h.settings.device_profile = Inheritable::Value(DeviceProfile::Auto);
+    assert!(!resolve(&h, &[], &w, &[]).tmux.value);
+    h.settings.device_profile = named("cisco-ios");
+    assert_eq!(resolve(&h, &[], &w, &[]).scrollback.value, 5000);
+    // By id, or by the name older versions kept.
+    for key in ["linux", "Linux"] {
+        h.settings.device_profile = named(key);
+        let e = resolve(&h, &[], &w, &[]);
+        assert_eq!(
+            (e.scrollback.value, e.scrollback.source),
+            (7000, Source::Kind)
+        );
+        assert!(e.tmux.value);
+        // What the type leaves out comes from every host's, then the app.
+        assert_eq!(e.keepalive_secs.source, Source::App);
+    }
+    assert_eq!(kind_key("Cisco IOS"), "cisco-ios");
+    assert_eq!(kind_key("Juniper Junos"), "junos");
+}
+
+#[test]
+fn a_folder_comes_before_the_device_type_and_can_set_it() {
+    let w = with_linux(ws());
+    let mut f = folder(&w, "Servers", None);
+    f.defaults.device_profile = named("linux");
+    f.defaults.scrollback = Inheritable::Value(100);
+    let mut h = host(&w, Some(f.id));
+    let e = resolve(&h, &[&f], &w, &[]);
+    assert_eq!(e.scrollback.source, Source::Folder(f.id));
+    assert_eq!(e.tmux.source, Source::Kind);
+    // The host's own type decides.
+    h.settings.device_profile = named("junos");
+    assert!(!resolve(&h, &[&f], &w, &[]).tmux.value);
+}
+
+#[test]
+fn monitoring_follows_the_device_type() {
+    let mut w = ws();
+    let quiet = HostSettings {
+        metrics: Inheritable::Value(false),
+        ignore_mounts: Inheritable::Value(vec!["/rom".into()]),
+        ..HostSettings::default()
+    };
+    w.defaults = with_defaults_for(&w.defaults, Some("cisco-ios"), quiet);
+    let mut h = host(&w, None);
+    assert!(monitor_scope(&h, &[], &w.defaults).metrics);
+    h.settings.device_profile = named("cisco-ios");
+    assert!(!monitor_scope(&h, &[], &w.defaults).metrics);
+    assert_eq!(ignore_mounts(&h, &[], &w.defaults), ["/rom"]);
+}
+
+#[test]
+fn what_is_above_keeps_the_hosts_type_only() {
+    let w = with_linux(ws());
+    let mut h = host(&w, None);
+    h.settings.device_profile = named("linux");
+    h.settings.scrollback = Inheritable::Value(1);
+    let e = above(&h, &[], &w, &[]);
+    assert_eq!(
+        (e.scrollback.value, e.scrollback.source),
+        (7000, Source::Kind)
+    );
+    assert_eq!(e.device_profile.value, DeviceProfile::Auto);
+    assert_eq!(e.device_profile.source, Source::App);
+}
+
+#[test]
+fn editing_one_types_defaults_leaves_the_others() {
+    let d = with_linux(ws()).defaults;
+    assert!(defaults_for(&d, None).kinds.is_empty());
+    let every = HostSettings {
+        scrollback: Inheritable::Value(9),
+        ..HostSettings::default()
+    };
+    let d = with_defaults_for(&d, None, every);
+    assert_eq!(d.scrollback, Inheritable::Value(9));
+    assert_eq!(
+        defaults_for(&d, Some("linux")).tmux,
+        Inheritable::Value(true)
+    );
+    // Opening a type and saving nothing adds nothing; an emptied one stays,
+    // so a merge cannot bring the old values back.
+    let same = with_defaults_for(&d, Some("junos"), HostSettings::default());
+    assert_eq!(same, d);
+    let none = with_defaults_for(&d, Some("linux"), HostSettings::default());
+    assert_eq!(none.kinds["linux"], HostSettings::default());
+    // Stored and read back; a record from before them reads as none.
+    let json = serde_json::to_value(&d).unwrap();
+    assert_eq!(serde_json::from_value::<HostSettings>(json).unwrap(), d);
+    let mut old = serde_json::to_value(HostSettings::default()).unwrap();
+    old.as_object_mut().unwrap().remove("kinds").unwrap();
+    assert!(
+        serde_json::from_value::<HostSettings>(old)
+            .unwrap()
+            .kinds
+            .is_empty()
+    );
+}

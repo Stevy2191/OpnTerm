@@ -4,10 +4,10 @@
 //! types it, but nothing unattended (a check, a tunnel, a schedule on the
 //! server) can sign in to it.
 
-use crate::ids::{CredentialId, FolderId, HostId};
-use crate::inherit::folder_chain;
+use crate::ids::{CredentialId, HostId};
+use crate::inherit::{folder_chain, layers};
 use crate::model::{
-    Credential, CredentialChoice, CredentialKind, Folder, Host, HostSettings, Protocol, Workspace,
+    Credential, CredentialChoice, CredentialKind, Folder, Host, Protocol, Workspace,
 };
 use crate::secret::Secret;
 
@@ -61,12 +61,11 @@ pub enum Changed {
 }
 
 /// Whether nothing above `host` says how to sign in.
-fn nothing_above(folders: &[Folder], folder: Option<FolderId>, ws: &Workspace) -> bool {
-    let unset = |s: &HostSettings| s.credential == CredentialChoice::Inherit;
-    folder_chain(folders, folder)
+fn nothing_above(folders: &[Folder], host: &Host, ws: &Workspace) -> bool {
+    layers(host, &folder_chain(folders, host.folder), &ws.defaults)
         .iter()
-        .all(|f| unset(&f.defaults))
-        && unset(&ws.defaults)
+        .skip(1)
+        .all(|(s, _)| s.credential == CredentialChoice::Inherit)
 }
 
 /// What to offer when `host` asks for its login; `None` for a host that is
@@ -88,7 +87,7 @@ pub fn offer(
             (SaveFor::Nothing, None)
         }
         CredentialChoice::Own(_) => (SaveFor::Host, None),
-        CredentialChoice::Inherit if nothing_above(folders, h.folder, ws) => (
+        CredentialChoice::Inherit if nothing_above(folders, h, ws) => (
             SaveFor::Host,
             folders
                 .iter()

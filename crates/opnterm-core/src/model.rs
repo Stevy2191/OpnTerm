@@ -7,6 +7,7 @@ use crate::ids::{
 use crate::order::OrderKey;
 use crate::secret::Secret;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -274,6 +275,12 @@ pub struct HostSettings {
     /// and further jump hosts (#103). Host-only, except that a folder's own
     /// look colours its row. Added in 0.5.0; older records have none.
     pub about: crate::about::HostAbout,
+    /// Defaults for one kind of host, by device type
+    /// ([`crate::inherit::kind_key`]). Only read from a workspace's
+    /// defaults. An entry that is emptied stays, as a save and a sync both
+    /// keep a key they no longer see. Added in 0.8.1; older records have
+    /// none.
+    pub kinds: BTreeMap<String, HostSettings>,
 }
 
 /// How [`HostSettings`] is stored and exported. Remote forwards live in a
@@ -361,6 +368,9 @@ pub struct HostSettingsRecord {
     /// Always written, like `remote_forwards`.
     #[serde(default)]
     pub about: crate::about::HostAbout,
+    /// Always written, like `remote_forwards`.
+    #[serde(default)]
+    pub kinds: BTreeMap<String, HostSettings>,
 }
 
 /// A remote forward as stored (`ssh -R server_port:host:port`).
@@ -427,6 +437,7 @@ impl From<HostSettingsRecord> for HostSettings {
             serial_device: r.serial_device,
             serial_auto_open: r.serial_auto_open,
             about: r.about,
+            kinds: r.kinds,
         }
     }
 }
@@ -498,6 +509,7 @@ impl From<HostSettings> for HostSettingsRecord {
             serial_device: s.serial_device,
             serial_auto_open: s.serial_auto_open,
             about: s.about,
+            kinds: s.kinds,
         }
     }
 }
@@ -546,6 +558,7 @@ impl Default for HostSettings {
             serial_device: Default::default(),
             serial_auto_open: false,
             about: crate::about::HostAbout::default(),
+            kinds: BTreeMap::new(),
         }
     }
 }
@@ -601,6 +614,7 @@ impl HostSettings {
             serial_device: Default::default(),
             serial_auto_open: false,
             about: crate::about::HostAbout::default(),
+            kinds: BTreeMap::new(),
         }
     }
 }

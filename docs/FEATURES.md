@@ -919,6 +919,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   hide it with ⌘B (Ctrl+Shift+B on Linux) or the button in the title bar. Create a folder with the **+** next to the workspace name, by right-clicking
   the sidebar (or a folder, to nest one inside it), or from the Folder list in the host
   editor
+- **Host defaults** (Settings > Host defaults): set once what every host in the workspace
+  starts with, or pick a **device type** (Cisco IOS, Linux, Windows and so on) to give the
+  hosts of that type their own: sign-in, terminal, connection, monitoring and more. A host
+  gets them through its **Device type**, whether it was there already or is added later;
+  an auto-detected type does not count. The nearest value wins: the host's own, its
+  folder's, its device type's, then every host's.
 - Saved credentials, and folder defaults that hosts inherit (credential, terminal
   options, legacy SSH). The host editor shows where each value comes from.
 - Import and export of hosts, folders and whole workspaces as `.opnterm` files, and a

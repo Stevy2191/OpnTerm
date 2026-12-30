@@ -1318,6 +1318,8 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 @media (prefers-reduced-motion: reduce) { input.switch, input.switch::after { transition: none; } }
 .settings-body .err, .settings-body .ok { margin: 8px 0 0; }
 .ws-defaults { display: flex; flex-direction: column; gap: 14px; padding-bottom: 16px; border-bottom: 1px solid var(--border); }
+.defaults-for { display: flex; flex-direction: column; gap: 6px; padding-bottom: 14px; }
+.defaults-for select { max-width: 280px; }
 .ws-defaults .modal-tabs { padding: 0; }
 .ws-defaults .actions { display: flex; align-items: center; gap: 10px; }
 .settings-body .field-group { padding: 14px 0; border-bottom: 1px solid var(--border); }

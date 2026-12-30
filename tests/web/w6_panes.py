@@ -85,7 +85,6 @@ with Browser(1500, 950) as b:
     print("2 three snippets, one for Cisco IOS only, one for modern-key only")
 
     b.row_menu("modern-key", "Edit\u2026")
-    b.js("window.__tab('Terminal')")
     b.wait("!!window.__label('Device type')?.offsetParent", "the device type field")
     assert b.js("window.__options('Device type')") == ["Auto-detect", "Cisco IOS", "Junos", "Linux", "macOS", "UniFi EdgeSwitch", "Windows", "Use the app default"]
     b.js("window.__pick('Device type', 'Linux')")

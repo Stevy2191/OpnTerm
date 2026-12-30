@@ -14,7 +14,9 @@ use opnterm_core::host_editor::{
 };
 use opnterm_core::ids::SnippetId;
 use opnterm_core::ids::{FolderId, HostId, WorkspaceId};
-use opnterm_core::inherit::{Source, Sourced, folder_chain, resolve};
+use opnterm_core::inherit::{
+    Source, Sourced, above, above_defaults, defaults_for, folder_chain, resolve, with_defaults_for,
+};
 use opnterm_core::model::{
     DeviceProfile, Folder, Host, HostSettings, Inheritable, OnDrop, OnExit, Protocol, QuickAction,
     Workspace,
@@ -332,7 +334,7 @@ pub(crate) fn sections_info(
         ..host.clone()
     };
     let chain = folder_chain(folders, host.folder);
-    let e = resolve(&bare, &chain, workspace, &[]);
+    let e = above(host, &chain, workspace, &[]);
     let s = &host.settings;
     HostSectionsInfo {
         sudo_from: opnterm_core::inherit::sudo_password_source(&bare, &chain)
@@ -787,6 +789,18 @@ pub struct HostDefaultsSection {
     pub rows: Vec<EditorRow>,
 }
 
+/// The label of the choice of whose defaults the page shows, "Every host",
+/// and the line under it for the device type `name` ("": every host).
+#[uniffi::export]
+pub fn host_defaults_for(name: String) -> Vec<String> {
+    use opnterm_core::host_editor::{DEFAULTS_FOR, EVERY_HOST, defaults_for_text};
+    vec![
+        DEFAULTS_FOR.into(),
+        EVERY_HOST.into(),
+        defaults_for_text((!name.is_empty()).then_some(name.as_str())),
+    ]
+}
+
 /// The sections of Host defaults and the host-editor rows in each, from the
 /// shared model (`opnterm_core::settings_nav::host_defaults_sections`).
 #[uniffi::export]
@@ -808,28 +822,32 @@ pub fn host_defaults_sections() -> Vec<HostDefaultsSection> {
         .collect()
 }
 
-/// A workspace's Host defaults as the editor sections hold them: the
-/// workspace's own values, and what each inherits from the app.
+/// The device type chosen on the Host defaults page ("": every host).
+fn kind_of(kind: &str) -> Option<&str> {
+    (!kind.is_empty()).then_some(kind)
+}
+
+/// A workspace's Host defaults for `kind` (`None`: every host) as the
+/// editor sections hold them: their own values, and what each inherits.
 fn defaults_info(
     data: &opnterm_state::AppData,
     workspace_id: &str,
+    kind: Option<&str>,
 ) -> Result<(WorkspaceId, HostSettings, HostSectionsInfo), MobileError> {
     let (mut host, ws) = editor_host(data, None, workspace_id, "")?;
     let workspace = data.workspace(ws).ok_or(MobileError::NotFound)?;
-    let own = workspace.defaults.clone();
+    let own = defaults_for(&workspace.defaults, kind);
     host.settings = own.clone();
-    // With no defaults of its own, so "inherited" says what the app gives.
-    let bare = Workspace {
-        defaults: HostSettings::default(),
-        ..workspace.clone()
-    };
+    // What it says without these, for "inherited".
+    let bare = above_defaults(workspace, kind);
     let info = sections_info(&host, &[], &bare, data.snippets(ws));
     Ok((ws, own, info))
 }
 
 /// Short names of what a workspace's defaults set, for the Settings row.
 fn defaults_summary(d: &HostSettings) -> String {
-    let set: [(&str, bool); 12] = [
+    let kinds = |k: &HostSettings| *k != HostSettings::default();
+    let set: [(&str, bool); 13] = [
         ("keepalive", d.keepalive_secs != Inheritable::Inherit),
         ("scrollback", d.scrollback != Inheritable::Inherit),
         ("font size", d.font_size != Inheritable::Inherit),
@@ -845,10 +863,13 @@ fn defaults_summary(d: &HostSettings) -> String {
             "alerts",
             d.container_alerts != Inheritable::Inherit || d.job_alerts != Inheritable::Inherit,
         ),
+        ("by device type", d.kinds.values().any(kinds)),
     ];
     let names: Vec<&str> = set.iter().filter(|(_, on)| *on).map(|(n, _)| *n).collect();
     match names.len() {
-        0 if *d == HostSettings::default() => "Nothing set, hosts use the app's defaults".into(),
+        0 if defaults_for(d, None) == HostSettings::default() => {
+            "Nothing set, hosts use the app's defaults".into()
+        }
         0 => "Set".into(),
         1..=3 => names.join(" \u{b7} "),
         n => format!("{} \u{b7} {} more", names[..2].join(" \u{b7} "), n - 2),
@@ -858,19 +879,45 @@ fn defaults_summary(d: &HostSettings) -> String {
 #[uniffi::export]
 impl Core {
     /// Host defaults of `workspace_id` as the host editor's sections hold
-    /// them: `own` is the workspace's value, `inherited` what the app gives.
+    /// them, for the device type `kind` ("": every host): `own` is the
+    /// value set there, `inherited` what it is without.
     pub fn workspace_defaults(
         &self,
         workspace_id: String,
+        kind: String,
     ) -> Result<HostSectionsInfo, MobileError> {
         let data = self.data();
-        defaults_info(&data, &workspace_id).map(|(_, _, info)| info)
+        defaults_info(&data, &workspace_id, kind_of(&kind)).map(|(_, _, info)| info)
     }
 
     /// One line for the Settings row: what the defaults set.
     pub fn workspace_defaults_summary(&self, workspace_id: String) -> Result<String, MobileError> {
         let data = self.data();
-        defaults_info(&data, &workspace_id).map(|(_, own, _)| defaults_summary(&own))
+        let ws = WorkspaceId(parse_id(&workspace_id)?);
+        data.snapshot(ws).ok_or(MobileError::Locked)?;
+        let workspace = data.workspace(ws).ok_or(MobileError::NotFound)?;
+        Ok(defaults_summary(&workspace.defaults))
+    }
+
+    /// The device types the Host defaults page offers after "Every host".
+    pub fn workspace_default_kinds(
+        &self,
+        workspace_id: String,
+    ) -> Result<Vec<ProfileChoice>, MobileError> {
+        let data = self.data();
+        let ws = WorkspaceId(parse_id(&workspace_id)?);
+        let workspace = data.workspace(ws).ok_or(MobileError::NotFound)?;
+        let known = self
+            .device_profiles()
+            .into_iter()
+            .filter(|p| p.id != "auto")
+            .map(|p| (p.id, p.name));
+        Ok(
+            opnterm_core::host_editor::kind_choices(known, &workspace.defaults)
+                .into_iter()
+                .map(|(id, name)| ProfileChoice { id, name })
+                .collect(),
+        )
     }
 
     /// Saves Host defaults. Nothing is written when nothing changed.
@@ -878,10 +925,12 @@ impl Core {
     pub fn save_workspace_defaults(
         &self,
         workspace_id: String,
+        kind: String,
         input: HostSectionsInput,
     ) -> Result<bool, MobileError> {
         let mut data = self.data();
-        let (ws, own, _) = defaults_info(&data, &workspace_id)?;
+        let kind = kind_of(&kind);
+        let (ws, own, _) = defaults_info(&data, &workspace_id, kind)?;
         let mut next = own.clone();
         apply_sections(&mut next, &input, Protocol::Ssh)?;
         // Defaults hold no forwards of their own.
@@ -890,6 +939,8 @@ impl Core {
         if next == own {
             return Ok(false);
         }
+        let now = data.workspace(ws).ok_or(MobileError::NotFound)?;
+        let next = with_defaults_for(&now.defaults, kind, next);
         data.save_workspace_defaults(ws, &next)?;
         Ok(true)
     }
@@ -1221,6 +1272,7 @@ mod parity {
         let src = |s: Source| match s {
             Source::Host => "host",
             Source::Folder(_) => "folder",
+            Source::Kind => "kind",
             Source::Workspace => "workspace",
             Source::App => "app",
         };

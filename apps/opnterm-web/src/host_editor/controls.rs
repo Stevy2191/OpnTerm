@@ -7,7 +7,7 @@
 //! A setting is a `RwSignal<String>` holding "inherit" or the choice made;
 //! a [`Choice`] says how to read what it resolves to above.
 
-use super::Kind;
+use super::{Form, Kind};
 use crate::app::Ctx;
 use leptos::prelude::*;
 use opnterm_web_core::core::inherit::{EffectiveSettings, Source};
@@ -28,10 +28,12 @@ pub(crate) struct Env {
 }
 
 impl Env {
-    pub fn new(ctx: Ctx, kind: Kind, layer: Signal<Layer>) -> Self {
+    pub fn new(ctx: Ctx, kind: Kind, layer: Signal<Layer>, form: Form) -> Self {
         let above = Memo::new(move |_| {
             let at = layer.get();
-            ctx.with_ws_tracked(|w| (effective_above(w, at), w.folders.clone()))
+            // The type chosen in the form decides whose defaults count.
+            let device = form.device_setting();
+            ctx.with_ws_tracked(|w| (effective_above(w, at, &device), w.folders.clone()))
         });
         Env { ctx, kind, above }
     }

@@ -4,8 +4,8 @@
 use opnterm_core::export::Selection;
 use opnterm_core::ids::{CredentialId, FolderId, HostId, WorkspaceId};
 use opnterm_core::model::{
-    Credential, CredentialChoice, CredentialKind, Folder, Host, HostSettings, Inheritable,
-    Protocol, SortMode, Workspace, WorkspaceKind,
+    Credential, CredentialChoice, CredentialKind, DeviceProfile, Folder, Host, HostSettings,
+    Inheritable, Protocol, SortMode, Workspace, WorkspaceKind,
 };
 use opnterm_core::moving::plan_move;
 use opnterm_core::order::OrderKey;
@@ -135,6 +135,37 @@ fn a_credential_inherited_from_what_stays_goes_with_the_host() {
         p.bundle.hosts[0].settings.credential,
         CredentialChoice::Inherit
     );
+}
+
+#[test]
+fn a_credential_from_the_device_types_defaults_goes_with_the_host() {
+    let mut w = ws();
+    let c = cred(&w);
+    let f = folder(&w, "Switches", None);
+    let mut h = host(&w, "sw1", Some(f.id));
+    h.settings.device_profile = Inheritable::Value(DeviceProfile::Named("cisco-ios".into()));
+    let kind = HostSettings {
+        credential: CredentialChoice::Saved(c.id),
+        ..HostSettings::default()
+    };
+    w.defaults.kinds.insert("cisco-ios".into(), kind);
+    let snap = WorkspaceSnapshot {
+        folders: vec![f.clone()],
+        hosts: vec![h.clone(), host(&w, "sw2", Some(f.id))],
+        credentials: vec![c.clone()],
+        ..Default::default()
+    };
+    let sel = Selection {
+        folders: vec![f.id],
+        hosts: vec![],
+    };
+    let p = plan_move(&w, &snap, &sel).unwrap();
+    let of = |name: &str| {
+        let h = p.bundle.hosts.iter().find(|h| h.name == name).unwrap();
+        h.settings.credential.clone()
+    };
+    assert_eq!(of("sw1"), CredentialChoice::Saved(c.id));
+    assert_eq!(of("sw2"), CredentialChoice::Inherit);
 }
 
 #[test]

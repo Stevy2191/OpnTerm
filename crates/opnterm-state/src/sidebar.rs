@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use opnterm_core::about::host_matches;
 use opnterm_core::ids::{AccountId, FolderId, HostId, WorkspaceId};
-use opnterm_core::inherit::folder_chain;
+use opnterm_core::inherit::{folder_chain, layers};
 use opnterm_core::model::{
-    CredentialChoice, Folder, Host, HostSettings, Protocol, SortMode, Workspace, WorkspaceKind,
+    CredentialChoice, Folder, Host, Protocol, SortMode, Workspace, WorkspaceKind,
 };
 use opnterm_core::order::{NodeRef, OrderKey, sorted_children};
 use opnterm_core::repo::WorkspaceSnapshot;
@@ -390,11 +390,9 @@ pub fn host_address_line(h: &Host, snap: &WorkspaceSnapshot, workspace: &Workspa
         return h.settings.serial_device.text();
     }
     let chain = folder_chain(&snap.folders, h.folder);
-    let layers = std::iter::once(&h.settings)
-        .chain(chain.iter().map(|f| &f.defaults))
-        .chain(std::iter::once(&workspace.defaults));
-    let user = layers
-        .map(|s: &HostSettings| &s.credential)
+    let user = layers(h, &chain, &workspace.defaults)
+        .into_iter()
+        .map(|(s, _)| &s.credential)
         .find(|c| !matches!(c, CredentialChoice::Inherit))
         .and_then(|c| match c {
             CredentialChoice::Own(c) => Some(c.username.clone()),

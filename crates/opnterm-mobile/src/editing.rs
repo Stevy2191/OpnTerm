@@ -9,7 +9,7 @@ use opnterm_core::host_editor::{
     RowId, Section, Target, applies, back_text, from_text, rows, section_rows,
 };
 use opnterm_core::ids::{CredentialId, FolderId, HostId, WorkspaceId};
-use opnterm_core::inherit::{Source, folder_chain, resolve, sudo_password_source};
+use opnterm_core::inherit::{Source, folder_chain, sudo_password_source};
 use opnterm_core::model::{
     Credential, CredentialChoice, CredentialKind, Folder, Host, HostSettings, Inheritable, Protocol,
 };
@@ -320,9 +320,8 @@ fn shared(
     let w = data.workspace(ws).ok_or(MobileError::NotFound)?;
     let host = crate::host_sections::bare_host(ws, parent, settings.clone());
     let info = sections_info(&host, &snap.folders, w, data.snippets(ws));
-    let bare = crate::host_sections::bare_host(ws, parent, HostSettings::default());
     let chain = folder_chain(&snap.folders, parent);
-    let above = resolve(&bare, &chain, w, &snap.credentials);
+    let above = opnterm_core::inherit::above(&host, &chain, w, &snap.credentials);
     let from = |s: &Source| from_text(s, &snap.folders);
     let jump_name = |id: HostId| {
         snap.hosts

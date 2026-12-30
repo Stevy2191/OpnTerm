@@ -302,6 +302,10 @@ pub(crate) fn CredentialsPage() -> impl IntoView {
                                         </button>
                                     }
                                     .into_any(),
+                                    DefaultFor::Kind => {
+                                        view! { <span class="chip-btn static">{format!("{n} device type")}</span> }
+                                            .into_any()
+                                    }
                                     DefaultFor::Workspace => {
                                         view! { <span class="chip-btn static">{format!("{n} workspace")}</span> }
                                             .into_any()

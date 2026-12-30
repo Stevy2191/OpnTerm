@@ -63,7 +63,11 @@ fn atomic_path(kind: &str, path: &[String]) -> bool {
         "credential" => path.len() == 1 && path[0] == "kind",
         "host" => path.len() == 2 && path[0] == "settings" && settings_field(&path[1..]),
         "folder" => path.len() == 2 && path[0] == "defaults" && settings_field(&path[1..]),
-        "workspace_defaults" => settings_field(path),
+        // Its own, and those for one device type (`kinds`, by type).
+        "workspace_defaults" => {
+            settings_field(path)
+                || (path.len() == 3 && path[0] == "kinds" && settings_field(&path[2..]))
+        }
         // A peer's key, endpoint and allowed addresses belong together: two
         // devices' edits are never mixed into a peer neither of them set.
         "network" => path.len() == 1 && path[0] == "peer",
@@ -641,6 +645,23 @@ mod tests {
             json!({"credential": {"a": 1, "b": 2}}),
         );
         assert!(matches!(merge(Some(&b), &l, &r), Merged::Clash { .. }));
+        // The defaults for one device type: a credential is taken whole
+        // there too, and two types changed at once both stand.
+        let p = |v: Value| json!({ "kinds": v });
+        let k = "workspace_defaults";
+        let b = env(k, 1, p(json!({"linux": {"credential": {"a": 1, "b": 1}}})));
+        let l = env(k, 2, p(json!({"linux": {"credential": {"a": 2, "b": 1}}})));
+        let r = env(k, 3, p(json!({"linux": {"credential": {"a": 1, "b": 2}}})));
+        assert!(matches!(merge(Some(&b), &l, &r), Merged::Clash { .. }));
+        let b = env(k, 1, p(json!({"linux": {"tmux": 1}, "junos": {"tmux": 1}})));
+        let l = env(k, 2, p(json!({"linux": {"tmux": 2}, "junos": {"tmux": 1}})));
+        let r = env(k, 3, p(json!({"linux": {"tmux": 1}, "junos": {"tmux": 3}})));
+        let m = merge(Some(&b), &l, &r);
+        assert!(matches!(m, Merged::Clean(_)));
+        assert_eq!(
+            payload(&m),
+            &p(json!({"linux": {"tmux": 2}, "junos": {"tmux": 3}}))
+        );
     }
 
     #[test]

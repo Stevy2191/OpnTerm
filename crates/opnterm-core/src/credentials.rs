@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use crate::ids::{CredentialId, FolderId, HostId, WorkspaceId};
-use crate::inherit::{Source, folder_chain};
+use crate::inherit::{Source, folder_chain, layers};
 use crate::model::{Credential, CredentialChoice, CredentialKind, Host, Workspace};
 use crate::repo::WorkspaceSnapshot;
 use crate::secret::Secret;
@@ -38,25 +38,19 @@ pub fn agent_name(socket: &std::path::Path) -> Option<&'static str> {
 }
 
 /// The settings layer whose credential choice wins for `host`: the host,
-/// its folders (nearest first), then the workspace. `None` means app
+/// its folders (nearest first), the defaults for its device type, then the
+/// workspace. `None` means app
 /// default (ask every time).
 pub fn winning_credential<'a>(
     host: &'a Host,
     snap: &'a WorkspaceSnapshot,
     ws: &'a Workspace,
 ) -> Option<(Source, &'a CredentialChoice)> {
-    if !matches!(host.settings.credential, CredentialChoice::Inherit) {
-        return Some((Source::Host, &host.settings.credential));
-    }
-    for f in folder_chain(&snap.folders, host.folder) {
-        if !matches!(f.defaults.credential, CredentialChoice::Inherit) {
-            return Some((Source::Folder(f.id), &f.defaults.credential));
-        }
-    }
-    if !matches!(ws.defaults.credential, CredentialChoice::Inherit) {
-        return Some((Source::Workspace, &ws.defaults.credential));
-    }
-    None
+    let chain = folder_chain(&snap.folders, host.folder);
+    layers(host, &chain, &ws.defaults)
+        .into_iter()
+        .map(|(s, source)| (source, &s.credential))
+        .find(|(_, c)| !matches!(c, CredentialChoice::Inherit))
 }
 
 /// Username to prefill when connecting asks for credentials: the winning
@@ -86,6 +80,9 @@ pub struct CredentialUsage {
     /// Hosts that get it from the workspace defaults, if it is the
     /// workspace default.
     pub workspace_hosts: Option<usize>,
+    /// Hosts that get it from the defaults for their device type, if it is
+    /// the default of one.
+    pub kind_hosts: Option<usize>,
 }
 
 impl CredentialUsage {
@@ -93,10 +90,14 @@ impl CredentialUsage {
         self.folders.iter().map(|(_, _, n)| n).sum::<usize>()
             + self.direct_hosts
             + self.workspace_hosts.unwrap_or(0)
+            + self.kind_hosts.unwrap_or(0)
     }
 
     pub fn is_used(&self) -> bool {
-        !self.folders.is_empty() || self.direct_hosts > 0 || self.workspace_hosts.is_some()
+        !self.folders.is_empty()
+            || self.direct_hosts > 0
+            || self.workspace_hosts.is_some()
+            || self.kind_hosts.is_some()
     }
 }
 
@@ -115,6 +116,12 @@ pub fn credential_usage(
             .collect(),
         direct_hosts: 0,
         workspace_hosts: is_it(&ws.defaults.credential).then_some(0),
+        kind_hosts: ws
+            .defaults
+            .kinds
+            .values()
+            .any(|k| is_it(&k.credential))
+            .then_some(0),
     };
     for h in &snap.hosts {
         match winning_credential(h, snap, ws) {
@@ -122,6 +129,11 @@ pub fn credential_usage(
             Some((Source::Folder(fid), c)) if is_it(c) => {
                 if let Some(entry) = usage.folders.iter_mut().find(|(f, _, _)| *f == fid) {
                     entry.2 += 1;
+                }
+            }
+            Some((Source::Kind, c)) if is_it(c) => {
+                if let Some(n) = &mut usage.kind_hosts {
+                    *n += 1;
                 }
             }
             Some((Source::Workspace, c)) if is_it(c) => {
@@ -156,6 +168,9 @@ pub fn used_by_label(u: &CredentialUsage) -> String {
         .collect();
     if let Some(n) = u.workspace_hosts {
         parts.push(format!("Workspace default \u{2192} {}", hosts_text(n)));
+    }
+    if let Some(n) = u.kind_hosts {
+        parts.push(format!("Device type default \u{2192} {}", hosts_text(n)));
     }
     if u.direct_hosts > 0 {
         parts.push(hosts_text(u.direct_hosts));
@@ -500,6 +515,8 @@ pub struct CredentialRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DefaultFor {
     Workspace,
+    /// A device type; the name is its key.
+    Kind,
     Folder(FolderId),
 }
 
@@ -535,6 +552,12 @@ fn defaults_of(
     if is_it(&ws.defaults.credential) {
         out.push((DefaultFor::Workspace, ws.name.clone()));
     }
+    let kinds = ws.defaults.kinds.iter();
+    out.extend(
+        kinds
+            .filter(|(_, k)| is_it(&k.credential))
+            .map(|(key, _)| (DefaultFor::Kind, key.clone())),
+    );
     let mut folders: Vec<_> = snap
         .folders
         .iter()
