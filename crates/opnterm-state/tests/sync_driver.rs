@@ -6,7 +6,8 @@ use opnterm_core::ids::AccountId;
 use opnterm_core::model::WorkspaceKind;
 use opnterm_core::store::Store;
 use opnterm_state::{
-    AppData, DEBOUNCE_MS, POLL_MS, ServerStatus, StatusTone, SyncDriver, SyncStatus, sync_dot,
+    AppData, DEBOUNCE_MS, POLL_MS, ServerStatus, StatusTone, SyncDriver, SyncStatus,
+    signed_out_note, sync_dot,
 };
 use opnterm_sync::{RoundReport, SyncError};
 use opnterm_vault::create_server_vault;
@@ -152,9 +153,11 @@ fn dot_states() {
         StatusTone::Busy
     );
     assert_eq!(
-        sync_dot(Some(ServerStatus::SignedOut), None).0,
-        StatusTone::Bad
+        sync_dot(Some(ServerStatus::SignedOut), None),
+        (StatusTone::Bad, signed_out_note())
     );
+    // The hosts still show while signed out: the note says what they are.
+    assert!(signed_out_note().contains("the copy on this "));
     let e = SyncStatus::Error("Too large".into());
     assert_eq!(
         sync_dot(Some(ServerStatus::SignedIn), Some(&e)),
