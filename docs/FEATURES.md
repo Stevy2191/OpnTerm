@@ -169,9 +169,11 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   **Create snippet**. Each row shows its folder, and search matches folder names.
 - Several servers on one phone (work and home, say): link each from **Settings** > **Servers**. Each
   account's workspaces are sections of the host list, named with the server once there
-  are two. The switcher at the top of Home, Hosts and Snippets shows **All**, **This
-  phone** or one server, as the desktop's sidebar does; open sessions keep running
-  whatever is shown, and a new host or snippet goes to the shown server.
+  are two. The switcher at the top of Home shows **All**, **This phone** or one server, as
+  the desktop's sidebar does; Hosts and Snippets have the workspace in their title. Open
+  sessions keep running whatever is shown, and a new host or snippet goes to the shown
+  workspace. After linking a server, Hosts shows its workspace; an empty workspace says so
+  and offers the ones that have hosts.
 - **Hosts on Android** (#103): the top bar has the bell (the servers' alerts), Search,
   **Quick connect** (host, port, user, password or key; **Save to my hosts** keeps it,
   otherwise nothing is saved), **+** and **⋮**: **Select hosts** (connect, edit
@@ -239,7 +241,9 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   terminals of those hosts (empty: every host), on the desktop, the web page and the
   phone. On the phone, a host's editor lists its snippets and makes a new one for it.
 - **Files open in** (a host's About; Files on the phone): the folder Files shows first
-  on that host, e.g. `/var/log` or `~/logs`. Empty: the home folder.
+  on that host, e.g. `/var/log` or `~/logs`. Empty: the home folder. On the phone, Back
+  returns to the folder before and leaves Files from the first one (the up arrow goes to
+  the parent), and **⋮** > **Show hidden files** lists names starting with a dot.
 - **Jump hosts:** after the first (Connect through), more can follow in order (up to
   three in all), each connecting through the one before.
 - **One editor for hosts and folders** (desktop, web page and Android): the basics come
@@ -336,6 +340,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 **Host stats**
 - An SSH terminal shows its host's CPU, memory and root disk ("CPU 12%  MEM 41%  Disk / 62%"):
   in the status bar on the desktop and the web page, under the host's name on the phone.
+  A Mac shows only the disk (its Data volume, where the files are).
 - Read every 3 seconds, only for the terminal in front, with one light read-only command on
   the terminal's own connection (no second sign-in), or through the server for a session the
   server runs. These reads don't count as using a server session, so it still ends when idle.
@@ -374,7 +379,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   host key is unknown or changed, shows "Sign in needed" or "Host key changed", and
   OpnTerm stops trying it until its credentials change, so a wrong saved password
   can't lock the account.
-- Metrics need a Linux (Unix) shell over SSH. Switches and routers whose SSH opens a
+- Metrics need a Linux host with a shell over SSH. A Mac or BSD host is shown as up/down
+  only for now, and says so. Switches and routers whose SSH opens a
   vendor command line (or that refuse to run a command, time out, or need legacy SSH
   algorithms) are detected automatically after one sign-in and shown as up/down only:
   "Online" or "Down", no metrics, never in Needs attention. Hover the badge or name to

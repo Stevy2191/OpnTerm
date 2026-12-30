@@ -106,6 +106,16 @@ data class HostFilter(
     val count: Int get() = tags.size + protocols.size + status.size + (if (pinned) 1 else 0)
 }
 
+/** A workspace that has hosts, and how many. */
+data class WorkspaceHosts(val id: String, val label: String, val count: Int)
+
+/** The workspaces with hosts other than `shown`, most hosts first. */
+fun otherWorkspaces(hosts: List<HostInfo>, shown: String?, label: (HostInfo) -> String): List<WorkspaceHosts> =
+    hosts.filter { it.workspaceId != shown }
+        .groupBy { it.workspaceId }
+        .map { (id, list) -> WorkspaceHosts(id, label(list.first()), list.size) }
+        .sortedByDescending { it.count }
+
 /** "up", "down", "attention", or null when no server checks it. */
 fun statusOf(h: HostInfo, statuses: Map<String, String>): String? = statuses[h.id]
 

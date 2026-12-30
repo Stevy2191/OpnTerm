@@ -84,11 +84,8 @@ private const val EMPTY_HINT =
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SnippetsScreen(state: AppState) {
-    val all by state.snippets.collectAsStateWithLifecycle()
-    val scope by state.scope.collectAsStateWithLifecycle()
+    val snippets by state.snippets.collectAsStateWithLifecycle()
     val servers by state.servers.collectAsStateWithLifecycle()
-    // The switcher's choice (All, This phone, a server).
-    val snippets = all.filter { state.inScope(scope, it.workspaceId, it.synced, servers) }
     val error by state.error.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf(state.takeSnippetQuery()) }
     // Saveable (the id, not the record), so an open editor survives Android
@@ -124,7 +121,6 @@ fun SnippetsScreen(state: AppState) {
                     IconButton(onClick = { state.go(Screen.Tools) }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                 },
                 actions = {
-                    ScopeSwitch(state)
                     if (!scheduled) {
                         Box {
                             IconButton(onClick = { sorting = true }) { Icon(Icons.AutoMirrored.Filled.Sort, "Sort") }

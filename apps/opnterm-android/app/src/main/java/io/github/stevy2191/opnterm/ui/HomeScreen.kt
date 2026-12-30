@@ -144,7 +144,7 @@ private fun TabLabel(label: String) {
 
 /**
  * What is shown, once a server is linked: All, This phone, or one server
- * (Home's pins, Hosts and Snippets). Open sessions keep running.
+ * (Home only: Hosts and Snippets have the workspace in their title). Open sessions keep running.
  */
 @Composable
 fun ScopeSwitch(state: AppState) {

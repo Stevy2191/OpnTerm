@@ -453,7 +453,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * What Home, Hosts and Snippets show: "all", "local" (this phone's own)
+     * What Home shows: "all", "local" (this phone's own)
      * or a linked server's account id. Sessions keep running whatever is
      * shown.
      */
@@ -482,7 +482,16 @@ class AppState(app: Application) : AndroidViewModel(app) {
     private val _workspacePick = MutableStateFlow(uiPrefs.getString(KEY_WORKSPACE, "") ?: "")
     val workspacePick: StateFlow<String> = _workspacePick.asStateFlow()
 
+    /**
+     * Shows a workspace. The switcher lists every one, so picking one that
+     * what Home shows leaves out makes Home show everything again.
+     */
     fun setWorkspacePick(id: String?) {
+        if (id != null && _scope.value != SCOPE_ALL &&
+            workspaceGroups(_scope.value, _servers.value, _workspaces.value).none { g -> g.workspaces.any { it.id == id } }
+        ) {
+            setScope(SCOPE_ALL)
+        }
         uiPrefs.edit().putString(KEY_WORKSPACE, id ?: "").apply()
         _workspacePick.value = id ?: ""
     }
@@ -549,6 +558,15 @@ class AppState(app: Application) : AndroidViewModel(app) {
     fun setSnippetSort(sort: String) {
         uiPrefs.edit().putString(KEY_SNIPPET_SORT, sort).apply()
         _snippetSort.value = sort
+    }
+
+    /** Whether Files lists hidden files (names starting with a dot); off until turned on. */
+    private val _showHidden = MutableStateFlow(uiPrefs.getBoolean(KEY_SHOW_HIDDEN, false))
+    val showHidden: StateFlow<Boolean> = _showHidden.asStateFlow()
+
+    fun setShowHidden(on: Boolean) {
+        uiPrefs.edit().putBoolean(KEY_SHOW_HIDDEN, on).apply()
+        _showHidden.value = on
     }
 
     fun setHostSort(sort: String) {
@@ -1148,7 +1166,9 @@ class AppState(app: Application) : AndroidViewModel(app) {
 
     private fun linked(step: LinkStep, done: (Boolean) -> Unit) {
         val ok = step is LinkStep.Done
-        if (ok) {
+        if (step is LinkStep.Done) {
+            // Its hosts are what the person linked it for: show them.
+            setWorkspacePick(step.workspaceId)
             reloadHosts()
             syncNow()
         }
@@ -1723,6 +1743,7 @@ class AppState(app: Application) : AndroidViewModel(app) {
         private const val KEY_PINNED = "pinned_hosts"
         private const val KEY_ROW_PARTS = "host_row_parts"
         private const val KEY_HOST_SORT = "host_sort"
+        private const val KEY_SHOW_HIDDEN = "files_show_hidden"
         private const val KEY_SNIPPET_SORT = "snippet_sort"
         private const val KEY_LAST_CONNECTED = "host_last_connected"
 

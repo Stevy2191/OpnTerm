@@ -166,6 +166,14 @@ class EndToEndTest {
         waitForText("Files")
     }
 
+    /** The phone's own Back, not a button of the app. */
+    private fun systemBack() {
+        rule.waitForIdle()
+        InstrumentationRegistry.getInstrumentation().uiAutomation
+            .performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        rule.waitForIdle()
+    }
+
     private fun waitForText(text: String, timeoutMs: Long = 30_000, substring: Boolean = false) =
         waitFor(timeoutMs) {
             try {
@@ -286,11 +294,31 @@ class EndToEndTest {
         rule.onNodeWithContentDescription("Keys, snippets and history").performClick()
 
         // Files, from the session menu, lists the home folder.
-        session.sendText("mkdir -p ~/phone-files-test\n")
+        session.sendText("mkdir -p ~/phone-files-test/inside-test ~/.phone-hidden-test\n")
         openSessionMenu()
         rule.onNodeWithText("Files").performClick()
         waitForText("phone-files-test")
         shot("3b-files")
+        // Hidden files (every home has some) are listed only once asked for.
+        assertTrue(rule.onAllNodes(hasText(".phone-hidden-test")).fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithContentDescription("More").performClick()
+        rule.onNodeWithText("Show hidden files").performClick()
+        waitForText(".phone-hidden-test")
+        shot("3c-files-hidden")
+        rule.onNodeWithContentDescription("More").performClick()
+        rule.onNodeWithText("Show hidden files").performClick()
+        waitFor { rule.onAllNodes(hasText(".phone-hidden-test")).fetchSemanticsNodes().isEmpty() }
+        // The phone's Back returns to the folder before.
+        rule.onNodeWithText("phone-files-test").performClick()
+        waitForText("inside-test")
+        systemBack()
+        waitForText("phone-files-test")
+        // From the folder Files opened in, it leaves for the terminal.
+        systemBack()
+        waitFor { rule.onAllNodes(hasText("MAIN")).fetchSemanticsNodes().isNotEmpty() }
+        openSessionMenu()
+        rule.onNodeWithText("Files").performClick()
+        waitForText("phone-files-test")
         rule.onNodeWithContentDescription("Back").performClick()
         waitFor { rule.onAllNodes(hasText("phone-files-test")).fetchSemanticsNodes().isEmpty() }
 
@@ -402,7 +430,7 @@ class EndToEndTest {
         // Credentials (Settings): the list, a new password credential, its
         // page, a copy of it, then a generated key and the install picker.
         rule.onNodeWithText("Credentials").performScrollTo().performClick()
-        waitForText("Synced to all your devices, encrypted. Your server can read them to connect for you.")
+        waitForText("Kept on this phone only, encrypted. Nothing here is synced.")
         shot("6a-credentials-empty")
         rule.onNodeWithContentDescription("New credential").performClick()
         enter("Name", "Deploy")
@@ -419,7 +447,7 @@ class EndToEndTest {
         rule.onNodeWithText("Duplicate").performClick()
         waitForText("Deploy copy")
         rule.onNodeWithContentDescription("Back").performClick()
-        waitForText("Synced to all your devices, encrypted. Your server can read them to connect for you.")
+        waitForText("Kept on this phone only, encrypted. Nothing here is synced.")
         // The filter chips narrow the list.
         rule.onNodeWithText("Keys").performClick()
         waitForText("No credentials here.")

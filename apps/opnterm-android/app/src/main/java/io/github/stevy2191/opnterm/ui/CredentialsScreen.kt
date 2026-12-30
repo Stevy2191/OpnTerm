@@ -98,6 +98,7 @@ internal fun kindLine(kind: String) = when (kind) {
 @Composable
 fun CredentialsScreen(state: AppState) {
     val ws = shownWorkspaceNow(state)
+    val workspaces by state.workspaces.collectAsStateWithLifecycle()
     val creds by state.credentials.collectAsStateWithLifecycle()
     var filter by rememberSaveable { mutableStateOf(CredentialListFilter.ALL) }
     var adding by remember { mutableStateOf(false) }
@@ -114,6 +115,7 @@ fun CredentialsScreen(state: AppState) {
     CredentialsListContent(
         rows = rows,
         any = creds.isNotEmpty(),
+        synced = workspaces.firstOrNull { it.id == ws }?.server != null,
         filter = filter,
         onFilter = { filter = it },
         onBack = { state.go(Screen.Settings) },
@@ -131,6 +133,7 @@ fun CredentialsScreen(state: AppState) {
 fun CredentialsListContent(
     rows: List<CredentialRowInfo>,
     any: Boolean,
+    synced: Boolean,
     filter: CredentialListFilter,
     onFilter: (CredentialListFilter) -> Unit,
     onBack: () -> Unit,
@@ -181,7 +184,11 @@ fun CredentialsListContent(
             }
             item {
                 Text(
-                    "Synced to all your devices, encrypted. Your server can read them to connect for you.",
+                    if (synced) {
+                        "Synced to all your devices, encrypted. Your server can read them to connect for you."
+                    } else {
+                        "Kept on this phone only, encrypted. Nothing here is synced."
+                    },
                     modifier = Modifier.fillMaxWidth().padding(16.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

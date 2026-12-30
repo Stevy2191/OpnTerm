@@ -158,9 +158,8 @@ fun HostsScreen(state: AppState) {
     // which looks across all of them.
     val shownWs = shownWorkspaceNow(state)
     val oneWs = shownWs != null && query.isBlank()
-    val inScope = hosts.filter { h ->
-        state.inScope(scope, h.workspaceId, h.synced, servers) && (!oneWs || h.workspaceId == shownWs)
-    }
+    val inScope = hosts.filter { h -> !oneWs || h.workspaceId == shownWs }
+    val workspaces by state.workspaces.collectAsStateWithLifecycle()
     val several = inScope.map { it.workspaceId }.distinct().size > 1
     val rows = buildHostRows(
         inScope, folders, query, filter, sort, pinned, statuses, lastConnected, collapsed,
@@ -207,7 +206,6 @@ fun HostsScreen(state: AppState) {
                         if (reordering) IconButton(onClick = { reordering = false }) { Icon(Icons.Filled.Check, "Done reordering") }
                     },
                     actions = {
-                        ScopeSwitch(state)
                         if (cards.isNotEmpty()) {
                             IconButton(onClick = { showAlerts = true }) {
                                 BadgedBox(badge = { if (alerts.isNotEmpty()) Badge { Text("${alerts.size}") } }) {
@@ -290,6 +288,15 @@ fun HostsScreen(state: AppState) {
                             Text("New host")
                         }
                     }
+                }
+            } else if (rows.isEmpty() && query.isBlank() && !filter.active) {
+                item {
+                    EmptyWorkspace(
+                        name = workspaces.firstOrNull { it.id == shownWs }?.name,
+                        others = otherWorkspaces(hosts, shownWs) { AppState.workspaceLabel(it.workspace, it.workspaceId, servers) },
+                        onShow = { state.setWorkspacePick(it) },
+                        onNew = { adding = true },
+                    )
                 }
             } else if (rows.isEmpty()) {
                 item {
@@ -448,6 +455,31 @@ fun HostsScreen(state: AppState) {
         }
     }
     if (quick) QuickConnectSheet(state) { quick = false }
+}
+
+/** The shown workspace has no hosts: says so, and offers those that have some. */
+@Composable
+private fun EmptyWorkspace(name: String?, others: List<WorkspaceHosts>, onShow: (String) -> Unit, onNew: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            if (name == null) "No hosts here yet" else "No hosts in $name yet",
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        if (others.isNotEmpty()) {
+            Text("Your hosts are in another workspace:", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            for (w in others) {
+                Button(onClick = { onShow(w.id) }) {
+                    Text("Show ${w.label} (${w.count})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        TextButton(onClick = onNew) { Text("New host") }
+    }
 }
 
 /** Filter by tag, protocol, the server's status and pinned. */

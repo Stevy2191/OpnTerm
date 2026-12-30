@@ -61,11 +61,11 @@ fun shownWorkspaceNow(state: AppState): String? {
 @Composable
 fun WorkspaceTitle(state: AppState, title: String) {
     val servers by state.servers.collectAsStateWithLifecycle()
-    val scope by state.scope.collectAsStateWithLifecycle()
     val workspaces by state.workspaces.collectAsStateWithLifecycle()
     val shown = shownWorkspaceNow(state)
-    val menu = remember(scope, servers, workspaces) {
-        workspaceMenu(state.workspaceGroups(scope, servers, workspaces).flatMap { it.workspaces })
+    // Every workspace, whatever Home shows: this is the screen's only picker.
+    val menu = remember(servers, workspaces) {
+        workspaceMenu(state.workspaceGroups(AppState.SCOPE_ALL, servers, workspaces).flatMap { it.workspaces })
     }
     val name = workspaces.firstOrNull { it.id == shown }?.name
     if (name == null) {
@@ -78,7 +78,8 @@ fun WorkspaceTitle(state: AppState, title: String) {
             Modifier.clickable { open = true }.testTag("workspace"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.widthIn(max = 200.dp)) {
+            // Takes what the arrow leaves, so a long name never pushes it out.
+            Column(Modifier.weight(1f, fill = false).widthIn(max = 200.dp)) {
                 Text(title, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -93,7 +94,7 @@ fun WorkspaceTitle(state: AppState, title: String) {
                     }
                     WorkspaceMenuKind.MANAGE -> DropdownMenuItem(text = { Text(entry.label) }, onClick = { open = false; state.go(Screen.Servers) })
                     else -> DropdownMenuItem(
-                        text = { Text(if (entry.kind == WorkspaceMenuKind.LOCAL) "${entry.label} \u00b7 ${workspaces.firstOrNull { it.id == entry.workspaceId }?.name ?: ""}" else entry.label) },
+                        text = { Text(if (entry.kind == WorkspaceMenuKind.LOCAL) "${entry.label} \u00b7 ${workspaces.firstOrNull { it.id == entry.workspaceId }?.name ?: ""}" else AppState.workspaceLabel(entry.label, entry.workspaceId ?: "", servers)) },
                         leadingIcon = { Mark(shown == entry.workspaceId) },
                         onClick = { open = false; state.setWorkspacePick(entry.workspaceId) },
                     )

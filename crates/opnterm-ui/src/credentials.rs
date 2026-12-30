@@ -18,7 +18,7 @@ use opnterm_core::credentials::{
     install_command, install_result,
 };
 use opnterm_core::ids::{CredentialId, HostId, WorkspaceId};
-use opnterm_core::model::{Credential, CredentialChoice, CredentialKind, Protocol};
+use opnterm_core::model::{Credential, CredentialChoice, CredentialKind, Protocol, WorkspaceKind};
 use opnterm_core::secret::Secret;
 use opnterm_ssh::agent::detect_agent_sockets;
 use opnterm_ssh::keys::{KeyType, generate_key, key_info};
@@ -333,6 +333,16 @@ fn kind_line(k: &CredentialKind) -> &'static str {
     }
 }
 
+/// Where a workspace's credentials are kept: a local one never syncs.
+fn sync_line(kind: &WorkspaceKind) -> &'static str {
+    match kind {
+        WorkspaceKind::Local => "Kept on this computer only, encrypted. Nothing here is synced.",
+        WorkspaceKind::Server { .. } => {
+            "Synced to all your devices, encrypted. Your server can read them to connect for you."
+        }
+    }
+}
+
 fn badge(kind: &CredentialKind, size: f32, radius: f32, theme: &Theme) -> gpui::Div {
     div()
         .flex()
@@ -527,7 +537,7 @@ impl Render for CredentialsView {
             .child(self.search.clone())
             .child(chips)
             .child(list)
-            .child(help("Synced to all your devices, encrypted. Your server can read them to connect for you.", &theme).px(px(4.0)));
+            .child(help(sync_line(&ws.kind), &theme).px(px(4.0)));
 
         // The right pane.
         let right = div()

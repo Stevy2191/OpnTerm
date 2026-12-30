@@ -22,11 +22,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -86,10 +88,23 @@ private fun size(bytes: Long): String = when {
 }
 
 /**
+ * The folders Back returns to, after going from the folder `from` to `to`:
+ * the way here, from the folder Files opened in. Back there leaves, so
+ * returning to it by any way starts over.
+ */
+internal fun trailAfter(trail: List<String>, from: String?, to: String): List<String> = when {
+    from == null || from == to -> trail
+    trail.firstOrNull() == to -> emptyList()
+    else -> trail + from
+}
+
+/**
  * Files: the host's folders over SFTP, opened from an SSH session (its
  * questions come here as in the terminal). Tap a folder to open it, a file
  * to save it on the phone; long-press for Rename and Delete; Upload copies
- * a file from the phone into the folder shown.
+ * a file from the phone into the folder shown. The phone's Back returns to
+ * the folder before, and leaves from the one Files opened in; the up arrow
+ * goes to the parent.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -99,6 +114,9 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
     val prompts by open.prompts.collectAsStateWithLifecycle()
     var files by remember { mutableStateOf<Files?>(null) }
     var path by rememberSaveable { mutableStateOf<String?>(null) }
+    var trail by rememberSaveable { mutableStateOf(listOf<String>()) }
+    val showHidden by state.showHidden.collectAsStateWithLifecycle()
+    var more by remember { mutableStateOf(false) }
     var entries by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -115,11 +133,17 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
     var archiveError by remember { mutableStateOf<String?>(null) }
     val busy = transfer != null || working != null
     val back = { state.go(if (fromTools) Screen.Tools else Screen.Terminal(open.id)) }
+    fun openFolder(to: String) {
+        trail = trailAfter(trail, path, to)
+        path = to
+    }
     BackHandler {
-        val p = path
         when {
             selected.isNotEmpty() -> selected = emptySet()
-            p != null && p != "/" && !busy -> path = parentPath(p)
+            trail.isNotEmpty() && !busy -> {
+                path = trail.last()
+                trail = trail.dropLast(1)
+            }
             else -> back()
         }
     }
@@ -229,10 +253,10 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
     fun openItem(item: FileItem) {
         val f = files ?: return
         when {
-            item.folder -> path = item.path
+            item.folder -> openFolder(item.path)
             item.link -> scope.launch {
                 val folder = withContext(Dispatchers.IO) { runCatching { f.isFolder(item.path) }.getOrDefault(false) }
-                if (folder) path = item.path else { saving = item; saveTo.launch(item.name) }
+                if (folder) openFolder(item.path) else { saving = item; saveTo.launch(item.name) }
             }
             else -> { saving = item; saveTo.launch(remoteFileName(item.path)) }
         }
@@ -262,11 +286,21 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
                         }) { Icon(Icons.Filled.Archive, "Compress the selected items") }
                         IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Filled.Close, "Clear the selection") }
                     } else if (files != null && p != null) {
-                        IconButton(enabled = p != "/" && !busy, onClick = { path = parentPath(p) }) {
+                        IconButton(enabled = p != "/" && !busy, onClick = { openFolder(parentPath(p)) }) {
                             Icon(Icons.Filled.ArrowUpward, "Up a folder")
                         }
                         IconButton(enabled = !busy, onClick = { newFolder = true }) { Icon(Icons.Filled.CreateNewFolder, "New folder") }
                         IconButton(enabled = !busy, onClick = { pick.launch(arrayOf("*/*")) }) { Icon(Icons.Filled.Upload, "Upload") }
+                        Box {
+                            IconButton(onClick = { more = true }) { Icon(Icons.Filled.MoreVert, "More") }
+                            DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("Show hidden files") },
+                                    leadingIcon = { if (showHidden) Icon(Icons.Filled.Check, "On") },
+                                    onClick = { more = false; state.setShowHidden(!showHidden) },
+                                )
+                            }
+                        }
                     }
                 },
             )
@@ -296,8 +330,18 @@ fun FilesScreen(state: AppState, open: OpenSession, fromTools: Boolean) {
             }
             if (loading && !busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(16.dp)) }
+            val shown = if (showHidden) entries else entries.filterNot { it.name.startsWith(".") }
             LazyColumn(Modifier.fillMaxSize().testTag("files")) {
-                items(entries, key = { it.path }) { item ->
+                if (shown.isEmpty() && !loading && error == null && files != null) {
+                    item {
+                        Text(
+                            if (entries.isEmpty()) "This folder is empty." else "Only hidden files here. Show them from the menu at the top.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                }
+                items(shown, key = { it.path }) { item ->
                     var menu by remember { mutableStateOf(false) }
                     Box {
                         ListItem(
