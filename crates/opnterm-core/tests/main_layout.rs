@@ -27,14 +27,14 @@ fn rdp_and_vnc_only_more() {
 
 #[test]
 fn drawer_closes_when_a_terminal_takes_focus() {
-    let mut d = Drawer { open: true };
+    let mut d = drawer(true);
     d.on_terminal_focus();
     assert!(!d.open);
 }
 
 #[test]
 fn hosts_icon_toggles_other_rail_items_close() {
-    let mut d = Drawer { open: false };
+    let mut d = drawer(false);
     d.on_rail(RailItem::Hosts);
     assert!(d.open);
     d.on_rail(RailItem::Hosts);
@@ -261,7 +261,7 @@ fn the_tool_strip_is_the_host_buttons_that_apply_in_the_strips_order() {
 
 #[test]
 fn opening_a_page_closes_the_drawer_however_it_was_opened() {
-    let mut d = Drawer { open: true };
+    let mut d = drawer(true);
     assert!(d.on_page(), "it was open");
     assert!(!d.open);
     // Already closed: nothing changed, and it does not come back.
@@ -272,11 +272,44 @@ fn opening_a_page_closes_the_drawer_however_it_was_opened() {
 #[test]
 fn escape_closes_the_drawer_once_nothing_in_it_needs_it() {
     // A menu, a selection or a search in the drawer goes first.
-    let mut d = Drawer { open: true };
+    let mut d = drawer(true);
     assert!(d.on_escape(true));
     assert!(d.open);
     assert!(d.on_escape(false));
     assert!(!d.open);
     // Closed: Escape is the terminal's.
     assert!(!d.on_escape(false));
+}
+
+/// A drawer that is not pinned.
+fn drawer(open: bool) -> Drawer {
+    Drawer {
+        open,
+        pinned: false,
+    }
+}
+
+#[test]
+fn a_pinned_drawer_closes_only_when_asked() {
+    let mut d = drawer(true);
+    d.toggle_pin();
+    assert!(d.pinned && d.open);
+    d.on_terminal_focus();
+    assert!(d.open);
+    assert!(!d.on_page(), "it did not close");
+    assert!(d.open);
+    d.on_rail(RailItem::Dashboard);
+    assert!(d.open);
+    assert!(d.on_escape(false));
+    assert!(d.open);
+    // Hosts and the shortcut close it and bring it back, still pinned.
+    d.on_rail(RailItem::Hosts);
+    assert!(!d.open && d.pinned);
+    d.toggle();
+    assert!(d.open && d.pinned);
+    // Unpinned, it stays for now and closes by itself again.
+    d.toggle_pin();
+    assert!(d.open && !d.pinned);
+    d.on_terminal_focus();
+    assert!(!d.open);
 }

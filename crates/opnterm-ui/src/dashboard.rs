@@ -1791,7 +1791,8 @@ impl Render for DashboardView {
         let width = if measured > 0.0 {
             measured
         } else {
-            // The host drawer covers the panes rather than narrowing them.
+            // A guess for the first frame (a pinned host drawer or the
+            // Snippets panel makes it less); then it is measured.
             let rail = opnterm_core::main_layout::RAIL;
             f32::from(window.viewport_size().width) - rail - 40.0
         };
