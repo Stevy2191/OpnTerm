@@ -3869,6 +3869,20 @@ impl Shell {
         Ok(connect_plan(host, snap, ws))
     }
 
+    /// The host `host`: saved in `workspace`, or a quick-connect one.
+    fn find_host<'a>(
+        &'a self,
+        workspace: WorkspaceId,
+        host: HostId,
+        cx: &'a App,
+    ) -> Option<&'a opnterm_core::model::Host> {
+        self.data
+            .read(cx)
+            .snapshot(workspace)
+            .and_then(|s| s.hosts.iter().find(|h| h.id == host))
+            .or_else(|| self.quick_hosts.get(&host))
+    }
+
     /// Quick connect: a terminal on `t` in `workspace`, without saving a
     /// host (File › Save Tab as Host keeps it).
     fn quick_connect(
@@ -4206,10 +4220,7 @@ impl Shell {
     /// Opens the tmux session browser for an SSH host.
     fn open_tmux(&mut self, workspace: WorkspaceId, host: HostId, cx: &mut Context<Self>) {
         let found = self
-            .data
-            .read(cx)
-            .snapshot(workspace)
-            .and_then(|s| s.hosts.iter().find(|h| h.id == host))
+            .find_host(workspace, host, cx)
             .map(|h| (h.name.clone(), h.protocol));
         let Some((name, Protocol::Ssh)) = found else {
             return;
@@ -4641,11 +4652,7 @@ impl Shell {
             into,
         } = how;
         let name = self
-            .data
-            .read(cx)
-            .snapshot(workspace)
-            .and_then(|s| s.hosts.iter().find(|h| h.id == host))
-            .or_else(|| self.quick_hosts.get(&host))
+            .find_host(workspace, host, cx)
             .map(|h| h.name.clone())?;
         let (run, name) = match run {
             Some((command, title)) => (Some(command), title),
@@ -4843,6 +4850,11 @@ impl Shell {
                 return;
             }
         }
+        // Not saved, so no rule names it: as its terminal.
+        if self.quick_hosts.contains_key(&host) {
+            self.open_files_now(workspace, host, start_at, cx);
+            return;
+        }
         // An approval rule may hold opening Files (#110).
         let item = opnterm_ui::approvals::Item::new(
             workspace,
@@ -4867,18 +4879,13 @@ impl Shell {
         start_at: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let found = self
-            .data
-            .read(cx)
-            .snapshot(workspace)
-            .and_then(|s| s.hosts.iter().find(|h| h.id == host))
-            .map(|h| {
-                (
-                    h.name.clone(),
-                    h.protocol,
-                    h.settings.about.files_path.clone(),
-                )
-            });
+        let found = self.find_host(workspace, host, cx).map(|h| {
+            (
+                h.name.clone(),
+                h.protocol,
+                h.settings.about.files_path.clone(),
+            )
+        });
         let Some((name, protocol, files_path)) = found else {
             return;
         };
