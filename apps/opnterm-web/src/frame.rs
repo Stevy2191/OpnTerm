@@ -1958,6 +1958,8 @@ pub(crate) fn TitleBar() -> impl IntoView {
 fn rail_pick(ctx: Ctx, item: RailItem, ev: &web_sys::MouseEvent) {
     let mut drawer = opnterm_web_core::core::main_layout::Drawer {
         open: ctx.side_open.get_untracked(),
+        // Pinning is on the desktop only.
+        pinned: false,
     };
     drawer.on_rail(item);
     ctx.side_open.set(drawer.open);
