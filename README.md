@@ -53,7 +53,8 @@ every option, reverse proxy setup, backups and restoring.
 1. **Set a master password** on first launch, and store the **recovery key** it shows
    somewhere safe. It's the only way back in if you forget the password.
 2. **Add a host**: click **+ New host**, enter its address, and pick SSH or Telnet. Or
-   bring hosts in with **Scan network** or **Import SSH config**.
+   bring hosts in with **Scan network**, **Import SSH config** or, from PuTTY, Termix and
+   Remote Desktop Manager, **Import…**.
 3. **Save a credential**: a password, a private key or your SSH agent. Set it on a
    folder and every host inside inherits it.
 4. **Connect**: click the host's **>_** button for a terminal, or the folder button
@@ -105,6 +106,7 @@ host once you're in.
 - An Nmap page (desktop): pick a ready-made scan, such as one UDP port, or tick options,
   see the command, and run it on this computer or an SSH host. You install nmap yourself.
 - Import and export as `.opnterm` files, encrypted when they include secrets.
+- Import hosts from PuTTY, Termix and Remote Desktop Manager.
 
 **Security**
 - Everything is in a vault locked with your master password, which locks itself when the

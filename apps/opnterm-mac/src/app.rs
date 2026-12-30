@@ -1915,6 +1915,11 @@ impl Shell {
             T::ImportSshConfig,
         ));
         v.push(action(
+            "Import hosts\u{2026}",
+            "From OpnTerm, PuTTY, Termix or Remote Desktop Manager",
+            T::Import,
+        ));
+        v.push(action(
             "Open serial console\u{2026}",
             "A USB console cable on this computer",
             T::Serial,
@@ -1996,6 +2001,7 @@ impl Shell {
             T::ImportSshConfig => self
                 .sidebar
                 .update(cx, |s, cx| s.import_ssh_config_current(cx)),
+            T::Import => self.sidebar.update(cx, |s, cx| s.import_current(cx)),
             T::Serial => self.show_serial_ports(cx),
             T::Lock => self.lock(false, cx),
             T::Quick(t) => {

@@ -646,6 +646,17 @@ pub fn plan_import(
             };
         }
     };
+    // The hosts it is listed under and connects through after the first.
+    // Some of those missing would lead elsewhere, so then all go.
+    let fix_about = |s: &mut HostSettings| {
+        let find = |id: &HostId| {
+            let kept = existing_hosts.contains(id).then_some(*id);
+            host_map.get(id).copied().or(kept)
+        };
+        s.about.parent = s.about.parent.as_ref().and_then(find);
+        let then: Option<Vec<HostId>> = s.about.then_through.iter().map(find).collect();
+        s.about.then_through = then.unwrap_or_default();
+    };
     // Likewise a network.
     let fix_network = |s: &mut HostSettings| {
         if let Inheritable::Value(Some(id)) = s.network {
@@ -661,6 +672,7 @@ pub fn plan_import(
         s.start_tunnels = false;
         s.serial_auto_open = false;
         fix_jump(s);
+        fix_about(s);
         fix_network(s);
         fix_credential(s)
     };

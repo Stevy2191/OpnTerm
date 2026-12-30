@@ -27,6 +27,8 @@ opnterm-proto = { path = "../opnterm-proto" }
 bytes.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 crc32fast = "1"
+# Remote Desktop Manager exports. It refuses DTDs, so no entity tricks.
+roxmltree = { version = "0.21", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tempfile = "3"

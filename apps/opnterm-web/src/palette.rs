@@ -29,6 +29,7 @@ enum Target {
     Settings(SettingsPage),
     NewHost,
     ImportSsh,
+    Import,
     Lock,
     /// Quick connect to the typed address.
     Quick(opnterm_web_core::core::quick::QuickTarget),
@@ -179,6 +180,12 @@ fn entries(ctx: Ctx) -> Vec<Entry<Target>> {
     ));
     v.push(page(
         Kind::Action,
+        "Import hosts\u{2026}",
+        "From OpnTerm, PuTTY, Termix or Remote Desktop Manager",
+        Target::Import,
+    ));
+    v.push(page(
+        Kind::Action,
         "Lock",
         "Lock the vault on this page",
         Target::Lock,
@@ -215,6 +222,7 @@ fn run(ctx: Ctx, t: Target) {
             folder: None,
         }),
         Target::ImportSsh => ctx.open(Dialog::ImportSsh(None)),
+        Target::Import => ctx.open(Dialog::Import(None)),
         Target::Lock => ctx.lock(),
         Target::Quick(t) => {
             let Some(ws) = ctx.workspace_id() else { return };

@@ -44,6 +44,8 @@ pub enum PaletteTarget {
     Settings,
     NewHost,
     ImportSshConfig,
+    /// An OpnTerm file, or another app's export.
+    Import,
     /// Pick a serial port and open a console on it.
     Serial,
     Lock,

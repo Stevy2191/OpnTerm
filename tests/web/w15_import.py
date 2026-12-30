@@ -42,12 +42,25 @@ Host *
     IdentityFile ~/.ssh/id_work
 """
 
+# As Termix exports hosts with their credentials.
+TERMIX = {"hosts": [
+    {"exportId": 1, "connectionType": "ssh", "name": "tx-bastion", "ip": "10.50.0.1", "port": 22,
+     "username": "ops", "password": "termix pw", "folder": "Tx lab / Edge", "authType": "password"},
+    {"exportId": 2, "connectionType": "ssh", "name": "tx-web", "ip": "10.50.0.2", "port": 2200,
+     "username": "ops", "password": "termix pw", "folder": "Tx lab / Edge", "authType": "password",
+     "jumpHosts": [{"hostId": 1}]},
+    {"exportId": 3, "connectionType": "rdp", "name": "tx-desk", "ip": "10.50.0.3", "port": 3389},
+]}
+
 downloads = os.path.join(OUT, "w15-downloads")
 shutil.rmtree(downloads, ignore_errors=True)
 os.makedirs(downloads)
 config_path = os.path.join(OUT, "w15-ssh-config")
 with open(config_path, "w") as f:
     f.write(CONFIG)
+termix_path = os.path.join(OUT, "w15-termix.json")
+with open(termix_path, "w") as f:
+    json.dump(TERMIX, f)
 
 
 def top_text(b):
@@ -277,6 +290,23 @@ with Browser(1300, 900) as b:
     b.cancel()
     b.wait("!window.__top()", "the dialog to close")
     print("6c the SSH config marks hosts that are in another workspace")
+
+    # Another app's file: Termix's export with its passwords.
+    import_file(b, termix_path)
+    b.wait("!!window.__top().querySelector('.import-counts')", "the preview of Termix's file")
+    text = top_text(b)
+    assert "2 hosts, 2 folders, 1 credential" in text, text
+    assert "From Termix." in text and "RDP (1)" in text and "delete the file" in text, text
+    assert "termix pw" not in text, text
+    b.shot("w15-7-termix.png")
+    b.save()
+    b.wait("window.__top()?.querySelector('p.ok')?.innerText.startsWith('Imported 2 hosts, 2 folders')",
+           "the import from Termix")
+    b.save()
+    b.wait("!window.__top()", "the dialog to close")
+    b.wait("[...document.querySelectorAll('.folder-name')].some(f => f.innerText.trim() == 'Tx lab')",
+           "Termix's folder")
+    print("6d Termix's export: 2 hosts in nested folders with one login, the RDP one left out")
 
     b.sync_now()
     b.assert_clean("7", expected=("401",))

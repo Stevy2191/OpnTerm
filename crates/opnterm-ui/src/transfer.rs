@@ -16,11 +16,12 @@ use gpui::{
 };
 use opnterm_core::export::{ExportError, Selection, export, read_export};
 use opnterm_core::ids::{FolderId, WorkspaceId};
+use opnterm_core::import_apps::IMPORT_FILES_TEXT;
 use opnterm_core::secret::Secret;
 use opnterm_state::{
-    AppData, DataError, ImportFlow, ImportStep, POLICIES, TRUST_HOST_KEYS_NOTE, export_options,
-    import_error_text, mismatch_warning, needs_overwrite_confirm, policy_label, preview_counts,
-    preview_notes, trust_host_keys_label,
+    AppData, DataError, ImportFlow, ImportStep, KeyCheck, POLICIES, TRUST_HOST_KEYS_NOTE,
+    export_options, import_error_text, mismatch_warning, needs_overwrite_confirm, policy_label,
+    preview_counts, preview_notes, read_key_file, trust_host_keys_label,
 };
 
 use crate::dialogs::Dismissed;
@@ -348,7 +349,18 @@ impl Render for ExportDialog {
 
 // ----- import -----
 
-/// Imports an `.opnterm` file into a workspace (or one of its folders).
+/// A private key file another app's export names (PuTTY's `.ppk` too).
+fn key_at(path: &Path) -> Option<(String, KeyCheck)> {
+    // Not a device or a pipe, which may never end.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let text = read_key_file(path).ok()?;
+    let check = crate::ssh_config_dialog::check_key_text(&text);
+    Some((text, check))
+}
+
+/// Imports an `.opnterm` file, or another app's export, into a workspace (or one of its folders).
 pub struct ImportDialog {
     data: Entity<AppData>,
     workspace: WorkspaceId,
@@ -453,7 +465,9 @@ impl ImportDialog {
             self.flow.error = Some("The workspace is locked.".into());
             return;
         };
-        self.flow.file_read(std::fs::read(path), &snap);
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.flow
+            .file_read(&name, std::fs::read(path), &snap, &key_at);
     }
 
     fn pick(&mut self, cx: &mut Context<Self>) {
@@ -563,11 +577,7 @@ impl Render for ImportDialog {
         let mut done = false;
         match &self.flow.step {
             ImportStep::PickFile => {
-                body = body.child(
-                    div()
-                        .text_color(theme.text_muted)
-                        .child("Choose an .opnterm file exported from OpnTerm."),
-                );
+                body = body.child(div().text_color(theme.text_muted).child(IMPORT_FILES_TEXT));
                 if self.use_path_field {
                     body = body.child(field("File", self.path.clone(), &theme));
                     action = "Continue".into();
@@ -596,7 +606,7 @@ impl Render for ImportDialog {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(preview_counts(p)),
                     );
-                    for n in preview_notes(p) {
+                    for n in self.flow.notes.iter().cloned().chain(preview_notes(p)) {
                         body = body.child(div().text_color(theme.text_muted).child(n));
                     }
                     if let Some(w) = mismatch_warning(p) {

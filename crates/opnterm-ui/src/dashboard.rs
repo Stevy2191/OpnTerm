@@ -1711,6 +1711,12 @@ impl DashboardView {
                         Box::new(crate::ImportSshConfigHere),
                     ))
                     .child(start(
+                        "dash-import",
+                        "Import from another app\u{2026}",
+                        crate::widgets::ButtonKind::Secondary,
+                        Box::new(crate::ImportHosts),
+                    ))
+                    .child(start(
                         "dash-discover",
                         "Scan network\u{2026}",
                         crate::widgets::ButtonKind::Secondary,

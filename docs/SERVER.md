@@ -666,7 +666,8 @@ finds their way in the other:
   host editor below).
 - **Getting hosts in** (from 0.4.2): **Import SSH config…** in a workspace's or a
   folder's menu reads an SSH config file (`~/.ssh/config`), and **Import…** an
-  OpnTerm export from the apps or a browser, in the tab; both show what they would
+  OpnTerm export from the apps or a browser, or a file from PuTTY, Termix or Remote
+  Desktop Manager ([what comes over](FEATURES.md#hosts-from-other-apps)), in the tab; both show what they would
   add first. `Include` lines are listed but not followed, and a browser can't read
   key files, so imported hosts ask for their password until a key is added under
   Credentials. From a workspace's menu an import can go into a new workspace. **Export workspace…** writes the apps' export file, with or

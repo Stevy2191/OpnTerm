@@ -155,6 +155,14 @@ pub(crate) fn getting_started(ctx: Ctx, ws: WorkspaceId) -> impl IntoView {
                 >
                     "Import SSH config\u{2026}"
                 </button>
+                <button
+                    type="button"
+                    class="secondary"
+                    id="start-import"
+                    on:click=move |_| open_in(ctx, ws, Dialog::Import(None))
+                >
+                    "Import from another app\u{2026}"
+                </button>
                 {ctx.disc.allowed().then(|| view! {
                     <button
                         type="button"
