@@ -166,11 +166,13 @@ class EndToEndTest {
         waitForText("Files")
     }
 
-    /** The phone's own Back, not a button of the app. */
+    /**
+     * The phone's own Back, not a button of the app. Given to the app
+     * directly: a real one only hides the keyboard while that is up.
+     */
     private fun systemBack() {
         rule.waitForIdle()
-        InstrumentationRegistry.getInstrumentation().uiAutomation
-            .performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
         rule.waitForIdle()
     }
 
@@ -190,7 +192,14 @@ class EndToEndTest {
         } catch (e: Throwable) {
             // What was on screen, for the CI artifact.
             runCatching { shot("failure") }
-            throw e
+            // The build's log prints only this message: say where it stopped.
+            val line = e.stackTrace.firstOrNull { it.className == EndToEndTest::class.java.name && it.methodName == "steps" }?.lineNumber
+            val texts = runCatching {
+                rule.onAllNodes(androidx.compose.ui.test.SemanticsMatcher("any") { true }).fetchSemanticsNodes()
+                    .flatMap { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() } }
+                    .joinToString(" | ") { it.text.replace("\n", " ") }.take(1_500)
+            }.getOrElse { "unknown" }
+            throw AssertionError("steps() line $line: ${e.message?.lineSequence()?.first()} On screen: $texts", e)
         }
     }
 
