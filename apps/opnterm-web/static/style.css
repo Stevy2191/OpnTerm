@@ -31,6 +31,8 @@
   --titlebar-h: 40px;
   --rail-w: 52px;
   --drawer-w: 280px;
+  /* The menu bar when it shows names. */
+  --menu-w: calc(168px * var(--z));
   --tabrow-h: 36px;
   --statusbar-h: 24px;
   --pane-gap: 6px;
@@ -227,13 +229,6 @@ button:disabled { opacity: 0.6; cursor: default; }
 /* Spacing follows the interface size, so Credentials fits beside New host
    at the smallest one (#81). */
 .side-foot .new-host { padding: calc(7px * var(--z)) calc(14px * var(--z)); font-weight: 500; white-space: nowrap; }
-.side-foot .ghost { white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.side-foot .settings { flex: none; }
-.side-foot .ghost {
-  background: transparent; border: 0; color: var(--muted); padding: calc(7px * var(--z)) calc(8px * var(--z));
-}
-.side-foot .ghost:hover, .side-foot .ghost.current { color: var(--text); }
-.side-foot .settings .ico { width: calc(18px * var(--z)); height: calc(18px * var(--z)); }
 
 /* The title bar and its tabs. */
 .titlebar {
@@ -279,13 +274,10 @@ button:disabled { opacity: 0.6; cursor: default; }
 }
 .titlebar-btn:hover, .titlebar-btn.on { color: var(--text); }
 .snippets-toggle { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-/* The Server button (#76): a small stacked-boxes mark, and the running count. */
+/* The Server button (#76), with the running count (a phone's title bar; a
+   wider window has it in the menu). */
 .server-toggle { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
-.server-glyph {
-  width: 11px; height: 11px; flex: none; border: 1.5px solid currentColor; border-radius: 2px;
-  background: linear-gradient(currentColor, currentColor) center / 100% 1.5px no-repeat;
-}
-.server-count { background: var(--accent); }
+.badge.server-count { background: var(--accent); }
 .server-page { display: flex; flex-direction: column; gap: 16px; }
 .server-page > h1, .server-page > p, .server-page .card { margin: 0; }
 .server-page .running-list { margin-top: 0; border-top: 0; padding-top: 0; }
@@ -330,6 +322,10 @@ button:disabled { opacity: 0.6; cursor: default; }
 .menu-item:hover, .menu-item:focus-visible { background: var(--selected); outline: none; }
 .menu-item.danger { color: var(--err); }
 .menu-line { height: 1px; margin: 4px 2px; background: var(--border); }
+.menu-head {
+  padding: 6px 10px; color: var(--muted); font-size: calc(12px * var(--z));
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 /* The terminal's right-click menu (term.js): the keys on the right. */
 .term-menu .menu-item { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
 .term-menu .menu-item:disabled { color: var(--muted); background: transparent; }
@@ -2080,6 +2076,11 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 .i-rail-discovery { --i: url(icons/rail/discovery.svg); }
 .i-rail-credentials { --i: url(icons/rail/credentials.svg); }
 .i-rail-settings { --i: url(icons/rail/settings.svg); }
+.i-rail-scripts { --i: url(icons/rail/scripts.svg); }
+.i-rail-runs { --i: url(icons/rail/runs.svg); }
+.i-rail-server { --i: url(icons/rail/server.svg); }
+.i-rail-collapse { --i: url(icons/rail/collapse.svg); }
+.i-pin { --i: url(icons/pin.svg); }
 .i-side-by-side { --i: url(icons/layout/side-by-side.svg); }
 .i-stacked { --i: url(icons/layout/stacked.svg); }
 .i-grid { --i: url(icons/layout/grid.svg); }
@@ -2115,25 +2116,79 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 .menu-item.pick { display: flex; align-items: center; gap: 6px; }
 .menu-check { width: 14px; flex: none; color: var(--accent); }
 
-/* The icon rail. */
+/* The menu bar: each place's icon and name, or only the icons. */
 .rail {
   width: var(--rail-w); flex: none; display: flex; flex-direction: column; align-items: center;
-  gap: 6px; padding: 10px 0; background: var(--sidebar); border-right: 1px solid var(--border);
+  gap: 2px; padding: 8px 0; background: var(--sidebar); border-right: 1px solid var(--border);
+  overflow-x: hidden; overflow-y: auto; scrollbar-width: none;
+}
+.rail.named { width: var(--menu-w); align-items: stretch; padding: 8px; }
+.rail-group { flex: none; display: flex; flex-direction: column; align-items: inherit; gap: 2px; }
+.rail-group:not(:first-child):not(:empty) {
+  margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--border);
 }
 .rail-btn {
-  width: 36px; height: 36px; flex: none; padding: 0; border: 0; border-radius: 8px;
+  position: relative; width: 36px; height: 36px; flex: none; padding: 0; border: 0; border-radius: 8px;
   background: transparent; color: var(--muted); display: flex; align-items: center; justify-content: center;
 }
+.rail.named .rail-btn {
+  width: 100%; height: calc(34px * var(--z)); justify-content: flex-start; gap: 10px; padding: 0 10px;
+  color: var(--text);
+}
+.rail.named .rail-btn .mask-ico { color: var(--muted); }
+.rail-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail:not(.named) .rail-label { display: none; }
 .rail-btn .mask-ico { width: 18px; height: 18px; }
 .rail-btn:hover { color: var(--text); background: var(--input); }
-.rail-btn.current { color: var(--accent); background: var(--selected); }
+.rail-btn.current, .rail.named .rail-btn.current { color: var(--accent); background: var(--selected); }
+.rail.named .rail-btn.current { font-weight: 600; }
+.rail.named .rail-btn.current .mask-ico { color: inherit; }
+.rail.named .rail-names { color: var(--muted); }
+.rail:not(.named) .rail-names .mask-ico { transform: scaleX(-1); }
+/* Counts: after the name, or on the icon's corner. */
+.rail.named .rail-label + .badge { margin-left: auto; }
+.rail:not(.named) .rail-btn .badge {
+  position: absolute; top: 0; right: 0; min-width: 15px; height: 15px; padding: 0 3px;
+  font-size: 10px; line-height: 15px;
+}
+.rail:not(.named) .rail-btn .approvals-count { top: auto; bottom: 0; }
+
+/* The account button: the person's initial. */
+.account-btn {
+  width: 26px; height: 26px; flex: none; padding: 0; border: 0; border-radius: 50%;
+  background: var(--accent); color: var(--accent-text); font-weight: 600;
+  font-size: 12px; line-height: 26px; text-align: center;
+}
+.side-title .account-btn { margin: 0 6px 0 10px; }
+.account-btn:hover { filter: brightness(1.1); }
+
+/* The phone's menu, at the top of the drawer. */
+.nav-tiles {
+  flex: none; display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.nav-tile {
+  min-width: 0; min-height: 50px; padding: 6px 2px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--text); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+}
+.nav-tile .mask-ico { width: 20px; height: 20px; color: var(--muted); }
+.nav-tile-name {
+  max-width: 100%; font-size: calc(11px * var(--z)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.nav-tile.current { background: var(--selected); color: var(--accent); }
+.nav-tile.current .mask-ico { color: inherit; }
 
 /* The host drawer, over the tabs, sessions and status bar. */
 .window:not(.phone) .sidebar {
   position: absolute; z-index: 20; top: 0; bottom: 0; left: var(--rail-w); width: var(--drawer-w);
 }
+.window.menu-named:not(.phone) .sidebar { left: var(--menu-w); }
+/* Pinned: beside the page, not over it. */
+.window.side-pinned:not(.phone) .sidebar { position: static; }
+.drawer-pin.on { color: var(--accent); }
+.drawer-pin .mask-ico { width: 15px; height: 15px; display: block; }
 .drawer-head {
-  height: 40px; flex: none; display: flex; align-items: center; padding: 0 16px;
+  height: 40px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 8px 0 16px;
   font-weight: 600; border-bottom: 1px solid var(--border);
 }
 /* Host cards: name, then address and type, then the buttons that apply. */

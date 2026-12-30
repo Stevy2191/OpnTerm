@@ -56,7 +56,7 @@ def days_at_once(b, n):
 
 
 def sign_out(b):
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait(f"{H1} == 'Sign in'", "signed out")
 
 

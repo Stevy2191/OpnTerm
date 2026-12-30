@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The window as in the apps (0.4.1): the app's fonts, a sidebar with the
 host tree, the title bar with the tabs, a status bar, right-click menus for
-hosts, the workspace, tabs and Settings, Ctrl+Shift+K and the palette,
-the host drawer over the window (closed at first, opened from the rail), and
+hosts, the workspace, tabs and the account, Ctrl+Shift+K and the palette,
+the host drawer over the window (closed at first, opened from the menu), and
 the drawer on a phone."""
 import json
 import os
@@ -10,7 +10,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cdp import CREDENTIALS_BUTTON, SETTINGS_BUTTON, Browser  # noqa: E402
+from cdp import ACCOUNT_BUTTON, CREDENTIALS_BUTTON, Browser  # noqa: E402
 
 TABS = "[...document.querySelectorAll('.tabstrip .tab:not(.page-tab)')]"
 STATUS = "[...document.querySelectorAll('.statusbar .status-item')].map(x => x.innerText)"
@@ -39,9 +39,9 @@ with Browser(1400, 860) as b:
     b.js("document.fonts.ready", await_promise=True)
     assert b.js("document.fonts.check('13px Inter')"), "Inter not loaded"
     assert "Inter" in b.js("getComputedStyle(document.body).fontFamily")
-    # The drawer starts closed; the rail, title bar and tab row have their sizes.
+    # The drawer starts closed; the menu, title bar and tab row have their sizes.
     assert b.js("document.querySelector('.sidebar').classList.contains('hidden')"), "the drawer open at the start"
-    assert rect(b, ".rail")[0] == 52, rect(b, ".rail")
+    assert rect(b, ".rail")[0] == 168, rect(b, ".rail")
     assert rect(b, ".appbar")[1] == 40, rect(b, ".appbar")
     assert rect(b, ".tabrow")[1] == 36, rect(b, ".tabrow")
     b.open_drawer()
@@ -66,12 +66,12 @@ with Browser(1400, 860) as b:
                   "Import SSH config…", "Scan network…", "Add workspace…"], ws
     b.call("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
     b.wait("!document.querySelector('.menu')", "Esc to close the menu")
-    b.js(SETTINGS_BUTTON + ".click()")
-    settings = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "Settings")
-    assert settings == ["Settings…", "Lock", "Sign out"], settings
-    b.shot("w11-2-settings-menu.png")
+    b.js(ACCOUNT_BUTTON + ".click()")
+    account = b.wait("[...document.querySelectorAll('.menu .menu-item')].map(x => x.innerText)", "the account menu")
+    assert account == ["Security…", "Users & invites…", "Server & updates…", "Lock", "Sign out"], account
+    b.shot("w11-2-account-menu.png")
     close_menu(b)
-    print("2 menus for a host, the workspace and Settings")
+    print("2 menus for a host, the workspace and the account")
 
     # Ctrl+Shift+K, then the search: Enter opens the first match.
     b.call("Input.dispatchKeyEvent", type="keyDown", key="K", code="KeyK", windowsVirtualKeyCode=75, modifiers=10)

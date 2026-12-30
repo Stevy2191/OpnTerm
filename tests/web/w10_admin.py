@@ -71,7 +71,7 @@ with Browser(1200, 900) as b:
     print("2 invite links: page", web, "and app", app)
 
     # The invited person, on the page (signed out first).
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait("!!document.querySelector('input[autocomplete=username]')", "the sign-in screen")
     b.call("Page.navigate", url=web)
     b.wait(f"({H1} || '').startsWith('Create')", "the invite's create screen")
@@ -92,7 +92,7 @@ with Browser(1200, 900) as b:
     b.close_settings()
     print("3 the invite made an account; its Settings have no server sections")
 
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait("!!document.querySelector('input[autocomplete=username]')", "the sign-in screen")
     b.open()
     b.sign_in()

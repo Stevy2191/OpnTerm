@@ -24,7 +24,7 @@ def settled(b):
 
 
 def unlock(b):
-    b.settings("Lock")
+    b.account("Lock")
     b.wait("document.querySelector('h1')?.innerText == 'Locked'", "the locked screen")
     b.js("document.querySelector('input[type=password]').value = %s; document.querySelector('form button[type=submit]').click()"
          % json.dumps(PASSWORD))

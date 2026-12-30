@@ -2,8 +2,8 @@
 //! The Server page (#76): what runs on the OpnTerm server for this
 //! account, out of the host sidebar: three cards (Running sessions,
 //! Tunnels, Scheduled snippets) and the chosen card's list under them
-//! (#117). The title bar's Server button opens it, with a badge counting
-//! the running sessions.
+//! (#117). The menu's Server button opens it, with a badge counting the
+//! running sessions.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -188,17 +188,21 @@ pub(crate) fn open(ctx: Ctx) {
     crate::frame::show_page(ctx, Pane::Server);
 }
 
-/// The title bar's Server button: opens the page, with the number of
-/// running sessions.
+/// The server offers something for the Server page.
+pub(crate) fn shown(ctx: Ctx) -> bool {
+    ctx.on_server.offered() || crate::approvals::supported().get()
+}
+
+/// The Server button, in the menu (`menu`) or a phone's title bar: opens
+/// the page, with the number of running sessions.
 #[component]
-pub(crate) fn ServerButton() -> impl IntoView {
+pub(crate) fn ServerButton(menu: bool) -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let on = ctx.on_server;
     let current = move || ctx.terms.active.get().is_none() && ctx.pane.get() == Pane::Server;
     let count = move || on.running_count();
     // Requests waiting for this person's vote (#110).
     let approvals = crate::approvals::waiting_count;
-    let has_approvals = RwSignal::from(crate::approvals::supported());
     let title = move || match (count(), on.running_of()) {
         (0, _) | (_, None) => {
             "Server: sessions, tunnels and scheduled snippets on the server".to_string()
@@ -206,18 +210,20 @@ pub(crate) fn ServerButton() -> impl IntoView {
         (_, Some(of)) => format!("Server: {of} on the server"),
     };
     view! {
-        <Show when=move || on.offered() || has_approvals.get()>
+        <Show when=move || shown(ctx)>
             <button
                 type="button"
-                class="titlebar-btn server-toggle"
+                class=if menu { "rail-btn server-toggle" } else { "titlebar-btn server-toggle" }
                 class:on=current
+                class:current=current
+                data-nav="server"
                 title=title
                 aria-label=title
                 aria-pressed=move || current().to_string()
                 on:click=move |_| open(ctx)
             >
-                <span class="server-glyph" aria-hidden="true"></span>
-                <span class="server-label">"Server"</span>
+                <span class="mask-ico i-rail-server" aria-hidden="true"></span>
+                <span class=if menu { "rail-label" } else { "server-label" }>"Server"</span>
                 <Show when=move || count() != 0>
                     <span class="badge server-count">{count}</span>
                 </Show>

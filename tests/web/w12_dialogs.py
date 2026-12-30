@@ -210,7 +210,7 @@ with Browser(1400, 900) as b:
          " s.dispatchEvent(new Event('change', {bubbles: true})); })()")
     b.wait(size + " == 16", "the interface size")
     # At the smallest and largest sizes the sidebar's rows keep the name,
-    # type and buttons apart, and its footer shows Credentials whole (#81).
+    # type and buttons apart, and the menu shows its names whole (#81).
     fits = """(() => {
       const over = (a, b) => { const x = a.getBoundingClientRect(), y = b.getBoundingClientRect();
         return x.width && y.width && x.left < y.right && y.left < x.right && x.top < y.bottom && y.top < x.bottom; };
@@ -219,9 +219,10 @@ with Browser(1400, 900) as b:
         const parts = [...r.querySelectorAll('.name, .proto, .addr, .card-btns')];
         parts.forEach((a, i) => parts.slice(i + 1).forEach(b => { if (over(a, b)) bad.push(a.className + '/' + b.className); }));
       }
-      // On a phone the drawer's foot has Credentials; a wide window's rail has an icon.
-      const g = document.querySelector('.side-foot .ghost');
-      if (g && g.scrollWidth > g.clientWidth) bad.push('Credentials cut');
+      // The menu's names are whole at every size.
+      for (const g of document.querySelectorAll('.rail-label, .nav-tile-name')) {
+        if (g.scrollWidth > g.clientWidth) bad.push(g.innerText + ' cut');
+      }
       return bad; })()"""
     for ui in ("10", "20"):
         b.js("(() => { const s = document.querySelector('#ui-size'); s.value = '%s';"

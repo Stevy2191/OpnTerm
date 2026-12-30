@@ -180,7 +180,7 @@ with Browser(1300, 860) as b:
     print("5 Cursed: Summon host, Seek a host; Plain wording")
 
     # The lock screen, in the skin.
-    b.settings("Lock")
+    b.account("Lock")
     b.wait(PANEL + "?.querySelector('h1')?.innerText == 'Locked'", "the locked screen")
     panel_look(b, "locked")
     words = b.js("document.querySelector('.locked-words').innerText")

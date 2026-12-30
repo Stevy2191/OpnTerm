@@ -83,7 +83,7 @@ with Browser(1300, 900) as b:
     b.wait(HOSTS, "signed in and unlocked with the passkey", 30)
     print("4 a passkey sign-in in a fresh browser opened the vault: no email, no password, no code")
 
-    b.settings("Lock")
+    b.account("Lock")
     b.wait("!!document.querySelector('.account-unlock')", "the lock screen's passkey button")
     b.js("document.querySelector('.account-unlock').click()")
     b.wait(HOSTS, "unlocked with the passkey", 30)

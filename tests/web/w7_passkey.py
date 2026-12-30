@@ -71,7 +71,7 @@ with Browser(1300, 900) as b:
     b.close_settings()
     print("4 set up; one credential for", creds[0]["rpId"])
 
-    b.settings("Lock")
+    b.account("Lock")
     b.wait("!!document.querySelector('button.passkey-unlock')", "the passkey unlock button")
     signs = creds[0]["signCount"]
     b.js("document.querySelector('button.passkey-unlock').click()")
@@ -99,7 +99,7 @@ with Browser(1300, 900) as b:
 
     remove(auth)
     other = authenticator(True)
-    b.settings("Lock")
+    b.account("Lock")
     b.wait("!!document.querySelector('button.passkey-unlock')", "locked")
     b.js("document.querySelector('button.passkey-unlock').click()")
     b.wait("!!document.querySelector('.banner.err')", "the refusal", 30)
@@ -126,7 +126,7 @@ with Browser(1300, 900) as b:
     submit_password(PASSWORD)
     b.wait(DIALOG + "?.innerText.includes('On in this browser')", "set up again", 30)
     b.close_settings()
-    b.settings("Sign out")
+    b.account("Sign out")
     b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
     time.sleep(0.5)
     assert not offered()
