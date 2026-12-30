@@ -1547,13 +1547,16 @@ fn walk(
 pub enum StartScreen {
     #[default]
     Dashboard,
+    /// The tabs and panes that were open when the app closed (#147).
+    LastTabs,
     LocalShell,
     Nothing,
 }
 
 impl StartScreen {
-    pub const ALL: [StartScreen; 3] = [
+    pub const ALL: [StartScreen; 4] = [
         StartScreen::Dashboard,
+        StartScreen::LastTabs,
         StartScreen::LocalShell,
         StartScreen::Nothing,
     ];
@@ -1561,6 +1564,7 @@ impl StartScreen {
     pub fn key(self) -> &'static str {
         match self {
             StartScreen::Dashboard => "dashboard",
+            StartScreen::LastTabs => "last-tabs",
             StartScreen::LocalShell => "local-shell",
             StartScreen::Nothing => "nothing",
         }
@@ -1576,6 +1580,7 @@ impl StartScreen {
     pub fn label(self) -> &'static str {
         match self {
             StartScreen::Dashboard => "Dashboard",
+            StartScreen::LastTabs => "Where I left off",
             StartScreen::LocalShell => "Local shell",
             StartScreen::Nothing => "Nothing",
         }

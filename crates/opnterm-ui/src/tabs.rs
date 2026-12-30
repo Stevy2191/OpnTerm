@@ -1020,9 +1020,9 @@ impl RenderOnce for TabStrip {
         if let Some((tab, at)) = menu {
             strip = strip.child(tab_menu(&tab, at, &self.workbench, &theme, cx));
         }
-        // Opens the snippets panel on the right (also View › Snippets,
-        // ⌥⌘S / Ctrl+Alt+S).
-        let open = crate::settings::AppSettings::get(cx).snippets_open;
+        // Opens the Commands panel on the right (also View › Commands
+        // Panel, ⌥⌘S / Ctrl+Alt+S).
+        let open = crate::CommandsShown::get(cx);
         let shortcut = if cfg!(target_os = "macos") {
             "\u{2325}\u{2318}S"
         } else {
@@ -1032,12 +1032,12 @@ impl RenderOnce for TabStrip {
             .gap(px(6.0))
             .px(px(10.0))
             .text_color(if open { theme.accent } else { theme.text_muted })
-            .when(open, |d| d.bg(theme.bg_panel))
+            .when(open, |d| d.bg(theme.accent_soft).border_color(theme.accent))
             .hover(|s| s.text_color(theme.text))
             .child(div().font_family(theme.mono_font.clone()).child("</>"))
-            .child("Snippets")
+            .child(opnterm_core::commands_panel::TITLE)
             .tooltip(crate::widgets::tooltip(format!(
-                "{} the snippets panel ({shortcut})",
+                "{} snippets, scripts and history ({shortcut})",
                 if open { "Hide" } else { "Show" }
             )))
             .on_click(|_, window, cx| {
@@ -1249,6 +1249,7 @@ fn layout_picker(wb: &Workbench, workbench: &Entity<Workbench>, theme: &Theme) -
         let on = current == Some(preset);
         let color = if on { theme.accent } else { theme.text_muted };
         let workbench = workbench.clone();
+        let fits = preset.fits(wb.pane_count());
         group = group.child(
             div()
                 .id(("layout-preset", i))
@@ -1265,9 +1266,17 @@ fn layout_picker(wb: &Workbench, workbench: &Entity<Workbench>, theme: &Theme) -
                     14.0,
                     color,
                 ))
-                .tooltip(crate::widgets::tooltip(preset.label()))
+                .when(!fits, |d| d.opacity(0.4))
+                .tooltip(crate::widgets::tooltip(if fits {
+                    preset.label()
+                } else {
+                    opnterm_core::tabs::GRID_NEEDS
+                }))
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();
+                    if !fits {
+                        return;
+                    }
                     workbench.update(cx, |w, cx| {
                         w.apply_preset(preset);
                         cx.notify();

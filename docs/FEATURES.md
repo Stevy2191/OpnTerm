@@ -389,8 +389,12 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   turn Collect metrics off on their folder (host editor > Advanced).
 - Status and metrics stay on this computer; nothing is sent to a server or synced.
   Offline, the Dashboard shows the last known values with their age.
-- Settings > General > On start, open: Dashboard (the default), Local shell or
-  Nothing.
+- Settings > General > On start, open: Dashboard (the default), Local shell,
+  **Where I left off** or Nothing. Where I left off brings back the tabs of the last
+  time with their names, colors, order and splits (#147). Nothing connects by itself:
+  each terminal waits with **Connect** and **Connect all**. A host's tools (Files,
+  tmux, Docker) come back as its terminal; editors and quick connections do not. The
+  list is encrypted with the vault and stays on this computer.
 
 **Host metrics**
 - Each SSH host that collects metrics has a metrics button (three bars) next to its
@@ -449,8 +453,17 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   **Keep command history** (on by default; off clears it) and **Clear all history**.
 
 **Snippets**
-- A Snippets panel on the right (⌥⌘S, or View > Snippets) with the commands you send
-  often. Send to this pane, to the panes the **Shared keyboard** button in the tab row is sharing
+- The Commands panel on the right (**Commands** in the tab row, ⌥⌘S, or View >
+  Commands Panel) has three lists, **Snippets**, **Scripts** and **History**, and one
+  search box over all three; while you search, each shows how many it found. Escape
+  clears the search, then closes the panel.
+- Right-click a snippet for **Pin to the top** (kept on this device), Run on other
+  hosts, Edit and Delete. A script's **Run here…** opens Run a script with this
+  terminal's host ticked.
+- It stays out of the way (#123): with split panes it is closed until you open it, and
+  the pin button in its header lets it float over the terminal instead of taking room
+  from it; it then closes when you click outside it.
+- Snippets are the commands you send often. Send to this pane, to the panes the **Shared keyboard** button in the tab row is sharing
   with (**Shared (n)**, picked for you while the shared keyboard is on), or to all tabs; sending to
   several tabs asks first, and disconnected tabs are skipped and reported
   ("Sent to 2 of 3 tabs (1 disconnected)")
@@ -624,8 +637,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
 
 **Script library** (#18)
 - Keep your own `.sh`, `.ps1`, `.py` and `.rhai` scripts in a workspace. On the
-  desktop, View > Scripts, the command palette or **Script library…** under the
-  Snippets panel opens the Scripts tab; on the web page, the palette or **Script
+  desktop, View > Scripts, the command palette or **Open Scripts page** in the
+  Commands panel opens the Scripts tab; on the web page, the palette or **Script
   library…** under the snippets; on the phone, **Tools > Scripts**.
 - **Import…** takes one or more files (or drop them on the tab or the page), **New**
   starts from a short template. Each script has a name, a description, a kind (Shell,
@@ -1099,7 +1112,7 @@ side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side
 | Go to: hosts, tabs, snippets, pages (command palette) | ⌘K |
 | Find in terminal | ⌘F |
 | Open files here (SSH tab) | ⇧⌘O |
-| Snippets panel | ⌥⌘S |
+| Commands panel | ⌥⌘S |
 | Show or hide the sidebar | ⌘B |
 | Pick panes for a snippet | Shared keyboard button in the tab row |
 | Copy / paste | ⌘C / ⌘V |

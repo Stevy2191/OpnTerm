@@ -63,7 +63,9 @@ use crate::connect::{
 use crate::install;
 use crate::menus;
 
+mod commands;
 mod editor;
+mod last_tabs;
 mod nmap;
 mod run_again;
 mod serial;
@@ -344,6 +346,7 @@ fn open_main_window(data: AppData, cx: &mut App) -> Result<(), String> {
     handle
         .update(cx, |shell, _, cx| {
             shell.show_startup(cx);
+            shell.restore_tabs(cx);
             shell.check_for_updates(cx);
         })
         .map_err(|e| e.to_string())
@@ -745,6 +748,9 @@ struct Shell {
     /// Hosts opened with quick connect (not saved), by id: their tabs plan
     /// their connections from here.
     quick_hosts: HashMap<HostId, opnterm_core::model::Host>,
+    /// The tabs to bring back at the next start, and those still waiting
+    /// from the last one (#147).
+    last_tabs: last_tabs::LastTabs,
     /// Terminals closed, the latest last, to open again.
     closed_tabs: Vec<tab_menu::ClosedTab>,
     /// Recent quick-connect targets (this computer only).
@@ -811,7 +817,8 @@ struct Shell {
     /// The Add workspace dialog while it is open; locking waits while it
     /// shows a recovery key or recovery codes.
     add_workspace: Option<WeakEntity<AddWorkspaceDialog>>,
-    /// The Snippets panel (shown when the setting is on).
+    /// The Commands panel.
+    commands: commands::Commands,
     snippets: Entity<SnippetsPanel>,
     /// Redraws the gauge or heartbeat status bar 4 times a second.
     _gauges: Task<()>,
@@ -851,7 +858,8 @@ impl Shell {
         let workbench = cx.new(|_| {
             let mut w = Workbench::new();
             match start {
-                StartScreen::Dashboard => {
+                // "Where I left off" waits for an unlocked workspace.
+                StartScreen::Dashboard | StartScreen::LastTabs => {
                     w.open_dashboard();
                 }
                 StartScreen::LocalShell => {
@@ -872,6 +880,8 @@ impl Shell {
             });
             this.sync_terminals(cx);
             this.confirm_close(cx);
+            this.save_tabs_soon(cx);
+            this.commands_split(cx);
             cx.notify();
         });
         let modals = cx.new(|_| ModalLayer::new());
@@ -980,6 +990,7 @@ impl Shell {
             cx.observe(&data, |this: &mut Shell, data, cx| {
                 opnterm_ui::resume_sessions(&data, cx);
                 this.data_changed(cx);
+                this.restore_tabs(cx);
                 cx.notify();
             }),
             skip_on_key,
@@ -1107,6 +1118,7 @@ impl Shell {
             snippet_runs: HashMap::new(),
             quick_hosts: HashMap::new(),
             closed_tabs: Vec::new(),
+            last_tabs: last_tabs::LastTabs::at_start(start),
             recents: recents_path()
                 .map(|p| opnterm_core::quick::Recents::load(&p))
                 .unwrap_or_default(),
@@ -1158,6 +1170,7 @@ impl Shell {
             prepared: None,
             banner_closed: false,
             _install_on_quit: cx.on_app_quit(|shell: &mut Shell, cx| {
+                shell.save_tabs(cx);
                 opnterm_ui::cmd_history::flush(&shell.data, true, cx);
                 if let Some(p) = shell.prepared.take().filter(|p| p.applies_on_quit())
                     && let Err(e) = install::apply(p, false)
@@ -1168,6 +1181,7 @@ impl Shell {
             }),
             setup: None,
             add_workspace: None,
+            commands: commands::Commands::default(),
             forward_runs: HashMap::new(),
             forwards_elsewhere: HashMap::new(),
             forwards_dialog: None,
@@ -1519,6 +1533,7 @@ impl Shell {
         }
         // Settings > Dashboard: intervals and parallel checks, applied live.
         opnterm_ui::collector_runner::CollectorRunner::set_limits(s.dashboard.limits, cx);
+        self.save_tabs_soon(cx);
         let prefs = s.terminal_prefs();
         if prefs != self.prefs {
             self.prefs = prefs.clone();
@@ -1547,6 +1562,7 @@ impl Shell {
         let ws = self.snippet_workspace(cx);
         let wb = self.workbench.read(cx);
         let shared = wb.shared_live_count();
+        let terminals = wb.tabs().filter(|t| t.is_live_terminal()).count();
         let profile = wb
             .active_tab()
             .and_then(|t| self.content.terminals.get(&t))
@@ -1564,7 +1580,7 @@ impl Shell {
             .and_then(|t| self.host_tabs.get(&t))
             .map(|h| (h.workspace, h.host));
         self.snippets.update(cx, |p, cx| {
-            p.set_context(ws, profile, host, shared, cx);
+            p.set_context(ws, profile, host, shared, terminals, cx);
             p.set_history_host(history, cx);
         });
     }
@@ -1996,7 +2012,7 @@ impl Shell {
                         },
                         cx,
                     ),
-                    None => AppSettings::update(cx, |s| s.snippets_open = true),
+                    None => self.show_commands(cx),
                 }
             }
             T::Dashboard => self.update(cx, |w| {
@@ -2034,6 +2050,8 @@ impl Shell {
     /// Sends a snippet's text to the tabs it targets, asking first when it
     /// goes to more than one.
     fn snippets_event(&mut self, ev: &SnippetsEvent, cx: &mut Context<Self>) {
+        // The terminal has the keyboard again, not the panel's search.
+        self.refocus = true;
         let (name, text, target, save, snippet) = match ev {
             SnippetsEvent::Send {
                 name,
@@ -3646,6 +3664,7 @@ impl Shell {
                     self.start_local(tab, size, cx);
                 }
             }
+            TerminalEvent::ConnectRequested { all } => self.connect_waiting(tab, *all, cx),
             // Its session has ended, so there is nothing to confirm unless
             // forwards still run (the workbench asks then).
             TerminalEvent::CloseRequested => {
@@ -3666,7 +3685,7 @@ impl Shell {
                 }
             }
             TerminalEvent::ShowHistory => {
-                AppSettings::update(cx, |s| s.snippets_open = true);
+                self.show_commands(cx);
                 self.snippets.update(cx, |p, cx| p.show_history(cx));
             }
             TerminalEvent::ConnectHere => {
@@ -5760,7 +5779,8 @@ impl Render for Shell {
         self.refresh_tool_strips(cx);
         let theme = Theme::get(cx).clone();
         let status = self.status(cx);
-        let snippets_open = AppSettings::get(cx).snippets_open;
+        let commands = self.commands_shown(cx);
+        let commands_over = commands && AppSettings::get(cx).commands_over;
         let (room_right, room_down) = {
             let w = self.workbench.read(cx);
             (
@@ -5780,7 +5800,7 @@ impl Render for Shell {
             .and_then(|t| self.content.terminals.get(&t))
             .map(|v| v.read(cx).throughput())
             .unwrap_or_default();
-        if snippets_open {
+        if commands {
             self.sync_snippets(cx);
         }
         let installable = self.installable();
@@ -5802,7 +5822,9 @@ impl Render for Shell {
                     cx.notify();
                     return;
                 }
-                this.drawer_escape(e, window, cx);
+                if !this.commands_escape(e, window, cx) {
+                    this.drawer_escape(e, window, cx);
+                }
             }))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
             .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(false, cx)))
@@ -5895,9 +5917,7 @@ impl Render for Shell {
                     this.open_settings(Some(SettingsPage::Workspaces), cx);
                 }),
             )
-            .on_action(cx.listener(|_, _: &ToggleSnippets, _, cx| {
-                AppSettings::update(cx, |s| s.snippets_open = !s.snippets_open);
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSnippets, _, cx| this.toggle_commands(cx)))
             .on_action(cx.listener(|this, _: &ScanNetwork, _, cx| {
                 this.sidebar.update(cx, |s, cx| s.scan_current(cx));
             }))
@@ -6087,6 +6107,7 @@ impl Render for Shell {
                                             this.drawer.on_terminal_focus();
                                             cx.notify();
                                         }
+                                        this.commands_click_outside(cx);
                                     }))
                                     .child(opnterm_ui::titlebar::tab_row(
                                         self.workbench.clone(),
@@ -6115,9 +6136,26 @@ impl Render for Shell {
                                         .shadow_lg()
                                         .child(self.sidebar.clone()),
                                 )
+                            })
+                            // The Commands panel over the terminals, which
+                            // keep their size (#123).
+                            .when(commands_over, |d| {
+                                d.child(
+                                    div()
+                                        .id("commands-over")
+                                        .occlude()
+                                        .absolute()
+                                        .top(px(opnterm_ui::titlebar::TAB_ROW))
+                                        .bottom_0()
+                                        .right_0()
+                                        .shadow_lg()
+                                        .child(self.snippets.clone()),
+                                )
                             }),
                     )
-                    .when(snippets_open, |d| d.child(self.snippets.clone())),
+                    .when(commands && !commands_over, |d| {
+                        d.child(self.snippets.clone())
+                    }),
             )
             .children(opnterm_ui::chrome::frame_overlay(&theme))
             .child(self.toast.clone())

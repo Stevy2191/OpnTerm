@@ -214,7 +214,7 @@ pub fn app_menus() -> Vec<Menu> {
                 MenuItem::action("Actual Size", ZoomReset),
                 MenuItem::separator(),
                 MenuItem::action("Go to\u{2026}", FocusHostSearch),
-                MenuItem::action("Snippets", ToggleSnippets),
+                MenuItem::action("Commands Panel", ToggleSnippets),
                 MenuItem::action("Host List", ToggleSidebar),
             ],
         },

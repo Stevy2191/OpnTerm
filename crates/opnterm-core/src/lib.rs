@@ -13,6 +13,7 @@ pub mod bulk_edit;
 pub mod cmd_history;
 pub mod code_lang;
 pub mod code_text;
+pub mod commands_panel;
 pub mod config_targets;
 pub mod credentials;
 pub mod destinations;

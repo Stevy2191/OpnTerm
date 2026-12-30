@@ -30,6 +30,7 @@ pub mod login_unlock;
 pub mod metrics_page;
 pub mod networks;
 pub mod nmap_form;
+pub mod open_tabs;
 pub mod output_save;
 pub mod paths;
 pub mod prefs;

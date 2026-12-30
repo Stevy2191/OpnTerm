@@ -20,7 +20,6 @@ use crate::cmd_history::{self, Histories};
 use crate::dialogs::ConfirmDialog;
 use crate::modal::ModalLayer;
 use crate::snippet_dialogs::SnippetDialog;
-use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
 use crate::widgets::{ButtonKind, button, caption};
 
@@ -38,7 +37,8 @@ pub struct HistoryList {
     modals: Entity<ModalLayer>,
     /// The active terminal's saved host and its workspace.
     host: Option<(WorkspaceId, HostId)>,
-    query: Entity<TextField>,
+    /// What the panel's search box has.
+    query: String,
     /// The selected commands, in the order shown.
     chosen: Vec<String>,
     anchor: Option<String>,
@@ -51,13 +51,7 @@ impl EventEmitter<HistoryEvent> for HistoryList {}
 
 impl HistoryList {
     pub fn new(data: Entity<AppData>, modals: Entity<ModalLayer>, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| TextField::new("", cx).placeholder("Search history"));
         let subs = vec![
-            cx.subscribe(&query, |_: &mut Self, _, e, cx| {
-                if matches!(e, TextFieldEvent::Changed) {
-                    cx.notify();
-                }
-            }),
             cx.observe_global::<Histories>(|_, cx| cx.notify()),
             cx.observe(&data, |_, _, cx| cx.notify()),
         ];
@@ -65,7 +59,7 @@ impl HistoryList {
             data,
             modals,
             host: None,
-            query,
+            query: String::new(),
             chosen: Vec::new(),
             anchor: None,
             menu: None,
@@ -89,8 +83,20 @@ impl HistoryList {
         let Some((ws, h)) = self.host else {
             return Vec::new();
         };
-        let q = self.query.read(cx).text().to_string();
-        cmd_history::entries(&self.data, ws, h, &q, cx)
+        cmd_history::entries(&self.data, ws, h, &self.query, cx)
+    }
+
+    /// Lists only the commands matching `query`.
+    pub fn set_query(&mut self, query: &str, cx: &mut Context<Self>) {
+        if self.query != query {
+            self.query = query.to_string();
+            cx.notify();
+        }
+    }
+
+    /// How many commands it lists.
+    pub fn found(&self, cx: &mut Context<Self>) -> usize {
+        self.shown(cx).len()
     }
 
     fn click(
@@ -297,6 +303,8 @@ impl Render for HistoryList {
                 "Command history is off (Settings > Terminal).",
                 &theme,
             ));
+        } else if entries.is_empty() && !self.query.trim().is_empty() {
+            list = list.child(caption("No command matches.", &theme));
         } else if entries.is_empty() {
             list = list.child(caption(
                 "Commands you run in this host\u{2019}s terminals show here. They stay on this device.",
@@ -385,7 +393,6 @@ impl Render for HistoryList {
             .flex_1()
             .min_h_0()
             .gap(px(8.0))
-            .child(self.query.clone())
             .child(list)
             .child(actions)
             .children(self.render_menu(cx, &theme))

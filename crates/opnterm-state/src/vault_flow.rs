@@ -30,11 +30,12 @@ pub fn startup(workspaces: &[Workspace]) -> Startup {
     }
 }
 
-/// Whether start-up opens the Dashboard tab. Only "On start, open:
-/// Dashboard" does; with several workspaces and another choice, the locked
+/// Whether start-up opens the Dashboard tab. "On start, open: Dashboard"
+/// does, and "Where I left off" until a workspace is unlocked (#147); with several workspaces and another choice, the locked
 /// ones are unlocked from the sidebar instead (#130).
 pub fn start_opens_dashboard(start: crate::StartScreen) -> bool {
-    start == crate::StartScreen::Dashboard
+    use crate::StartScreen as S;
+    matches!(start, S::Dashboard | S::LastTabs)
 }
 
 /// One workspace as the Dashboard offers it while every workspace is
@@ -403,6 +404,7 @@ mod start_tab_tests {
     #[test]
     fn only_the_dashboard_choice_opens_the_dashboard() {
         assert!(start_opens_dashboard(StartScreen::Dashboard));
+        assert!(start_opens_dashboard(StartScreen::LastTabs));
         assert!(!start_opens_dashboard(StartScreen::LocalShell));
         assert!(!start_opens_dashboard(StartScreen::Nothing));
     }

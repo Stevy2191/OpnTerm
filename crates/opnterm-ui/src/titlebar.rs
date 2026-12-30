@@ -8,7 +8,8 @@ use gpui::{
     AnyElement, App, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement,
     RenderOnce, StatefulInteractiveElement, Styled, Window, WindowControlArea, div, px,
 };
-use opnterm_core::main_layout::{TAB_ROW, TITLE_BAR};
+pub use opnterm_core::main_layout::TAB_ROW;
+use opnterm_core::main_layout::TITLE_BAR;
 use opnterm_state::Workbench;
 
 use crate::tabs::TabStrip;

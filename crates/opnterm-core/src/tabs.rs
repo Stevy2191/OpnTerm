@@ -161,7 +161,8 @@ pub struct Tab {
 }
 
 /// A color the user can mark a tab with (drawn in the skin's own shade).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TabColor {
     Red,
     Yellow,
@@ -312,6 +313,17 @@ impl LayoutPreset {
             LayoutPreset::Grid => "Grid",
             LayoutPreset::OneBigRest => "One big with the rest stacked",
         }
+    }
+}
+
+/// Why the Grid layout is off with two panes.
+pub const GRID_NEEDS: &str = "Grid needs three panes or more";
+
+impl LayoutPreset {
+    /// Whether it does anything with `panes` panes: two in a grid are the
+    /// same as side by side (#151).
+    pub fn fits(self, panes: usize) -> bool {
+        self != LayoutPreset::Grid || panes > 2
     }
 }
 

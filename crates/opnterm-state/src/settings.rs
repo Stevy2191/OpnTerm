@@ -204,8 +204,13 @@ pub struct Settings {
     pub files_show_mac: bool,
     /// The Files tab shows the server as a grid of icons (else a list).
     pub files_grid: bool,
-    /// The Snippets panel is open on the right.
+    /// The Commands panel is open on the right.
     pub snippets_open: bool,
+    /// It lies over the terminals instead of taking room from them (#123).
+    pub commands_over: bool,
+    /// Snippets pinned to its top, in the order they were pinned (this
+    /// device only).
+    pub pinned_snippets: Vec<opnterm_core::ids::SnippetId>,
     /// Session logs start each line with the time.
     pub log_timestamps: bool,
     /// When terminals show their scroll bar (Settings > Terminal).
@@ -297,6 +302,8 @@ impl Default for Settings {
             files_show_mac: false,
             files_grid: true,
             snippets_open: false,
+            commands_over: false,
+            pinned_snippets: Vec::new(),
             log_timestamps: false,
             scroll_bar: TerminalPrefs::DEFAULT.scroll_bar,
             host_stats: TerminalPrefs::DEFAULT.host_stats,
@@ -435,6 +442,8 @@ const KNOWN: &[&str] = &[
     "files_show_mac",
     "files_grid",
     "snippets_open",
+    "commands_over",
+    "pinned_snippets",
     "log_timestamps",
     "scroll_bar",
     "host_stats",
@@ -561,6 +570,10 @@ impl SettingsFile {
             files_show_mac: flag("files_show_mac", d.files_show_mac),
             files_grid: flag("files_grid", d.files_grid),
             snippets_open: flag("snippets_open", d.snippets_open),
+            commands_over: flag("commands_over", d.commands_over),
+            pinned_snippets: get("pinned_snippets")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default(),
             log_timestamps: flag("log_timestamps", d.log_timestamps),
             scroll_bar: get("scroll_bar")
                 .and_then(Value::as_str)
@@ -702,6 +715,8 @@ impl SettingsFile {
         obj.insert("serial_plugged".into(), json!(s.serial_plugged.key()));
         obj.insert("serial_always".into(), json!(s.serial_always));
         obj.insert("recent_hosts".into(), json!(s.recent_hosts));
+        obj.insert("commands_over".into(), json!(s.commands_over));
+        obj.insert("pinned_snippets".into(), json!(s.pinned_snippets));
         obj.insert("login_unlock".into(), json!(s.login_unlock));
         obj.insert(
             "login_unlock_skip".into(),

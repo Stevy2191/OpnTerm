@@ -119,7 +119,7 @@ pub use settings::{
     apply_appearance, load_user_fonts, open_link,
 };
 pub use sidebar::{SidebarEvent, SidebarView, TunnelMark};
-pub use snippets_panel::{SnippetsEvent, SnippetsPanel};
+pub use snippets_panel::{CommandsShown, SnippetsEvent, SnippetsPanel};
 pub use ssh_config_dialog::SshConfigDialog;
 pub use status_bar::{skinned_status_bar, status_bar};
 pub use tabs::{ClosedTabs, EDITOR_TITLE_GAP, TabStrip, close_tab_menus, toggle_shared};
@@ -230,7 +230,7 @@ gpui::actions!(
         ImportSshConfig,
         /// Open the Files tab at the folder the active SSH tab's shell is in.
         OpenFilesHere,
-        /// Show or hide the Snippets panel.
+        /// Show or hide the Commands panel (snippets, scripts, history).
         ToggleSnippets,
         /// Open or close the host drawer.
         ToggleSidebar,

@@ -5,6 +5,7 @@
 //! selection, geometry, coalescing, key encoding) lives in `opnterm-term`.
 
 use bytes::Bytes;
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, CursorStyle, Entity,
     EntityInputHandler, EventEmitter, ExternalPaths, FocusHandle, Focusable, InteractiveElement,
@@ -53,6 +54,9 @@ use opnterm_state::scrollbar::{
     SCROLL_BAR_LINGER, ScrollBarMode, ScrollPos, TrackHit, bar_available, bar_visible,
 };
 
+/// What a tab brought back at start says until it is connected.
+pub const NOT_CONNECTED: &str = "Not connected yet";
+
 /// How the session ended, as the banner shows it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ended {
@@ -64,6 +68,9 @@ enum Ended {
     Retrying { attempt: u32 },
     /// Lost, or a reconnect failed, and nothing is tried by itself.
     Stopped,
+    /// Brought back at start and not connected yet (#147); `others`: more
+    /// tabs are waiting too, so "Connect all" is offered.
+    Waiting { others: bool },
 }
 
 /// What a host's terminal does on its own, from its effective settings.
@@ -104,6 +111,8 @@ pub enum TerminalEvent {
     /// [`TerminalView::attach`], or reports a failed automatic try with
     /// [`TerminalView::retry_failed`].
     ReconnectRequested { auto: bool },
+    /// Connect a tab brought back at start (#147); `all`: every one.
+    ConnectRequested { all: bool },
     /// The user chose Close on the ended session's banner.
     CloseRequested,
     /// The limit banner's End (one session) or End all detached: end
@@ -425,6 +434,14 @@ impl TerminalView {
     /// starts, so a shell can start at the size it will have (#138).
     pub fn waiting(scrollback: u32, prefs: TerminalPrefs, cx: &mut App) -> Entity<TerminalView> {
         cx.new(|cx| TerminalView::empty(scrollback, None, prefs, cx))
+    }
+
+    /// A tab brought back at start (#147): nothing connects until the user
+    /// says so.
+    pub fn set_waiting(&mut self, others: bool, cx: &mut Context<Self>) {
+        self.closed = Some(NOT_CONNECTED.into());
+        self.ended = Some(Ended::Waiting { others });
+        cx.notify();
     }
 
     /// Whether it had a session, still running or not.
@@ -815,6 +832,10 @@ impl TerminalView {
 
     /// The user's Reconnect: stops automatic tries and asks the host.
     fn reconnect(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.ended, Some(Ended::Waiting { .. })) {
+            cx.emit(TerminalEvent::ConnectRequested { all: false });
+            return;
+        }
         self.keep.enter();
         self._retry_timer = Task::ready(());
         if matches!(self.ended, Some(Ended::Retrying { .. })) {
@@ -1347,21 +1368,18 @@ impl TerminalView {
         self.sent_size = None;
         self.ended = None;
         self._retry_timer = Task::ready(());
-        if self.closed.take().is_some() {
+        // A tab whose first connection this is has nothing to set apart.
+        if self.closed.take().is_some() && self.had_session {
             // The old session's modes undone, and where it ended marked in
             // the scrollback (#62); the new output starts on a fresh line.
-            let line = self
-                .closed_at
-                .take()
-                .filter(|_| self.had_session)
-                .map(|(why, at)| {
-                    opnterm_term::reconnect::separator(
-                        &why,
-                        &at.format("%H:%M:%S").to_string(),
-                        &chrono::Local::now().format("%H:%M:%S").to_string(),
-                        self.size.cols,
-                    )
-                });
+            let line = self.closed_at.take().map(|(why, at)| {
+                opnterm_term::reconnect::separator(
+                    &why,
+                    &at.format("%H:%M:%S").to_string(),
+                    &chrono::Local::now().format("%H:%M:%S").to_string(),
+                    self.size.cols,
+                )
+            });
             self.model
                 .feed(&opnterm_term::reconnect::reconnect_bytes(line.as_deref()));
         }
@@ -2648,11 +2666,18 @@ impl Render for TerminalView {
                 (Some(Ended::Done { error: false }), _) if self.keep.message().is_some() => {
                     opnterm_core::terminal_behaviour::SESSION_ENDED_KEEP.to_string()
                 }
-                (Some(Ended::Done { .. }), _) => reason.clone(),
+                (Some(Ended::Done { .. } | Ended::Waiting { .. }), _) => reason.clone(),
                 _ => format!("Disconnected: {reason}"),
             };
             // An exit with code 0 is not an error.
-            let calm = matches!(self.ended, Some(Ended::Done { error: false }));
+            let calm = matches!(
+                self.ended,
+                Some(Ended::Done { error: false } | Ended::Waiting { .. })
+            );
+            let (reconnect, others) = match self.ended {
+                Some(Ended::Waiting { others }) => ("Connect".to_string(), others),
+                _ => (reconnect, false),
+            };
             let buttons = match retrying {
                 Some(_) => div()
                     .flex()
@@ -2674,6 +2699,15 @@ impl Render for TerminalView {
                         button("reconnect", reconnect.into(), true, &theme)
                             .on_click(cx.listener(|this, _, _, cx| this.reconnect(cx))),
                     )
+                    .when(others, |d| {
+                        d.child(
+                            button("connect-all", "Connect all".into(), false, &theme).on_click(
+                                cx.listener(|_, _, _, cx| {
+                                    cx.emit(TerminalEvent::ConnectRequested { all: true })
+                                }),
+                            ),
+                        )
+                    })
                     .child(button("close-tab", "Close".into(), false, &theme).on_click(
                         cx.listener(|_, _, _, cx| cx.emit(TerminalEvent::CloseRequested)),
                     )),
@@ -2958,7 +2992,7 @@ impl TerminalView {
             );
         let sep = || div().my(px(4.0)).h(px(1.0)).bg(theme.border);
         // The snippets panel (also the tab bar's Snippets button, ⌥⌘S).
-        let snippets_open = crate::settings::AppSettings::get(cx).snippets_open;
+        let snippets_open = crate::CommandsShown::get(cx);
         list = list.child(sep()).child(
             item(
                 "menu-snippets",

@@ -1493,6 +1493,26 @@ impl AppData {
         crate::cmd_history::open(self.vault(ws)?, ws, sealed)
     }
 
+    /// What only the unlocked workspace may read of an open tab (#147),
+    /// sealed; `None` while it is locked.
+    pub fn seal_open_tab(
+        &self,
+        ws: WorkspaceId,
+        tab: &crate::open_tabs::HostDetails,
+    ) -> Option<opnterm_proto::B64> {
+        self.vault(ws).map(|v| crate::open_tabs::seal(v, ws, tab))
+    }
+
+    /// What [`Self::seal_open_tab`] made; `None` while the workspace is
+    /// locked or if it doesn't open.
+    pub fn open_open_tab(
+        &self,
+        ws: WorkspaceId,
+        sealed: &opnterm_proto::B64,
+    ) -> Option<crate::open_tabs::HostDetails> {
+        crate::open_tabs::open(self.vault(ws)?, ws, sealed)
+    }
+
     pub(crate) fn vault(&self, ws: WorkspaceId) -> Option<&UnlockedVault> {
         match self.account_of(ws) {
             Some(a) => self.account_vaults.get(&a),
