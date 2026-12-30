@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use opnterm_core::ids::AccountId;
+use opnterm_core::words::THIS_COMPUTER;
 use opnterm_sync::{RoundReport, SyncError};
 
 use crate::account::StatusTone;
@@ -212,9 +213,7 @@ impl SyncDriver {
 pub fn sync_dot(server: Option<ServerStatus>, sync: Option<&SyncStatus>) -> (StatusTone, String) {
     match (server, sync) {
         (None, _) => (StatusTone::Neutral, "Locked".into()),
-        (Some(ServerStatus::SignedOut), _) => {
-            (StatusTone::Bad, "Signed out - sign in again".into())
-        }
+        (Some(ServerStatus::SignedOut), _) => (StatusTone::Bad, signed_out_note()),
         (Some(ServerStatus::SignedIn), Some(SyncStatus::Moving)) => {
             (StatusTone::Busy, "Switching over\u{2026}".into())
         }
@@ -236,6 +235,15 @@ pub fn sync_dot(server: Option<ServerStatus>, sync: Option<&SyncStatus>) -> (Sta
         }
         (Some(ServerStatus::SignedIn), _) => (StatusTone::Good, "Signed in".into()),
     }
+}
+
+/// Under the account's line while it is signed out: its hosts still show
+/// (the vault opens without the server), so say what they are.
+pub fn signed_out_note() -> String {
+    format!(
+        "Signed out of the server. These hosts are the copy on {THIS_COMPUTER}. Sign in to sync \
+         changes."
+    )
 }
 
 /// "14:05" in local time.

@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use gpui::{
     AnyElement, App, AppContext, ClickEvent, Context, CursorStyle, DragMoveEvent, Entity,
     EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, SharedString,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred, div, prelude::*,
     px,
 };
@@ -63,6 +63,8 @@ pub enum SidebarEvent {
     /// Open (or reuse) the host's terminal and type a quick action's
     /// command and Enter.
     RunQuick(WorkspaceId, HostId, String),
+    /// Open the host's editor (the Dashboard's row menu).
+    EditHost(WorkspaceId, HostId),
     /// Open a local terminal tab.
     OpenLocal,
     /// The user clicked a locked workspace.
@@ -109,6 +111,8 @@ pub struct DraggedRow {
 /// A host card's buttons and the gap between them.
 const CARD_BUTTON: f32 = 24.0;
 const CARD_BUTTON_GAP: f32 = 4.0;
+/// How many hosts "Delete 12 hosts?" names.
+const DELETE_NAMES: usize = 8;
 /// The host list's side padding inside the drawer.
 const LIST_PAD_X: f32 = 8.0;
 
@@ -181,6 +185,9 @@ pub struct SidebarView {
     /// SSH hosts whose metrics are collected (they get the metrics
     /// button), with the data revision they were worked out at.
     metrics_hosts: (Option<u64>, HashSet<HostId>),
+    scroll: ScrollHandle,
+    /// The selected row was just added or edited: scroll to it.
+    show_selected: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -189,6 +196,15 @@ impl EventEmitter<SidebarEvent> for SidebarView {}
 impl Focusable for SidebarView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+/// Whether `row` is the one of `node`.
+fn is_row(row: &Row, node: NodeRef) -> bool {
+    match (row, node) {
+        (Row::Host { id, .. }, NodeRef::Host(h)) => *id == h,
+        (Row::Folder { id, .. }, NodeRef::Folder(f)) => *id == f,
+        _ => false,
     }
 }
 
@@ -289,6 +305,8 @@ impl SidebarView {
             notice: None,
             tunnels: HashMap::new(),
             metrics_hosts: (None, HashSet::new()),
+            scroll: ScrollHandle::new(),
+            show_selected: false,
             _subs: subs,
         };
         this.learn_folders(cx);
@@ -476,6 +494,18 @@ impl SidebarView {
                 None => {}
             },
             "escape" if self.chosen.is_some() => self.chosen = None,
+            "f2" | "delete" => {
+                let Some((w, n)) = self.selected else { return };
+                if !self.data.read(cx).can_edit(w) {
+                    return;
+                }
+                let chosen = self.chosen_in(w);
+                match (e.keystroke.key.as_str(), chosen.len()) {
+                    ("f2", _) => self.rename(w, n, cx),
+                    (_, 0) => self.delete(w, n, cx),
+                    _ => self.delete_chosen(w, chosen, cx),
+                }
+            }
             "left" => {
                 if let Some((_, NodeRef::Folder(f))) = self.selected {
                     self.expanded.remove(&f);
@@ -489,6 +519,47 @@ impl SidebarView {
             _ => return,
         }
         cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Selects `node` and makes sure it can be seen: its folders open, the
+    /// search cleared, the list scrolled to it.
+    fn reveal(&mut self, w: WorkspaceId, node: NodeRef, cx: &mut Context<Self>) {
+        if self.shown(cx) != Some(w) {
+            self.set_shown(w, cx);
+        }
+        self.learn_folders(cx);
+        if let Some(snap) = self.data.read(cx).snapshot(w) {
+            let mut at = match node {
+                NodeRef::Host(h) => snap.hosts.iter().find(|x| x.id == h).and_then(|x| x.folder),
+                NodeRef::Folder(f) => snap
+                    .folders
+                    .iter()
+                    .find(|x| x.id == f)
+                    .and_then(|x| x.parent),
+            };
+            // `insert` is false for a folder already open, so count instead:
+            // a damaged tree with a circle must not loop.
+            for _ in 0..snap.folders.len() {
+                let Some(f) = at else { break };
+                self.expanded.insert(f);
+                at = snap
+                    .folders
+                    .iter()
+                    .find(|x| x.id == f)
+                    .and_then(|x| x.parent);
+            }
+        }
+        self.selected = Some((w, node));
+        self.chosen = None;
+        let hidden = !self
+            .rows(cx)
+            .iter()
+            .any(|(rw, r)| *rw == w && is_row(r, node));
+        if hidden {
+            self.search.update(cx, |f, cx| f.set_text("", cx));
+        }
+        self.show_selected = true;
         cx.notify();
     }
 
@@ -607,28 +678,29 @@ impl SidebarView {
     fn new_folder(&mut self, w: WorkspaceId, parent: Option<FolderId>, cx: &mut Context<Self>) {
         let data = self.data.clone();
         let title = Theme::get(cx).strings.get("new_folder", false).to_string();
+        let this = cx.weak_entity();
         let view = cx.new(|cx| {
             NameDialog::new(
                 title,
                 "Create",
                 "",
                 move |name, cx| {
-                    data.update(cx, |d, cx| {
+                    let id = data.update(cx, |d, cx| {
                         let Some(snap) = d.snapshot(w) else {
                             return Err("The workspace is locked.".to_string());
                         };
                         let folder = new_folder(snap, w, parent, &name)?;
                         let r = d.save_folder(&folder).map_err(|e| e.to_string());
                         cx.notify();
-                        r
-                    })
+                        r.map(|()| folder.id)
+                    })?;
+                    // Selected, so that the next New host goes into it.
+                    let _ = this.update(cx, |s, cx| s.reveal(w, NodeRef::Folder(id), cx));
+                    Ok(())
                 },
                 cx,
             )
         });
-        if let Some(p) = parent {
-            self.expanded.insert(p);
-        }
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
@@ -811,8 +883,6 @@ impl SidebarView {
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
-    /// Imports `~/.ssh/config` into the current workspace, in the selected
-    /// folder (or the selected host's folder).
     /// New host in the current workspace, in the selected folder.
     pub fn new_host_current(&mut self, cx: &mut Context<Self>) {
         if let Some(w) = self.current_workspace(cx) {
@@ -821,6 +891,8 @@ impl SidebarView {
         }
     }
 
+    /// Imports `~/.ssh/config` into the current workspace, in the selected
+    /// folder (or the selected host's folder).
     pub fn import_ssh_config_current(&mut self, cx: &mut Context<Self>) {
         if let Some(w) = self.current_workspace(cx) {
             let folder = self.current_folder(cx);
@@ -961,8 +1033,31 @@ impl SidebarView {
             return self.set_notice(Some(opnterm_proto::sharing::READ_ONLY.into()), cx);
         }
         let (data, modals) = (self.data.clone(), self.modals.clone());
-        let view = cx.new(|cx| HostEditor::new(data, modals, w, host, folder, cx));
+        let saved = self.when_saved(cx);
+        let view = cx.new(|cx| HostEditor::new(data, modals, w, host, folder, cx).on_saved(saved));
         self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// The editor of host `h`, asked for elsewhere in the window.
+    pub fn edit(&mut self, w: WorkspaceId, h: HostId, cx: &mut Context<Self>) {
+        self.edit_host(w, Some(h), None, cx);
+    }
+
+    /// After the host editor saved: the host is selected in the list, and
+    /// opened when that was asked for.
+    fn when_saved(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(WorkspaceId, HostId, bool, &mut App) + 'static {
+        let this = cx.weak_entity();
+        move |w, h, connect, cx| {
+            let _ = this.update(cx, |s, cx| {
+                s.reveal(w, NodeRef::Host(h), cx);
+                if connect {
+                    s.open_host(w, h, cx);
+                }
+            });
+        }
     }
 
     /// A click on host `h` with Ctrl/Cmd or Shift held, or on its tick box.
@@ -1026,6 +1121,60 @@ impl SidebarView {
         };
         let data = self.data.clone();
         let view = cx.new(|cx| crate::move_dialog::MoveDialog::new(data, w, selection, &what, cx));
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    /// "Delete 3 hosts…": asks once for all the hosts chosen together.
+    fn delete_chosen(&mut self, w: WorkspaceId, hosts: Vec<HostId>, cx: &mut Context<Self>) {
+        if let [one] = hosts[..] {
+            return self.delete(w, NodeRef::Host(one), cx);
+        }
+        let mut names: Vec<String> = hosts
+            .iter()
+            .filter_map(|h| self.node_name(w, NodeRef::Host(*h), cx))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let title = format!("Delete {}?", opnterm_state::hosts_text(names.len()));
+        let rest = names.len().saturating_sub(DELETE_NAMES);
+        names.truncate(DELETE_NAMES);
+        let mut list = names.join(", ");
+        if rest > 0 {
+            list.push_str(&format!(" and {rest} more"));
+        }
+        let body = format!("{list}. This cannot be undone.");
+        let action = Theme::get(cx).strings.get("delete", false).to_string();
+        let (data, this) = (self.data.clone(), cx.weak_entity());
+        let view = cx.new(|cx| {
+            ConfirmDialog::new(
+                title,
+                body,
+                action,
+                move |cx| {
+                    data.update(cx, |d, cx| {
+                        // One deleted elsewhere meanwhile is not an error.
+                        let there: Vec<HostId> = d
+                            .snapshot(w)
+                            .map(|s| s.hosts.iter().map(|h| h.id).collect())
+                            .unwrap_or_default();
+                        let r = hosts
+                            .iter()
+                            .filter(|h| there.contains(h))
+                            .try_for_each(|h| d.delete(w, h.0));
+                        cx.notify();
+                        r.map_err(|e| e.to_string())
+                    })?;
+                    let _ = this.update(cx, |s, cx| {
+                        s.chosen = None;
+                        s.selected = None;
+                        cx.notify();
+                    });
+                    Ok(())
+                },
+                cx,
+            )
+        });
         self.modals.update(cx, |m, cx| m.show(view, cx));
     }
 
@@ -1247,9 +1396,14 @@ impl SidebarView {
             (MenuItem::MoveChosen, MenuTarget::Node(w, _)) => {
                 self.move_chosen(w, self.chosen_in(w), cx)
             }
+            (MenuItem::DeleteChosen, MenuTarget::Node(w, _)) => {
+                self.delete_chosen(w, self.chosen_in(w), cx)
+            }
             (MenuItem::Duplicate, MenuTarget::Node(w, NodeRef::Host(h))) => {
                 let (data, modals) = (self.data.clone(), self.modals.clone());
-                let view = cx.new(|cx| HostEditor::duplicate(data, modals, w, h, cx));
+                let saved = self.when_saved(cx);
+                let view =
+                    cx.new(|cx| HostEditor::duplicate(data, modals, w, h, cx).on_saved(saved));
                 self.modals.update(cx, |m, cx| m.show(view, cx));
             }
             (MenuItem::MoveTo, MenuTarget::Node(w, n)) => self.move_to(w, n, cx),
@@ -1574,7 +1728,7 @@ impl SidebarView {
                     .flex_row()
                     .items_center()
                     .gap(px(6.0))
-                    .h(px(28.0))
+                    .h(px(32.0))
                     .pl(indent(*depth))
                     .pr(px(8.0))
                     .rounded(px(6.0))
@@ -1587,19 +1741,15 @@ impl SidebarView {
                             .border_1()
                             .border_color(theme.accent)
                     })
-                    .child(
-                        div()
-                            .id(("chevron", index))
-                            .w(px(12.0))
-                            .text_size(px(10.0))
-                            .text_color(theme.text_muted)
-                            .child(if *expanded { "\u{25be}" } else { "\u{25b8}" })
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_expanded(fid);
-                                cx.notify();
-                            })),
-                    )
+                    .child(crate::icons::icon(
+                        if *expanded {
+                            crate::icons::menu::CHEVRON_DOWN
+                        } else {
+                            crate::icons::menu::CHEVRON_RIGHT
+                        },
+                        16.0,
+                        theme.text,
+                    ))
                     // A folder reads as a folder, not a host: a folder icon
                     // and its name in the accent colour, or gold (as the
                     // Dashboard's group headings).
@@ -1615,11 +1765,14 @@ impl SidebarView {
                             .child(name.clone()),
                     )
                     .child(sort_btn)
-                    // Click selects; the chevron or a double click opens/closes.
+                    // A click anywhere on the row selects it and opens or
+                    // closes it. The second click of a double click does
+                    // nothing, or it would undo the first.
                     .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                         this.selected = Some((w, node));
+                        this.chosen = None;
                         this.menu = None;
-                        if e.click_count() >= 2 {
+                        if e.click_count() < 2 {
                             this.toggle_expanded(fid);
                         }
                         cx.notify();
@@ -1724,7 +1877,10 @@ impl SidebarView {
                     .when(selected, |d| d.bg(theme.accent_soft))
                     .when(!selected, |d| d.hover(|s| s.bg(theme.bg_input)))
                     // The full name and address when they do not fit.
-                    .tooltip(tooltip(format!("{name}\n{address}")))
+                    // Not while a menu is open: it would cover the menu.
+                    .when(self.menu.is_none(), |d| {
+                        d.tooltip(tooltip(format!("{name}\n{address}")))
+                    })
                     // The name on its own line, then where the host points
                     // and its protocol; the buttons underneath, so long
                     // names get the card's whole width.
@@ -1855,7 +2011,9 @@ impl SidebarView {
                 .bg(theme.bg)
                 .cursor(CursorStyle::PointingHand)
                 .hover(|s| s.bg(theme.bg_input))
-                .tooltip(tooltip(action_tip(a, on)))
+                .when(self.menu.is_none(), |d| {
+                    d.tooltip(tooltip(action_tip(a, on)))
+                })
                 .child(crate::icons::icon(
                     crate::icons::host_action(a),
                     14.0,
@@ -1938,7 +2096,7 @@ impl SidebarView {
     }
 
     /// An account's section: its sign-in state as a dot, "email · host",
-    /// and "Sign in" while signed out.
+    /// and "Sign in" while signed out, with a line on why its hosts still show.
     #[allow(clippy::too_many_arguments)]
     fn render_account_header(
         &self,
@@ -1951,6 +2109,7 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let status = self.data.read(cx).account_status(account);
+        let signed_out = status == Some(opnterm_state::ServerStatus::SignedOut);
         let note = crate::sync_runner::SyncRunner::hand_over_note(account, cx);
         let header = div()
             .id(("acct", index))
@@ -1985,27 +2144,34 @@ impl SidebarView {
                     .truncate()
                     .child(format!("{email} \u{b7} {host}")),
             )
-            .when(
-                status == Some(opnterm_state::ServerStatus::SignedOut),
-                |d| {
-                    d.child(
-                        div()
-                            .id(("acct-sign-in", index))
-                            .flex_shrink_0()
-                            .text_color(theme.accent)
-                            .cursor(CursorStyle::PointingHand)
-                            .child("Sign in")
-                            .tooltip(tooltip("Signed out - sign in again"))
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(SidebarEvent::SignInAgain(first))
-                            })),
-                    )
-                },
-            );
+            .when(signed_out, |d| {
+                d.child(
+                    div()
+                        .id(("acct-sign-in", index))
+                        .flex_shrink_0()
+                        .text_color(theme.accent)
+                        .cursor(CursorStyle::PointingHand)
+                        .child("Sign in")
+                        .tooltip(tooltip("Sign in to the server again"))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(SidebarEvent::SignInAgain(first))
+                        })),
+                )
+            });
         div()
             .flex()
             .flex_col()
             .child(header)
+            .when(signed_out, |d| {
+                d.child(
+                    div()
+                        .px(px(8.0))
+                        .pb(px(4.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.text_muted)
+                        .child(opnterm_state::signed_out_note()),
+                )
+            })
             // Not handed to the server yet (#131).
             .children(note.map(|(note, _)| {
                 div()
@@ -2251,75 +2417,67 @@ impl SidebarView {
 
     fn render_menu(&self, menu: &ContextMenu, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let s = &theme.strings;
-        let items: Vec<(MenuItem, String)> = match menu.target {
-            MenuTarget::Node(_, NodeRef::Host(_)) if menu.more => {
-                let mut items = host_menu_rest(s);
-                if let MenuTarget::Node(w, NodeRef::Host(h)) = menu.target
-                    && crate::save_config::offered(self.data.read(cx), w, h)
-                {
-                    items.push((MenuItem::SaveConfig, "Save config".into()));
-                }
-                // Only the desktop has the page, so it is not in the
-                // shared list.
-                if self.menu_address(menu.target, cx).is_some() {
-                    items.push((MenuItem::Nmap, "Scan with nmap".into()));
-                }
-                items
-            }
+        let word = |key: &str| s.get(key, false).to_string();
+        let more = |key: &str| format!("{}\u{2026}", s.get(key, false));
+        let target = menu.target;
+        let items: Vec<(MenuItem, String)> = match target {
             MenuTarget::Workspace(_) => vec![
-                (MenuItem::NewFolder, s.get("new_folder", false).into()),
-                (MenuItem::NewHost, s.get("new_host", false).into()),
-                (
-                    MenuItem::Credentials,
-                    format!("{}\u{2026}", s.get("credentials", false)),
-                ),
-                (MenuItem::Members, "Members\u{2026}".into()),
-                (
-                    MenuItem::Import,
-                    format!("{}\u{2026}", s.get("import", false)),
-                ),
-                (MenuItem::ExportWorkspace, "Export workspace\u{2026}".into()),
-                (MenuItem::ScanNetwork, "Scan network\u{2026}".into()),
+                (MenuItem::NewHost, word("new_host")),
+                (MenuItem::NewFolder, word("new_folder")),
+                LINE,
+                (MenuItem::Import, more("import")),
                 (
                     MenuItem::ImportSshConfig,
                     "Import SSH config\u{2026}".into(),
                 ),
-                (MenuItem::AddWorkspace, "Add workspace\u{2026}".into()),
+                (MenuItem::ScanNetwork, "Scan network\u{2026}".into()),
+                LINE,
+                (MenuItem::Credentials, more("credentials")),
+                (MenuItem::Members, "Members\u{2026}".into()),
+                (MenuItem::ExportWorkspace, "Export workspace\u{2026}".into()),
                 (MenuItem::RenameWorkspace, "Rename workspace\u{2026}".into()),
+                (MenuItem::AddWorkspace, "Add workspace\u{2026}".into()),
+                LINE,
                 (MenuItem::DeleteWorkspace, "Delete workspace\u{2026}".into()),
             ],
             MenuTarget::Node(_, NodeRef::Folder(_)) => vec![
-                (MenuItem::NewFolder, s.get("new_folder", false).into()),
-                (MenuItem::NewHost, s.get("new_host", false).into()),
-                (
-                    MenuItem::Rename,
-                    format!("{}\u{2026}", s.get("rename", false)),
-                ),
-                (
-                    MenuItem::Delete,
-                    format!("{}\u{2026}", s.get("delete", false)),
-                ),
-                (
-                    MenuItem::FolderSettings,
-                    format!("{}\u{2026}", s.get("folder_settings", false)),
-                ),
+                (MenuItem::NewHost, word("new_host")),
+                (MenuItem::NewFolder, word("new_folder")),
+                LINE,
+                (MenuItem::RunScript, "Run script\u{2026}".into()),
+                (MenuItem::SaveConfig, "Save configs\u{2026}".into()),
+                LINE,
+                (MenuItem::FolderSettings, more("folder_settings")),
+                (MenuItem::Rename, more("rename")),
                 (MenuItem::MoveTo, "Move to workspace\u{2026}".into()),
-                (
-                    MenuItem::Export,
-                    format!("{}\u{2026}", s.get("export", false)),
-                ),
-                (
-                    MenuItem::Import,
-                    format!("{}\u{2026}", s.get("import", false)),
-                ),
-                (MenuItem::ScanNetwork, "Scan network\u{2026}".into()),
+                (MenuItem::Export, more("export")),
+                LINE,
+                (MenuItem::Import, more("import")),
                 (
                     MenuItem::ImportSshConfig,
                     "Import SSH config\u{2026}".into(),
                 ),
-                (MenuItem::RunScript, "Run script\u{2026}".into()),
-                (MenuItem::SaveConfig, "Save configs\u{2026}".into()),
+                (MenuItem::ScanNetwork, "Scan network\u{2026}".into()),
+                LINE,
+                (MenuItem::Delete, more("delete")),
             ],
+            MenuTarget::Node(w, NodeRef::Host(h))
+                if !menu.more && self.chosen_in(w).len() > 1 && self.chosen_in(w).contains(&h) =>
+            {
+                let n = self.chosen_in(w).len();
+                vec![
+                    (
+                        MenuItem::EditChosen,
+                        format!("{}\u{2026}", BulkEdit::title(n)),
+                    ),
+                    (
+                        MenuItem::MoveChosen,
+                        format!("Move {n} hosts to workspace\u{2026}"),
+                    ),
+                    LINE,
+                    (MenuItem::DeleteChosen, format!("Delete {n} hosts\u{2026}")),
+                ]
+            }
             MenuTarget::Node(w, NodeRef::Host(h)) => {
                 let (ssh, telnet, forwards, services, docker) = self
                     .data
@@ -2335,75 +2493,63 @@ impl SidebarView {
                             x.settings.about.features.docker == Some(true),
                         )
                     });
-                let mut items = vec![(MenuItem::Connect, "Open terminal".to_string())];
-                let wb = self.workbench.read(cx);
-                if wb.has_room(wb.focused(), opnterm_state::SplitDir::Horizontal) {
-                    items.push((MenuItem::SplitRight, "Open in split: right".to_string()));
-                }
-                if wb.has_room(wb.focused(), opnterm_state::SplitDir::Vertical) {
-                    items.push((MenuItem::SplitDown, "Open in split: below".to_string()));
-                }
-                if ssh {
-                    items.push((MenuItem::OpenFiles, "Open files".to_string()));
-                    items.push((MenuItem::OpenTmux, "tmux sessions".to_string()));
-                }
-                if ssh && services {
-                    items.push((MenuItem::OpenServices, "Services".to_string()));
-                }
-                if ssh && docker {
-                    items.push((MenuItem::OpenDocker, "Docker".to_string()));
-                }
-                if self.metrics_hosts.1.contains(&h) {
-                    items.push((MenuItem::OpenMetrics, "Open metrics".to_string()));
-                }
-                let active = self.tunnels.get(&h).is_some_and(|t| t.active);
-                if active {
-                    items.push((MenuItem::StopTunnels, "Stop tunnels".to_string()));
-                } else if ssh && forwards {
-                    items.push((MenuItem::StartTunnels, "Start tunnels".to_string()));
-                }
-                if ssh || telnet {
-                    items.push((MenuItem::RunScript, "Run script\u{2026}".to_string()));
+                let mut items = Vec::new();
+                // The card's More button leaves out what the card's other
+                // buttons do.
+                if !menu.more {
+                    items.push((MenuItem::Connect, "Open terminal".to_string()));
+                    let wb = self.workbench.read(cx);
+                    if wb.has_room(wb.focused(), opnterm_state::SplitDir::Horizontal) {
+                        items.push((MenuItem::SplitRight, "Open in split: right".to_string()));
+                    }
+                    if wb.has_room(wb.focused(), opnterm_state::SplitDir::Vertical) {
+                        items.push((MenuItem::SplitDown, "Open in split: below".to_string()));
+                    }
+                    items.push(LINE);
+                    if ssh {
+                        items.push((MenuItem::OpenFiles, "Files".to_string()));
+                        items.push((MenuItem::OpenTmux, "tmux sessions".to_string()));
+                    }
+                    if ssh && services {
+                        items.push((MenuItem::OpenServices, "Services".to_string()));
+                    }
+                    if ssh && docker {
+                        items.push((MenuItem::OpenDocker, "Docker".to_string()));
+                    }
+                    if self.metrics_hosts.1.contains(&h) {
+                        items.push((MenuItem::OpenMetrics, "Metrics".to_string()));
+                    }
+                    if self.tunnels.get(&h).is_some_and(|t| t.active) {
+                        items.push((MenuItem::StopTunnels, "Stop tunnels".to_string()));
+                    } else if ssh && forwards {
+                        items.push((MenuItem::StartTunnels, "Start tunnels".to_string()));
+                    }
+                    items.push(LINE);
+                    if ssh || telnet {
+                        items.push((MenuItem::RunScript, "Run script\u{2026}".to_string()));
+                    }
                 }
                 if crate::save_config::offered(self.data.read(cx), w, h) {
                     items.push((MenuItem::SaveConfig, "Save config".to_string()));
                 }
-                if self.menu_address(menu.target, cx).is_some() {
+                if self.menu_address(target, cx).is_some() {
                     items.push((MenuItem::Nmap, "Scan with nmap".to_string()));
                 }
+                items.push(LINE);
                 items.extend(host_menu_rest(s));
                 items
             }
         };
-        let target = menu.target;
-        let items = match target {
-            MenuTarget::Node(w, NodeRef::Host(h))
-                if !menu.more && self.chosen_in(w).len() > 1 && self.chosen_in(w).contains(&h) =>
-            {
-                let n = self.chosen_in(w).len();
-                vec![
-                    (
-                        MenuItem::EditChosen,
-                        format!("{}\u{2026}", BulkEdit::title(n)),
-                    ),
-                    (
-                        MenuItem::MoveChosen,
-                        format!("Move {n} hosts to workspace\u{2026}"),
-                    ),
-                ]
-            }
-            _ => items,
-        };
         let w = match target {
             MenuTarget::Workspace(w) | MenuTarget::Node(w, _) => w,
         };
-        let items = self.allowed(w, items, cx);
+        let items = tidy_lines(self.allowed(w, items, cx));
         let mut list = div()
             .id("context-menu")
             .occlude()
             .flex()
             .flex_col()
-            .min_w(px(180.0))
+            .min_w(px(200.0))
             .p(px(4.0))
             .rounded(px(8.0))
             .bg(theme.bg_panel)
@@ -2418,20 +2564,43 @@ impl SidebarView {
                 cx.notify();
             }));
         for (i, (item, label)) in items.into_iter().enumerate() {
+            if item == MenuItem::Line {
+                list = list.child(
+                    div()
+                        .h(px(1.0))
+                        .mx(px(6.0))
+                        .my(px(4.0))
+                        .flex_shrink_0()
+                        .bg(theme.border),
+                );
+                continue;
+            }
+            let danger = matches!(
+                item,
+                MenuItem::Delete | MenuItem::DeleteChosen | MenuItem::DeleteWorkspace
+            );
             list = list.child(
                 div()
                     .id(("menu-item", i))
                     .flex()
+                    .flex_row()
                     .items_center()
+                    .gap(px(10.0))
                     .h(px(28.0))
                     .px(px(10.0))
                     .rounded(px(5.0))
                     .cursor(CursorStyle::PointingHand)
                     .hover(|s| s.bg(theme.accent_soft))
-                    .when(
-                        matches!(item, MenuItem::Delete | MenuItem::DeleteWorkspace),
-                        |d| d.text_color(theme.danger),
-                    )
+                    .when(danger, |d| d.text_color(theme.danger))
+                    .child(crate::icons::icon(
+                        item.icon(),
+                        14.0,
+                        if danger {
+                            theme.danger
+                        } else {
+                            theme.text_muted
+                        },
+                    ))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| this.run_menu(item, target, cx))),
             );
@@ -2449,6 +2618,8 @@ impl SidebarView {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuItem {
+    /// Not an item: the line between two groups.
+    Line,
     NewFolder,
     NewHost,
     Connect,
@@ -2470,9 +2641,11 @@ enum MenuItem {
     Edit,
     /// "Select": shows the tick boxes, with this host ticked.
     Select,
-    /// "Edit 3 hosts" and "Move 3 hosts" on one of several chosen.
+    /// "Edit 3 hosts", "Move 3 hosts" and "Delete 3 hosts" on one of
+    /// several chosen.
     EditChosen,
     MoveChosen,
+    DeleteChosen,
     Duplicate,
     MoveTo,
     Rename,
@@ -2495,7 +2668,58 @@ enum MenuItem {
     DeleteWorkspace,
 }
 
+/// The line between two groups of a menu.
+const LINE: (MenuItem, String) = (MenuItem::Line, String::new());
+
+/// `items` without a line at an end or two together, which is what is left
+/// of a group nothing in it goes for.
+fn tidy_lines(mut items: Vec<(MenuItem, String)>) -> Vec<(MenuItem, String)> {
+    let line = |i: &(MenuItem, String)| i.0 == MenuItem::Line;
+    items.dedup_by(|a, b| line(a) && line(b));
+    items.pop_if(|i| line(i));
+    if items.first().is_some_and(line) {
+        items.remove(0);
+    }
+    items
+}
+
 impl MenuItem {
+    fn icon(self) -> &'static [u8] {
+        use crate::icons::{host_action, layout_preset, menu, rail_item};
+        use opnterm_core::main_layout::RailItem;
+        use opnterm_core::tabs::LayoutPreset;
+        match self {
+            MenuItem::Connect => host_action(HostAction::Terminal),
+            MenuItem::SplitRight => layout_preset(LayoutPreset::SideBySide),
+            MenuItem::SplitDown => layout_preset(LayoutPreset::Stacked),
+            MenuItem::OpenFiles => host_action(HostAction::Files),
+            MenuItem::OpenTmux => host_action(HostAction::Tmux),
+            MenuItem::OpenServices => host_action(HostAction::Services),
+            MenuItem::OpenDocker => host_action(HostAction::Docker),
+            MenuItem::OpenMetrics => host_action(HostAction::Metrics),
+            MenuItem::StartTunnels | MenuItem::StopTunnels => host_action(HostAction::Tunnels),
+            MenuItem::RunScript => menu::SCRIPT,
+            MenuItem::SaveConfig => menu::CONFIG,
+            MenuItem::Nmap => rail_item(RailItem::Nmap),
+            MenuItem::Edit | MenuItem::EditChosen => menu::EDIT,
+            MenuItem::Rename | MenuItem::RenameWorkspace => menu::RENAME,
+            MenuItem::Duplicate => menu::DUPLICATE,
+            MenuItem::Select => menu::SELECT,
+            MenuItem::MoveTo | MenuItem::MoveChosen => menu::MOVE,
+            MenuItem::Export | MenuItem::ExportWorkspace => menu::EXPORT,
+            MenuItem::Import | MenuItem::ImportSshConfig => menu::IMPORT,
+            MenuItem::Delete | MenuItem::DeleteChosen | MenuItem::DeleteWorkspace => menu::DELETE,
+            MenuItem::NewHost => menu::NEW_HOST,
+            MenuItem::NewFolder => menu::NEW_FOLDER,
+            MenuItem::FolderSettings => rail_item(RailItem::Settings),
+            MenuItem::ScanNetwork => rail_item(RailItem::Discovery),
+            MenuItem::Credentials => rail_item(RailItem::Credentials),
+            MenuItem::Members | MenuItem::ShareHost => menu::SHARE,
+            MenuItem::LeaveHost => menu::LEAVE,
+            MenuItem::AddWorkspace | MenuItem::Line => menu::PLUS,
+        }
+    }
+
     /// Whether it changes the workspace.
     fn edits(self) -> bool {
         matches!(
@@ -2506,6 +2730,7 @@ impl MenuItem {
                 | MenuItem::Select
                 | MenuItem::EditChosen
                 | MenuItem::MoveChosen
+                | MenuItem::DeleteChosen
                 | MenuItem::Duplicate
                 | MenuItem::MoveTo
                 | MenuItem::Rename
@@ -2533,6 +2758,7 @@ impl Render for SidebarView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .px(px(LIST_PAD_X))
             .py(px(4.0))
             .gap(px(4.0))
@@ -2559,10 +2785,13 @@ impl Render for SidebarView {
                 }),
             );
 
+        // Its place among the list's children, counted as they are added.
+        let mut at = 0;
         // Quick connect: the search reads as an address.
         if let Some(t) = opnterm_core::quick::parse(&self.filter(cx))
             .filter(|_| self.current_workspace(cx).is_some())
         {
+            at += 1;
             list = list.child(
                 div()
                     .id("quick-connect")
@@ -2603,6 +2832,15 @@ impl Render for SidebarView {
         }
 
         for (i, (w, row)) in rows.iter().enumerate() {
+            if self.show_selected
+                && self
+                    .selected
+                    .is_some_and(|(sw, n)| sw == *w && is_row(row, n))
+            {
+                self.show_selected = false;
+                self.scroll.scroll_to_item(at);
+            }
+            at += 1;
             list = list.child(self.render_row(i, *w, row, drag_enabled, &theme, cx));
             let empty = self
                 .data
@@ -2610,6 +2848,7 @@ impl Render for SidebarView {
                 .snapshot(*w)
                 .is_some_and(|s| s.hosts.is_empty() && s.folders.is_empty());
             if drag_enabled && empty && matches!(row, Row::WorkspaceHeader { .. }) {
+                at += 1;
                 let server = matches!(
                     self.data.read(cx).workspace(*w).map(|w| &w.kind),
                     Some(opnterm_core::model::WorkspaceKind::Server { .. })
@@ -2882,28 +3121,22 @@ fn tunnel_glyph(mark: ForwardMark, theme: &Theme) -> Option<AnyElement> {
     )
 }
 
-/// The host menu after "Open terminal" / "Open files".
+/// The host menu's last groups: changing the host, then deleting it. New
+/// host is not here: it is the button under the list, on its header's
+/// **+** and on folders.
 fn host_menu_rest(s: &opnterm_skin::Strings) -> Vec<(MenuItem, String)> {
+    let more = |key: &str| format!("{}\u{2026}", s.get(key, false));
     vec![
         (MenuItem::Edit, "Edit host\u{2026}".into()),
-        (MenuItem::Select, "Select".into()),
+        (MenuItem::Rename, more("rename")),
         (MenuItem::Duplicate, "Duplicate\u{2026}".into()),
+        (MenuItem::Select, "Select several".into()),
         (MenuItem::MoveTo, "Move to workspace\u{2026}".into()),
         (MenuItem::ShareHost, host_shares::MENU.into()),
+        (MenuItem::Export, more("export")),
+        LINE,
         (MenuItem::LeaveHost, host_shares::LEAVE_MENU.into()),
-        (MenuItem::NewHost, s.get("new_host", false).into()),
-        (
-            MenuItem::Rename,
-            format!("{}\u{2026}", s.get("rename", false)),
-        ),
-        (
-            MenuItem::Delete,
-            format!("{}\u{2026}", s.get("delete", false)),
-        ),
-        (
-            MenuItem::Export,
-            format!("{}\u{2026}", s.get("export", false)),
-        ),
+        (MenuItem::Delete, more("delete")),
     ]
 }
 
@@ -2953,9 +3186,9 @@ mod tests {
         assert!(deep.len() <= button_room(9).max(2));
     }
 
-    /// The menu has what the shared list says, in its order, besides
-    /// Select, which only this list has, and sharing a host (#131), which
-    /// shows for its Owners or for who it is shared with.
+    /// The menu has what the shared list says, in its order, but New host,
+    /// which is not about this host. Select only this list has, and sharing
+    /// a host (#131) shows for its Owners or for who it is shared with.
     #[test]
     fn a_cards_more_menu_follows_the_shared_list() {
         let theme = opnterm_skin::Strings::default();
@@ -2964,15 +3197,43 @@ mod tests {
             .filter(|(i, _)| {
                 !matches!(
                     i,
-                    MenuItem::Select | MenuItem::ShareHost | MenuItem::LeaveHost
+                    MenuItem::Line | MenuItem::Select | MenuItem::ShareHost | MenuItem::LeaveHost
                 )
             })
             .map(|(_, t)| t)
             .collect();
-        let shared = opnterm_core::main_layout::MORE_MENU;
+        let shared: Vec<&str> = opnterm_core::main_layout::MORE_MENU
+            .into_iter()
+            .filter(|s| *s != "New host")
+            .collect();
         assert_eq!(names.len(), shared.len(), "{names:?}");
         for (name, shared) in names.iter().zip(shared) {
             assert!(name.starts_with(shared), "{name} is not {shared}");
         }
+    }
+
+    #[test]
+    fn a_menu_group_with_nothing_in_it_leaves_no_line() {
+        let item = |i| (i, String::new());
+        let left = |items: Vec<(MenuItem, String)>| -> Vec<MenuItem> {
+            tidy_lines(items).into_iter().map(|(i, _)| i).collect()
+        };
+        assert_eq!(
+            left(vec![
+                LINE,
+                item(MenuItem::Connect),
+                LINE,
+                LINE,
+                LINE,
+                item(MenuItem::Edit),
+                LINE,
+            ]),
+            [MenuItem::Connect, MenuItem::Line, MenuItem::Edit]
+        );
+        assert!(left(vec![LINE, LINE]).is_empty());
+        // Delete is the last one, after a line.
+        let rest = left(host_menu_rest(&opnterm_skin::Strings::default()));
+        assert_eq!(rest.last(), Some(&MenuItem::Delete));
+        assert!(rest.contains(&MenuItem::Line));
     }
 }

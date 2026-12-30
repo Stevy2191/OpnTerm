@@ -120,6 +120,30 @@ fn parse_inner(text: &str, strict: bool) -> Option<QuickTarget> {
     })
 }
 
+/// What an address field was given beyond an address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddressParts {
+    pub user: Option<String>,
+    pub host: String,
+    pub port: Option<u16>,
+    /// Only when a scheme said so.
+    pub protocol: Option<Protocol>,
+}
+
+/// Splits what was put in a host's address field, such as
+/// `root@10.0.0.5:2222` or `ssh://nas`. `None` when it is only an address
+/// (nothing to split) or not one that can be read.
+pub fn parts(text: &str) -> Option<AddressParts> {
+    let t = parse_loose(text)?;
+    let scheme = text.contains("://");
+    (t.user.is_some() || t.port.is_some() || scheme).then_some(AddressParts {
+        protocol: scheme.then_some(t.protocol),
+        user: t.user,
+        host: t.host,
+        port: t.port,
+    })
+}
+
 /// The unsaved host for `t` in workspace `ws`. With a user, it asks for
 /// the password (the user filled in); without one, the workspace's
 /// default credential applies. The protocol's default port is not stored.

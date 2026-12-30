@@ -54,6 +54,14 @@ impl HostEditor {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if ctx.target == Target::Host {
+            // What it is called without a name of its own.
+            let hint = match self.address.read(cx).text().trim() {
+                "" => "core-sw01".to_string(),
+                a => a.to_string(),
+            };
+            self.name.update(cx, |f, cx| f.set_placeholder(hint, cx));
+        }
         let (ws, snap) = (&ctx.ws, &ctx.snap);
         let folder_value = folder_path(snap, &ws.name, self.form.folder);
         let mut folder_items = vec![DropdownItem::new(
@@ -326,10 +334,18 @@ impl HostEditor {
                             theme,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
+                            this.creds_before = this
+                                .workspace(cx)
+                                .map(|(_, s)| s.credentials.iter().map(|c| c.id).collect());
                             let (data, modals, w) =
                                 (this.data.clone(), this.modals.clone(), this.workspace);
                             let view =
                                 cx.new(|cx| CredentialsDialog::new(data, modals.clone(), w, cx));
+                            // One that syncs in later is not this host's.
+                            this._subs
+                                .push(cx.subscribe(&view, |this, _, _: &Dismissed, _| {
+                                    this.creds_before = None;
+                                }));
                             this.modals.update(cx, |m, cx| m.show(view, cx));
                         })),
                     )

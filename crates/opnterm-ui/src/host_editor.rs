@@ -18,8 +18,8 @@ use gpui::{
 use opnterm_core::bulk_edit::BulkEdit;
 use opnterm_core::destinations::{check_config_folder, check_config_name};
 use opnterm_core::host_editor::{
-    MORE_SETTINGS, RowId, Section, Target, back_text, from_text, search, section_rows,
-    sections_for, serial_only, shows,
+    RowId, Section, Target, back_text, from_text, search, section_rows, sections_for, serial_only,
+    shows,
 };
 use opnterm_core::ids::{CredentialId, FolderId, HostId, WorkspaceId};
 use opnterm_core::inherit::{
@@ -41,7 +41,7 @@ use opnterm_state::{
 
 use crate::connector::ConnectorHandle;
 use crate::credentials::CredentialsDialog;
-use crate::dialogs::{ConfirmDialog, Dismissed, NameDialog};
+use crate::dialogs::{Choice, ChoiceDialog, ConfirmDialog, Dismissed, NameDialog};
 use crate::modal::ModalLayer;
 use crate::text_field::{TextField, TextFieldEvent};
 use crate::theme::Theme;
@@ -171,8 +171,39 @@ pub struct HostEditor {
     /// The hosts being edited together, and the rows put back.
     many: Vec<HostId>,
     bulk: BulkEdit,
+    /// The form as it was when the editor opened, for [`Self::leave`].
+    opened: Option<Written>,
+    /// What to do after a host is saved ([`Self::on_saved`]).
+    saved: Option<Saved>,
+    /// "Save and connect" was chosen, not Save.
+    connect: bool,
+    /// The length of the address before the last change, to tell a paste
+    /// from typing.
+    address_len: usize,
+    /// The keyboard was in the address when it was last drawn.
+    in_address: bool,
+    /// The credentials there were when "Credentials…" was opened from here:
+    /// one made there is the one to use.
+    creds_before: Option<HashSet<CredentialId>>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
+}
+
+/// Runs after a host is saved: its workspace, the host, and whether to
+/// connect to it.
+type Saved = Box<dyn Fn(WorkspaceId, HostId, bool, &mut App)>;
+
+/// Everything the person can change in the editor, as typed.
+#[derive(Clone, PartialEq)]
+struct Written {
+    texts: Vec<String>,
+    settings: HostSettings,
+    folder: Option<FolderId>,
+    protocol: Protocol,
+    forwards: Vec<ForwardDraft>,
+    own_sign_in: SignInKind,
+    proxy_mode: ProxyMode,
+    follow: HashSet<RowId>,
 }
 
 impl EventEmitter<Dismissed> for HostEditor {}
@@ -358,7 +389,7 @@ impl HostEditor {
             cx.subscribe(&search, |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Cancel => {
                     if this.search.read(cx).text().is_empty() {
-                        cx.emit(Dismissed);
+                        this.leave(cx);
                     } else {
                         this.search.update(cx, |f, cx| f.set_text("", cx));
                     }
@@ -375,24 +406,25 @@ impl HostEditor {
         ] {
             subs.push(cx.subscribe(f, move |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Submit => this.take_list_input(kind, cx),
-                TextFieldEvent::Cancel => cx.emit(Dismissed),
+                TextFieldEvent::Cancel => this.leave(cx),
                 TextFieldEvent::Changed => cx.notify(),
             }));
         }
         subs.push(
             cx.subscribe(&tag_input, |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Submit => this.take_tag_input(cx),
-                TextFieldEvent::Cancel => cx.emit(Dismissed),
+                TextFieldEvent::Cancel => this.leave(cx),
                 TextFieldEvent::Changed => cx.notify(),
             }),
         );
-        subs.push(cx.subscribe(&notes, |_: &mut Self, _, ev, cx| {
+        subs.push(cx.subscribe(&notes, |this: &mut Self, _, ev, cx| {
             if *ev == TextFieldEvent::Cancel {
-                cx.emit(Dismissed);
+                this.leave(cx);
             }
         }));
         for f in [
             &sudo,
+            &files_path,
             &name,
             &address,
             &port,
@@ -410,7 +442,7 @@ impl HostEditor {
         ] {
             subs.push(cx.subscribe(f, |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Submit => this.save(cx),
-                TextFieldEvent::Cancel => cx.emit(Dismissed),
+                TextFieldEvent::Cancel => this.leave(cx),
                 TextFieldEvent::Changed => {
                     this.test = TestState::Idle;
                     cx.notify();
@@ -422,13 +454,27 @@ impl HostEditor {
                 this.form.port_touched = true;
             }
         }));
-        subs.push(cx.observe(&data, |_, _, cx| cx.notify()));
+        subs.push(cx.subscribe(&address, |this: &mut Self, _, ev, cx| {
+            if *ev == TextFieldEvent::Changed {
+                let len = this.address.read(cx).text().chars().count();
+                // Several characters at once: pasted, so all of it is here.
+                if len > this.address_len + 1 {
+                    this.split_address(cx);
+                }
+                this.address_len = this.address.read(cx).text().chars().count();
+            }
+        }));
+        subs.push(cx.observe(&data, |this: &mut Self, _, cx| {
+            this.take_new_credential(cx);
+            cx.notify();
+        }));
         let forwards = form
             .settings
             .forwards
             .iter()
             .map(|f| Self::forward_fields(&ForwardDraft::from_forward(f), &mut subs, cx))
             .collect();
+        let address_len = form.address.chars().count();
         HostEditor {
             data,
             modals,
@@ -476,6 +522,12 @@ impl HostEditor {
             follow: HashSet::new(),
             many: Vec::new(),
             bulk: BulkEdit::default(),
+            opened: None,
+            saved: None,
+            connect: false,
+            address_len,
+            in_address: false,
+            creds_before: None,
             focus: cx.focus_handle(),
             _subs: subs,
         }
@@ -503,6 +555,159 @@ impl HostEditor {
         editor.defaults_kind = kind;
         editor.opened_defaults = Some(editor.form.settings.clone());
         editor
+    }
+
+    /// Runs `f` after a host is saved. Only with it the editor offers
+    /// "Save and connect".
+    pub fn on_saved(mut self, f: impl Fn(WorkspaceId, HostId, bool, &mut App) + 'static) -> Self {
+        self.saved = Some(Box::new(f));
+        self
+    }
+
+    /// The text of every field that is saved.
+    fn texts(&self, cx: &App) -> Vec<String> {
+        [
+            &self.name,
+            &self.address,
+            &self.port,
+            &self.scrollback,
+            &self.font_size,
+            &self.serial_speed,
+            &self.keepalive,
+            &self.keepalive_misses,
+            &self.main_mount,
+            &self.ignore_input,
+            &self.watch_input,
+            &self.env_input,
+            &self.action_label,
+            &self.action_command,
+            &self.own_user,
+            &self.own_password,
+            &self.proxy_command,
+            &self.config_folder,
+            &self.config_name,
+            &self.tag_input,
+            &self.notes,
+            &self.files_path,
+            &self.sudo,
+        ]
+        .into_iter()
+        .map(|f| f.read(cx).text().to_string())
+        .collect()
+    }
+
+    fn written(&self, cx: &App) -> Written {
+        Written {
+            texts: self.texts(cx),
+            settings: self.form.settings.clone(),
+            folder: self.form.folder,
+            protocol: self.form.protocol,
+            forwards: self.forwards.iter().map(|f| f.draft(cx)).collect(),
+            own_sign_in: self.own_sign_in,
+            proxy_mode: self.proxy_mode,
+            follow: self.follow.clone(),
+        }
+    }
+
+    /// Escape or the close button: closes, but asks first when something
+    /// was changed. (Cancel is a clear answer and does not ask.)
+    fn leave(&mut self, cx: &mut Context<Self>) {
+        let changed = self.opened.as_ref().is_some_and(|o| *o != self.written(cx));
+        // Locked meanwhile: there is nothing to save it to.
+        if !changed || self.workspace(cx).is_none() {
+            cx.emit(Dismissed);
+            return;
+        }
+        let (discard, save) = (cx.weak_entity(), cx.weak_entity());
+        let view = cx.new(|cx| {
+            ChoiceDialog::new(
+                "Save your changes?",
+                "They are lost if you close without saving.",
+                vec![Choice::new("Save", ButtonKind::Primary, move |cx| {
+                    let _ = save.update(cx, |this, cx| this.save(cx));
+                })],
+                cx,
+            )
+            .first(Choice::new(
+                "Don\u{2019}t save",
+                ButtonKind::Secondary,
+                move |cx| {
+                    let _ = discard.update(cx, |_, cx| cx.emit(Dismissed));
+                },
+            ))
+        });
+        self.modals.update(cx, |m, cx| m.show(view, cx));
+    }
+
+    fn save_and_connect(&mut self, cx: &mut Context<Self>) {
+        self.connect = self.saved.is_some() && self.target == Target::Host;
+        self.save(cx);
+    }
+
+    /// An address typed or pasted as `user@host:port` or `ssh://…` goes to
+    /// the fields it is made of.
+    fn split_address(&mut self, cx: &mut Context<Self>) {
+        if self.target != Target::Host || self.form.protocol == Protocol::Serial {
+            return;
+        }
+        let Some(t) = opnterm_core::quick::parts(self.address.read(cx).text()) else {
+            return;
+        };
+        if let Some(p) = t.protocol {
+            self.form.set_protocol(p);
+            let port = self.form.port.clone();
+            self.port.update(cx, |f, cx| f.set_text(&port, cx));
+        }
+        self.address.update(cx, |f, cx| f.set_text(&t.host, cx));
+        if let Some(p) = t.port {
+            self.form.port_touched = true;
+            self.port.update(cx, |f, cx| f.set_text(&p.to_string(), cx));
+        }
+        if let Some(user) = t.user {
+            self.sign_in_as(user, cx);
+        }
+        cx.notify();
+    }
+
+    /// Signs in as `user`, unless the host already does or a credential was
+    /// chosen for it.
+    fn sign_in_as(&mut self, user: String, cx: &mut Context<Self>) {
+        use opnterm_core::inherit::ResolvedCredential as R;
+        let now = self.ctx(cx).map(|c| c.now().credential.value);
+        let already = matches!(&now, Some(R::Saved(c) | R::Own(c)) if c.username == user);
+        let free = match &self.form.settings.credential {
+            CredentialChoice::Inherit => true,
+            CredentialChoice::Own(_) => self.own_user.read(cx).text().trim().is_empty(),
+            CredentialChoice::Saved(_) => false,
+        };
+        if already || !free {
+            return;
+        }
+        if self.form.settings.credential == CredentialChoice::Inherit {
+            self.set_credential_mode(CredentialMode::JustThisHost, cx);
+            // No password was given, so it is asked for when connecting.
+            self.own_sign_in = SignInKind::AskEveryTime;
+        }
+        self.own_user.update(cx, |f, cx| f.set_text(&user, cx));
+    }
+
+    /// A credential made in the Credentials window opened from here is the
+    /// one this host uses.
+    fn take_new_credential(&mut self, cx: &mut Context<Self>) {
+        let Some(before) = &self.creds_before else {
+            return;
+        };
+        let new = self.workspace(cx).and_then(|(_, s)| {
+            s.credentials
+                .iter()
+                .map(|c| c.id)
+                .find(|id| !before.contains(id))
+        });
+        if let Some(id) = new {
+            self.creds_before = None;
+            self.form.settings.credential = CredentialChoice::Saved(id);
+            self.test = TestState::Idle;
+        }
     }
 
     /// Opens at `section`.
@@ -596,7 +801,7 @@ impl HostEditor {
         for f in [&listen_port, &host, &port] {
             subs.push(cx.subscribe(f, |this: &mut Self, _, ev, cx| match ev {
                 TextFieldEvent::Submit => this.save(cx),
-                TextFieldEvent::Cancel => cx.emit(Dismissed),
+                TextFieldEvent::Cancel => this.leave(cx),
                 TextFieldEvent::Changed => cx.notify(),
             }));
         }
@@ -615,10 +820,14 @@ impl HostEditor {
         Some((d.workspace(self.workspace)?, d.snapshot(self.workspace)?))
     }
 
-    /// Copies the text fields into the form.
+    /// Copies the text fields into the form. A host without a name is named
+    /// after its address.
     fn sync_form(&mut self, cx: &App) {
         self.form.name = self.name.read(cx).text().to_string();
         self.form.address = self.address.read(cx).text().to_string();
+        if self.target == Target::Host && self.form.name.trim().is_empty() {
+            self.form.name = self.form.address.trim().to_string();
+        }
         self.form.port = self.port.read(cx).text().to_string();
     }
 
@@ -835,6 +1044,9 @@ impl HostEditor {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        // For this save alone; asking about a duplicate sets it again.
+        let connect = std::mem::take(&mut self.connect);
+        self.split_address(cx);
         match self.target {
             Target::Defaults | Target::Kind => {
                 self.save_defaults(cx);
@@ -845,8 +1057,10 @@ impl HostEditor {
             Target::Host => {}
         }
         match self.collect(cx) {
-            Ok(host) if self.base.is_none() && !self.dup_ok && self.ask_if_elsewhere(&host, cx) => {
-            }
+            Ok(host)
+                if self.base.is_none()
+                    && !self.dup_ok
+                    && self.ask_if_elsewhere(&host, connect, cx) => {}
             Ok(host) => {
                 let r = self.data.update(cx, |d, cx| {
                     let r = d.save_host(&host);
@@ -854,11 +1068,25 @@ impl HostEditor {
                     r
                 });
                 match r {
-                    Ok(()) => cx.emit(Dismissed),
+                    Ok(()) => {
+                        cx.emit(Dismissed);
+                        if let Some(saved) = self.saved.take() {
+                            let (w, h) = (host.workspace, host.id);
+                            // Once this window is closed.
+                            cx.defer(move |cx| saved(w, h, connect, cx));
+                        }
+                    }
                     Err(e) => self.errors = vec![format!("Could not save: {e}")],
                 }
             }
-            Err(e) => self.errors = e,
+            Err(e) => {
+                // Name, address and port are there.
+                if !self.form.validate().is_empty() {
+                    self.section = Section::Basics;
+                    self.search.update(cx, |f, cx| f.set_text("", cx));
+                }
+                self.errors = e;
+            }
         }
         cx.notify();
     }
@@ -1077,7 +1305,7 @@ impl HostEditor {
 
     /// A new host that is a machine already in another workspace (#89):
     /// asks first. True when it asked.
-    fn ask_if_elsewhere(&mut self, host: &Host, cx: &mut Context<Self>) -> bool {
+    fn ask_if_elsewhere(&mut self, host: &Host, connect: bool, cx: &mut Context<Self>) -> bool {
         let found = self
             .data
             .read(cx)
@@ -1098,6 +1326,7 @@ impl HostEditor {
                 move |cx| {
                     let _ = editor.update(cx, |this, cx| {
                         this.dup_ok = true;
+                        this.connect = connect;
                         this.save(cx);
                     });
                     Ok(())
@@ -1111,6 +1340,7 @@ impl HostEditor {
     }
 
     fn test_connection(&mut self, cx: &mut Context<Self>) {
+        self.split_address(cx);
         let host = match self.collect(cx) {
             Ok(h) => h,
             Err(e) => {
@@ -1192,18 +1422,26 @@ impl HostEditor {
     }
 
     fn set_credential_mode(&mut self, mode: CredentialMode, cx: &mut Context<Self>) {
-        let snap_first = self
+        // With several, none is picked for the person: the list opens.
+        let creds: Vec<CredentialId> = self
             .workspace(cx)
-            .and_then(|(_, s)| s.credentials.first().map(|c| c.id));
+            .map(|(_, s)| s.credentials.iter().map(|c| c.id).collect())
+            .unwrap_or_default();
+        self.open_dropdown = None;
         self.form.settings.credential = match mode {
             CredentialMode::Inherit => CredentialChoice::Inherit,
             CredentialMode::Saved => match &self.form.settings.credential {
                 c @ CredentialChoice::Saved(_) => c.clone(),
-                _ => match snap_first {
-                    Some(id) => CredentialChoice::Saved(id),
-                    // Nothing saved yet: an id that matches nothing, which
-                    // Save refuses until one is chosen.
-                    None => CredentialChoice::Saved(CredentialId::new()),
+                _ => match creds[..] {
+                    [only] => CredentialChoice::Saved(only),
+                    // An id that matches nothing, which Save refuses until
+                    // one is chosen.
+                    _ => {
+                        if !creds.is_empty() {
+                            self.open_dropdown = Some("saved-cred");
+                        }
+                        CredentialChoice::Saved(CredentialId::new())
+                    }
                 },
             },
             CredentialMode::JustThisHost => match &self.form.settings.credential {
@@ -1358,6 +1596,15 @@ impl Render for HostEditor {
         if self.target.is_defaults() {
             return self.defaults_page(&theme, cx).into_any_element();
         }
+        if self.opened.is_none() {
+            self.opened = Some(self.written(cx));
+        }
+        // Typed, and done with it.
+        let in_address = self.address.focus_handle(cx).is_focused(window);
+        if self.in_address && !in_address {
+            self.split_address(cx);
+        }
+        self.in_address = in_address;
         let s = theme.strings.clone();
         let panel_size = modal_size(window.viewport_size());
         let title = match (self.target, &self.base, &self.folder) {
@@ -1470,11 +1717,10 @@ impl Render for HostEditor {
                     .cursor_pointer()
                     .hover(|st| st.bg(theme.bg_input))
                     .child("\u{d7}")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
+                    .on_click(cx.listener(|this, _, _, cx| this.leave(cx))),
             );
 
         let searching = !self.search.read(cx).text().trim().is_empty();
-        let mut nav_more = true;
         let mut nav = div()
             .flex()
             .flex_col()
@@ -1486,20 +1732,6 @@ impl Render for HostEditor {
             .border_color(theme.border)
             .child(div().pb(px(8.0)).child(self.search.clone()));
         for sec in sections_for(self.target, self.form.protocol) {
-            // Basics stands alone; the rest is for when it is needed.
-            if nav_more && sec != Section::Basics {
-                nav_more = false;
-                nav = nav.child(
-                    div()
-                        .px(px(12.0))
-                        .pt(px(12.0))
-                        .pb(px(4.0))
-                        .text_size(px(11.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(theme.text_muted)
-                        .child(MORE_SETTINGS.to_uppercase()),
-                );
-            }
             let active = self.section == sec && !searching;
             nav = nav.child(
                 div()
@@ -1566,18 +1798,19 @@ impl Render for HostEditor {
                     .child(format!("\u{25cf} Connected in {ms} ms"))
                     .into_any_element(),
             ),
-            TestState::Failed(e) => Some(
+            // The reason is above the buttons, where all of it fits.
+            TestState::Failed(_) => Some(
                 div()
                     .text_size(px(12.0))
-                    .max_w(px(320.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
                     .text_color(theme.danger)
-                    .child(format!("\u{25cf} {e}"))
+                    .child("\u{25cf} Not connected")
                     .into_any_element(),
             ),
         };
+        let mut problems = self.errors.clone();
+        if let TestState::Failed(e) = &self.test {
+            problems.push(e.clone());
+        }
 
         // A console has no connection to test: opening it shows what it does.
         let testable = self.target == Target::Host && self.form.protocol != Protocol::Serial;
@@ -1597,10 +1830,15 @@ impl Render for HostEditor {
                 .font_family(theme.ui_font.clone())
                 .text_size(theme.ui_size)
                 .track_focus(&self.focus)
-                .on_key_down(cx.listener(|_, e: &KeyDownEvent, _, cx| {
-                    if e.keystroke.key == "escape" {
-                        cx.emit(Dismissed);
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                    let m = &e.keystroke.modifiers;
+                    match e.keystroke.key.as_str() {
+                        "escape" => this.leave(cx),
+                        "s" if m.secondary(cx) && !m.shift && !m.alt => this.save(cx),
+                        "enter" if m.secondary(cx) => this.save_and_connect(cx),
+                        _ => return,
                     }
+                    cx.stop_propagation();
                 }))
                 .child(header)
                 .child(
@@ -1619,7 +1857,7 @@ impl Render for HostEditor {
                     ),
                 )
                 // Outside the scrolling body, so problems are always visible.
-                .when(!self.errors.is_empty(), |d| {
+                .when(!problems.is_empty(), |d| {
                     d.child(
                         div()
                             .flex()
@@ -1629,7 +1867,7 @@ impl Render for HostEditor {
                             .py(px(10.0))
                             .border_t_1()
                             .border_color(theme.border)
-                            .children(self.errors.iter().map(|e| error_text(e.clone(), &theme))),
+                            .children(problems.into_iter().map(|e| error_text(e, &theme))),
                     )
                 })
                 .child(
@@ -1658,6 +1896,17 @@ impl Render for HostEditor {
                             )
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))),
                         )
+                        .children((self.target == Target::Host && self.saved.is_some()).then(
+                            || {
+                                button(
+                                    "save-connect",
+                                    "Save and connect",
+                                    ButtonKind::Secondary,
+                                    &theme,
+                                )
+                                .on_click(cx.listener(|this, _, _, cx| this.save_and_connect(cx)))
+                            },
+                        ))
                         .child(
                             button(
                                 "save",
