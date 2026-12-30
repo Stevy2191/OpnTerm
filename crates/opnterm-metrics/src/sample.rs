@@ -47,6 +47,28 @@ pub struct HostSample {
     pub issue: Option<MetricsIssue>,
 }
 
+impl HostSample {
+    /// Why there are no metrics: [`HostSample::issue`], else what the probe
+    /// itself says. The server stores a probe without figures as it is and
+    /// sets no `issue` (an older app could not read a reason it does not
+    /// know), so its samples are judged here.
+    pub fn metrics_issue(&self) -> Option<MetricsIssue> {
+        self.issue.or_else(|| {
+            let p = self.probe.as_ref()?;
+            (!p.found_anything()).then(|| no_figures(p.os.as_deref()))
+        })
+    }
+}
+
+/// Why a command that ran gave no figures, by what `uname -sr` printed: a
+/// switch or router command line has no `uname`; macOS and BSD do.
+pub fn no_figures(uname: Option<&str>) -> MetricsIssue {
+    match uname {
+        Some(os) if !os.starts_with("Linux") => MetricsIssue::NotLinux,
+        _ => MetricsIssue::NoUnixShell,
+    }
+}
+
 /// Why a reachable host gives no metrics. Carries no text from the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MetricsIssue {
@@ -54,6 +76,9 @@ pub enum MetricsIssue {
     /// a vendor command-line interface (a switch, a router), not a Unix
     /// shell.
     NoUnixShell,
+    /// A Unix shell, but not Linux (macOS, BSD): the figures are read from
+    /// Linux's `/proc`, which it does not have.
+    NotLinux,
     /// The host refused to run a command over SSH, or closed the command
     /// at once without any output.
     CommandRefused,
@@ -106,6 +131,8 @@ pub enum ProbeError {
     /// Signed in, but the command printed nothing we recognise (a vendor
     /// command-line interface rather than a Unix shell).
     NoUnixShell,
+    /// Signed in to a Unix shell that is not Linux (macOS, BSD).
+    NotLinux,
     /// Signed in, but the host refused to run the command (or closed it at
     /// once with no output) on a connection that is still alive.
     CommandRefused,
@@ -128,6 +155,7 @@ impl ProbeError {
             Self::HostKeyChanged => Some(HostStatus::HostKeyChanged),
             Self::Unreachable => None,
             Self::NoUnixShell
+            | Self::NotLinux
             | Self::CommandRefused
             | Self::TimedOut
             | Self::NoCommonAlgorithm
@@ -142,6 +170,7 @@ impl ProbeError {
         match self {
             Self::NeedsSignIn | Self::HostKeyChanged | Self::Unreachable => None,
             Self::NoUnixShell => Some(MetricsIssue::NoUnixShell),
+            Self::NotLinux => Some(MetricsIssue::NotLinux),
             Self::CommandRefused => Some(MetricsIssue::CommandRefused),
             Self::TimedOut => Some(MetricsIssue::TimedOut),
             Self::NoCommonAlgorithm => Some(MetricsIssue::NoCommonAlgorithm),
@@ -155,7 +184,11 @@ impl ProbeError {
     pub fn host_answered(self) -> bool {
         matches!(
             self,
-            Self::NoUnixShell | Self::CommandRefused | Self::TimedOut | Self::NoCommonAlgorithm
+            Self::NoUnixShell
+                | Self::NotLinux
+                | Self::CommandRefused
+                | Self::TimedOut
+                | Self::NoCommonAlgorithm
         )
     }
 
@@ -165,6 +198,7 @@ impl ProbeError {
         matches!(
             self,
             Self::NoUnixShell
+                | Self::NotLinux
                 | Self::CommandRefused
                 | Self::TimedOut
                 | Self::NoCommonAlgorithm
@@ -180,6 +214,7 @@ impl std::fmt::Display for ProbeError {
             Self::HostKeyChanged => "host key changed",
             Self::Unreachable => "unreachable",
             Self::NoUnixShell => "no Unix shell",
+            Self::NotLinux => "not a Linux host",
             Self::CommandRefused => "the command was refused",
             Self::TimedOut => "the command timed out",
             Self::NoCommonAlgorithm => "no common SSH algorithm",

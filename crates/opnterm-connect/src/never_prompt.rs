@@ -14,7 +14,7 @@ use opnterm_core::model::Host;
 use opnterm_core::repo::KnownHostEntry;
 use opnterm_core::secret::Secret;
 use opnterm_metrics::{
-    DETAIL_COMMAND, HostDetail, ProbeError, ProbeResult, parse_detail, parse_probe,
+    DETAIL_COMMAND, HostDetail, MetricsIssue, ProbeError, ProbeResult, parse_detail, parse_probe,
     probe_command_in,
 };
 use opnterm_ssh::client::{ExecOutput, Prompter, SshClient, SshError};
@@ -167,6 +167,14 @@ pub async fn run_probe_scoped(
     }
 }
 
+/// The failure for output without figures, by what `uname -sr` printed.
+fn no_figures(uname: Option<&str>) -> ProbeError {
+    match opnterm_metrics::no_figures(uname) {
+        MetricsIssue::NotLinux => ProbeError::NotLinux,
+        _ => ProbeError::NoUnixShell,
+    }
+}
+
 /// Runs [`DETAIL_COMMAND`] (the Metrics page's detail) on a signed-in
 /// `client`, giving up after `timeout`, with failures mapped as
 /// [`run_probe`] maps them. Only the parsed detail, or a [`ProbeError`]
@@ -190,7 +198,7 @@ pub fn detail_output(out: &ExecOutput) -> Result<HostDetail, ProbeError> {
     if parsed.found_anything() {
         Ok(parsed)
     } else {
-        Err(ProbeError::NoUnixShell)
+        Err(no_figures(parsed.system.kernel.as_deref()))
     }
 }
 
@@ -204,7 +212,9 @@ fn blank(b: &[u8]) -> bool {
 ///   runs no commands over SSH) → [`ProbeError::CommandRefused`];
 /// - output, but none of the probe's sections (a switch or router CLI
 ///   answering "% Invalid input", a non-Unix shell) →
-///   [`ProbeError::NoUnixShell`].
+///   [`ProbeError::NoUnixShell`];
+/// - a Unix shell without Linux's `/proc` (macOS, BSD) →
+///   [`ProbeError::NotLinux`].
 ///
 /// Looks at the output only to decide this; none of it is kept.
 pub fn probe_output(out: &ExecOutput) -> Result<ProbeResult, ProbeError> {
@@ -215,7 +225,7 @@ pub fn probe_output(out: &ExecOutput) -> Result<ProbeResult, ProbeError> {
     if parsed.found_anything() {
         Ok(parsed)
     } else {
-        Err(ProbeError::NoUnixShell)
+        Err(no_figures(parsed.os.as_deref()))
     }
 }
 

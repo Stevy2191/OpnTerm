@@ -1469,12 +1469,12 @@ async fn probe(
             // (a page's detail may be using it).
             Err(e) if keeps_connection(e) && !client.is_closed() => return Outcome::Failed(e),
             // The output says it: no need to sign in again.
-            Err(ProbeError::NoUnixShell) => {
+            Err(e @ (ProbeError::NoUnixShell | ProbeError::NotLinux)) => {
                 if !routed {
                     lock(&kept).drop_client(host, &client);
                     close_later(client);
                 }
-                return Outcome::Failed(ProbeError::NoUnixShell);
+                return Outcome::Failed(e);
             }
             Err(_) => {
                 lock(&kept).drop_client(host, &client);
@@ -1557,12 +1557,12 @@ async fn detail(
         match run_detail(&client, DETAIL_TIMEOUT).await {
             Ok(d) => return Ok(d),
             Err(e) if keeps_connection(e) && !client.is_closed() => return Err(e),
-            Err(ProbeError::NoUnixShell) => {
+            Err(e @ (ProbeError::NoUnixShell | ProbeError::NotLinux)) => {
                 if !routed {
                     lock(&kept).drop_client(host, &client);
                     close_later(client);
                 }
-                return Err(ProbeError::NoUnixShell);
+                return Err(e);
             }
             Err(_) => {
                 lock(&kept).drop_client(host, &client);
@@ -1632,12 +1632,12 @@ fn sample_for(
         Outcome::Probed(p) if p.found_anything() => {
             (HostStatus::Up, prev_rtt, Some(p.clone()), None)
         }
-        // Nothing recognised (the runner reports this as NoUnixShell).
-        Outcome::Probed(_) => (
+        // No figures (the runner reports this as a failure).
+        Outcome::Probed(p) => (
             HostStatus::Up,
             prev_rtt,
             None,
-            Some(MetricsIssue::NoUnixShell),
+            Some(opnterm_metrics::no_figures(p.os.as_deref())),
         ),
         Outcome::Failed(ProbeError::Unreachable) if routed => {
             (HostStatus::Down, None, prev_probe, prev_issue)
@@ -2070,6 +2070,7 @@ mod tests {
         let p = prev(HostStatus::Up);
         for (e, issue) in [
             (ProbeError::NoUnixShell, MetricsIssue::NoUnixShell),
+            (ProbeError::NotLinux, MetricsIssue::NotLinux),
             (ProbeError::CommandRefused, MetricsIssue::CommandRefused),
             (ProbeError::TimedOut, MetricsIssue::TimedOut),
             (

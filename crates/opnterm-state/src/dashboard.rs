@@ -406,6 +406,9 @@ pub fn issue_text(issue: MetricsIssue) -> &'static str {
         MetricsIssue::NoUnixShell => {
             "Up/down only: this device's SSH opens a command-line interface, not a Unix shell (common on switches and routers), so no metrics can be read."
         }
+        MetricsIssue::NotLinux => {
+            "Up/down only: metrics are only read from Linux hosts for now, and this host is not Linux."
+        }
         MetricsIssue::CommandRefused => {
             "Up/down only: the device refused to run a command over SSH, so no metrics can be read."
         }
@@ -1010,7 +1013,7 @@ pub fn build_from_history_with(
         let status = s.status;
         // A host that gives no metrics (a switch CLI, a refused command…)
         // is shown like an up/down-only host.
-        let issue = s.sample.and_then(|x| x.issue);
+        let issue = s.sample.and_then(|x| x.metrics_issue());
         let coverage = match (h.coverage, issue) {
             (Coverage::Metrics, Some(_)) => Coverage::StatusOnly,
             (c, _) => c,

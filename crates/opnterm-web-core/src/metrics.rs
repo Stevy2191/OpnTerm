@@ -62,7 +62,7 @@ impl Badge {
 
     fn of(s: &HostSample) -> Badge {
         match s.status {
-            HostStatus::Up if s.issue.is_some() => Badge::StatusOnly,
+            HostStatus::Up if s.metrics_issue().is_some() => Badge::StatusOnly,
             HostStatus::Up => Badge::Online,
             HostStatus::Down => Badge::Down,
             HostStatus::NeedsSignIn => Badge::SignIn,
@@ -251,7 +251,7 @@ fn row(
         attention,
         kinds,
         alert_since_ms: hm.alert_since_ms,
-        issue: s.issue.map(issue_text),
+        issue: s.metrics_issue().map(issue_text),
         sample: s.clone(),
     }
 }
@@ -289,6 +289,9 @@ pub fn issue_text(issue: MetricsIssue) -> &'static str {
     match issue {
         MetricsIssue::NoUnixShell => {
             "Status only: this device's SSH opens a command-line interface, not a Unix shell (common on switches and routers)."
+        }
+        MetricsIssue::NotLinux => {
+            "Status only: metrics are only read from Linux hosts for now, and this host is not Linux."
         }
         MetricsIssue::CommandRefused => {
             "Status only: the device refused to run a command over SSH."

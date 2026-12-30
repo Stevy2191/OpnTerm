@@ -92,7 +92,7 @@ fun MetricsScreen(state: AppState, host: HostInfo) {
         reading = false
         r.onSuccess { m ->
             now = m
-            note = if (m.foundAnything) null else "This host gives no metrics: it may not be a Linux host, or the command was refused."
+            note = m.noMetrics
             val cut = m.point.atMs - LIVE_SPAN_MS
             live = (live + m.point).filter { it.atMs >= cut }
         }.onFailure { note = it.message ?: it.toString() }
@@ -142,7 +142,10 @@ fun MetricsScreen(state: AppState, host: HostInfo) {
             val stored = history.isNotEmpty()
             val points = if (stored) history + live.filter { it.atMs > (history.lastOrNull()?.atMs ?: 0L) } else live
             val span = if (stored) "Last 24 hours" else "Last 10 minutes, while open"
-            Card(Modifier.fillMaxWidth()) {
+            // Without figures of its own (a Mac, a switch) or stored ones,
+            // empty CPU and Memory cards would say nothing.
+            val figures = m.foundAnything || stored
+            if (figures) Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetricTitle("CPU")
                     MetricFigure(m.cpu?.let { "%.0f %%".format(it) } ?: "—", m.cores?.let { "$it cores" + (m.cpuModel?.let { model -> ", $model" } ?: "") })
@@ -151,7 +154,7 @@ fun MetricsScreen(state: AppState, host: HostInfo) {
                     MetricCaption(span)
                 }
             }
-            Card(Modifier.fillMaxWidth()) {
+            if (figures) Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     MetricTitle("Memory")
                     MetricFigure(m.memoryUsed?.let { "%.0f %%".format(it) } ?: "—", m.memory)

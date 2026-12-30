@@ -12,7 +12,9 @@
 use std::sync::Arc;
 
 use opnterm_metrics::api::MetricsHistory;
-use opnterm_metrics::{DETAIL_COMMAND, HistoryPoint, HostDetail, parse_detail};
+use opnterm_metrics::{
+    DETAIL_COMMAND, HistoryPoint, HostDetail, MetricsIssue, no_figures, parse_detail,
+};
 use opnterm_state::dashboard::uptime_text;
 use opnterm_state::metrics_page::{LoginsView, logins_view, rate_text, server_points, size_text};
 use opnterm_state::now_ms;
@@ -76,6 +78,8 @@ pub struct HostMetricsInfo {
     /// Something was read (CPU, memory, uptime or load): a switch or a
     /// host that refuses the command gives nothing.
     pub found_anything: bool,
+    /// Why nothing was read, when nothing was.
+    pub no_metrics: Option<String>,
     pub cpu: Option<f32>,
     pub cores: Option<u32>,
     pub cpu_model: Option<String>,
@@ -160,6 +164,17 @@ pub(crate) fn info(d: &HostDetail, at_ms: i64) -> HostMetricsInfo {
     disks.sort_by(|a, b| a.mount.cmp(&b.mount));
     HostMetricsInfo {
         found_anything: d.found_anything(),
+        no_metrics: (!d.found_anything()).then(|| {
+            match no_figures(d.system.kernel.as_deref()) {
+                MetricsIssue::NotLinux => {
+                    "CPU and memory are only read from Linux hosts for now, and this host is not Linux."
+                }
+                _ => {
+                    "This host gives no metrics: its SSH may not open a Unix shell (common on switches and routers), or it refused the command."
+                }
+            }
+            .to_string()
+        }),
         cpu: d.cpu.as_ref().and_then(|c| c.total).map(|t| t.busy),
         cores: d.cpu.as_ref().and_then(|c| c.cores),
         cpu_model: d.cpu.as_ref().and_then(|c| c.model.clone()),
@@ -323,6 +338,7 @@ mod tests {
     fn a_read_is_shown_in_words_and_figures() {
         let i = info(&detail(), 1_000);
         assert!(i.found_anything);
+        assert_eq!(i.no_metrics, None);
         assert_eq!(i.cpu, Some(25.0));
         assert_eq!(i.cores, Some(4));
         assert_eq!(i.load.as_deref(), Some("0.50  0.25  0.12"));
@@ -347,9 +363,18 @@ mod tests {
     }
 
     #[test]
+    fn a_mac_is_not_called_a_switch() {
+        let mut d = HostDetail::default();
+        d.system.kernel = Some("Darwin 24.1.0".into());
+        let note = info(&d, 0).no_metrics.unwrap();
+        assert!(note.contains("only read from Linux"), "{note}");
+    }
+
+    #[test]
     fn a_host_that_gives_nothing_says_so() {
         let i = info(&HostDetail::default(), 0);
         assert!(!i.found_anything);
+        assert!(i.no_metrics.unwrap().contains("switches and routers"));
         assert!(i.disks.is_empty());
         assert_eq!(i.logins_note.as_deref(), Some("Not read yet."));
         assert_eq!(i.point.cpu, None);

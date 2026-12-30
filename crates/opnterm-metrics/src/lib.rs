@@ -31,6 +31,8 @@ pub use probe::{
     Container, ContainerState, CpuCounters, Disk, DockerState, Mem, PROBE_COMMAND, ProbeResult,
     parse_probe, probe_command, probe_command_in,
 };
-pub use sample::{HostSample, HostStatus, MetricsIssue, ProbeError, SampleSource, newer};
+pub use sample::{
+    HostSample, HostStatus, MetricsIssue, ProbeError, SampleSource, newer, no_figures,
+};
 #[cfg(feature = "check")]
 pub use status::{CHECK_TIMEOUT, CheckError, NEXT_ADDRESS_DELAY, tcp_check, tcp_check_addrs};

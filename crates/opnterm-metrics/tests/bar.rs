@@ -82,6 +82,15 @@ fn macos_has_only_the_disk() {
 }
 
 #[test]
+fn macos_shows_the_data_volume() {
+    let s = parse_bar(
+        "@@cpu\n@@mem\n@@root\nFilesystem 1024-blocks Used Available Capacity Mounted on\n\
+         /dev/disk3s5 1000 600 400 60% /System/Volumes/Data\n@@end\n",
+    );
+    assert_eq!(s.root.and_then(|r| r.used_percent()), Some(60.0));
+}
+
+#[test]
 fn a_router_cli_gives_nothing() {
     let s = parse_bar("\n% Invalid input detected at '^' marker.\n\nrouter#\n");
     assert!(!s.found_anything());

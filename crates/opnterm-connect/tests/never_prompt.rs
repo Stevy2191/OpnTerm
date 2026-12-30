@@ -335,6 +335,15 @@ fn probe_output_says_why_there_are_no_metrics() {
             "{stdout:?} {stderr:?}"
         );
     }
+    // A Unix shell that is not Linux.
+    assert_eq!(
+        probe_output(&out(
+            "@@os\nDarwin 24.1.0\n@@uptime\n@@load\n@@end\n",
+            "",
+            Some(0)
+        )),
+        Err(ProbeError::NotLinux)
+    );
     // Nothing at all: closed at once (with or without an exit status).
     for status in [None, Some(1), Some(0)] {
         assert_eq!(
@@ -371,6 +380,10 @@ fn detail_output_says_why_there_is_no_detail() {
     assert_eq!(
         detail_output(&out("% Invalid input detected at '^' marker.\n", "")),
         Err(ProbeError::NoUnixShell)
+    );
+    assert_eq!(
+        detail_output(&out("@@t1\n@@os\nFreeBSD 14.1-RELEASE\n@@end\n", "")),
+        Err(ProbeError::NotLinux)
     );
     assert_eq!(
         detail_output(&out("", " \r\n")),

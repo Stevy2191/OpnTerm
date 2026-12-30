@@ -198,6 +198,30 @@ fn macos_no_proc() {
 }
 
 #[test]
+fn a_unix_shell_without_proc_is_not_a_switch() {
+    use opnterm_metrics::{HostStatus, MetricsIssue, no_figures};
+    assert_eq!(no_figures(Some("Darwin 23.4.0")), MetricsIssue::NotLinux);
+    assert_eq!(no_figures(Some("FreeBSD 14.1")), MetricsIssue::NotLinux);
+    assert_eq!(no_figures(None), MetricsIssue::NoUnixShell);
+    // The server stores the probe and no reason.
+    let mut s = HostSample {
+        host: opnterm_core::ids::HostId::new(),
+        at_ms: 1,
+        source: SampleSource::Server,
+        status: HostStatus::Up,
+        rtt_ms: None,
+        probe: Some(fixture("macos_no_proc")),
+        refused: false,
+        issue: None,
+    };
+    assert_eq!(s.metrics_issue(), Some(MetricsIssue::NotLinux));
+    s.probe = Some(fixture("ubuntu_full"));
+    assert_eq!(s.metrics_issue(), None);
+    s.probe = None;
+    assert_eq!(s.metrics_issue(), None);
+}
+
+#[test]
 fn docker_statuses_all_kinds() {
     let r = fixture("docker_statuses_all_kinds");
     assert_eq!(

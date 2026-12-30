@@ -12,11 +12,12 @@ use crate::probe::{CpuCounters, Mem, cpu_times, df_row, parse_mem};
 
 /// The read-only POSIX sh command run on the host (one `exec`, no sudo).
 /// `df` is asked about `/` only, so a dead network mount elsewhere cannot
-/// hang it.
+/// hang it. On macOS `/` is the small sealed system volume, so the Data
+/// volume, which holds everything else, is read in its place.
 pub const BAR_COMMAND: &str = r#"LC_ALL=C; export LC_ALL
 echo '@@cpu'; head -n1 /proc/stat 2>/dev/null
 echo '@@mem'; grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo 2>/dev/null
-echo '@@root'; df -P -k / 2>/dev/null
+echo '@@root'; D=/; if [ -d /System/Volumes/Data ]; then D=/System/Volumes/Data; fi; df -P -k "$D" 2>/dev/null
 echo '@@end'
 "#;
 
@@ -38,7 +39,7 @@ impl BarSample {
     }
 }
 
-/// The filesystem mounted at `/`, sizes in KiB.
+/// The filesystem mounted at `/` (macOS: its Data volume), sizes in KiB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RootDisk {
     pub total_kib: u64,
@@ -93,14 +94,14 @@ pub fn parse_bar(output: &str) -> BarSample {
     sample
 }
 
-/// The `/` row of `df -P -k /`. Unlike the Dashboard's list, no
+/// The row of `df -P -k /` (macOS: of the Data volume). Unlike the Dashboard's list, no
 /// filesystem is skipped: in a container `/` is an `overlay`, and it is
 /// still the disk the user asked about.
 fn parse_root(lines: &[&str]) -> Option<RootDisk> {
     lines
         .iter()
         .filter_map(|l| df_row(l))
-        .find(|row| row.mount == "/" && row.total_kib > 0)
+        .find(|row| matches!(row.mount, "/" | "/System/Volumes/Data") && row.total_kib > 0)
         .map(|row| RootDisk {
             total_kib: row.total_kib,
             used_kib: row.used_kib,
