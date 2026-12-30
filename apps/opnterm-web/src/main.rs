@@ -24,6 +24,8 @@ mod approvals_view;
 #[cfg(target_arch = "wasm32")]
 mod backups;
 #[cfg(target_arch = "wasm32")]
+mod commands;
+#[cfg(target_arch = "wasm32")]
 mod credentials;
 #[cfg(target_arch = "wasm32")]
 mod dashboard;

@@ -102,6 +102,8 @@ pub(crate) enum Renaming {
     Host(WorkspaceId, HostId),
     Folder(WorkspaceId, FolderId),
     Workspace(WorkspaceId),
+    /// A session tab, on this page only.
+    Tab(u32),
     /// A new workspace of this account (#96); it syncs like any other.
     NewWorkspace,
 }

@@ -37,7 +37,7 @@ def show_history(b):
         b.js("document.querySelector('.snippets-toggle').click()")
     b.wait("!!document.querySelector('#panel-history')", "the panel's History tab")
     b.js("document.querySelector('#panel-history').click()")
-    b.wait("!!document.querySelector('aside.snippets .history .hist-search')", "the History list")
+    b.wait("!!document.querySelector('aside.snippets .history').parentElement.querySelector('.commands-search')", "the History list")
 
 
 def kept(b):
@@ -113,10 +113,10 @@ with Browser(1400, 900) as b:
     print("4 nothing typed with echo off, at a password prompt or after a space is kept:", k[:3])
 
     # Search.
-    b.js("(() => { const i = document.querySelector('aside.snippets .hist-search');"
+    b.js("(() => { const i = document.querySelector('aside.snippets .commands-search');"
          "i.value = 'hist-'; i.dispatchEvent(new Event('input', {bubbles: true})); })()")
     b.wait(HIST + ".length == 1", "the search")
-    b.js("(() => { const i = document.querySelector('aside.snippets .hist-search');"
+    b.js("(() => { const i = document.querySelector('aside.snippets .commands-search');"
          "i.value = ''; i.dispatchEvent(new Event('input', {bubbles: true})); })()")
 
     # Two rows to a snippet, in the order they were run.

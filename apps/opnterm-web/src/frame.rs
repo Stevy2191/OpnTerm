@@ -15,11 +15,12 @@ use crate::text::{
 };
 use leptos::prelude::*;
 use opnterm_web_core::browser;
+use opnterm_web_core::core::commands_panel::TITLE;
 use opnterm_web_core::core::files::{ClickMode, click_selection};
 use opnterm_web_core::core::hub_target::server_only;
 use opnterm_web_core::core::ids::{FolderId, HostId, SnippetId, WorkspaceId};
 use opnterm_web_core::core::main_layout::{HostAction, ToolKind, fit_actions};
-use opnterm_web_core::core::tabs::{PaneId, SplitDir, TabId};
+use opnterm_web_core::core::tabs::{PaneId, SplitDir, TabColor, TabId};
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::metrics;
 use opnterm_web_core::panes;
@@ -28,6 +29,7 @@ use opnterm_web_core::sync::host_shares;
 use opnterm_web_core::view::{self, CopyWhat, Row};
 use std::collections::HashMap;
 use std::rc::Rc;
+use wasm_bindgen::JsCast;
 
 /// The sidebar's button that hides it (and the title bar's that shows it):
 /// a window with its sidebar.
@@ -60,6 +62,8 @@ pub(crate) enum Target {
     Workspace(WorkspaceId),
     /// A session tab in the title bar.
     Tab(u32),
+    /// Every tab of the row, when they do not fit.
+    AllTabs,
     /// A snippet's card in the snippets panel.
     Snippet(WorkspaceId, SnippetId),
     /// The account button's menu.
@@ -112,7 +116,7 @@ fn select_target(ctx: Ctx, target: Target) {
         }
         Target::Workspace(ws) => ctx.workspace.set(Some(ws)),
         Target::Snippet(ws, _) => ctx.workspace.set(Some(ws)),
-        Target::Tab(_) | Target::Account | Target::Workspaces => {}
+        Target::Tab(_) | Target::AllTabs | Target::Account | Target::Workspaces => {}
     }
 }
 
@@ -584,6 +588,8 @@ enum Item {
         on: bool,
         act: Rc<dyn Fn()>,
     },
+    /// The colors a tab can be marked with, and none.
+    Colors(Option<TabColor>, Rc<dyn Fn(Option<TabColor>)>),
     Line,
 }
 
@@ -623,7 +629,7 @@ fn items(ctx: Ctx, target: Target) -> Vec<Item> {
         | Target::Folder(ws, _)
         | Target::Workspace(ws)
         | Target::Snippet(ws, _) => ws,
-        Target::Tab(_) | Target::Account | Target::Workspaces => return items,
+        Target::Tab(_) | Target::AllTabs | Target::Account | Target::Workspaces => return items,
     };
     if !ctx.can_edit(ws) {
         items.retain(|i| !matches!(i, Item::Act { edits: true, .. }));
@@ -865,8 +871,17 @@ fn all_items(ctx: Ctx, target: Target) -> Vec<Item> {
             v
         }
         Target::Snippet(ws, id) => vec![
+            act(
+                if terms.commands.pins.with_untracked(|p| p.contains(&id)) {
+                    "Unpin"
+                } else {
+                    "Pin to the top"
+                },
+                move || terms.commands.pin(id),
+            ),
             act("Send and save output\u{2026}", move || {
-                terms.snippets_open.set(true);
+                terms.commands.tab.set(Default::default());
+                terms.show_commands(true);
                 terms.save_snippet.set(Some(id));
             }),
             edit("Edit\u{2026}", move || {
@@ -875,8 +890,52 @@ fn all_items(ctx: Ctx, target: Target) -> Vec<Item> {
             Item::Line,
             danger("Delete\u{2026}", move || delete_snippet(ctx, ws, id)),
         ],
+        Target::AllTabs => {
+            let row = terms.active.get_untracked().or_else(|| {
+                terms
+                    .bench
+                    .with_untracked(|b| b.active_tab())
+                    .map(|t| t.0 as u32)
+            });
+            let row = row.map(|id| terms.row_of(terms.host_tab(id)));
+            let shown = terms.active.get_untracked().map(|id| terms.host_tab(id));
+            let tabs = terms.tabs.get_untracked();
+            row.unwrap_or_default()
+                .into_iter()
+                .filter_map(|id| {
+                    let t = tabs.iter().find(|t| t.id == id)?;
+                    Some(Item::Pick {
+                        label: tab_name(ctx, t),
+                        on: shown == Some(id),
+                        act: Rc::new(move || terms.show_host_tab(id)),
+                    })
+                })
+                .collect()
+        }
         Target::Tab(id) => {
-            let mut out = Vec::new();
+            let tab = terms.tabs.get_untracked().into_iter().find(|t| t.id == id);
+            let Some(tab) = tab else { return Vec::new() };
+            let mut out = vec![
+                act("Rename\u{2026}", move || {
+                    ctx.open(Dialog::Rename(Renaming::Tab(id)))
+                }),
+                Item::Colors(
+                    untrack(|| terms.color(id)),
+                    Rc::new(move |c| terms.set_color(id, c)),
+                ),
+                Item::Line,
+            ];
+            if tab.is_terminal() {
+                let (ws, host) = (tab.workspace, tab.host);
+                out.push(act("Open again in a new tab", move || {
+                    open_host(ctx, terms, ws, host, Place::Here)
+                }));
+                if tab.state != TabState::Connecting {
+                    out.push(act("Reconnect", move || {
+                        crate::terminal::connect_again(ctx, terms, id)
+                    }));
+                }
+            }
             if !terms.phone.get_untracked() {
                 if terms.bench.with_untracked(|b| b.can_split()) {
                     out.push(act("Split right", move || {
@@ -918,6 +977,22 @@ fn all_items(ctx: Ctx, target: Target) -> Vec<Item> {
                 }));
                 out.push(act("Close, keep running", move || {
                     terms.close_choosing(id, Some(false))
+                }));
+            }
+            let row = terms.row_of(id);
+            if row.len() > 1 {
+                out.push(act("Close other tabs", move || {
+                    terms.close_others(id, false)
+                }));
+                if row.last() != Some(&id) {
+                    out.push(act("Close tabs to the right", move || {
+                        terms.close_others(id, true)
+                    }));
+                }
+            }
+            if terms.closed.with_untracked(|c| !c.is_empty()) {
+                out.push(act("Reopen closed tab", move || {
+                    crate::terminal::reopen_closed(ctx, terms)
                 }));
             }
             out
@@ -1052,6 +1127,34 @@ pub(crate) fn MenuView() -> impl IntoView {
                     </button>
                 }
                 .into_any(),
+                Item::Colors(now, pick) => {
+                    let choice = |c: Option<TabColor>| {
+                        let pick = pick.clone();
+                        let label = c.map_or("No color", TabColor::label);
+                        view! {
+                            <button
+                                type="button"
+                                role="menuitemradio"
+                                class=format!("color-pick {}", mark_class(c))
+                                aria-checked=(c == now).to_string()
+                                title=label
+                                aria-label=label
+                                on:click=move |_| {
+                                    close();
+                                    pick(c);
+                                }
+                            ></button>
+                        }
+                    };
+                    view! {
+                        <div class="menu-colors" role="group" aria-label="Color">
+                            <span>"Color"</span>
+                            {choice(None)}
+                            {TabColor::ALL.map(|c| choice(Some(c))).into_iter().collect_view()}
+                        </div>
+                    }
+                    .into_any()
+                }
                 Item::Line => view! { <div class="menu-line" role="separator"></div> }.into_any(),
             })
             .collect_view();
@@ -1486,7 +1589,7 @@ fn quick_connect_typed(ctx: Ctx) {
         return;
     }
     ctx.filter.set(String::new());
-    crate::terminal::quick_connect(ctx, ctx.terms, ws, &t);
+    crate::terminal::quick_connect(ctx, ctx.terms, ws, &t, Place::Here);
     close_drawer(ctx);
 }
 
@@ -1690,7 +1793,6 @@ fn folder_row(
 
 /// A menu for a keyboard's Menu key: at the focused row.
 fn key_menu(ev: &web_sys::KeyboardEvent, target: Target) -> Menu {
-    use wasm_bindgen::JsCast;
     let (x, y) = ev
         .current_target()
         .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
@@ -1906,7 +2008,6 @@ pub(crate) fn card_button(ctx: Ctx, ws: WorkspaceId, id: HostId, a: HostAction) 
 
 /// The bottom-left corner of the clicked element (a menu opens below it).
 pub(crate) fn below(ev: &web_sys::MouseEvent) -> (f64, f64) {
-    use wasm_bindgen::JsCast;
     ev.current_target()
         .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
         .map(|e| {
@@ -1987,9 +2088,55 @@ fn page_title(ctx: Ctx) -> String {
     }
 }
 
+/// The class that colors a tab's mark.
+fn mark_class(c: Option<TabColor>) -> &'static str {
+    match c {
+        None => "",
+        Some(TabColor::Red) => "mark-red",
+        Some(TabColor::Yellow) => "mark-yellow",
+        Some(TabColor::Green) => "mark-green",
+        Some(TabColor::Blue) => "mark-blue",
+        Some(TabColor::Purple) => "mark-purple",
+    }
+}
+
+/// The name a session tab shows. A host tab that is not a terminal is named
+/// by its host.
+pub(crate) fn tab_name(ctx: Ctx, t: &crate::terminal::Tab) -> String {
+    if t.is_terminal() || t.editor.is_some() {
+        return ctx.terms.label(t);
+    }
+    let given = ctx.terms.given(t.id);
+    given.unwrap_or_else(|| host_name(ctx, t.workspace, t.host))
+}
+
+/// A session tab as its row draws it.
+#[derive(Clone)]
+struct Drawn {
+    tab: crate::terminal::Tab,
+    current: bool,
+    name: String,
+    color: Option<TabColor>,
+}
+
+impl Drawn {
+    fn key(&self) -> (u32, String, TabState, bool, bool, Option<TabColor>) {
+        let t = &self.tab;
+        (
+            t.id,
+            self.name.clone(),
+            t.state.clone(),
+            t.unsaved,
+            self.current,
+            self.color,
+        )
+    }
+}
+
 /// The session tabs of `pane` (on a phone every pane's) and which is
 /// current; in the tab row (`row`) none is while a page is shown.
-fn pane_sessions(terms: Terms, pane: PaneId, row: bool) -> Vec<(crate::terminal::Tab, bool)> {
+fn pane_sessions(ctx: Ctx, pane: PaneId, row: bool) -> Vec<Drawn> {
+    let terms = ctx.terms;
     let one = terms.phone.get();
     let (ids, active) = terms.bench.with(|b| panes::pane_tabs(b, pane, one));
     let shown = !row || terms.active.get().is_some();
@@ -2004,7 +2151,12 @@ fn pane_sessions(terms: Terms, pane: PaneId, row: bool) -> Vec<(crate::terminal:
         .filter_map(|t| {
             all.iter()
                 .find(|x| TabId(u64::from(x.id)) == t && x.parent.is_none())
-                .map(|x| (x.clone(), shown && active == Some(x.id)))
+                .map(|x| Drawn {
+                    tab: x.clone(),
+                    current: shown && active == Some(x.id),
+                    name: tab_name(ctx, x),
+                    color: terms.color(x.id),
+                })
         })
         .collect()
 }
@@ -2013,11 +2165,27 @@ fn pane_sessions(terms: Terms, pane: PaneId, row: bool) -> Vec<(crate::terminal:
 pub(crate) fn pane_tabs(ctx: Ctx, pane: PaneId) -> impl IntoView {
     let terms = ctx.terms;
     view! {
-        <nav class="pane-tabs" aria-label="Tabs of this pane">
+        <nav
+            class="pane-tabs"
+            aria-label="Tabs of this pane"
+            on:wheel=scroll_sideways
+            on:dragover=move |ev: web_sys::DragEvent| {
+                if terms.dragging.get_untracked().is_some() {
+                    ev.prevent_default();
+                }
+            }
+            on:drop=move |ev: web_sys::DragEvent| {
+                if let Some(id) = terms.dragging.get_untracked() {
+                    ev.prevent_default();
+                    terms.dragging.set(None);
+                    terms.move_to(id, pane);
+                }
+            }
+        >
             <For
-                each=move || pane_sessions(terms, pane, false)
-                key=|(t, a)| (t.id, t.title.clone(), t.state.clone(), t.unsaved, *a)
-                children=move |(t, active)| session_tab(ctx, t, active)
+                each=move || pane_sessions(ctx, pane, false)
+                key=Drawn::key
+                children=move |t| session_tab(ctx, t)
             />
         </nav>
     }
@@ -2042,21 +2210,34 @@ pub(crate) fn TabRow() -> impl IntoView {
         if split().is_some() {
             return Vec::new();
         }
-        pane_sessions(terms, terms.bench.with(|b| b.focused()), true)
+        pane_sessions(ctx, terms.bench.with(|b| b.focused()), true)
     };
     let page_shown = move || terms.active.get().is_none();
-    let look = expect_context::<Look>();
     let strip: NodeRef<leptos::html::Nav> = NodeRef::new();
+    // How many tabs the strip has no room for.
+    let hidden = RwSignal::new(0usize);
+    let count = move || {
+        if let Some(nav) = strip.get_untracked() {
+            let n = out_of_view(&nav);
+            if n != hidden.get_untracked() {
+                hidden.set(n);
+            }
+        }
+    };
+    window_event_listener(leptos::ev::resize, move |_| count());
     // The current tab stays in view when the strip is wider than the
     // window (a phone, many tabs).
     Effect::new(move |_| {
         terms.active.track();
         ctx.pane.track();
         terms.tabs.track();
+        terms.bench.track();
+        hidden.track();
         request_animation_frame(move || {
-            if let Some(nav) = strip.get_untracked() {
-                show_current_tab(&nav);
+            for row in tab_rows() {
+                show_current_tab(&row);
             }
+            count();
         });
     });
     view! {
@@ -2072,7 +2253,13 @@ pub(crate) fn TabRow() -> impl IntoView {
                     {sidebar_icon()}
                 </button>
             </Show>
-            <nav class="tabstrip" aria-label="Tabs" node_ref=strip>
+            <nav
+                class="tabstrip"
+                aria-label="Tabs"
+                node_ref=strip
+                on:wheel=scroll_sideways
+                on:scroll=move |_| count()
+            >
                 <button
                     type="button"
                     class="tab page-tab"
@@ -2109,40 +2296,93 @@ pub(crate) fn TabRow() -> impl IntoView {
                 </Show>
                 <For
                     each=tabs
-                    key=|(t, a)| (t.id, t.title.clone(), t.state.clone(), t.unsaved, *a)
-                    children=move |(t, active)| session_tab(ctx, t, active)
+                    key=Drawn::key
+                    children=move |t| session_tab(ctx, t)
                 />
                 <button
                     type="button"
                     class="tab-new"
-                    title="Open a host, a tab or a page (Ctrl+K)"
+                    title="Open a host in a new tab"
                     aria-label="Open a host"
-                    on:click=move |_| crate::palette::open(ctx)
+                    on:click=move |_| crate::palette::open_new_tab(ctx)
                 >
                     "+"
                 </button>
             </nav>
+            <Show when=move || { hidden.get() > 0 }>
+                <button
+                    type="button"
+                    class="row-btn all-tabs"
+                    title="All tabs"
+                    aria-label="All tabs"
+                    aria-haspopup="menu"
+                    on:click=move |ev: web_sys::MouseEvent| {
+                        ctx.menu.set(Some(Menu::at(Target::AllTabs, &ev)));
+                    }
+                >
+                    {move || format!("+{} \u{25be}", hidden.get())}
+                </button>
+            </Show>
             // On a wider screen Server is in the menu.
             <Show when=move || terms.phone.get()>
                 <crate::server_page::ServerButton menu=false />
             </Show>
+            <crate::terminal::SplitButton />
             <crate::terminal::SharedButton />
             <crate::terminal::LayoutPicker />
             <button
                 type="button"
                 class="titlebar-btn snippets-toggle"
-                class:on=move || terms.snippets_open.get()
-                title=move || look.word("snippets")
-                aria-label=move || look.word("snippets")
-                aria-pressed=move || terms.snippets_open.get().to_string()
-                on:click=move |_| terms.snippets_open.update(|o| *o = !*o)
+                class:on=move || terms.commands_shown()
+                title="Commands: snippets, scripts and history (Ctrl+Alt+S)"
+                aria-label=TITLE
+                aria-pressed=move || terms.commands_shown().to_string()
+                on:click=move |_| terms.toggle_commands()
             >
                 <span class="snippets-glyph" aria-hidden="true">"</>"</span>
                 // Only the glyph on a phone.
-                <span class="snippets-label">{move || look.word("snippets")}</span>
+                <span class="snippets-label">{TITLE}</span>
             </button>
         </div>
     }
+}
+
+/// The tab rows on the page: the title bar's and each pane's.
+fn tab_rows() -> Vec<web_sys::Element> {
+    let found = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector_all(".tabstrip, .pane-tabs").ok());
+    let Some(list) = found else { return Vec::new() };
+    (0..list.length())
+        .filter_map(|i| list.item(i)?.dyn_into().ok())
+        .collect()
+}
+
+/// A mouse wheel over a row of tabs moves it sideways.
+fn scroll_sideways(ev: web_sys::WheelEvent) {
+    let row = ev
+        .current_target()
+        .and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+    if let Some(row) = row
+        && ev.delta_x() == 0.0
+        && row.scroll_width() > row.client_width()
+    {
+        ev.prevent_default();
+        row.set_scroll_left(row.scroll_left() + ev.delta_y().round() as i32);
+    }
+}
+
+/// How many session tabs of the strip are not wholly in view.
+fn out_of_view(nav: &web_sys::Element) -> usize {
+    let row = nav.get_bounding_client_rect();
+    let Ok(tabs) = nav.query_selector_all(".session-tab") else {
+        return 0;
+    };
+    (0..tabs.length())
+        .filter_map(|i| tabs.item(i)?.dyn_into::<web_sys::Element>().ok())
+        .map(|t| t.get_bounding_client_rect())
+        .filter(|t| t.left() < row.left() - 2.0 || t.right() > row.right() + 2.0)
+        .count()
 }
 
 /// Scrolls the tab strip so its current tab is wholly in view.
@@ -2244,7 +2484,13 @@ fn metrics_icon() -> impl IntoView {
     }
 }
 
-fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool) -> impl IntoView {
+fn session_tab(ctx: Ctx, drawn: Drawn) -> impl IntoView {
+    let Drawn {
+        tab: t,
+        current,
+        name: title,
+        color,
+    } = drawn;
     let terms = ctx.terms;
     let id = t.id;
     let dot = match t.state {
@@ -2255,20 +2501,42 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool) -> impl IntoView
     // An editor (#157): the file's name, then the host's.
     let file = t.editor.clone();
     let host = file.is_some().then(|| host_name(ctx, t.workspace, t.host));
-    let tip = file.clone().unwrap_or_else(|| t.title.clone());
-    // A host tab that is not a terminal is named by its host.
-    let title = if t.is_terminal() || file.is_some() {
-        t.title.clone()
-    } else {
-        host_name(ctx, t.workspace, t.host)
-    };
+    // Its host too, when the name does not say it.
+    let own = host_name(ctx, t.workspace, t.host);
+    let tip = file.clone().unwrap_or_else(|| {
+        if title.starts_with(&own) {
+            title.clone()
+        } else {
+            format!("{title} \u{b7} {own}")
+        }
+    });
+    let over = RwSignal::new(false);
+    let mark = format!("tab session-tab {}", mark_class(color));
     let label = format!("Close {title}");
     let menu = context_menu(ctx, Target::Tab(id));
     view! {
         <div
-            class="tab"
-            class:current=active
+            class=mark
+            class:current=current
+            class:marked=color.is_some()
+            class:drop-here=move || over.get()
             draggable="true"
+            on:dragover=move |ev: web_sys::DragEvent| {
+                if terms.dragging.get_untracked().is_some_and(|d| d != id) {
+                    ev.prevent_default();
+                    over.set(true);
+                }
+            }
+            on:dragleave=move |_| over.set(false)
+            on:drop=move |ev: web_sys::DragEvent| {
+                over.set(false);
+                if let Some(d) = terms.dragging.get_untracked() {
+                    ev.prevent_default();
+                    ev.stop_propagation();
+                    terms.dragging.set(None);
+                    terms.drop_on(d, id);
+                }
+            }
             on:dragstart=move |ev: web_sys::DragEvent| {
                 if let Some(d) = ev.data_transfer() {
                     let _ = d.set_data("application/x-opnterm-tab", &id.to_string());
@@ -2282,6 +2550,7 @@ fn session_tab(ctx: Ctx, t: crate::terminal::Tab, active: bool) -> impl IntoView
                 type="button"
                 class="tab-name"
                 on:click=move |_| terms.show_host_tab(id)
+                on:dblclick=move |_| ctx.open(Dialog::Rename(Renaming::Tab(id)))
             >
                 {if file.is_some() {
                     view! { <span class="tab-lines" aria-hidden="true">"\u{2261}"</span> }.into_any()
@@ -2399,6 +2668,13 @@ pub(crate) fn PaneDrops() -> impl IntoView {
     };
     move || {
         terms.dragging.get()?;
+        // Under a pane's header: its tabs take a tab dropped on them.
+        let split = terms.bench.with(|b| panes::cards(b, terms.phone.get()));
+        let head = if split {
+            "var(--pane-header-h) + var(--pane-gap) / 2"
+        } else {
+            "0px"
+        };
         Some(
             rects()
                 .into_iter()
@@ -2409,9 +2685,9 @@ pub(crate) fn PaneDrops() -> impl IntoView {
                             class="pane-drop"
                             class:over=move || over.get()
                             style:left=format!("{}%", r.x)
-                            style:top=format!("{}%", r.y)
+                            style:top=format!("calc({}% + {head})", r.y)
                             style:width=format!("{}%", r.w)
-                            style:height=format!("{}%", r.h)
+                            style:height=format!("calc({}% - {head})", r.h)
                             on:dragover=move |ev: web_sys::DragEvent| {
                                 ev.prevent_default();
                                 over.set(true);

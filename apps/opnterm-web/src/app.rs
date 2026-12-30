@@ -998,6 +998,7 @@ pub fn App() -> impl IntoView {
     watch_activity(ctx);
     watch_page_close(ctx);
     watch_shortcuts(ctx);
+    crate::commands::watch(ctx);
     watch_keyboard(ctx);
     leptos::task::spawn_local(crate::passkey::load(ctx));
     ctx.join.set(crate::join::token_from_address());
@@ -1098,7 +1099,7 @@ pub fn App() -> impl IntoView {
                             <crate::frame::HostStrip />
                             <Bench />
                         </div>
-                        <Show when=move || terms.snippets_open.get()>
+                        <Show when=move || terms.commands_shown()>
                             <crate::snippets::SnippetsPanel />
                         </Show>
                     </div>
@@ -1232,11 +1233,21 @@ fn in_terminal() -> bool {
         .is_some_and(|e| e.closest(".xterm").ok().flatten().is_some())
 }
 
+/// Whether the keyboard is in a text field (not a terminal).
+fn in_field() -> bool {
+    !in_terminal()
+        && web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .is_some_and(|e| matches!(e.tag_name().as_str(), "INPUT" | "TEXTAREA"))
+}
+
 /// The app's shortcuts, with Ctrl+Shift (or Cmd+Shift), as the app has them
 /// on Linux and Windows: K opens the palette (as Ctrl+K outside a terminal), D and E split right and
 /// down, [ and ] go to the previous and next tab, 0 shows the Dashboard,
 /// comma opens Settings, B hides the sidebar, L locks; Ctrl+Alt+S shows the
-/// snippets. Closing a tab has none: browsers keep Ctrl+Shift+W.
+/// Commands panel and Ctrl+Shift+Z opens the tab closed last again. Closing
+/// a tab has none: browsers keep Ctrl+Shift+W.
 fn watch_shortcuts(ctx: Ctx) {
     use opnterm_web_core::core::tabs::SplitDir;
     window_event_listener(leptos::ev::keydown, move |ev| {
@@ -1254,7 +1265,7 @@ fn watch_shortcuts(ctx: Ctx) {
         }
         if mods && ev.alt_key() && !ev.shift_key() && code == "KeyS" {
             ev.prevent_default();
-            ctx.terms.snippets_open.update(|o| *o = !*o);
+            ctx.terms.toggle_commands();
             return;
         }
         if !mods || !ev.shift_key() || ev.alt_key() {
@@ -1264,6 +1275,9 @@ fn watch_shortcuts(ctx: Ctx) {
         let dialog = !ctx.dialogs.get_untracked().is_empty();
         match code.as_str() {
             _ if dialog => return,
+            // In a text field it is Redo.
+            "KeyZ" if in_field() => return,
+            "KeyZ" => crate::terminal::reopen_closed(ctx, ctx.terms),
             "KeyD" => crate::frame::split_active(ctx, SplitDir::Horizontal),
             "KeyE" => crate::frame::split_active(ctx, SplitDir::Vertical),
             "BracketLeft" => crate::frame::cycle_tab(ctx, -1),

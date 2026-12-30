@@ -314,6 +314,28 @@ struct MenuAt {
     y: i32,
 }
 
+/// The active terminal tab of a saved host: (tab, workspace, host).
+fn here(ctx: Ctx) -> Option<(u32, WorkspaceId, HostId)> {
+    let terms = ctx.terms;
+    let id = terms.active.get()?;
+    let (ws, host) = terms.tabs.with(|t| {
+        t.iter()
+            .find(|t| t.id == id && t.is_terminal())
+            .map(|t| (t.workspace, t.host))
+    })?;
+    ctx.rev.track();
+    ctx.with_workspace(ws, |w| w.hosts.iter().any(|h| h.id == host))
+        .unwrap_or(false)
+        .then_some((id, ws, host))
+}
+
+/// How many of its commands `query` finds.
+pub(crate) fn found(ctx: Ctx, query: &str) -> usize {
+    here(ctx).map_or(0, |(_, _, host)| {
+        list().with(|h| h.list(&host.0.to_string(), query).len())
+    })
+}
+
 /// The History list beside the terminals (#105): the active terminal's
 /// host's commands, newest first.
 #[component]
@@ -323,25 +345,13 @@ pub(crate) fn HistoryPanel() -> impl IntoView {
 
     let ctx = expect_context::<Ctx>();
     let terms = ctx.terms;
-    let query = RwSignal::new(String::new());
+    let query = terms.commands.query;
     let pick = RwSignal::new(Pick::default());
     let menu: RwSignal<Option<MenuAt>> = RwSignal::new(None);
     let note: RwSignal<Option<String>> = RwSignal::new(None);
     let all = RwSignal::from(list());
 
-    // The active terminal tab of a saved host: (tab, workspace, host).
-    let here = move || {
-        let id = terms.active.get()?;
-        let (ws, host) = terms.tabs.with(|t| {
-            t.iter()
-                .find(|t| t.id == id && t.is_terminal())
-                .map(|t| (t.workspace, t.host))
-        })?;
-        ctx.rev.track();
-        ctx.with_workspace(ws, |w| w.hosts.iter().any(|h| h.id == host))
-            .unwrap_or(false)
-            .then_some((id, ws, host))
-    };
+    let here = move || here(ctx);
     let entries = move || {
         let Some((_, _, host)) = here() else {
             return Vec::new();
@@ -477,14 +487,6 @@ pub(crate) fn HistoryPanel() -> impl IntoView {
                 when=move || here().is_some()
                 fallback=|| view! { <p class="muted small">"Open a saved host\u{2019}s terminal to see the commands typed there."</p> }
             >
-                <input
-                    type="search"
-                    class="hist-search"
-                    placeholder="Search history"
-                    aria-label="Search history"
-                    prop:value=move || query.get()
-                    on:input=move |ev| query.set(event_target_value(&ev))
-                />
                 <div class="hist-actions">
                     <button type="button" class="secondary" disabled=move || !one() on:click=move |_| run_chosen(true)>"Run"</button>
                     <button type="button" class="secondary" disabled=move || !one() on:click=move |_| run_chosen(false)>"Type"</button>

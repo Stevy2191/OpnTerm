@@ -109,6 +109,26 @@ pub(crate) fn open(ctx: Ctx, script: Option<ScriptId>) {
     crate::frame::show_page(ctx, Pane::Runs);
 }
 
+/// Opens the form for a new run of `script`, with `hosts` ticked.
+pub(crate) fn open_on(ctx: Ctx, script: ScriptId, hosts: Vec<HostId>) {
+    if !hosts.is_empty() {
+        PICKED_HOSTS.with(|p| p.set(Some(hosts)));
+    }
+    open(ctx, Some(script));
+}
+
+/// Every run this page knows of (tracked).
+pub(crate) fn all_runs() -> Vec<RunEntry> {
+    crate::run_book::rev().track();
+    let local = history().get().runs;
+    let book = crate::run_book::runs();
+    let scheduled = crate::run_book::scheduled().get();
+    merged(&[&local, &book, &scheduled])
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
 /// Loads the account's history once (after the vault is open).
 pub(crate) fn load(ctx: Ctx) {
     let Some(user) = ctx
@@ -231,7 +251,7 @@ pub(crate) async fn forget(user: Uuid) {
 }
 
 /// Whether a script of this kind runs on `host`.
-fn runs_on(on_host: bool, host: &Host) -> bool {
+pub(crate) fn runs_on(on_host: bool, host: &Host) -> bool {
     match host.protocol {
         Protocol::Ssh => true,
         Protocol::Telnet => !on_host,
@@ -1130,6 +1150,13 @@ pub(crate) fn RunsPage() -> impl IntoView {
     let new_run = RwSignal::new(
         hist.with_untracked(|h| h.runs.is_empty()) || PICKED.with(|p| p.get_untracked().is_some()),
     );
+    // Picked in the Commands panel while this page shows.
+    let wanted = PICKED.with(Clone::clone);
+    Effect::new(move || {
+        if wanted.get().is_some() {
+            new_run.set(true);
+        }
+    });
     let show = SHOW.with(Clone::clone);
     Effect::new(move || {
         if let Some(id) = show.get() {

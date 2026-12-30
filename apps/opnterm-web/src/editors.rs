@@ -1403,6 +1403,13 @@ fn Rename(what: Renaming) -> impl IntoView {
             "Rename workspace",
             ctx.with_workspace(ws, |w| w.name().to_string()),
         ),
+        Renaming::Tab(id) => (
+            "Rename tab",
+            untrack(|| {
+                let t = ctx.terms.tabs.get().into_iter().find(|t| t.id == id)?;
+                Some(ctx.terms.label(&t))
+            }),
+        ),
         Renaming::NewWorkspace => ("New workspace", Some(String::new())),
     };
     let Some(current) = current else {
@@ -1411,6 +1418,7 @@ fn Rename(what: Renaming) -> impl IntoView {
             match what {
                 Renaming::Host(..) => "host",
                 Renaming::Folder(..) => "folder",
+                Renaming::Tab(_) => "tab",
                 _ => "workspace",
             },
         );
@@ -1425,6 +1433,21 @@ fn Rename(what: Renaming) -> impl IntoView {
             return;
         }
         let n = name.get_untracked().trim().to_string();
+        if let Renaming::Tab(id) = what {
+            // Its own name again when empty.
+            let tab = ctx
+                .terms
+                .tabs
+                .get_untracked()
+                .into_iter()
+                .find(|t| t.id == id);
+            if tab.is_some_and(|t| untrack(|| ctx.terms.label(&t)) != n) {
+                ctx.terms.rename(id, &n);
+            }
+            ctx.close(me);
+            ctx.terms.focus_active();
+            return;
+        }
         if n.is_empty() {
             return error.set(Some("Enter a name.".into()));
         }
@@ -1446,6 +1469,7 @@ fn Rename(what: Renaming) -> impl IntoView {
             Renaming::Workspace(ws) => ctx
                 .with_workspace(ws, |_| ())
                 .map(|()| Change::RenameWorkspace(ws, n)),
+            Renaming::Tab(_) => None,
             Renaming::NewWorkspace => Some(Change::NewWorkspace(new_id, n)),
         };
         let Some(change) = change else {
@@ -1477,7 +1501,7 @@ fn Rename(what: Renaming) -> impl IntoView {
             "Name"
             <input
                 type="text"
-                required
+                required=!matches!(what, Renaming::Tab(_))
                 autocomplete="off"
                 prop:value=move || name.get()
                 on:input=move |ev| name.set(event_target_value(&ev))

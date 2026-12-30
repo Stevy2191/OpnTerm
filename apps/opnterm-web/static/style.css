@@ -254,6 +254,24 @@ button:disabled { opacity: 0.6; cursor: default; }
   background: transparent; color: inherit; font: inherit; max-width: 220px;
 }
 .tab-title { overflow: hidden; text-overflow: ellipsis; }
+/* The color a tab is marked with, in the skin's own shades. */
+.mark-red { --mark: var(--mark-red); }
+.mark-yellow { --mark: var(--mark-yellow); }
+.mark-green { --mark: var(--mark-green); }
+.mark-blue { --mark: var(--mark-blue); }
+.mark-purple { --mark: var(--mark-purple); }
+.tab.marked::after {
+  content: ""; position: absolute; left: 8px; right: 8px; bottom: 1px; height: 3px;
+  border-radius: 2px; background: var(--mark);
+}
+.tab.drop-here { box-shadow: inset 2px 0 var(--accent); }
+.menu-colors { display: flex; align-items: center; gap: 6px; padding: 5px 10px; color: var(--muted); }
+.menu-colors > span { margin-right: 4px; }
+.color-pick {
+  width: 16px; height: 16px; padding: 0; flex: none; border-radius: 50%; cursor: pointer;
+  border: 1px solid var(--border); background: var(--mark, transparent);
+}
+.color-pick:hover, .color-pick[aria-checked=true] { outline: 2px solid var(--accent); outline-offset: 1px; }
 .ico { width: 16px; height: 16px; display: block; flex: none; }
 .ico.tab-glyph { width: 11px; height: 11px; color: var(--accent); }
 .tab-badge { font-size: calc(10px * var(--z)); font-weight: 600; color: var(--muted); }
@@ -993,46 +1011,54 @@ button.link:hover { text-decoration: underline; }
 .transfer-rows progress { width: 100%; accent-color: var(--accent); }
 .transfer-rows button { padding: 2px 8px; font-size: calc(12px * var(--z)); }
 
-/* The snippets panel, as the app's: 250 px, the section header with the
-   terminal's device type and +, "Send to", and a card per snippet. */
+/* The Commands panel, as the app's: 280 px, the header with its
+   buttons, three lists behind one search, a row per
+   snippet or script, and "Send to" at the foot. */
 .snippets {
-  width: 250px; flex: none; padding: 12px; display: flex; flex-direction: column; gap: 10px;
+  width: 280px; flex: none; padding: 10px; display: flex; flex-direction: column; gap: 8px;
   overflow: auto; border-left: 1px solid var(--border); background: var(--sidebar);
 }
+/* Lying over the terminals, which keep their size. */
+.work { position: relative; }
+.snippets.over {
+  position: absolute; top: 0; right: 0; bottom: 0; z-index: 20;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.35);
+}
+.snippets .icon-btn { width: 24px; height: 24px; border-radius: 6px; color: var(--muted); }
+.snippets .icon-btn:hover { background: var(--input); color: var(--text); }
+.commands-pin .mask-ico { width: 14px; height: 14px; }
+.snippets .commands-pin.on { color: var(--accent); background: var(--selected); }
+.commands-search { width: 100%; flex: none; }
 .snippets-head { display: flex; align-items: center; gap: 6px; }
 .section-head {
   font-size: calc(11px * var(--z)); font-weight: 600; color: var(--muted);
   text-transform: uppercase; letter-spacing: 0.04em;
 }
-.snippets-profile { font-size: calc(11.5px * var(--z)); color: var(--muted); }
-.snippets .new-snippet { width: 24px; height: 24px; border-radius: 6px; color: var(--muted); }
-.snippets .new-snippet:hover { background: var(--input); color: var(--text); }
 .snippets .segments.send-to { width: 100%; }
 .snippets .segment { flex: 1; padding: 0 4px; font-size: calc(11.5px * var(--z)); }
-.snippets .cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.snippet {
-  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px;
-  border: 1px solid var(--border); border-radius: 10px; background: var(--card);
-}
-.snippet-head { display: flex; align-items: center; gap: 6px; }
-.snippet-head .name { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.snippet-head .snippet-menu { padding: 0 4px; visibility: hidden; }
-.snippet:hover .snippet-menu, .snippet-menu:focus-visible { visibility: visible; }
-@media (hover: none) { .snippet-head .snippet-menu { visibility: visible; } }
-.snippet-head .snippet-send { height: 24px; padding: 0 10px; font-size: calc(11.5px * var(--z)); border-radius: 6px; }
-.snippet-body {
-  display: flex; flex-direction: column; gap: 1px; overflow: hidden; color: var(--muted);
-  font-family: var(--mono); font-size: calc(11.5px * var(--z));
-}
-.snippet-body > div { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.snippet-asks { font-size: calc(11.5px * var(--z)); color: var(--muted); }
+.snippets .cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.snippet { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-radius: 6px; }
+.snippet:hover, .snippet:focus-within { background: var(--selected); }
+.snippet-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.snippet-text > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snippet-text .name { font-weight: 600; }
+.snippet-star { color: var(--accent); margin-right: 5px; font-size: calc(10px * var(--z)); }
+.snippet-line { color: var(--muted); font-family: var(--mono); font-size: calc(11.5px * var(--z)); }
+.script-line { color: var(--muted); font-size: calc(11.5px * var(--z)); }
+/* Its buttons show on the row the pointer or the keyboard is on. */
+.snippet .snippet-menu { padding: 0 4px; flex: none; }
+.snippet .snippet-send { flex: none; display: inline-flex; align-items: center; height: 24px; padding: 0 10px; font-size: calc(11.5px * var(--z)); border-radius: 6px; }
+.snippet:not(:hover, :focus-within) :is(.snippet-menu, .snippet-send) { display: none; }
+@media (hover: none) { .snippet:not(:hover, :focus-within) :is(.snippet-menu, .snippet-send) { display: inline-flex; } }
+.send-foot { margin-top: auto; padding-top: 6px; display: flex; flex-direction: column; gap: 6px; }
 .snippets .show-all { font-size: calc(11.5px * var(--z)); padding: 0; }
 .snippet-folder { list-style: none; }
+.snippet-folder.pinned { padding: 2px 0; font-weight: 600; font-size: calc(11.5px * var(--z)); color: var(--muted); }
 .snippet-folder button { display: flex; align-items: center; gap: 6px; width: 100%; padding: 2px 0; font-weight: 600; color: var(--muted); text-align: left; }
 .snippet-folder .count { margin-left: auto; font-weight: 400; font-size: calc(11px * var(--z)); }
 .snippets-toast { margin: 0; padding: 6px 10px; border-radius: 6px; background: var(--selected); font-size: calc(12px * var(--z)); }
 .vars { gap: 8px; border: 1px solid var(--accent); border-radius: 8px; padding: 10px; }
-@media (max-width: 900px) { .snippets { width: 220px; } }
+@media (max-width: 900px) { .snippets { width: 240px; } }
 
 /* The extra-keys row under a terminal on a phone (W7). */
 .extra-keys {
@@ -1065,8 +1091,9 @@ button.link:hover { text-decoration: underline; }
   .split-page { grid-template-columns: 1fr; }
   .statusbar { gap: 10px; padding: 0 10px; }
   .term { padding: 4px; }
-  .snippets {
-    position: fixed; left: 8px; right: 8px; bottom: 8px; width: auto; height: 60dvh;
+  .commands-pin { display: none; }
+  .snippets, .snippets.over {
+    position: fixed; top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; height: 60dvh;
     z-index: 5; box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.35);
   }
   .rows { max-height: none; }
@@ -1442,7 +1469,6 @@ input.switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2
 }
 
 /* Snippet cards: dark stone. */
-[data-card=slab] .snippet { border-radius: 3px; background: linear-gradient(180deg, var(--card), var(--bg)); }
 .content > .banner button.fix { flex: none; white-space: nowrap; padding: 3px 10px; }
 /* The host editor's custom SSH algorithm set, as in the app. */
 .alg-set { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
@@ -2072,7 +2098,6 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 /* Command history (#105), in the snippets panel. */
 .snippets .panel-tabs { width: 100%; }
 .history { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-.history .hist-search { width: 100%; }
 .history .hist-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .history .hist-actions button { padding: 0 8px; font-size: calc(11.5px * var(--z)); }
 .history .hist-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; }
@@ -2260,6 +2285,8 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
   color: var(--muted); display: flex; align-items: center; justify-content: center;
 }
 .layout-btn:hover { color: var(--text); }
+.layout-btn.off { opacity: 0.4; cursor: default; }
+.split-label { align-self: center; padding: 0 4px 0 6px; color: var(--muted); font-size: calc(12px * var(--z)); }
 .layout-btn.current { color: var(--accent); background: var(--selected); }
 .layout-btn .mask-ico { width: 14px; height: 14px; }
 
@@ -2281,9 +2308,12 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
 }
 .pane-card.focused .pane-head { background: var(--card); color: var(--text); }
 /* A pane's own tabs: small and plain in every skin. */
-.pane-tabs { flex: 1; min-width: 0; height: 100%; display: flex; overflow: hidden; }
+.pane-tabs {
+  flex: 1; min-width: 0; height: 100%; display: flex;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+}
 .pane-head .pane-tabs .tab {
-  height: 100%; min-width: 34px; max-width: 200px; flex: 0 1 auto; margin: 0; gap: 4px; padding: 0 4px 0 8px;
+  height: 100%; min-width: 72px; max-width: 200px; flex: none; margin: 0; gap: 4px; padding: 0 4px 0 8px;
   border: 0; border-right: 1px solid var(--border); border-radius: 0; overflow: hidden;
 }
 .pane-head .pane-tabs .tab.current {

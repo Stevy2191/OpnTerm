@@ -115,6 +115,8 @@ fn saved(terms: Terms, tabs: &[Tab]) -> SavedTabs {
                 server: t.server,
                 file: t.editor.clone(),
                 parent: t.parent.and_then(|p| tabs.iter().position(|x| x.id == p)),
+                given: untrack(|| terms.given(t.id)),
+                color: untrack(|| terms.color(t.id)),
             })
             .collect(),
         layout: terms.bench.with_untracked(|b| b.save_layout(&ids)),
@@ -161,6 +163,9 @@ async fn open_all(ctx: Ctx, saved: SavedTabs) {
             }
         };
         terms.joining.set(None);
+        if let Some(id) = id {
+            terms.dress(id, t);
+        }
         ids.push(id);
     }
     let tabs: Vec<_> = ids.iter().map(|i| i.map(|i| TabId(u64::from(i)))).collect();

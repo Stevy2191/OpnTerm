@@ -119,15 +119,15 @@ with Browser(1500, 900) as b:
     keys(b, "KeyS", "s", mods=CTRL | ALT, vk=83)
     b.wait("!!document.querySelector('aside.snippets')", "Ctrl+Alt+S: the snippets")
     w = b.js("document.querySelector('aside.snippets').getBoundingClientRect().width")
-    assert w == 250, w
+    assert w == 280, w
     tabs = b.js("[...document.querySelectorAll('aside.snippets .panel-tabs .segment')].map(s => s.innerText)")
-    assert tabs == ["Snippets", "History"], tabs
+    assert tabs == ["Snippets", "Scripts", "History"], tabs
     segs = b.js("[...document.querySelectorAll('aside.snippets .send-to .segment')].map(s => s.innerText)")
     assert segs == ["This pane", "Shared (0)", "All"], segs
-    assert b.js("document.querySelector('aside.snippets .section-head').innerText.trim().toLowerCase()") == "snippets"
+    assert b.js("document.querySelector('aside.snippets .section-head').innerText.trim().toLowerCase()") == "commands"
     b.shot("w13-2-snippets.png")
     keys(b, "KeyS", "s", mods=CTRL | ALT, vk=83)
     b.wait("!document.querySelector('aside.snippets')", "Ctrl+Alt+S again: closed")
-    print("6 the snippets panel: 250 px, This pane / Shared / All; Ctrl+Alt+S")
+    print("6 the Commands panel: 280 px, This pane / Shared / All; Ctrl+Alt+S")
     b.assert_clean("7")
 print("w13_tabs passed")

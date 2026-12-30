@@ -26,7 +26,8 @@ use opnterm_web_core::core::secret::Secret;
 use opnterm_web_core::core::session::CloseReason;
 use opnterm_web_core::core::session::TermSize;
 use opnterm_web_core::core::tabs::{
-    LayoutPreset, PaneId, SharedNote, SplitDir, TabId, TabKind, TabStatus, Workbench,
+    GRID_NEEDS, LayoutPreset, PaneId, SharedNote, SplitDir, TabColor, TabId, TabKind, TabStatus,
+    Workbench,
 };
 use opnterm_web_core::core::terminal_behaviour::{
     AutoReconnect, ExitOutcome, KeepTab, SESSION_ENDED_KEEP, StartupOnce, connection_lost,
@@ -35,6 +36,7 @@ use opnterm_web_core::core::terminal_behaviour::{
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::keys::{self, Button, Mods};
 use opnterm_web_core::look::Lines;
+use opnterm_web_core::open_tabs::{SavedTab, Tool};
 use opnterm_web_core::panes::{self, Rect};
 use opnterm_web_core::proto::server_sessions::Kind;
 use opnterm_web_core::server::{self, StartOutcome};
@@ -297,8 +299,10 @@ pub struct Terms {
     pub active: RwSignal<Option<u32>>,
     /// Highlighting per terminal tab.
     pub styling: RwSignal<HashMap<u32, Styling>>,
-    /// The snippets panel beside the sessions.
-    pub snippets_open: RwSignal<bool>,
+    /// The Commands panel beside the sessions: when it shows, its pins.
+    pub commands: crate::commands::Commands,
+    /// The terminals closed on this page, the latest last, to open again.
+    pub closed: RwSignal<Vec<SavedTab>>,
     /// A narrow screen (a phone): one pane at a time, and the extra-keys
     /// row under terminals.
     pub phone: RwSignal<bool>,
@@ -371,6 +375,9 @@ pub struct Limit {
     pub busy: bool,
 }
 
+/// How many closed terminals are remembered, to open again.
+const MAX_CLOSED: usize = 20;
+
 /// Narrower than 720px is a phone: one pane at a time, and the phone's
 /// own layout (no rail, title bar or pane cards). `static/style.css` uses
 /// the same width.
@@ -402,7 +409,8 @@ impl Terms {
             bench: RwSignal::new(Workbench::new()),
             active: RwSignal::new(None),
             styling: RwSignal::new(HashMap::new()),
-            snippets_open: RwSignal::new(false),
+            commands: crate::commands::Commands::new(),
+            closed: RwSignal::new(Vec::new()),
             limits: RwSignal::new(HashMap::new()),
             save_snippet: RwSignal::new(None),
             captures: StoredValue::new_local(HashMap::new()),
@@ -947,6 +955,137 @@ impl Terms {
         })
     }
 
+    /// The name tab `t` shows by: the one the user gave it, else its title,
+    /// numbered when another terminal has the same one.
+    pub fn label(&self, t: &Tab) -> String {
+        self.bench.with(|b| match b.tab(tab_id(t.id)) {
+            Some(b) if t.is_terminal() || b.given.is_some() => b.label(),
+            _ => t.title.clone(),
+        })
+    }
+
+    /// The name the user gave tab `id`.
+    pub fn given(&self, id: u32) -> Option<String> {
+        self.bench
+            .with(|b| b.tab(tab_id(id)).and_then(|t| t.given.clone()))
+    }
+
+    pub fn color(&self, id: u32) -> Option<TabColor> {
+        self.bench.with(|b| b.tab(tab_id(id)).and_then(|t| t.color))
+    }
+
+    /// Gives tab `id` a name; an empty one goes back to its own.
+    pub fn rename(&self, id: u32, name: &str) {
+        self.bench.update(|b| b.rename(tab_id(id), name));
+    }
+
+    pub fn set_color(&self, id: u32, color: Option<TabColor>) {
+        self.bench.update(|b| b.set_color(tab_id(id), color));
+    }
+
+    /// Drops host tab `id` (with its tools) on the tab `on`.
+    pub fn drop_on(&self, id: u32, on: u32) {
+        let id = self.host_tab(id);
+        let moving: Vec<TabId> = self.group_ids(id).into_iter().map(tab_id).collect();
+        let shown = self.active.get_untracked();
+        let from = |b: &Workbench| b.pane_of(tab_id(id));
+        let before = self.bench.with_untracked(from);
+        self.bench
+            .update(|b| panes::drop_on(b, &moving, tab_id(on)));
+        if before == self.bench.with_untracked(from) {
+            self.show(shown);
+        } else {
+            self.show_host_tab(id);
+        }
+    }
+
+    /// The host tab `id` and its tools, itself first.
+    fn group_ids(&self, id: u32) -> Vec<u32> {
+        let mut ids = vec![id];
+        self.tabs.with_untracked(|ts| {
+            ids.extend(ts.iter().filter(|t| t.parent == Some(id)).map(|t| t.id))
+        });
+        ids
+    }
+
+    /// The host tabs of the row `id` is in, in order.
+    pub fn row_of(&self, id: u32) -> Vec<u32> {
+        let one = self.phone.get_untracked();
+        let ids = self.bench.with_untracked(|b| {
+            b.pane_of(tab_id(id))
+                .map(|p| panes::pane_tabs(b, p, one).0)
+                .unwrap_or_default()
+        });
+        self.tabs.with_untracked(|ts| {
+            ids.into_iter()
+                .map(|t| t.0 as u32)
+                .filter(|t| ts.iter().any(|x| x.id == *t && x.parent.is_none()))
+                .collect()
+        })
+    }
+
+    /// Closes the other tabs of the row `id` is in, or (`right`) only those
+    /// after it. One with unsaved changes asks first.
+    pub fn close_others(&self, id: u32, right: bool) {
+        let row = self.row_of(id);
+        let at = row.iter().position(|t| *t == id).unwrap_or(0);
+        for (i, t) in row.into_iter().enumerate() {
+            if i > at || (i < at && !right) {
+                self.close(t);
+            }
+        }
+        self.show_host_tab(id);
+    }
+
+    /// Moves host tab `id` into a new pane beside `pane`.
+    pub fn split_moving(&self, id: u32, pane: PaneId, dir: SplitDir) {
+        let new = self
+            .bench
+            .try_update(|b| b.split_moving(tab_id(id), pane, dir, false))
+            .flatten();
+        if let Some(new) = new {
+            self.move_to(id, new);
+        }
+    }
+
+    /// Gives tab `id` the name and color it had as `t`.
+    pub fn dress(&self, id: u32, t: &SavedTab) {
+        if let Some(name) = &t.given {
+            self.rename(id, name);
+        }
+        if t.color.is_some() {
+            self.set_color(id, t.color);
+        }
+    }
+
+    /// Remembers a closed terminal, to open it again.
+    fn note_closed(&self, id: u32) {
+        let Some(t) = self
+            .tabs
+            .with_untracked(|t| t.iter().find(|t| t.id == id && t.is_terminal()).cloned())
+        else {
+            return;
+        };
+        let (given, color) = untrack(|| (self.given(id), self.color(id)));
+        self.closed.update(|c| {
+            c.push(SavedTab {
+                workspace: t.workspace,
+                host: t.host,
+                title: t.title,
+                tool: Tool::Terminal,
+                tmux: t.tmux,
+                run: t.run,
+                server: None,
+                file: None,
+                parent: None,
+                given,
+                color,
+            });
+            let n = c.len();
+            c.drain(..n.saturating_sub(MAX_CLOSED));
+        });
+    }
+
     /// The host tab `id` belongs to (itself when it is one).
     pub fn host_tab(&self, id: u32) -> u32 {
         self.tabs
@@ -988,6 +1127,7 @@ impl Terms {
             f.retain(|_, v| *v != id);
         });
         let on_server = self.server_session(id);
+        self.note_closed(id);
         self.remove(id);
         if let Some((sid, tmux, name)) = on_server {
             closed_on_server(sid, tmux, name, end);
@@ -1045,6 +1185,7 @@ impl Terms {
             q.remove(&id);
         });
         QUICK_FIRST.with(|m| m.borrow_mut().remove(&id));
+        TURNS.with(|m| m.borrow_mut().remove(&id));
         crate::history::closed(id);
         crate::files::close(id);
         crate::file_editor::closed(id);
@@ -1090,6 +1231,7 @@ impl Terms {
             drop(r);
         }
         self.questions.set(Vec::new());
+        self.closed.set(Vec::new());
     }
 
     /// Moves a tab into `pane` (dragged onto its tab strip).
@@ -1534,13 +1676,14 @@ pub fn quick_connect(
     terms: Terms,
     ws: WorkspaceId,
     t: &opnterm_web_core::core::quick::QuickTarget,
+    place: Place,
 ) {
     let h = opnterm_web_core::core::quick::quick_host(t, ws);
     let id = h.id;
     ctx.quick.update(|q| {
         q.insert(id, h);
     });
-    open_host(ctx, terms, ws, id, Place::Here);
+    open_host(ctx, terms, ws, id, place);
 }
 
 /// Runs `command` (a quick action of the host) in `host`'s terminal: the
@@ -1775,6 +1918,12 @@ async fn open_planned(
         server,
         parent: None,
     };
+    if ctx
+        .with_workspace(workspace, |w| w.host(host).is_some())
+        .unwrap_or(false)
+    {
+        crate::palette::note_recent(host);
+    }
     // The terminal view starts the connection once it is on the page.
     let id = terms.add_tab(tab, place, |id| {
         if let Some(bytes) = quick_first {
@@ -1906,6 +2055,9 @@ fn paste_images(ctx: Ctx, terms: Terms, look: Look, id: u32, images: Vec<(&'stat
 }
 
 thread_local! {
+    /// Counts connections; each tab's current one is in [`TURNS`].
+    static TURN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static TURNS: RefCell<HashMap<u32, u32>> = RefCell::new(HashMap::new());
     /// Plans of tabs whose terminal is not on the page yet.
     static PENDING: std::cell::RefCell<HashMap<u32, ConnectPlan>> =
         std::cell::RefCell::new(HashMap::new());
@@ -1995,7 +2147,15 @@ fn connect(ctx: Ctx, terms: Terms, id: u32, p: ConnectPlan) {
         shared,
     };
     let ask = page_ask(ctx, terms, workspace, id);
+    // Connected again meanwhile: what the old session still says is not
+    // for the new one.
+    let turn = TURN.with(|t| {
+        t.set(t.get() + 1);
+        t.get()
+    });
+    TURNS.with(|m| m.borrow_mut().insert(id, turn));
     let events: Rc<dyn Fn(Event)> = Rc::new(move |e| match e {
+        _ if TURNS.with(|m| m.borrow().get(&id) != Some(&turn)) => {}
         Event::Data(d) => {
             terms.with_term(id, |t| t.print(&d));
             terms.record_output(id, &d);
@@ -2217,7 +2377,14 @@ async fn open_somewhere(
         && p.tmux_session.is_none()
         && let Ok(mut list) = server::running(net).await
         && {
-            list.sessions.retain(|r| !crate::ending::is_ending(r.id));
+            // Nor one that another tab of this page is just attaching to.
+            let ours = |sid| {
+                terms
+                    .tabs
+                    .with_untracked(|t| t.iter().any(|t| t.server == Some(sid)))
+            };
+            list.sessions
+                .retain(|r| !crate::ending::is_ending(r.id) && !ours(r.id));
             true
         }
         && let Some(r) = detached_for(&list, p.host.0)
@@ -2337,6 +2504,34 @@ pub fn attach_running(
 }
 
 /// Reconnects a closed tab, with the vault as it is now.
+/// Reconnect from a tab's menu, connected or not.
+pub(crate) fn connect_again(ctx: Ctx, terms: Terms, id: u32) {
+    TURNS.with(|m| m.borrow_mut().remove(&id));
+    let old = terms
+        .live
+        .try_update_value(|l| l.get_mut(&id).and_then(|l| l.session.take()))
+        .flatten();
+    terms.set_state(id, TabState::Closed(String::new()));
+    if let Some(s) = old {
+        terms.capture_finish(id, None);
+        s.close();
+    }
+    reconnect(ctx, terms, id);
+    terms.show(Some(id));
+}
+
+/// Opens the terminal closed last again, with its name and color.
+pub(crate) fn reopen_closed(ctx: Ctx, terms: Terms) {
+    let Some(t) = terms.closed.try_update(Vec::pop).flatten() else {
+        return;
+    };
+    leptos::task::spawn_local(async move {
+        if let Some(id) = open_again(ctx, terms, &t).await {
+            terms.dress(id, &t);
+        }
+    });
+}
+
 fn reconnect(ctx: Ctx, terms: Terms, id: u32) {
     // Asked for by the user: the automatic tries start over.
     terms.stop_retry(id);
@@ -2470,8 +2665,10 @@ fn toggle_shared(terms: Terms) {
 #[component]
 pub fn SharedButton() -> impl IntoView {
     let terms = expect_context::<Terms>();
+    // Not over a page: there are no panes to act on (#151).
     let shown = move || {
         !terms.phone.get()
+            && terms.active.get().is_some()
             && terms.bench.with(|b| {
                 b.shared_on() || {
                     let live = live_terminals(b);
@@ -2511,12 +2708,57 @@ pub fn SharedButton() -> impl IntoView {
     }
 }
 
+/// The Split control, as the app's: right and down. Each asks what goes in
+/// the new pane.
+#[component]
+pub fn SplitButton() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    let terms = expect_context::<Terms>();
+    let shown = move || {
+        !terms.phone.get() && terms.active.get().is_some() && terms.bench.with(Workbench::can_split)
+    };
+    let button =
+        move |dir: SplitDir, icon: &'static str, tip: &'static str, label: &'static str| {
+            view! {
+                <button
+                    type="button"
+                    class="layout-btn"
+                    title=tip
+                    aria-label=label
+                    on:click=move |_| crate::palette::open_split(ctx, dir)
+                >
+                    <span class=icon aria-hidden="true"></span>
+                </button>
+            }
+        };
+    view! {
+        <Show when=shown>
+            <div class="layout-picker split-picker" role="group" aria-label="Split">
+                <span class="split-label">"Split"</span>
+                {button(
+                    SplitDir::Horizontal,
+                    "mask-ico i-side-by-side",
+                    "Split right: pick what goes in the new pane",
+                    "Split right",
+                )}
+                {button(
+                    SplitDir::Vertical,
+                    "mask-ico i-stacked",
+                    "Split down: pick what goes in the new pane",
+                    "Split down",
+                )}
+            </div>
+        </Show>
+    }
+}
+
 /// The layout picker: Side by side, Stacked, Grid and One big with the
 /// rest stacked; only with two or more panes.
 #[component]
 pub fn LayoutPicker() -> impl IntoView {
     let terms = expect_context::<Terms>();
-    let shown = move || !terms.phone.get() && terms.bench.with(|b| b.pane_count() > 1);
+    let panes = move || terms.bench.with(Workbench::pane_count);
+    let shown = move || !terms.phone.get() && terms.active.get().is_some() && panes() > 1;
     let current = move || terms.bench.with(Workbench::current_preset);
     view! {
         <Show when=shown>
@@ -2536,9 +2778,14 @@ pub fn LayoutPicker() -> impl IntoView {
                                 class="layout-btn"
                                 class:current=move || current() == Some(p)
                                 aria-pressed=move || (current() == Some(p)).to_string()
-                                title=p.label()
+                                class:off=move || !p.fits(panes())
+                                aria-disabled=move || (!p.fits(panes())).to_string()
+                                title=move || if p.fits(panes()) { p.label() } else { GRID_NEEDS }
                                 aria-label=p.label()
                                 on:click=move |_| {
+                                    if !p.fits(untrack(panes)) {
+                                        return;
+                                    }
                                     terms.bench.update(|b| b.apply_preset(p));
                                     terms.show_sessions();
                                 }

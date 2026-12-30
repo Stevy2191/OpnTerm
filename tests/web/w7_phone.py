@@ -117,7 +117,7 @@ with Browser(390, 844, mobile=True, scale=3) as b:
            " const t = document.querySelector('.tabstrip .tab.current').getBoundingClientRect();"
            " return t.left >= n.left - 1 && t.right <= n.right + 1; })()", "the current tab in view")
     assert b.js("getComputedStyle(document.querySelector('.snippets-toggle .snippets-label')).display") == "none"
-    assert b.js("document.querySelector('.snippets-toggle').getAttribute('aria-label')") == "Snippets"
+    assert b.js("document.querySelector('.snippets-toggle').getAttribute('aria-label')") == "Commands"
     print("8 two sessions: the title bar lists both, the current one in view, one terminal shows")
     b.shot("w7-phone.png")
 

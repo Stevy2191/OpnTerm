@@ -102,6 +102,39 @@ pub fn pane_tabs(wb: &Workbench, pane: PaneId, one: bool) -> (Vec<TabId>, Option
     (all, own(wb.focused()).1)
 }
 
+/// Drops the tab `moving[0]` (with its host's tools, the rest of `moving`)
+/// on the tab `on`: it takes that one's place in the row, the others moving
+/// over. From another pane it goes before `on` and is shown there.
+pub fn drop_on(wb: &mut Workbench, moving: &[TabId], on: TabId) {
+    let Some(lead) = moving.first().copied().filter(|_| !moving.contains(&on)) else {
+        return;
+    };
+    let (Some(from), Some(to)) = (wb.pane_of(lead), wb.pane_of(on)) else {
+        return;
+    };
+    let shown = wb.pane(to).and_then(|(_, active)| active);
+    let place = |wb: &Workbench, t: TabId| {
+        let (tabs, _) = wb.pane(to)?;
+        tabs.iter().position(|x| *x == t)
+    };
+    let after = from == to && place(wb, lead) < place(wb, on);
+    // To the end first, so taking them out moves nothing before `on`.
+    for t in moving {
+        wb.move_tab(*t, to, usize::MAX);
+    }
+    let at = place(wb, on).map_or(usize::MAX, |i| i + usize::from(after));
+    for (i, t) in moving.iter().enumerate() {
+        wb.move_tab(*t, to, at.saturating_add(i));
+    }
+    if from == to
+        && let Some(t) = shown
+    {
+        wb.activate(t);
+    } else {
+        wb.activate(lead);
+    }
+}
+
 /// Whether `tab` is drawn: it is the one its pane shows, and on a narrow
 /// screen its pane is the focused one.
 pub fn is_shown(wb: &Workbench, tab: TabId, one: bool) -> bool {
@@ -169,6 +202,35 @@ mod tests {
     use super::*;
     use opnterm_core::ids::HostId;
     use opnterm_core::tabs::TabKind;
+
+    #[test]
+    fn a_dropped_tab_takes_the_place_of_another() {
+        let mut wb = Workbench::new();
+        let first = wb.focused();
+        let host = |wb: &mut Workbench, n: &str| wb.open(TabKind::Host(HostId::new()), n.into());
+        let [a, b, tool, c] = ["a", "b", "b's Files", "c"].map(|n| host(&mut wb, n));
+        let row = |wb: &Workbench, p| wb.pane(p).unwrap().0.to_vec();
+        drop_on(&mut wb, &[a], c);
+        assert_eq!(row(&wb, first), [b, tool, c, a]);
+        assert_eq!(wb.active_tab(), Some(c), "the shown tab stays shown");
+        drop_on(&mut wb, &[a], c);
+        assert_eq!(row(&wb, first), [b, tool, a, c]);
+        drop_on(&mut wb, &[b, tool], c);
+        assert_eq!(row(&wb, first), [a, c, b, tool]);
+        drop_on(&mut wb, &[b, tool], tool);
+        assert_eq!(row(&wb, first), [a, c, b, tool]);
+        let (second, d) = wb
+            .split_with(
+                first,
+                opnterm_core::tabs::SplitDir::Horizontal,
+                TabKind::Host(HostId::new()),
+                "d".into(),
+            )
+            .unwrap();
+        drop_on(&mut wb, &[b, tool], d);
+        assert_eq!(row(&wb, second), [b, tool, d]);
+        assert_eq!(wb.active_tab(), Some(b));
+    }
 
     #[test]
     fn splits_share_the_area() {

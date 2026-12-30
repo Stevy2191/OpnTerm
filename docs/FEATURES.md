@@ -8,15 +8,17 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   sight; drag one onto another pane to move it, or right-click it for its menu. The tab row
   at the top names the split (`web-01 · 2 panes`), and from a page it takes you back to it.
   With one pane the tabs are in the top row.
-- **Many tabs** (desktop): names stay readable. When they do not fit, the row scrolls (with
+- **Many tabs**: names stay readable. When they do not fit, the row scrolls (with
   the wheel) and **+3 ▾** lists every tab by its full name. Drag a tab onto another to put
   it there. A second terminal of a host is numbered: `web-01 (2)`.
-- **A tab's right-click menu** (desktop): **Rename** (or double-click the tab), a color, open
+- **A tab's right-click menu**: **Rename** (or double-click the tab), a color, open
   the same host again, **Reconnect**, move to a new pane, close the others or those to the
   right, and **Reopen closed tab** (⇧⌘T; Ctrl+Shift+Z on Linux and Windows), which connects
-  again and keeps the tab's name and color. Names and colors last until the app closes.
-- **+** in the tab row (desktop) lists the hosts opened last, a shell on this computer, a
-  serial console, then every host; type to search or to connect to an address. ⌘T
+  again and keeps the tab's name and color. On the desktop names and colors come back with
+  **Where I left off** (Settings > General); on the web page, with **Open again** after a
+  refresh.
+- **+** in the tab row lists the hosts opened last (on the desktop also a shell on this
+  computer and a serial console), then every host; type to search or to connect to an address. ⌘T
   (Ctrl+Shift+T) still opens a shell here at once.
 - **Panes** (desktop): drag the gap between two panes to resize them, and double-click it to
   make them equal; a layout button puts every size back. A pane has a smallest size, and Split
@@ -34,7 +36,8 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   Enter), a shell on this computer, an open tab, or any host or `user@host` you type. Esc
   closes the pane. Skip the question with **Open in split: right / below** in a host's
   menu, by dragging a host from the list onto the edge of a pane, or with ⌘Enter
-  (Ctrl+Enter on Linux and Windows) in **Go to**.
+  (Ctrl+Enter on Linux and Windows) in **Go to**. On the web page the **Split** buttons in the tab row ask the
+  same; Split right and down in a tab's menu open the same host at once.
 - Scrollback (10,000 lines by default), search, selection, copy and paste with a
   confirmation for multi-line pastes (desktop; can be turned off in Settings > Terminal),
   zoom, clickable URLs
@@ -453,17 +456,18 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   **Keep command history** (on by default; off clears it) and **Clear all history**.
 
 **Snippets**
-- The Commands panel on the right (**Commands** in the tab row, ⌥⌘S, or View >
-  Commands Panel) has three lists, **Snippets**, **Scripts** and **History**, and one
+- The Commands panel on the right (**Commands** in the tab row, ⌥⌘S, Ctrl+Alt+S on the
+  web page, or View > Commands Panel) has three lists, **Snippets**, **Scripts** and **History**, and one
   search box over all three; while you search, each shows how many it found. Escape
   clears the search, then closes the panel.
-- Right-click a snippet for **Pin to the top** (kept on this device), Run on other
-  hosts, Edit and Delete. A script's **Run here…** opens Run a script with this
+- Right-click a snippet for **Pin to the top** (kept on this device), Edit and
+  Delete. A script's **Run here…** opens Run a script with this
   terminal's host ticked.
 - It stays out of the way (#123): with split panes it is closed until you open it, and
   the pin button in its header lets it float over the terminal instead of taking room
   from it; it then closes when you click outside it.
-- Snippets are the commands you send often. Send to this pane, to the panes the **Shared keyboard** button in the tab row is sharing
+- Snippets are the commands you send often. With more than one
+  terminal open, send to this pane, to the panes the **Shared keyboard** button is sharing
   with (**Shared (n)**, picked for you while the shared keyboard is on), or to all tabs; sending to
   several tabs asks first, and disconnected tabs are skipped and reported
   ("Sent to 2 of 3 tabs (1 disconnected)")

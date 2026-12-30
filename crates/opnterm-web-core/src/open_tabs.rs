@@ -4,7 +4,7 @@
 //! key: names and commands are in it.
 
 use opnterm_core::ids::{HostId, WorkspaceId};
-use opnterm_core::tabs::SavedLayout;
+use opnterm_core::tabs::{SavedLayout, TabColor};
 use opnterm_proto::B64;
 use opnterm_vault::UnlockedVault;
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,18 @@ pub struct SavedTab {
     pub file: Option<String>,
     /// The host tab it is a tool of, by its place in the list.
     pub parent: Option<usize>,
+    /// The name the user gave it.
+    #[serde(default)]
+    pub given: Option<String>,
+    /// The color the user marked it with.
+    #[serde(default)]
+    pub color: Option<TabColor>,
+}
+
+impl SavedTab {
+    fn name(&self) -> &str {
+        self.given.as_deref().unwrap_or(&self.title)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,10 +80,10 @@ pub fn offer(tabs: &[&SavedTab]) -> String {
         .iter()
         .take(NAMED)
         .map(|t| match t.tool {
-            Tool::Terminal | Tool::Tmux | Tool::Editor => t.title.clone(),
-            Tool::Files => format!("{} (Files)", t.title),
-            Tool::Services => format!("{} (Services)", t.title),
-            Tool::Docker => format!("{} (Docker)", t.title),
+            Tool::Terminal | Tool::Tmux | Tool::Editor => t.name().to_string(),
+            Tool::Files => format!("{} (Files)", t.name()),
+            Tool::Services => format!("{} (Services)", t.name()),
+            Tool::Docker => format!("{} (Docker)", t.name()),
         })
         .collect();
     let list = match (names.as_slice(), tabs.len()) {
@@ -110,6 +122,8 @@ mod tests {
             server: None,
             file: None,
             parent: None,
+            given: None,
+            color: None,
         }
     }
 
@@ -145,6 +159,11 @@ mod tests {
         let f = tab("db", Tool::Files);
         let all: Vec<&SavedTab> = t.iter().collect();
         assert_eq!(offer(&all[..1]), "You had 1 tab open: a.");
+        let named = SavedTab {
+            given: Some("logs".into()),
+            ..tab("a", Tool::Terminal)
+        };
+        assert_eq!(offer(&[&named]), "You had 1 tab open: logs.");
         assert_eq!(
             offer(&[&t[0], &f]),
             "You had 2 tabs open: a and db (Files)."

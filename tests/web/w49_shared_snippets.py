@@ -76,6 +76,10 @@ with Browser(1500, 950) as b:
     b.wait("window.__screen(0).includes('$')", "the prompt", 30)
     b.menu(".tabstrip .tab:not(.page-tab)", "Split right")
     b.wait(VISIBLE + ".length == 2 && window.__screen(1).includes('$')", "the second pane", 60)
+    # A split starts without the panel (#123).
+    b.wait("!document.querySelector('aside.snippets')", "the panel closed in the split")
+    b.js("document.querySelector('.snippets-toggle').click()")
+    b.wait("!!document.querySelector('aside.snippets .send-to')", "the panel in the split, with Send to")
     print("1 two panes, both with a saved sudo password")
 
     # Only the shared keyboard is turned on: nothing is picked in the panel.

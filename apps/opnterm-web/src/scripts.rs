@@ -35,7 +35,8 @@ pub(crate) fn LibraryTabs() -> impl IntoView {
             </button>
             <button type="button" class="seg" id="lib-snippets" role="tab"
                 on:click=move |_| {
-                    ctx.terms.snippets_open.set(true);
+                    ctx.terms.commands.tab.set(Default::default());
+                    ctx.terms.show_commands(true);
                     if let Some(id) = ctx.terms.active.get_untracked() {
                         ctx.terms.show(Some(id));
                     }

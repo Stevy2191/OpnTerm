@@ -436,6 +436,12 @@ pub fn palette_with(skin: &SkinData, terminal: Option<&SkinData>, accent: Option
         ("--glow", css(or("glow", c("warning")))),
         // Usage rings and bars: the skin's `meter`, else the accent.
         ("--meter", css(or("meter", c("accent")))),
+        // The colors a tab can be marked with, as the apps'.
+        ("--mark-red", css(skin.ansi[1])),
+        ("--mark-green", css(skin.ansi[2])),
+        ("--mark-yellow", css(skin.ansi[3])),
+        ("--mark-blue", css(skin.ansi[4])),
+        ("--mark-purple", css(skin.ansi[5])),
     ]);
     let (term, highlight) = match terminal {
         Some(t) => term_of(t, None),
@@ -678,7 +684,7 @@ mod tests {
         assert_eq!(dark.highlight[0], 0x79b8ff);
         for s in data::SKINS {
             let p = palette(s);
-            assert_eq!(p.css.len(), 31, "{}", p.name);
+            assert_eq!(p.css.len(), 36, "{}", p.name);
         }
         // Steampunk in the light slot of a pair is Default Light, else Default Dark.
         assert_eq!(migrate_light_key("steampunk"), "default-light");

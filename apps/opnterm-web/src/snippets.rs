@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The snippets panel beside the sessions (phase W6), as in the apps: a
-//! "Send to" switch (this pane, the shared keyboard's panes, all tabs) and a card per snippet of the tab's workspace.
+//! The Commands panel beside the sessions, as in the apps: snippets,
+//! scripts and command history behind one search box
+//! ([`opnterm_web_core::core::commands_panel`]), and, with more than one
+//! terminal, a "Send to" switch (this pane, the shared keyboard's panes, all
+//! tabs) for the snippets. When it shows is `crate::commands`'s.
 //! Sending asks for `{variables}` first and before reaching more than one
 //! tab; each line is typed followed by Enter. The + makes a snippet and
 //! each card's menu edits or deletes it, in the snippet dialog.
@@ -13,13 +16,17 @@
 use std::collections::BTreeMap;
 
 use leptos::prelude::*;
+use opnterm_web_core::core::commands_panel::{
+    PanelTab, TITLE, pinned_first, script_line, script_matches, snippet_line, snippet_matches,
+};
 use opnterm_web_core::core::destinations::{Destination, Saved};
 use opnterm_web_core::core::ids::SnippetId;
 use opnterm_web_core::core::model::Snippet;
 use opnterm_web_core::core::output_name::{DEFAULT_PATTERN, NameVars, download_name, expand};
-use opnterm_web_core::core::run_history::{Again, RunEntry, RunKind, RunTarget};
+use opnterm_web_core::core::run_history::{Again, RunEntry, RunKind, RunTarget, last_runs};
+use opnterm_web_core::core::scripts::{Script, sorted};
 use opnterm_web_core::core::snippets::{
-    SendTarget, by_folder, placeholders, plan_send, preview_lines, render, send_summary, to_wire,
+    SendTarget, by_folder, placeholders, plan_send, render, send_summary, to_wire,
 };
 use opnterm_web_core::dest::DestFile;
 
@@ -351,8 +358,10 @@ pub fn SnippetsPanel() -> impl IntoView {
     let values: RwSignal<BTreeMap<String, String>> = RwSignal::new(BTreeMap::new());
     let toast: RwSignal<Option<(u32, String)>> = RwSignal::new(None);
     let toasts = StoredValue::new(0u32);
-    // The History list (#105) instead of the snippets.
-    let history = RwSignal::new(false);
+    let panel = terms.commands;
+    let tab = panel.tab;
+    let query = panel.query;
+    let searching = move || !query.get().trim().is_empty();
 
     // The shown tab's workspace, highlighting profile and host; with the
     // page shown, the sidebar's workspace (every snippet in it).
@@ -373,13 +382,18 @@ pub fn SnippetsPanel() -> impl IntoView {
         (s.profile.is_none() || s.profile == *profile) && s.fits_host(host)
     };
     let on_page = move || terms.active.get().is_none();
-    let all_snippets = move || {
+    // The workspace's snippets that the search finds.
+    let all_snippets = move || -> Vec<Snippet> {
         let Some((ws, _, _)) = context() else {
             return Vec::new();
         };
         ctx.rev.track();
-        ctx.with_workspace(ws, |w| w.snippets.clone())
-            .unwrap_or_default()
+        let q = query.get();
+        ctx.with_workspace(ws, |w| {
+            let found = w.snippets.iter().filter(|s| snippet_matches(s, &q));
+            found.cloned().collect()
+        })
+        .unwrap_or_default()
     };
     let shown = move || {
         let (profile, host) = context().map(|c| (c.1, c.2)).unwrap_or_default();
@@ -407,29 +421,84 @@ pub fn SnippetsPanel() -> impl IntoView {
     let rows = move || {
         let shut = closed.get();
         let mut out = Vec::new();
-        for (folder, list) in by_folder(shown(), |s: &Snippet| s.folder.as_str()) {
+        let shown = shown();
+        let (pinned, rest) = panel
+            .pins
+            .with(|pins| pinned_first(shown.iter().collect(), pins));
+        if !pinned.is_empty() {
+            out.push(Row::Pinned);
+            out.extend(pinned.into_iter().map(|s| Row::Card(s.clone(), true)));
+        }
+        let rest: Vec<Snippet> = rest.into_iter().cloned().collect();
+        for (folder, list) in by_folder(rest, |s: &Snippet| s.folder.as_str()) {
+            let list = list.into_iter().map(|s| Row::Card(s, false));
             match folder {
-                None => out.extend(list.into_iter().map(Row::Card)),
+                None => out.extend(list),
                 Some(name) => {
-                    let open = !shut.contains(&name.to_lowercase());
+                    let open = searching() || !shut.contains(&name.to_lowercase());
                     out.push(Row::Folder(name, list.len(), open));
                     if open {
-                        out.extend(list.into_iter().map(Row::Card));
+                        out.extend(list);
                     }
                 }
             }
         }
         out
     };
+    // The workspace's scripts that the search finds.
+    let scripts = move || -> Vec<Script> {
+        let Some((ws, _, _)) = context() else {
+            return Vec::new();
+        };
+        ctx.rev.track();
+        let q = query.get();
+        ctx.with_workspace(ws, |w| {
+            let found = sorted(&w.scripts).into_iter();
+            found.filter(|s| script_matches(s, &q)).cloned().collect()
+        })
+        .unwrap_or_default()
+    };
+    // What each list's button says: while searching, how many it finds.
+    let tab_label = move |t: PanelTab| {
+        let (name, found) = match t {
+            PanelTab::Snippets => (look.word("snippets"), searching().then(|| shown().len())),
+            PanelTab::Scripts => ("Scripts", searching().then(|| scripts().len())),
+            PanelTab::History => (
+                "History",
+                searching().then(|| crate::history::found(ctx, &query.get())),
+            ),
+        };
+        t.label(name, found)
+    };
+    // The shown terminal's host, when `s` runs on it.
+    let runs_here = move |s: &Script| {
+        let (ws, _, host) = context()?;
+        let host = host?;
+        let on_host = s.kind.on_host();
+        ctx.with_workspace(ws, |w| {
+            w.host(host)
+                .is_some_and(|h| crate::runs::runs_on(on_host, h))
+        })
+        .unwrap_or(false)
+        .then_some(host)
+    };
+    // The runs are read for the scripts' last ones.
+    Effect::new(move || {
+        if tab.get() == PanelTab::Scripts {
+            untrack(|| {
+                crate::runs::load(ctx);
+                crate::run_book::kick(ctx);
+            });
+        }
+    });
+    // Where to send matters with more than one terminal.
+    let several = move || {
+        terms
+            .bench
+            .with(|b| b.tabs().filter(|t| t.is_live_terminal()).count() > 1)
+    };
     // The panes typing reaches, as the strip and the tab row count them.
     let shared = move || terms.bench.with(|b| b.shared_live_count());
-    // The shown terminal's device type, beside the title (as the app's).
-    let profile_label = move || {
-        let id = terms.active.get()?;
-        terms
-            .styling
-            .with(|s| s.get(&id).and_then(|s| s.label.clone()))
-    };
     // "Send to" follows the shared keyboard on and off.
     Effect::new(move |was: Option<usize>| {
         let now = shared();
@@ -605,6 +674,8 @@ pub fn SnippetsPanel() -> impl IntoView {
             return;
         };
         terms.save_snippet.set(None);
+        tab.set(PanelTab::Snippets);
+        query.set(String::new());
         if let Some(s) = all_snippets().into_iter().find(|s| s.id == id) {
             send(s, true);
         }
@@ -630,65 +701,160 @@ pub fn SnippetsPanel() -> impl IntoView {
     };
 
     view! {
-        <aside class="snippets" aria-label=move || look.word("snippets")>
+        <aside class="snippets" class:over=move || panel.over.get() aria-label=TITLE>
             <div class="snippets-head">
-                <span class="section-head">{move || look.word("snippets")}</span>
-                <span class="snippets-profile">{profile_label}</span>
+                <span class="section-head">{TITLE}</span>
                 <span class="spacer"></span>
+                <Show when=move || tab.get() == PanelTab::Snippets>
+                    <button
+                        type="button"
+                        class="icon-btn new-snippet"
+                        title="New snippet"
+                        aria-label="New snippet"
+                        on:click=move |_| {
+                            if let Some((ws, _, _)) = context() {
+                                ctx.workspace.set(Some(ws));
+                            }
+                            ctx.open(Dialog::Snippet(None));
+                        }
+                    >
+                        "+"
+                    </button>
+                </Show>
                 <button
                     type="button"
-                    class="icon-btn new-snippet"
-                    title="New snippet"
-                    aria-label="New snippet"
+                    class="icon-btn commands-pin"
+                    class:on=move || !panel.over.get()
+                    title=move || if panel.over.get() {
+                        "Keep it beside the terminal"
+                    } else {
+                        "Let it slide over the terminal instead of taking room from it"
+                    }
+                    aria-label="Keep beside the terminal"
+                    aria-pressed=move || (!panel.over.get()).to_string()
+                    on:click=move |_| panel.toggle_over()
+                >
+                    <span class="mask-ico i-pin" aria-hidden="true"></span>
+                </button>
+                <button
+                    type="button"
+                    class="icon-btn commands-close"
+                    title="Close the panel"
+                    aria-label="Close the panel"
+                    on:click=move |_| terms.show_commands(false)
+                >
+                    "\u{bb}"
+                </button>
+            </div>
+            <div class="segments panel-tabs" role="tablist" aria-label=TITLE>
+                {PanelTab::ALL
+                    .into_iter()
+                    .map(|t| {
+                        let id = match t {
+                            PanelTab::Snippets => "panel-snippets",
+                            PanelTab::Scripts => "panel-scripts",
+                            PanelTab::History => "panel-history",
+                        };
+                        view! {
+                            <button
+                                type="button"
+                                class="segment"
+                                id=id
+                                role="tab"
+                                class:current=move || tab.get() == t
+                                aria-selected=move || (tab.get() == t).to_string()
+                                on:click=move |_| tab.set(t)
+                            >
+                                {move || tab_label(t)}
+                            </button>
+                        }
+                    })
+                    .collect_view()}
+            </div>
+            <input
+                type="search"
+                class="commands-search"
+                placeholder=move || tab.get().search_hint()
+                aria-label=move || tab.get().search_hint()
+                autocomplete="off"
+                spellcheck="false"
+                prop:value=move || query.get()
+                on:input=move |ev| query.set(event_target_value(&ev))
+            />
+            <Show when=move || tab.get() == PanelTab::History>
+                <crate::history::HistoryPanel />
+            </Show>
+            <Show when=move || tab.get() == PanelTab::Scripts>
+                <ul class="cards">
+                    <For
+                        each=move || {
+                            let runs = crate::runs::all_runs();
+                            let now = opnterm_web_core::browser::unix_ms();
+                            scripts()
+                                .into_iter()
+                                .map(|s| {
+                                    let line = script_line(&s, &last_runs(&runs, s.id), |t| {
+                                        opnterm_web_core::approvals::ago_text(now, t)
+                                    });
+                                    let here = runs_here(&s);
+                                    (s, line, here)
+                                })
+                                .collect::<Vec<_>>()
+                        }
+                        key=|(s, line, here)| (s.id, s.name.clone(), line.clone(), *here)
+                        children=move |(s, line, here)| {
+                            let id = s.id;
+                            let label = if here.is_some() { "Run here\u{2026}" } else { "Run\u{2026}" };
+                            view! {
+                                <li class="snippet script" title=s.description.clone()>
+                                    <div class="snippet-text">
+                                        <span class="name">{s.name.clone()}</span>
+                                        <span class="script-line">{line}</span>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        class="secondary snippet-send"
+                                        on:click=move |_| {
+                                            if let Some((ws, _, _)) = context() {
+                                                ctx.workspace.set(Some(ws));
+                                            }
+                                            crate::runs::open_on(ctx, id, here.into_iter().collect());
+                                        }
+                                    >
+                                        {label}
+                                    </button>
+                                </li>
+                            }
+                        }
+                    />
+                </ul>
+                <Show when=move || scripts().is_empty()>
+                    <p class="muted small">
+                        {move || if searching() {
+                            "No script matches."
+                        } else {
+                            "No scripts yet. Add yours on the Scripts page."
+                        }}
+                    </p>
+                </Show>
+                <button
+                    type="button"
+                    class="link open-scripts"
+                    id="snippets-open-scripts"
                     on:click=move |_| {
                         if let Some((ws, _, _)) = context() {
                             ctx.workspace.set(Some(ws));
                         }
-                        ctx.open(Dialog::Snippet(None));
+                        crate::scripts::open(ctx);
                     }
                 >
-                    "+"
+                    "Open Scripts page"
                 </button>
-            </div>
-            <div class="segments panel-tabs" role="tablist" aria-label="Snippets or history">
-                <button
-                    type="button"
-                    class="segment"
-                    id="panel-snippets"
-                    role="tab"
-                    class:current=move || !history.get()
-                    aria-selected=move || (!history.get()).to_string()
-                    on:click=move |_| history.set(false)
-                >
-                    {move || look.word("snippets")}
-                </button>
-                <button
-                    type="button"
-                    class="segment"
-                    id="panel-history"
-                    role="tab"
-                    class:current=move || history.get()
-                    aria-selected=move || history.get().to_string()
-                    on:click=move |_| history.set(true)
-                >
-                    "History"
-                </button>
-            </div>
-            <Show when=move || history.get()>
-                <crate::history::HistoryPanel />
             </Show>
-            <div class="snippets-main" style:display=move || if history.get() { "none" } else { "contents" }>
-            <span class="caption">"Send to"</span>
             <div
-                class="segments send-to"
-                role="radiogroup"
-                aria-label="Send to"
-                title="This pane, the panes of the shared keyboard, or every terminal tab"
+                class="snippets-main"
+                style:display=move || if tab.get() == PanelTab::Snippets { "contents" } else { "none" }
             >
-                {segment(SendTarget::ThisTab, "This pane")}
-                {segment(SendTarget::Shared, "Shared")}
-                {segment(SendTarget::All, "All")}
-            </div>
             {move || {
                 asking
                     .get()
@@ -861,7 +1027,7 @@ pub fn SnippetsPanel() -> impl IntoView {
                     each=rows
                     key=Row::key
                     children=move |row| {
-                        let s = match row {
+                        let (s, pinned) = match row {
                             Row::Folder(name, count, open) => {
                                 let key = name.to_lowercase();
                                 return view! {
@@ -888,22 +1054,14 @@ pub fn SnippetsPanel() -> impl IntoView {
                                 }
                                 .into_any();
                             }
-                            Row::Card(s) => s,
+                            Row::Pinned => {
+                                return view! { <li class="snippet-folder pinned">"Pinned"</li> }.into_any();
+                            }
+                            Row::Card(s, pinned) => (s, pinned),
                         };
-                        // Three lines, as the app's card; "…" when there are more.
-                        let mut lines = preview_lines(&s.body, 3);
-                        if s.body.lines().count() > 3
-                            && let Some(last) = lines.last_mut()
-                        {
-                            last.push_str(" \u{2026}");
-                        }
-                        let vars = placeholders(&s.body);
-                        let asks = (!vars.is_empty()).then(|| {
-                            format!(
-                                "Asks for {}",
-                                vars.iter().map(|v| format!("{{{v}}}")).collect::<Vec<_>>().join(", ")
-                            )
-                        });
+                        // One line; the whole text on hover when there is more.
+                        let body = s.body.trim();
+                        let tip = (body.lines().count() > 1).then(|| body.to_string());
                         let one = s.clone();
                         let saves = s.save_output;
                         let target = Target::Snippet(s.workspace, s.id);
@@ -919,29 +1077,35 @@ pub fn SnippetsPanel() -> impl IntoView {
                                     menu_at(f64::from(ev.client_x()), f64::from(ev.client_y()));
                                 }
                             >
-                                <div class="snippet-head">
-                                    <span class="name">{s.name.clone()}</span>
-                                    <button
-                                        type="button"
-                                        class="icon-btn snippet-menu"
-                                        title="Edit or delete"
-                                        aria-label="Snippet menu"
-                                        aria-haspopup="menu"
-                                        on:click=move |ev: web_sys::MouseEvent| {
-                                            ev.stop_propagation();
-                                            menu_at(f64::from(ev.client_x()), f64::from(ev.client_y()));
-                                        }
-                                    >
-                                        "\u{22ef}"
-                                    </button>
-                                    <button class="secondary snippet-send" on:click=move |_| send(one.clone(), saves)>
-                                        {move || if saves { "Save output".to_string() } else { look.word("send").to_string() }}
-                                    </button>
+                                <div class="snippet-text" title=tip>
+                                    <span class="name">
+                                        {pinned.then(|| view! {
+                                            <span class="snippet-star" title="Pinned">"\u{2605}"</span>
+                                        })}
+                                        {s.name.clone()}
+                                    </span>
+                                    <span class="snippet-line">{snippet_line(&s)}</span>
                                 </div>
-                                <div class="snippet-body">
-                                    {lines.into_iter().map(|l| view! { <div>{l}</div> }).collect_view()}
-                                </div>
-                                {asks.map(|a| view! { <div class="snippet-asks">{a}</div> })}
+                                <button
+                                    type="button"
+                                    class="icon-btn snippet-menu"
+                                    title="Pin, edit or delete"
+                                    aria-label="Snippet menu"
+                                    aria-haspopup="menu"
+                                    on:click=move |ev: web_sys::MouseEvent| {
+                                        ev.stop_propagation();
+                                        menu_at(f64::from(ev.client_x()), f64::from(ev.client_y()));
+                                    }
+                                >
+                                    "\u{22ef}"
+                                </button>
+                                <button
+                                    type="button"
+                                    class="secondary snippet-send"
+                                    on:click=move |_| send(one.clone(), saves)
+                                >
+                                    {move || if saves { "Save output".to_string() } else { look.word("send").to_string() }}
+                                </button>
                             </li>
                         }
                         .into_any()
@@ -953,6 +1117,8 @@ pub fn SnippetsPanel() -> impl IntoView {
                     {move || {
                         if context().is_none() {
                             "Open a session to send snippets."
+                        } else if searching() {
+                            "No snippet matches."
                         } else {
                             "No snippets yet. Click + to save a command you send often."
                         }
@@ -970,19 +1136,21 @@ pub fn SnippetsPanel() -> impl IntoView {
                     }}
                 </button>
             </Show>
-            <button
-                type="button"
-                class="link open-scripts"
-                id="snippets-open-scripts"
-                on:click=move |_| {
-                    if let Some((ws, _, _)) = context() {
-                        ctx.workspace.set(Some(ws));
-                    }
-                    crate::scripts::open(ctx);
-                }
-            >
-                "Script library\u{2026}"
-            </button>
+            <Show when=several>
+                <div class="send-foot">
+                    <span class="caption">"Send to"</span>
+                    <div
+                        class="segments send-to"
+                        role="radiogroup"
+                        aria-label="Send to"
+                        title="This pane, the panes of the shared keyboard, or every terminal tab"
+                    >
+                        {segment(SendTarget::ThisTab, "This pane")}
+                        {segment(SendTarget::Shared, "Shared")}
+                        {segment(SendTarget::All, "All")}
+                    </div>
+                </div>
+            </Show>
             </div>
             <Show when=move || toast.get().is_some()>
                 <p class="note snippets-toast" role="status">{move || toast.get().map(|t| t.1)}</p>
@@ -992,25 +1160,28 @@ pub fn SnippetsPanel() -> impl IntoView {
 }
 
 /// A line of the snippet list: a folder's heading (name, how many, open)
-/// or a snippet.
+/// the pinned ones' heading, or a snippet.
 #[derive(Clone)]
 enum Row {
+    Pinned,
     Folder(String, usize, bool),
-    Card(Snippet),
+    /// With whether it is pinned.
+    Card(Snippet, bool),
 }
 
 impl Row {
     fn key(&self) -> (Option<SnippetId>, String, String, bool, String) {
         match self {
+            Row::Pinned => (None, String::new(), String::new(), true, String::new()),
             Row::Folder(name, count, open) => {
                 (None, name.clone(), count.to_string(), *open, String::new())
             }
-            Row::Card(s) => (
+            Row::Card(s, pinned) => (
                 Some(s.id),
                 s.name.clone(),
                 s.body.clone(),
                 s.save_output,
-                s.folder.clone(),
+                format!("{pinned} {}", s.folder),
             ),
         }
     }

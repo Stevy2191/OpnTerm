@@ -97,7 +97,7 @@ with Browser(1400, 860) as b:
     b.js(TABS + "[0].querySelector('.tab-name').click()")
     b.wait("!document.querySelector('.sessions').classList.contains('hidden')", "the terminal again")
     tab = menu(b, TABS + "[0]")
-    assert tab == ["Split right", "Split down", "Close", "Close and end session", "Close, keep running"], tab
+    assert tab == ["Rename\u2026", "Open again in a new tab", "Reconnect", "Split right", "Split down", "Close", "Close and end session", "Close, keep running"], tab
     b.js("window.__item('Close')")
     b.wait(TABS + ".length == 0", "the tab closed")
     print("4 the page tab and the tab's menu")
