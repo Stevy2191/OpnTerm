@@ -2248,10 +2248,6 @@ button.link { background: none; border: 0; color: var(--accent); cursor: pointer
   width: 100%; text-align: left; border: 0; border-radius: 7px; padding: 8px 10px;
 }
 .he-nav .modal-tab.current { background: var(--selected); }
-.he-more {
-  padding: 12px 10px 4px; font-size: calc(11px * var(--z)); font-weight: 600; color: var(--muted);
-  text-transform: uppercase; letter-spacing: 0.03em;
-}
 .he-about { margin: auto 0 0; padding: 14px 10px 0; line-height: 1.45; }
 .he-value { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .he-value.dim { opacity: 0.55; }
@@ -2320,7 +2316,7 @@ button.link.use-inherited { font-size: calc(11.5px * var(--z)); }
     border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; flex: none;
     align-items: center;
   }
-  .he-more, .he-about { display: none; }
+  .he-about { display: none; }
   .he-search { width: 150px; flex: none; margin: 0 8px 0 0; }
   .modal .he-nav .modal-tab.he-nav-item { width: auto; flex: none; }
   .he-pane { padding: 4px 14px 18px; }

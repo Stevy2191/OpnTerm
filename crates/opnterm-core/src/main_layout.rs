@@ -185,14 +185,15 @@ pub fn fit_actions(actions: Vec<HostAction>, room: usize) -> Vec<HostAction> {
         .collect()
 }
 
+/// What a host's menu has after opening it. Delete is last, on its own.
 pub const MORE_MENU: [&str; 7] = [
     "Edit",
+    "Rename",
     "Duplicate",
     "Move to workspace",
-    "New host",
-    "Rename",
-    "Delete",
     "Export",
+    "New host",
+    "Delete",
 ];
 
 pub const LOCAL_LABEL: &str = "local shell · always here";

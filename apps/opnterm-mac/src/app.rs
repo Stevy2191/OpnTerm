@@ -3792,6 +3792,9 @@ impl Shell {
                 self.focus_host_entry(*host, cx);
                 self.open_metrics(*workspace, *host, cx)
             }
+            SidebarEvent::EditHost(ws, host) => {
+                self.sidebar.update(cx, |s, cx| s.edit(*ws, *host, cx))
+            }
             SidebarEvent::OpenLocal => self.update(cx, |w| {
                 w.open(TabKind::Local, LOCAL_TAB_TITLE.to_string());
             }),
@@ -5858,6 +5861,10 @@ impl Render for Shell {
                 this.open_runs(cx);
             }))
             .on_action(cx.listener(|this, _: &opnterm_ui::NewHostHere, _, cx| {
+                // The shortcut works everywhere, but not over a dialog.
+                if this.modals.read(cx).is_open() {
+                    return;
+                }
                 this.sidebar.update(cx, |s, cx| s.new_host_current(cx));
             }))
             .on_action(

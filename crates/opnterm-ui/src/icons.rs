@@ -69,6 +69,28 @@ pub const LOCK: &[u8] = include_bytes!("../assets/icons/lock.svg");
 /// The connect box's magnifier.
 pub const SEARCH: &[u8] = include_bytes!("../assets/icons/search.svg");
 
+/// The icons of the host list's menus.
+pub mod menu {
+    pub const EDIT: &[u8] = include_bytes!("../assets/icons/menu/edit.svg");
+    pub const RENAME: &[u8] = include_bytes!("../assets/icons/menu/rename.svg");
+    pub const DUPLICATE: &[u8] = include_bytes!("../assets/icons/menu/duplicate.svg");
+    pub const SELECT: &[u8] = include_bytes!("../assets/icons/menu/select.svg");
+    pub const MOVE: &[u8] = include_bytes!("../assets/icons/menu/move.svg");
+    pub const EXPORT: &[u8] = include_bytes!("../assets/icons/menu/export.svg");
+    pub const IMPORT: &[u8] = include_bytes!("../assets/icons/menu/import.svg");
+    pub const DELETE: &[u8] = include_bytes!("../assets/icons/menu/delete.svg");
+    pub const SCRIPT: &[u8] = include_bytes!("../assets/icons/menu/script.svg");
+    pub const CONFIG: &[u8] = include_bytes!("../assets/icons/menu/config.svg");
+    pub const SHARE: &[u8] = include_bytes!("../assets/icons/menu/share.svg");
+    pub const LEAVE: &[u8] = include_bytes!("../assets/icons/menu/leave.svg");
+    pub const NEW_HOST: &[u8] = include_bytes!("../assets/icons/menu/new-host.svg");
+    pub const NEW_FOLDER: &[u8] = include_bytes!("../assets/icons/menu/new-folder.svg");
+    pub const PLUS: &[u8] = include_bytes!("../assets/icons/menu/plus.svg");
+    /// A folder's arrow, open and closed.
+    pub const CHEVRON_DOWN: &[u8] = include_bytes!("../assets/icons/menu/chevron-down.svg");
+    pub const CHEVRON_RIGHT: &[u8] = include_bytes!("../assets/icons/menu/chevron-right.svg");
+}
+
 /// `bytes` drawn `size` px square in `color`.
 pub fn icon(bytes: &'static [u8], size: f32, color: Hsla) -> Svg {
     svg()
