@@ -1,17 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The sign-in animation setting, as the web page reads it.
 //!
-//! For now the web page plays no sign-in or unlock animation at all, on any
-//! skin (the owner will revisit a web Real Blood later). The setting is
-//! still kept: "Match skin" or "Off", the admin's server default and each
-//! person's own (`opnterm_proto::AccountPreferences`, on their account so
-//! the desktop app, which plays Real Blood on Cursed, follows it). Stored
-//! values read exactly as before: `real_blood` (saved by an older page) is
-//! known; anything else (a removed animation such as `molten_pour`, or one
-//! from a newer server) reads as Match skin.
-//!
-//! To draw an animation on the web again, add its drawing and a lookup from
-//! the setting and the skin's `unlock` here.
+//! On every skin the web page has one animation, the torn edge that runs over
+//! the page once someone is in (`apps/opnterm-web/static/tear.js`); "Off"
+//! turns it off. The setting is on the account and the admin sets the
+//! server's default (`opnterm_proto::AccountPreferences`), so the desktop
+//! app, which plays Real Blood on Cursed, follows it too. Stored values read
+//! exactly as before: `real_blood` (saved by an older page) is known;
+//! anything else (a removed animation such as `molten_pour`, or one from a
+//! newer server) reads as Match skin.
 
 use opnterm_proto::DEFAULT_SIGNIN_ANIMATION;
 
@@ -19,7 +16,7 @@ use opnterm_proto::DEFAULT_SIGNIN_ANIMATION;
 pub const OFF: &str = "off";
 /// The id for "the skin's own animation".
 pub const MATCH_SKIN: &str = DEFAULT_SIGNIN_ANIMATION;
-/// Cursed's animation: a saved choice the web still reads, but does not draw.
+/// Cursed's animation on the desktop: a saved choice the web still reads.
 pub const REAL_BLOOD: &str = "real_blood";
 
 /// What the setting offers, in order: (id, label).

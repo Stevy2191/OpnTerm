@@ -512,6 +512,7 @@ pub fn SignInWithPasskey() -> impl IntoView {
         view! {
             <button
                 type="button"
+                class="secondary wide"
                 id="passkey-sign-in"
                 disabled=move || ctx.busy.get()
                 on:click=move |_| leptos::task::spawn_local(sign_in_any(ctx))
@@ -531,6 +532,7 @@ pub fn SignInWithPasskey() -> impl IntoView {
                     <div class="passkey-signin">
                         <button
                             type="button"
+                            class="secondary wide"
                             disabled=move || ctx.busy.get()
                             on:click=move |_| leptos::task::spawn_local(sign_in(ctx, rec.clone()))
                         >
@@ -546,7 +548,6 @@ pub fn SignInWithPasskey() -> impl IntoView {
                         >
                             "Sign in with another passkey"
                         </button>
-                        <p class="muted small">"Or use your master password:"</p>
                     </div>
                 }
                 .into_any()
@@ -554,15 +555,9 @@ pub fn SignInWithPasskey() -> impl IntoView {
             None => view! {
                 <div class="passkey-any">
                     {any()}
-                    <p class="muted small">
-                        {move || if ctx.device_unlock.with(|d| d.is_some()) {
-                            "It unlocks the vault in this browser too. Or use your master \
-                             password:"
-                        } else {
-                            "From any passkey manager, once added in Settings, Account and \
-                             security. Then your master password unlocks the vault. Or sign in with it:"
-                        }}
-                    </p>
+                    <Show when=move || ctx.device_unlock.with(|d| d.is_some())>
+                        <p class="muted small">"It unlocks the vault in this browser too."</p>
+                    </Show>
                 </div>
             }
             .into_any(),

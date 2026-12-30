@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Sign-in, and the person's own settings ("Account").
 //!
-//! The web plays no sign-in or unlock animation for now (see
-//! `opnterm_web_core::anim`); the choice is still kept on the account so the
-//! desktop app honours it.
+//! Signing in and unlocking end with the torn edge running over the page
+//! (`static/tear.js`) on every skin, unless the animation is Off
+//! ([`keep_animation_choice`]).
 
 use crate::app::{Ctx, Screen, client};
 use leptos::prelude::*;
@@ -424,8 +424,47 @@ pub(crate) fn AccountSection() -> impl IntoView {
     }
 }
 
+/// This browser's copy of "Off", known before anyone signs in.
+const ANIMATION_OFF: &str = "opnterm.signin-animation-off";
+
+/// Tells the page (`data-signin-anim`, read by `static/tear.js`) whether the
+/// animation is Off: from this browser's copy at first, then from the
+/// account's settings, or the server's default when they chose none.
+pub(crate) fn keep_animation_choice(ctx: Ctx) {
+    Effect::new(move |_| {
+        let Some(window) = web_sys::window() else {
+            return;
+        };
+        let storage = window.local_storage().ok().flatten();
+        let off = match ctx.prefs.get() {
+            Some(p) => {
+                let id = p.signin_animation.or(p.server_signin_animation);
+                let off = id.is_some_and(|id| anim::normalize(&id) == anim::OFF);
+                if let Some(s) = &storage {
+                    let _ = if off {
+                        s.set_item(ANIMATION_OFF, "1")
+                    } else {
+                        s.remove_item(ANIMATION_OFF)
+                    };
+                }
+                off
+            }
+            None => storage
+                .and_then(|s| s.get_item(ANIMATION_OFF).ok().flatten())
+                .is_some(),
+        };
+        if let Some(root) = window.document().and_then(|d| d.document_element()) {
+            let _ = if off {
+                root.set_attribute("data-signin-anim", anim::OFF)
+            } else {
+                root.remove_attribute("data-signin-anim")
+            };
+        }
+    });
+}
+
 /// The person's own sign-in animation (Settings, Appearance): kept on the
-/// server, for the desktop app (the web plays none for now).
+/// server, for the desktop app too.
 #[component]
 pub(crate) fn SigninAnimationSetting() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -471,8 +510,8 @@ pub(crate) fn SigninAnimationSetting() -> impl IntoView {
         {row(
             "Sign-in animation",
             Some(
-                "The web page plays none for now. The desktop app plays Real Blood on the \
-                 Cursed skin (Match skin)."
+                "Here, the torn edge runs over the page once you are in. The desktop app plays \
+                 Real Blood on the Cursed skin."
                     .to_string(),
             ),
             view! {

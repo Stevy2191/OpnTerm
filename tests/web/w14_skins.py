@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Skins as in the apps (0.4.1, part 6): the sign-in and lock screens in the
-app's unlock-dialog look (a 440 px panel centred on the skin's background,
-the actions in its footer); the skin's variants on the page (tab shape,
+"""Skins as in the apps (0.4.1, part 6): the sign-in and lock screens (the
+form on the left of the skin's background, the torn edge beside it); the skin's variants on the page (tab shape,
 buttons, section headers, title, status dots, window and terminal frames)
 as `data-*` attributes with their CSS; its fonts (served, and loaded only
 for the skins that use them) and interface size; and its wording (Cursed
 says "Summon host"), which Plain wording in Settings turns off; and
-Cursed's contrast colours (card, border, muted text, bone usage rings); the
-web plays no unlock animation on Cursed for now."""
+Cursed's contrast colours (card, border, muted text, bone usage rings)."""
 import json
 import os
 import sys
@@ -67,24 +65,21 @@ def probe_stroke(b, classes):
 
 
 def panel_look(b, what):
-    # The panel grows as its fonts and footer settle: measure once the
-    # footer's bottom has reached the panel's.
-    b.wait("document.fonts.status == 'loaded' && (() => { const p = " + PANEL + ","
-           " f = p?.querySelector('.screen-foot'); return !!f && Math.abs("
-           "f.getBoundingClientRect().bottom - p.getBoundingClientRect().bottom) < 2; })()",
-           what + ": the footer at the panel's bottom")
+    # The form in a column on the left, the torn edge drawn beside it.
+    b.wait("document.fonts.status == 'loaded' && !!document.querySelector('op-tear')?.textContent.trim()",
+           what + ": the torn edge")
+    side = b.js("document.querySelector('.screen-side').getBoundingClientRect().toJSON()")
     r = b.js(PANEL + ".getBoundingClientRect().toJSON()")
     vw, vh = b.js("[innerWidth, innerHeight]")
-    assert r["width"] == 440, (what, r)
-    assert abs(r["x"] + r["width"] / 2 - vw / 2) < 2, (what, r)
-    # Centred: the brand above and the note below share the rest.
+    assert side["x"] == 0 and side["width"] < vw * 0.6, (what, side)
+    assert r["x"] >= 60 and r["x"] + r["width"] < side["width"], (what, r, side)
     assert r["y"] > 60 and r["y"] + r["height"] < vh, (what, r)
-    assert style(b, ".screen-panel", "border-radius") == "14px"
-    foot = b.js("(() => { const f = document.querySelector('.screen-panel .screen-foot');"
-                " return [getComputedStyle(f).borderTopStyle, f.querySelector('button[type=submit]')"
-                "?.classList.contains('primary'), f.getBoundingClientRect().bottom]; })()")
-    assert foot[0] == "solid" and foot[1], (what, foot)
-    assert abs(foot[2] - (r["y"] + r["height"])) < 2, (what, foot, r)
+    # Its first character in any line is past the column.
+    col = b.js("Math.min(...document.querySelector('op-tear').textContent.split('\\n')"
+               ".filter(l => l.trim()).map(l => l.search(/\\S/)))")
+    longest = b.js("Math.max(...document.querySelector('op-tear').textContent.split('\\n').map(l => l.length))")
+    assert col / longest * vw >= side["width"], (what, col, longest, side)
+    assert b.js(PANEL + ".querySelector('button[type=submit]').classList.contains('primary')"), what
 
 
 with Browser(1300, 860) as b:
@@ -94,7 +89,7 @@ with Browser(1300, 860) as b:
     assert b.js("[...document.querySelectorAll('.screen-foot button')].map(x => x.innerText.trim())")[0] \
         == "Forgot master password?"
     b.shot("w14-1-signin.png")
-    print("1 sign in: the app's unlock-dialog panel, centred, the actions in the footer")
+    print("1 sign in: the form on the left, the torn edge beside it")
 
     b.sign_in()
     a = attrs(b)
@@ -192,14 +187,7 @@ with Browser(1300, 860) as b:
     b.js("document.querySelector('input[type=password]').value = %s;"
          " document.querySelector('form button[type=submit]').click()" % json.dumps(PASSWORD))
     b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts after unlocking", 60)
-    # The web plays no animation on Cursed for now.
-    seen = b.js("""new Promise(r => { const end = Date.now() + 3000;
-        const t = setInterval(() => {
-            if (document.querySelector('.signin-anim')) { clearInterval(t); r(true); }
-            else if (Date.now() > end) { clearInterval(t); r(false); }
-        }, 50); })""", await_promise=True)
-    assert not seen, "an animation played on Cursed after unlocking"
-    print("6 locked: the panel on Cursed's background, its words and wax-seal Unlock; no animation plays")
+    print("6 locked: the panel on Cursed's background, its words and wax-seal Unlock")
 
     # Copper: the connector finger and the silkscreened title; its rings
     # are the accent (no `meter`), and it has no unlock animation.

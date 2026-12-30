@@ -1001,6 +1001,7 @@ pub fn App() -> impl IntoView {
         ctx.side_open.set(false);
     });
     crate::terminal::watch_sharing(terms);
+    crate::welcome::keep_animation_choice(ctx);
     let in_vault = move || ctx.screen.get() == Screen::Vault;
     let wide = move || in_vault() && !terms.phone.get();
     let page_shown = move || in_vault() && terms.active.get().is_none();
@@ -1095,11 +1096,21 @@ pub fn App() -> impl IntoView {
             </div>
             <Show when=move || !in_vault()>
                 <div class="screen">
+                    <TornEdge />
+                    <div class="screen-side">
                     <div class="screen-brand">
+                        <svg class="screen-mark" aria-hidden="true" viewBox="0 0 44 30">
+                            <path d="M4 4 15 14 4 24" />
+                            <path class="cursor" d="M22 25H38" />
+                        </svg>
                         <span class="brand">"OpnTerm"</span>
                     </div>
-                    <Show when=move || ctx.error.get().is_some()>
-                        <p class="banner err" role="alert">{move || ctx.error.get()}</p>
+                    <div class="screen-main">
+                    // Sign-in and the lock screen show it under the password.
+                    <Show when=move || {
+                        !matches!(ctx.screen.get(), Screen::SignIn | Screen::Locked)
+                    }>
+                        <Refusal />
                     </Show>
                     {move || match ctx.screen.get() {
                         Screen::SignIn if ctx.starting.get() => view! {
@@ -1119,12 +1130,21 @@ pub fn App() -> impl IntoView {
                         Screen::Locked => view! { <Locked /> }.into_any(),
                         Screen::Vault => ().into_any(),
                     }}
+                    </div>
                     <p class="muted small screen-note">
+                        "Your master password never leaves this browser. "
+                        <a
+                            id="check-page"
+                            href=crate::text::CHECK_PAGE_URL
+                            target="_blank"
+                            rel="noopener noreferrer"
+                        >
+                            "Check this page"
+                        </a>
+                        <br />
                         {format!("OpnTerm Web {}", opnterm_web_core::VERSION)}
-                        " \u{b7} Your master password, credentials and sessions are encrypted in \
-                         this tab; the server stores only encrypted data and passes on encrypted \
-                         connections."
                     </p>
+                    </div>
                 </div>
             </Show>
             <crate::modal::Dialogs />
@@ -1249,6 +1269,29 @@ fn watch_shortcuts(ctx: Ctx) {
     });
 }
 
+/// The moving torn edge beside the signed-out screens (`static/tear.js`).
+#[component]
+fn TornEdge() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    view! {
+        <op-tear
+            class="tear-art"
+            attr:data-refused=move || ctx.error.get().is_some().then_some("")
+        ></op-tear>
+    }
+}
+
+/// Why signing in or unlocking did not work.
+#[component]
+fn Refusal() -> impl IntoView {
+    let ctx = expect_context::<Ctx>();
+    view! {
+        <Show when=move || ctx.error.get().is_some()>
+            <p class="banner err" role="alert">{move || ctx.error.get()}</p>
+        </Show>
+    }
+}
+
 #[component]
 fn SignIn() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
@@ -1284,22 +1327,26 @@ fn SignIn() -> impl IntoView {
             }
         });
     };
+    let shown = RwSignal::new(false);
     view! {
         <section class="screen-panel">
-            <h1>"Sign in"</h1>
+            <div>
+                <h1>"Sign in"</h1>
+                <p
+                    class="server-status"
+                    class:err=move || matches!(server.get(), ServerState::Failed(_))
+                    id="server-status"
+                >
+                    {move || status_text(&server.get())}
+                </p>
+            </div>
             <Show when=move || ctx.signin_note.get().is_some()>
                 <p class="note" role="status" id="signin-note">{move || ctx.signin_note.get()}</p>
             </Show>
-            <crate::passkey::SignInWithPasskey />
-            <p
-                class="status"
-                class:ok=move || matches!(server.get(), ServerState::Ready(_))
-                class:err=move || matches!(server.get(), ServerState::Failed(_))
-                id="server-status"
-            >
-                {move || status_text(&server.get())}
-            </p>
-            <form on:submit=submit>
+            <form on:submit=move |ev| {
+                shown.set(false);
+                submit(ev);
+            }>
                 <label>
                     "Email or user name"
                     <input
@@ -1313,44 +1360,65 @@ fn SignIn() -> impl IntoView {
                         on:input=move |ev| ctx.email.set(event_target_value(&ev))
                     />
                 </label>
-                <label>
-                    "Master password"
-                    <input type="password" autocomplete="current-password" required node_ref=pw />
-                </label>
-                <p class="muted small">
-                    "First sign-in after installing? Use the temporary password the installer                      printed; you choose your master password next."
-                </p>
-                <p class="caption">
-                    "The master password is checked in this browser; only a key derived from it \
-                     is sent. "
-                    <a
-                        id="check-page"
-                        href=crate::text::CHECK_PAGE_URL
-                        target="_blank"
-                        rel="noopener noreferrer"
-                    >
-                        "Check this page"
-                    </a>
-                </p>
-                <Show when=move || { remember_days(&server.get()) > 0 }>
-                    <label class="check" title="This browser stays signed in, even after it is \
-                                                closed; the master password still unlocks the vault.">
+                <div class="password-field">
+                    <label>
+                        "Master password"
                         <input
-                            type="checkbox"
-                            id="remember-me"
-                            prop:checked=move || ctx.remember_me.get()
-                            on:change=move |ev| ctx.remember_me.set(event_target_checked(&ev))
+                            type=move || if shown.get() { "text" } else { "password" }
+                            autocomplete="current-password"
+                            autocapitalize="none"
+                            spellcheck="false"
+                            required
+                            node_ref=pw
                         />
-                        {move || match remember_days(&server.get()) {
-                            1 => "Remember me for 1 day".to_string(),
-                            n => format!("Remember me for {n} days"),
-                        }}
                     </label>
-                </Show>
-                <Show when=move || !crate::join::can_create(ctx)>
-                    <p class="caption">"New here? Ask this server's admin for an invite link."</p>
+                    <button
+                        type="button"
+                        class="ghost show-password"
+                        aria-label=move || {
+                            if shown.get() { "Hide master password" } else { "Show master password" }
+                        }
+                        // Keeps the cursor in the field.
+                        on:mousedown=move |ev| ev.prevent_default()
+                        on:click=move |_| shown.update(|s| *s = !*s)
+                    >
+                        {move || if shown.get() { "Hide" } else { "Show" }}
+                    </button>
+                </div>
+                <Refusal />
+                <button type="submit" class="primary wide" disabled=move || ctx.busy.get()>
+                    {move || if ctx.busy.get() { "Signing in\u{2026}" } else { "Sign in" }}
+                </button>
+                <crate::passkey::SignInWithPasskey />
+                <Show when=move || crate::join::can_create(ctx)>
+                    <button
+                        type="button"
+                        class="secondary wide"
+                        on:click=move |_| {
+                            ctx.error.set(None);
+                            ctx.screen.set(Screen::Create);
+                        }
+                    >
+                        "Create an account"
+                    </button>
                 </Show>
                 <div class="screen-foot">
+                    <Show when=move || { remember_days(&server.get()) > 0 }>
+                        <label class="check" title="This browser stays signed in, even after it is \
+                                                    closed; the master password still unlocks the vault.">
+                            <input
+                                type="checkbox"
+                                id="remember-me"
+                                prop:checked=move || ctx.remember_me.get()
+                                on:change=move |ev| ctx.remember_me.set(event_target_checked(&ev))
+                            />
+                            {move || match remember_days(&server.get()) {
+                                1 => "Remember me for 1 day".to_string(),
+                                n => format!("Remember me for {n} days"),
+                            }}
+                        </label>
+                    </Show>
+                    <span class="spacer"></span>
                     <button
                         type="button"
                         class="ghost"
@@ -1362,23 +1430,21 @@ fn SignIn() -> impl IntoView {
                     >
                         "Forgot master password?"
                     </button>
-                    <span class="spacer"></span>
-                    <Show when=move || crate::join::can_create(ctx)>
-                        <button
-                            type="button"
-                            class="secondary"
-                            on:click=move |_| {
-                                ctx.error.set(None);
-                                ctx.screen.set(Screen::Create);
-                            }
-                        >
-                            "Create an account"
-                        </button>
-                    </Show>
-                    <button type="submit" class="primary" disabled=move || ctx.busy.get()>
-                        {move || if ctx.busy.get() { "Signing in\u{2026}" } else { "Sign in" }}
-                    </button>
                 </div>
+                <details class="first-time">
+                    <summary>"First time here?"</summary>
+                    <p class="caption">
+                        "Just installed the server? Use the temporary password the installer \
+                         printed; you choose your master password next."
+                    </p>
+                    <Show when=move || !crate::join::can_create(ctx)>
+                        <p class="caption">"New to this server? Ask its admin for an invite link."</p>
+                    </Show>
+                    <p class="caption">
+                        "A passkey from any passkey manager signs you in once you add it in \
+                         Settings, Account and security. Your master password then unlocks the vault."
+                    </p>
+                </details>
             </form>
         </section>
     }
@@ -1488,7 +1554,7 @@ fn Locked() -> impl IntoView {
                     "Master password"
                     <input type="password" autocomplete="current-password" required node_ref=pw />
                 </label>
-                <p class="caption">"It is checked in this browser."</p>
+                <Refusal />
                 <div class="screen-foot">
                     <span class="spacer"></span>
                     <button type="submit" class="primary" disabled=move || ctx.busy.get()>

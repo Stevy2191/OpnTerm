@@ -866,8 +866,8 @@ fn SignInRules() -> impl IntoView {
             {crate::settings::row(
                 "Default sign-in animation",
                 Some(
-                    "The web page plays none for now; this is for the desktop app. It plays Real \
-                     Blood on the Cursed skin (Match skin)."
+                    "On the web page, the torn edge runs over the page once someone is in. The \
+                     desktop app plays Real Blood on the Cursed skin."
                         .to_string(),
                 ),
                 view! {

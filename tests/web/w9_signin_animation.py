@@ -1,17 +1,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The sign-in animation setting. For now the web plays no sign-in or unlock
-animation at all, on any skin: nothing plays after unlocking or signing in on
-Default Dark or on Cursed, with Match skin or Off. The setting is still kept
-on the account (so the desktop app follows it): the picker lists Server
-default / Match skin / Off, and the choice survives a reload."""
+"""The torn edge beside the signed-out screens and the sign-in animation. The
+tear opens a little for a name, shuts for the password field (shown or not)
+and is still for people who ask for less motion. Once someone is in, it runs
+over the page and goes, on every skin with Match skin; with Off it does not,
+which this browser knows before anyone signs in. The choice is on the account
+and survives a reload."""
 import json
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cdp import PASSWORD, READY, Browser  # noqa: E402
 
 OPTIONS = "[...document.querySelectorAll('#signin-animation option')].map(o => [o.value, o.innerText.trim()])"
+ROWS = "document.querySelectorAll('.host-row').length >= 6"
+TEAR = "document.querySelector('op-tear').textContent"
+# How many characters are drawn: more when the tear is open.
+DRAWN = TEAR + ".replace(/\\s/g, '').length"
 
 
 def pick(b, value):
@@ -23,97 +29,106 @@ def settled(b):
     b.wait("!document.querySelector('#signin-animation').disabled", "the choice saved")
 
 
-def unlock(b):
+def watch(b):
+    """Notes from now on whether the animation shows."""
+    b.js("""(() => { window.__played = false; window.__watch?.disconnect();
+        window.__watch = new MutationObserver(() => {
+            if (document.querySelector('.signin-anim')) window.__played = true; });
+        window.__watch.observe(document.body, {childList: true}); })()""")
+
+
+def got_in(b, plays, what):
+    b.wait(ROWS, "the hosts", 60)
+    time.sleep(1.5)  # longer than it lasts
+    assert b.js("window.__played") == plays, what
+    assert not b.js("!!document.querySelector('.signin-anim')"), what + ": it stayed"
+
+
+def unlock(b, plays, what):
     b.settings("Lock")
     b.wait("document.querySelector('h1')?.innerText == 'Locked'", "the locked screen")
+    watch(b)
     b.js("document.querySelector('input[type=password]').value = %s; document.querySelector('form button[type=submit]').click()"
          % json.dumps(PASSWORD))
-    b.wait("document.querySelectorAll('.host-row').length >= 6", "the hosts after unlocking")
+    got_in(b, plays, what)
 
 
-def nothing_plays(b, what):
-    # Polled for 3 s (longer than any animation was) so a brief one shows.
-    seen = b.js("""new Promise(r => { const end = Date.now() + 3000;
-        const t = setInterval(() => {
-            if (document.querySelector('.signin-anim')) { clearInterval(t); r(true); }
-            else if (Date.now() > end) { clearInterval(t); r(false); }
-        }, 50); })""", await_promise=True)
-    assert not seen, what
-
-
-with Browser(1100, 700) as b:
-    b.open()
-    b.sign_in(wait=False)
-    b.wait("document.querySelectorAll('.host-row').length >= 6", "the host list", 60)
-    nothing_plays(b, "an animation played on Default Dark after signing in (Match skin)")
-    print("1 Default Dark, Match skin: nothing plays after signing in")
-
+def general(b):
     b.open_settings("General")
     b.wait("document.querySelector('#signin-animation') && !document.querySelector('#signin-animation').disabled",
            "Settings, General")
+
+
+with Browser(1200, 800) as b:
+    b.open()
+    b.wait("document.querySelector('h1')?.innerText == 'Sign in' && !!%s.trim()" % TEAR, "the torn edge")
+    first = b.js(TEAR)
+    b.wait("%s != %s" % (TEAR, json.dumps(first)), "the characters to move")
+    idle = b.js(DRAWN)
+    b.js("document.querySelector('input[autocomplete=current-password]').focus()")
+    b.wait("%s < %d" % (DRAWN, idle * 0.5), "the tear to shut for the password")
+    b.js("document.querySelector('.show-password').click()")
+    b.wait("document.querySelector('input[autocomplete=current-password]').type == 'text'", "the password shown")
+    time.sleep(1)
+    assert b.js(DRAWN) < idle * 0.5, "the tear opened for a shown password"
+    b.js("document.querySelector('.show-password').click()")
+    b.js("document.querySelector('#signin-name').focus()")
+    b.wait("%s > %d" % (DRAWN, idle * 0.8), "the tear to open again")
+    print("1 the torn edge moves, shuts for the password (shown or not) and opens again")
+
+    b.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+    time.sleep(0.5)
+    before = b.js(TEAR)
+    time.sleep(1)
+    assert b.js(TEAR) == before, "it moved with reduced motion"
+    b.call("Emulation.setEmulatedMedia", features=[])
+    print("2 with reduced motion it stands still")
+
+    watch(b)
+    b.sign_in(wait=False)
+    got_in(b, True, "signing in, Match skin")
+    general(b)
     options = b.js(OPTIONS)
     assert options == [["", "Server default (Match skin)"], ["match_skin", "Match skin"], ["off", "Off"]], options
     b.close_settings()
-    print("2 General offers Server default, Match skin and Off")
-
-    unlock(b)
-    nothing_plays(b, "an animation played on Default Dark after unlocking (Match skin)")
-    print("3 Default Dark, Match skin: nothing plays after unlocking")
-
+    unlock(b, True, "unlocking, Match skin")
     b.skin("cursed")
-    unlock(b)
-    nothing_plays(b, "an animation played on Cursed after unlocking (Match skin)")
-    print("4 Cursed, Match skin: nothing plays after unlocking")
+    unlock(b, True, "unlocking on Cursed, Match skin")
+    print("3 it runs over the page after signing in and unlocking, and goes")
 
-    b.open_settings("General")
-    b.wait("document.querySelector('#signin-animation') && !document.querySelector('#signin-animation').disabled",
-           "Settings, General")
-    pick(b, "match_skin")
+    general(b)
+    pick(b, "off")
     settled(b)
     b.shot("w9-1-account.png")
     b.close_settings()
-    unlock(b)
-    nothing_plays(b, "an animation played on Cursed after choosing Match skin")
-    print("5 chose Match skin: still nothing on Cursed")
-
-    # Kept on the account: after a reload the choice is still Match skin.
+    unlock(b, False, "unlocking with Off")
     b.call("Page.reload")
     b.wait(READY, "the page again")
+    b.wait("document.querySelector('h1')?.innerText == 'Locked'", "resumed, locked", 30)
+    watch(b)
     b.sign_in(wait=False)
-    b.wait("document.querySelectorAll('.host-row').length >= 6", "the host list after reload", 60)
-    nothing_plays(b, "an animation played on Cursed after signing in again")
-    b.open_settings("General")
-    b.wait("!document.querySelector('#signin-animation').disabled", "Settings, General")
-    assert b.js("document.querySelector('#signin-animation').value") == "match_skin"
-    print("6 the choice is kept across a reload; nothing plays on Cursed after signing in")
-
-    pick(b, "off")
-    settled(b)
-    b.close_settings()
-    unlock(b)
-    nothing_plays(b, "played with Off on Cursed")
-    b.skin("default-dark")
-    unlock(b)
-    nothing_plays(b, "played with Off on Default Dark")
-    b.open_settings("General")
-    b.wait("!document.querySelector('#signin-animation').disabled", "Settings, General")
+    got_in(b, False, "unlocking with Off after a reload")
+    b.settings("Sign out")
+    b.wait("document.querySelector('h1')?.innerText == 'Sign in'", "signed out")
+    watch(b)
+    b.sign_in(wait=False)
+    got_in(b, False, "signing in with Off")
+    general(b)
     assert b.js("document.querySelector('#signin-animation').value") == "off"
-    print("7 Off: nothing plays on Cursed or Default Dark, and Off is kept")
+    print("4 Off: nothing plays, also after a reload and signing in again, and Off is kept")
 
-    # Back to Server default (saved as null): it sticks, in the picker and
-    # after a reload, and does not fall back to Off or Match skin.
+    # Back to Server default (saved as null): it sticks after a reload.
     pick(b, "")
     settled(b)
-    assert b.js("document.querySelector('#signin-animation').value") == "", "Server default not selected after choosing it"
+    b.close_settings()
+    unlock(b, True, "unlocking, Server default again")
     b.call("Page.reload")
     b.wait(READY, "the page again")
     b.sign_in(wait=False)
-    b.wait("document.querySelectorAll('.host-row').length >= 6", "the host list after reload", 60)
-    b.open_settings("General")
-    b.wait("!document.querySelector('#signin-animation').disabled", "Settings, General")
+    b.wait(ROWS, "the host list after reload", 60)
+    general(b)
     assert b.js("document.querySelector('#signin-animation').value") == "", "Server default did not stick after reload"
-    print("8 Server default is kept (and clears the earlier choice) across a reload")
-
     b.close_settings()
+    print("5 Server default is kept (and clears the earlier choice) across a reload")
     b.assert_clean("animation")
 print("w9_signin_animation passed")

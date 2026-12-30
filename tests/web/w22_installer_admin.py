@@ -45,7 +45,7 @@ with Browser(1100, 800) as b:
     label = b.js("document.querySelector('#signin-name').parentElement.innerText.trim()")
     assert label == "Email or user name", label
     assert b.js("document.querySelector('#signin-name').type") == "text"
-    note = b.js("document.querySelector('form').innerText")
+    note = b.js("document.querySelector('form .first-time').textContent")
     assert "temporary password the installer printed" in note, note
     print("1 the sign-in screen takes an email or a user name")
 

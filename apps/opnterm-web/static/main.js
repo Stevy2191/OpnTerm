@@ -4,5 +4,6 @@
 // that caches scripts never mixes files from two builds.
 import './term.js?v=__V__';
 import './passkey.js?v=__V__';
+import './tear.js?v=__V__';
 import init from './pkg/opnterm-web.js?v=__V__';
 await init({ module_or_path: new URL('./pkg/opnterm-web_bg.wasm?v=__V__', import.meta.url) });
