@@ -63,6 +63,10 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   remembered. New host and New folder go into it, search still finds hosts in every
   workspace and switches to the one you open, and tabs from other workspaces keep
   running.
+- **Keep the Hosts panel open** (desktop): the pin at the top of the Hosts panel keeps it
+  open beside your tabs, which move over to make room, instead of over them. The Hosts
+  icon and ⌘B (Ctrl+Shift+B) then close it and bring it back, and it opens the way you
+  left it next time. Unpinned, it closes by itself when you go back to a terminal.
 - **One workspace at a time on a phone** (#99): on Android, Hosts and Snippets have a
   workspace button in the title that lists every workspace, grouped under This phone
   and each server; picking one shows only it (remembered, and the first workspace if

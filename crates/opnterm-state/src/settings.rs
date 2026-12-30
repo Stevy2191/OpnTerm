@@ -227,8 +227,10 @@ pub struct Settings {
     /// host drawer replaced the sidebar column; still read and written so
     /// settings files keep it.
     pub sidebar_width: Option<f32>,
-    /// The sidebar is hidden. Unused, like `sidebar_width`.
+    /// The pinned host drawer was closed (used only while it is pinned).
     pub sidebar_collapsed: bool,
+    /// The host drawer is pinned: it stays open beside the tabs and panes.
+    pub hosts_pinned: bool,
     /// What the sidebar shows (the account switcher).
     pub sidebar_scope: SidebarScope,
     /// The workspace that is open (`None`, or one no longer here: the local
@@ -301,6 +303,7 @@ impl Default for Settings {
             server_page_list: ServerPageList::Running,
             sidebar_width: None,
             sidebar_collapsed: false,
+            hosts_pinned: false,
             sidebar_scope: SidebarScope::All,
             sidebar_workspace: None,
             update_check: true,
@@ -427,6 +430,7 @@ const KNOWN: &[&str] = &[
     "server_page_list",
     "sidebar_width",
     "sidebar_collapsed",
+    "hosts_pinned",
     "sidebar_scope",
     "sidebar_workspace",
     "update_check",
@@ -571,6 +575,7 @@ impl SettingsFile {
                 .and_then(Value::as_f64)
                 .map(|w| clamp_sidebar_width(w as f32)),
             sidebar_collapsed: flag("sidebar_collapsed", d.sidebar_collapsed),
+            hosts_pinned: flag("hosts_pinned", d.hosts_pinned),
             sidebar_scope: get("sidebar_scope")
                 .and_then(Value::as_str)
                 .map_or(d.sidebar_scope, SidebarScope::from_key),
@@ -674,6 +679,7 @@ impl SettingsFile {
         }
         // Outside `json!`, which has a recursion limit.
         obj.insert("keep_history".into(), json!(s.keep_history));
+        obj.insert("hosts_pinned".into(), json!(s.hosts_pinned));
         obj.insert("warn_multiline_paste".into(), json!(s.warn_multiline_paste));
         obj.insert("serial_plugged".into(), json!(s.serial_plugged.key()));
         obj.insert("serial_always".into(), json!(s.serial_always));

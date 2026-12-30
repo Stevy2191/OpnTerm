@@ -1083,7 +1083,13 @@ impl Shell {
             data,
             sidebar,
             rail,
-            drawer: Drawer::default(),
+            drawer: {
+                let s = AppSettings::get(cx);
+                Drawer {
+                    open: s.hosts_pinned && !s.sidebar_collapsed,
+                    pinned: s.hosts_pinned,
+                }
+            },
             unlocking: None,
             modals,
             prompts,
@@ -3683,6 +3689,8 @@ impl Shell {
     /// their page (and close it).
     fn rail_picked(&mut self, item: RailItem, cx: &mut Context<Self>) {
         self.drawer.on_rail(item);
+        self.keep_drawer(cx);
+        self.refocus |= !self.drawer.open;
         match item {
             RailItem::Hosts => {}
             RailItem::Dashboard => self.update(cx, |w| {
@@ -3696,6 +3704,18 @@ impl Shell {
         cx.notify();
     }
 
+    /// Saves whether the host drawer is pinned, and open while it is, for
+    /// the next start.
+    fn keep_drawer(&self, cx: &mut Context<Self>) {
+        let Drawer { open, pinned } = self.drawer;
+        AppSettings::update(cx, |s| {
+            s.hosts_pinned = pinned;
+            if pinned {
+                s.sidebar_collapsed = !open;
+            }
+        });
+    }
+
     /// A page opens, however it was asked for: the host drawer would cover
     /// it (#142).
     fn page_opens(&mut self, cx: &mut Context<Self>) {
@@ -3707,12 +3727,15 @@ impl Shell {
 
     /// Escape while the host drawer is open: its menu, selection or search
     /// goes first, then the drawer; the terminal has the keyboard again.
-    fn drawer_escape(&mut self, e: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
+    /// A pinned drawer takes the key only while it has the keyboard, and
+    /// stays open.
+    fn drawer_escape(&mut self, e: &gpui::KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         if !self.drawer.open
             || k.key != "escape"
             || k.modifiers.modified()
             || self.modals.read(cx).is_open()
+            || (self.drawer.pinned && !self.sidebar.read(cx).has_keyboard(window, cx))
         {
             return;
         }
@@ -3723,10 +3746,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// The rail's current item: Hosts while the drawer is open, else the
-    /// page in front.
+    /// The rail's current item: Hosts while the drawer lies over the page,
+    /// else the page in front, else Hosts while the drawer is pinned open.
     fn rail_active(&self, cx: &App) -> Option<RailItem> {
-        if self.drawer.open {
+        if self.drawer.open && !self.drawer.pinned {
             return Some(RailItem::Hosts);
         }
         let wb = self.workbench.read(cx);
@@ -3736,7 +3759,7 @@ impl Shell {
             Some(TabKind::Nmap) => Some(RailItem::Nmap),
             Some(TabKind::Credentials) => Some(RailItem::Credentials),
             Some(TabKind::Settings) => Some(RailItem::Settings),
-            _ => None,
+            _ => self.drawer.open.then_some(RailItem::Hosts),
         }
     }
 
@@ -3761,8 +3784,15 @@ impl Shell {
                 | SidebarEvent::OpenNmap(..)
         ) {
             self.drawer.on_terminal_focus();
+            // A pinned drawer stays: its search or list gives up the keyboard.
+            self.refocus = true;
         }
         match ev {
+            SidebarEvent::TogglePin => {
+                self.drawer.toggle_pin();
+                self.keep_drawer(cx);
+                cx.notify();
+            }
             SidebarEvent::OpenHost(workspace, host) => self.open_host(*workspace, *host, cx),
             SidebarEvent::RunQuick(workspace, host, command) => {
                 self.run_quick(*workspace, *host, command, cx)
@@ -5732,7 +5762,7 @@ impl Render for Shell {
             .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
                 this.touch();
                 opnterm_ui::tips::key_pressed(e, window, cx);
-                this.drawer_escape(e, cx);
+                this.drawer_escape(e, window, cx);
             }))
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.touch()))
             .on_action(cx.listener(|this, _: &LockVault, _, cx| this.lock(false, cx)))
@@ -5816,6 +5846,8 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|this, _: &opnterm_ui::ToggleSidebar, _, cx| {
                 this.drawer.toggle();
+                this.keep_drawer(cx);
+                this.refocus |= !this.drawer.open;
                 cx.notify();
             }))
             .on_action(
@@ -5976,6 +6008,16 @@ impl Render for Shell {
                     .flex_1()
                     .min_h_0()
                     .child(self.rail.clone())
+                    // Pinned, the host drawer has its own column.
+                    .when(self.drawer.open && self.drawer.pinned, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .w(px(DRAWER))
+                                .h_full()
+                                .child(self.sidebar.clone()),
+                        )
+                    })
                     .child(
                         div()
                             .relative()
@@ -5992,7 +6034,7 @@ impl Render for Shell {
                                     // bar (not under the drawer) closes the
                                     // drawer; the click still goes through.
                                     .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
-                                        if this.drawer.open {
+                                        if this.drawer.open && !this.drawer.pinned {
                                             this.drawer.on_terminal_focus();
                                             cx.notify();
                                         }
@@ -6009,9 +6051,9 @@ impl Render for Shell {
                                     )))
                                     .child(skinned_status_bar(status.as_ref(), &traffic, &theme)),
                             )
-                            // The host drawer: over the tabs and panes,
-                            // which keep their size.
-                            .when(self.drawer.open, |d| {
+                            // The host drawer, not pinned: over the tabs and
+                            // panes, which keep their size.
+                            .when(self.drawer.open && !self.drawer.pinned, |d| {
                                 d.child(
                                     div()
                                         .id("host-drawer")

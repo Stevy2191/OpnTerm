@@ -366,6 +366,16 @@ fn sidebar_width_saved_and_clamped() {
 }
 
 #[test]
+fn the_pinned_host_drawer_is_remembered() {
+    assert!(!SettingsFile::parse("{}").settings.hosts_pinned);
+    let mut f = SettingsFile::parse("{}");
+    f.settings.hosts_pinned = true;
+    f.settings.sidebar_collapsed = true;
+    let back = SettingsFile::parse(&f.to_json()).settings;
+    assert!(back.hosts_pinned && back.sidebar_collapsed);
+}
+
+#[test]
 fn classic_skin_choice_round_trips() {
     assert_eq!(SkinChoice::from_key("classic"), SkinChoice::Classic);
     assert_eq!(SkinChoice::Classic.label(), "Classic");

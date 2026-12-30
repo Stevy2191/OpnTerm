@@ -67,6 +67,8 @@ pub enum SidebarEvent {
     EditHost(WorkspaceId, HostId),
     /// Open a local terminal tab.
     OpenLocal,
+    /// The pin button: keep the drawer open, or let it close by itself.
+    TogglePin,
     /// The user clicked a locked workspace.
     Unlock(WorkspaceId),
     /// Run the host's port forwards as a tunnel (no terminal tab).
@@ -326,6 +328,16 @@ impl SidebarView {
                 }
             }
         }
+    }
+
+    /// Whether the search field or the list has the keyboard.
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        self.focus.contains_focused(window, cx)
+            || self
+                .search
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
     }
 
     /// Focuses the search field (⌘K).
@@ -3014,6 +3026,37 @@ impl Render for SidebarView {
                 }
             }));
 
+        let pinned = AppSettings::get(cx).hosts_pinned;
+        let pin = div()
+            .id("hosts-pin")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .size(px(24.0))
+            .rounded(px(6.0))
+            .cursor(CursorStyle::PointingHand)
+            .when(pinned, |d| d.bg(theme.accent_soft))
+            .when(!pinned, |d| d.hover(|s| s.bg(theme.bg_input)))
+            .tooltip(tooltip(if pinned {
+                "Stop keeping this panel open"
+            } else {
+                "Keep this panel open"
+            }))
+            .child(crate::icons::icon(
+                crate::icons::PIN,
+                15.0,
+                if pinned {
+                    theme.accent
+                } else {
+                    theme.text_muted
+                },
+            ))
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(SidebarEvent::TogglePin);
+            }));
+
         let mut root = div()
             .relative()
             .flex()
@@ -3035,9 +3078,13 @@ impl Render for SidebarView {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .px(px(2.0))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child("Hosts"),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .pl(px(2.0))
+                            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child("Hosts"))
+                            .child(pin),
                     )
                     .child(this_mac)
                     .child(self.search.clone()),

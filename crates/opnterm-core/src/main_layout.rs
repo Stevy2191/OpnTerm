@@ -50,6 +50,10 @@ impl RailItem {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Drawer {
     pub open: bool,
+    /// Kept open beside the tabs and panes: only its button, the rail's
+    /// Hosts and the shortcut close it. Otherwise it lies over them and
+    /// closes by itself.
+    pub pinned: bool,
 }
 
 impl Drawer {
@@ -57,32 +61,42 @@ impl Drawer {
         self.open = !self.open;
     }
 
+    /// The pin button: keeps the drawer open, or lets it close by itself
+    /// again. It stays open for now either way.
+    pub fn toggle_pin(&mut self) {
+        self.pinned = !self.pinned;
+        self.open = true;
+    }
+
     pub fn on_terminal_focus(&mut self) {
-        self.open = false;
+        self.open &= self.pinned;
     }
 
     /// A page opens (a shortcut, a menu, the rail): the drawer would cover
-    /// it. Returns whether it was open.
+    /// it, unless it is pinned. Returns whether that closed it.
     pub fn on_page(&mut self) -> bool {
-        std::mem::take(&mut self.open)
+        let was = self.open;
+        self.open &= self.pinned;
+        was && !self.open
     }
 
     /// Escape: `busy` when something in the drawer took it (a menu, a
-    /// selection, a search), else it closes the drawer. Returns whether the
-    /// key was the drawer's.
+    /// selection, a search), else it closes the drawer (not a pinned one).
+    /// Returns whether the key was the drawer's.
     pub fn on_escape(&mut self, busy: bool) -> bool {
         let was = self.open;
         if !busy {
-            self.open = false;
+            self.open &= self.pinned;
         }
         was
     }
 
-    /// Hosts toggles the drawer; any other rail item closes it.
+    /// Hosts toggles the drawer; any other rail item closes it, unless it
+    /// is pinned.
     pub fn on_rail(&mut self, item: RailItem) {
         match item {
             RailItem::Hosts => self.toggle(),
-            _ => self.open = false,
+            _ => self.open &= self.pinned,
         }
     }
 }
