@@ -181,6 +181,7 @@ already allowed. Its `Tunn` has the same shape as `boringtun`'s (`handle_outgoin
 used. Both crates pull `x25519-dalek` 2 and so `curve25519-dalek` 4.1.3, flagged by
 RUSTSEC-2026-0620 (AVX-512 backend only, x25519 not affected). `deny.toml` ignores it
 with that reason until `gotatun` moves to `x25519-dalek` 3 (mullvad/gotatun#239).
+(2026-12-30: 4.1.4 fixes it, so the ignore is gone.)
 
 ## Task 2: Sync skips unknown kinds (ships alone, before any network record exists)
 

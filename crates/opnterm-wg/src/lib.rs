@@ -33,10 +33,6 @@
 //! device and TUN code and `aws-lc-rs` are left out; `ring` does the
 //! crypto. Its API still changes between 0.x releases, so the version is
 //! pinned and all use of it stays in this crate.
-//!
-//! `cargo deny` ignores RUSTSEC-2026-0620 (`curve25519-dalek` 4.x, through
-//! `x25519-dalek` 2): see the reason there. Remove the ignore once
-//! `gotatun` moves to `x25519-dalek` 3.
 
 pub mod config;
 mod device;
