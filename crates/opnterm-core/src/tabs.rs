@@ -151,8 +151,58 @@ pub struct Tab {
     pub on_server: bool,
     /// Its file has changes that are not saved (an editor).
     pub unsaved: bool,
+    /// The name the user gave it, shown instead of the title.
+    pub given: Option<String>,
+    /// The color the user marked it with.
+    pub color: Option<TabColor>,
+    /// Which terminal of that title it is, from 1: a second terminal of a
+    /// host shows as "web-01 (2)".
+    pub nth: u32,
 }
+
+/// A color the user can mark a tab with (drawn in the skin's own shade).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TabColor {
+    Red,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+}
+
+impl TabColor {
+    pub const ALL: [TabColor; 5] = [
+        TabColor::Red,
+        TabColor::Yellow,
+        TabColor::Green,
+        TabColor::Blue,
+        TabColor::Purple,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TabColor::Red => "Red",
+            TabColor::Yellow => "Yellow",
+            TabColor::Green => "Green",
+            TabColor::Blue => "Blue",
+            TabColor::Purple => "Purple",
+        }
+    }
+}
+
+/// How many closed terminals are remembered, to open again.
+const MAX_CLOSED: usize = 20;
+
 impl Tab {
+    /// The name shown: the user's, else the title with its number.
+    pub fn label(&self) -> String {
+        match &self.given {
+            Some(n) => n.clone(),
+            None if self.nth > 1 => format!("{} ({})", self.title, self.nth),
+            None => self.title.clone(),
+        }
+    }
+
     /// Closing it asks first: it runs port forwards, or its changes would
     /// be lost.
     fn asks_to_close(&self) -> bool {
@@ -418,9 +468,12 @@ pub struct Workbench {
     shared_group: Vec<PaneId>,
     /// Tabs whose alert fired while they were not in front.
     attention: Vec<TabId>,
-    /// A tab with running forwards the user asked to close; the window
-    /// asks first (see [`Workbench::request_close`]).
-    close_request: Option<TabId>,
+    /// Tabs with running forwards or unsaved changes the user asked to
+    /// close; the window asks first (see [`Workbench::request_close`]).
+    close_requests: Vec<TabId>,
+    /// The terminals closed since [`Workbench::take_closed`], the latest
+    /// last.
+    closed: Vec<Tab>,
     /// The pane made to fill the window ([`Workbench::toggle_full`]).
     full: Option<PaneId>,
     /// Pages put beside other panes on purpose: they do not fill the window.
@@ -619,7 +672,8 @@ impl Workbench {
             shared: false,
             shared_group: Vec::new(),
             attention: Vec::new(),
-            close_request: None,
+            close_requests: Vec::new(),
+            closed: Vec::new(),
             full: None,
             beside: Vec::new(),
             used: Vec::new(),
@@ -630,6 +684,7 @@ impl Workbench {
     fn new_tab(&mut self, kind: TabKind, title: String) -> TabId {
         let id = TabId(self.next_tab);
         self.next_tab += 1;
+        let nth = self.free_number(kind, &title);
         self.tabs.insert(
             id,
             Tab {
@@ -640,9 +695,46 @@ impl Workbench {
                 forwards: ForwardMark::None,
                 on_server: false,
                 unsaved: false,
+                given: None,
+                color: None,
+                nth,
             },
         );
         id
+    }
+
+    /// The lowest number no open terminal of that title has.
+    fn free_number(&self, kind: TabKind, title: &str) -> u32 {
+        if !matches!(kind, TabKind::Local | TabKind::Host(_)) {
+            return 1;
+        }
+        let taken = |n: u32| {
+            self.tabs.values().any(|t| {
+                matches!(t.kind, TabKind::Local | TabKind::Host(_))
+                    && t.title == title
+                    && t.nth == n
+            })
+        };
+        (1..).find(|n| !taken(*n)).unwrap_or(1)
+    }
+
+    /// Names a tab; an empty name goes back to its own title.
+    pub fn rename(&mut self, id: TabId, name: &str) {
+        if let Some(t) = self.tabs.get_mut(&id) {
+            let name = name.trim();
+            t.given = (!name.is_empty() && name != t.title).then(|| name.to_string());
+        }
+    }
+
+    pub fn set_color(&mut self, id: TabId, color: Option<TabColor>) {
+        if let Some(t) = self.tabs.get_mut(&id) {
+            t.color = color;
+        }
+    }
+
+    /// The terminals closed since the last call, the latest last.
+    pub fn take_closed(&mut self) -> Vec<Tab> {
+        std::mem::take(&mut self.closed)
     }
 
     /// Opens a tab in the focused pane and activates it.
@@ -828,9 +920,11 @@ impl Workbench {
         let is_tool = |k: TabKind| k.tool().is_some_and(|t| t != ToolKind::Terminal);
         // The lead of each host that has tool tabs here.
         let lead_of = |h: HostId| -> Option<TabId> {
+            // The oldest one, so tabs can be put in any order.
             ids.iter()
                 .copied()
-                .find(|t| kind(*t) == Some(TabKind::Host(h)))
+                .filter(|t| kind(*t) == Some(TabKind::Host(h)))
+                .min_by_key(|t| t.0)
                 .or_else(|| {
                     ids.iter()
                         .copied()
@@ -906,6 +1000,56 @@ impl Workbench {
         true
     }
 
+    /// Closes the other tabs of the row `lead` is in, or (`right`) only
+    /// those after it. Tabs that ask first are kept until the user says.
+    pub fn request_close_others(&mut self, lead: TabId, right: bool) {
+        let Some(pane) = self.pane_of(lead) else {
+            return;
+        };
+        let entries = self.entries(pane);
+        let Some(at) = entries.iter().position(|e| e.members.contains(&lead)) else {
+            return;
+        };
+        for (i, e) in entries.iter().enumerate() {
+            if i > at || (i < at && !right) {
+                self.request_close_entry(e.lead);
+            }
+        }
+        self.activate_entry(lead);
+    }
+
+    /// The tab `tab` (with its host's tools) dropped on the tab `on`: takes
+    /// its place in the row, the others moving over. From another pane it
+    /// goes before `on`.
+    pub fn drop_on(&mut self, tab: TabId, on: TabId) {
+        let (Some(from), Some(to)) = (self.pane_of(tab), self.pane_of(on)) else {
+            return;
+        };
+        let (Some(moving), Some(target)) = (self.entry_of(tab), self.entry_of(on)) else {
+            return;
+        };
+        if moving == target {
+            return;
+        }
+        let place = |w: &Self, e: &TabEntry| {
+            let (ids, _) = w.pane(to).expect("pane exists");
+            ids.iter().position(|t| *t == e.lead)
+        };
+        let after = from == to && place(self, &moving) < place(self, &target);
+        if from != to {
+            self.move_entry(tab, to);
+        }
+        let Some((tabs, _)) = pane_mut(&mut self.layout, to) else {
+            return;
+        };
+        tabs.retain(|t| !moving.members.contains(t));
+        let at = tabs
+            .iter()
+            .position(|t| *t == target.lead)
+            .map_or(tabs.len(), |i| i + usize::from(after));
+        tabs.splice(at..at, moving.members);
+    }
+
     /// Closes `lead` with the tool tabs it holds (no question asked).
     pub fn close_entry(&mut self, lead: TabId) {
         if let Some(entry) = self.entry_of(lead)
@@ -944,12 +1088,17 @@ impl Workbench {
             let (tabs, _) = self.pane(pane).expect("pane exists");
             self.last_used(tabs.iter().copied().filter(|t| *t != tab))
         });
-        self.tabs.remove(&tab);
+        if let Some(t) = self.tabs.remove(&tab)
+            && matches!(t.kind, TabKind::Local | TabKind::Host(_))
+        {
+            self.closed.push(t);
+            if self.closed.len() > MAX_CLOSED {
+                self.closed.remove(0);
+            }
+        }
         self.used.retain(|t| *t != tab);
         self.beside.retain(|t| *t != tab);
-        if self.close_request == Some(tab) {
-            self.close_request = None;
-        }
+        self.close_requests.retain(|t| *t != tab);
         self.attention.retain(|t| *t != tab);
         let (tabs, active) = pane_mut(&mut self.layout, pane).expect("pane exists");
         let idx = tabs.iter().position(|t| *t == tab).expect("tab in pane");
@@ -1421,7 +1570,10 @@ impl Workbench {
             .or_else(|| self.active_tab())
             .and_then(|t| self.tabs.get(&t));
         Some(match tab {
-            Some(t) => format!("{} \u{b7} {n} panes", t.title),
+            Some(t) => {
+                let name = t.given.as_ref().unwrap_or(&t.title);
+                format!("{name} \u{b7} {n} panes")
+            }
             None => format!("{n} panes"),
         })
     }
@@ -1604,7 +1756,9 @@ impl Workbench {
         match self.tabs.get(&tab) {
             None => false,
             Some(t) if t.asks_to_close() => {
-                self.close_request = Some(tab);
+                if !self.close_requests.contains(&tab) {
+                    self.close_requests.push(tab);
+                }
                 false
             }
             Some(_) => {
@@ -1623,7 +1777,7 @@ impl Workbench {
 
     /// The tab waiting for the user to confirm its close, once.
     pub fn take_close_request(&mut self) -> Option<TabId> {
-        self.close_request.take()
+        (!self.close_requests.is_empty()).then(|| self.close_requests.remove(0))
     }
 
     pub fn set_forwards(&mut self, id: TabId, mark: ForwardMark) {
@@ -1857,6 +2011,91 @@ mod tests {
 
     fn host(n: u128) -> HostId {
         HostId(uuid::Uuid::from_u128(n))
+    }
+
+    fn row(wb: &Workbench) -> Vec<TabId> {
+        wb.entries(wb.focused()).iter().map(|e| e.lead).collect()
+    }
+
+    #[test]
+    fn terminals_of_one_host_are_numbered_and_can_be_named() {
+        let mut wb = Workbench::new();
+        let a = wb.open(TabKind::Host(host(1)), "web".into());
+        let b = wb.open(TabKind::Host(host(1)), "web".into());
+        let label = |wb: &Workbench, t| wb.tab(t).unwrap().label();
+        assert_eq!(
+            (label(&wb, a), label(&wb, b)),
+            ("web".into(), "web (2)".into())
+        );
+        // A number stays with its tab; a freed one is used again.
+        wb.close(a);
+        assert_eq!(label(&wb, b), "web (2)");
+        let c = wb.open(TabKind::Host(host(1)), "web".into());
+        assert_eq!(label(&wb, c), "web");
+        wb.rename(b, "  patching ");
+        assert_eq!(label(&wb, b), "patching");
+        wb.rename(b, " ");
+        assert_eq!(label(&wb, b), "web (2)");
+        // Tools are not numbered.
+        let f = wb.open(TabKind::Files(host(1)), "web".into());
+        assert_eq!(label(&wb, f), "web");
+    }
+
+    #[test]
+    fn a_tab_dropped_on_another_takes_its_place() {
+        let mut wb = Workbench::new();
+        let a = wb.open(TabKind::Host(host(1)), "a".into());
+        let files = wb.open(TabKind::Files(host(1)), "a".into());
+        let b = wb.open(TabKind::Local, "b".into());
+        let c = wb.open(TabKind::Local, "c".into());
+        wb.drop_on(a, c);
+        assert_eq!(row(&wb), [b, c, a]);
+        wb.drop_on(a, b);
+        assert_eq!(row(&wb), [a, b, c]);
+        assert_eq!(wb.entry_of(a).unwrap().members, [a, files]);
+        assert_eq!(wb.active_tab(), Some(c));
+        wb.drop_on(b, b);
+        assert_eq!(row(&wb), [a, b, c]);
+        // From another pane it joins that pane.
+        let pane = wb.focused();
+        wb.split_moving(c, pane, SplitDir::Horizontal, false);
+        wb.drop_on(c, b);
+        assert_eq!(wb.pane_count(), 1);
+        assert_eq!(row(&wb), [a, c, b]);
+    }
+
+    #[test]
+    fn the_first_terminal_keeps_its_tools_when_moved() {
+        let mut wb = Workbench::new();
+        let a = wb.open(TabKind::Host(host(1)), "a".into());
+        let files = wb.open(TabKind::Files(host(1)), "a".into());
+        let again = wb.open(TabKind::Host(host(1)), "a".into());
+        wb.drop_on(again, a);
+        assert_eq!(row(&wb), [again, a]);
+        assert_eq!(wb.entry_of(files).unwrap().lead, a);
+    }
+
+    #[test]
+    fn close_others_keeps_the_ones_that_ask() {
+        let mut wb = Workbench::new();
+        let a = wb.open(TabKind::Local, "a".into());
+        let b = wb.open(TabKind::Host(host(1)), "b".into());
+        let c = wb.open(TabKind::Local, "c".into());
+        let d = wb.open(TabKind::Host(host(2)), "d".into());
+        wb.set_forwards(a, ForwardMark::Running);
+        wb.set_forwards(d, ForwardMark::Running);
+        wb.request_close_others(c, true);
+        assert_eq!(row(&wb), [a, b, c, d]);
+        assert_eq!(wb.take_close_request(), Some(d));
+        wb.request_close_others(c, false);
+        assert_eq!(row(&wb), [a, c, d]);
+        assert_eq!(wb.active_tab(), Some(c));
+        assert_eq!(wb.take_close_request(), Some(a));
+        assert_eq!(wb.take_close_request(), Some(d));
+        assert_eq!(wb.take_close_request(), None);
+        let closed: Vec<TabId> = wb.take_closed().iter().map(|t| t.id).collect();
+        assert_eq!(closed, [b]);
+        assert!(wb.take_closed().is_empty());
     }
 
     #[test]

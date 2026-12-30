@@ -8,6 +8,16 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   sight; drag one onto another pane to move it, or right-click it for its menu. The tab row
   at the top names the split (`web-01 · 2 panes`), and from a page it takes you back to it.
   With one pane the tabs are in the top row.
+- **Many tabs** (desktop): names stay readable. When they do not fit, the row scrolls (with
+  the wheel) and **+3 ▾** lists every tab by its full name. Drag a tab onto another to put
+  it there. A second terminal of a host is numbered: `web-01 (2)`.
+- **A tab's right-click menu** (desktop): **Rename** (or double-click the tab), a color, open
+  the same host again, **Reconnect**, move to a new pane, close the others or those to the
+  right, and **Reopen closed tab** (⇧⌘T; Ctrl+Shift+Z on Linux and Windows), which connects
+  again and keeps the tab's name and color. Names and colors last until the app closes.
+- **+** in the tab row (desktop) lists the hosts opened last, a shell on this computer, a
+  serial console, then every host; type to search or to connect to an address. ⌘T
+  (Ctrl+Shift+T) still opens a shell here at once.
 - **Panes** (desktop): drag the gap between two panes to resize them, and double-click it to
   make them equal; a layout button puts every size back. A pane has a smallest size, and Split
   only shows where there is room. The button in a pane's header makes it **fill the window**

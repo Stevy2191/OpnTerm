@@ -10,8 +10,9 @@
 
 use gpui::{
     App, AppContext, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render,
+    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, anchored, div,
+    prelude::FluentBuilder, px,
 };
 use opnterm_core::ids::{HostId, WorkspaceId};
 use opnterm_core::model::Snippet;
@@ -70,6 +71,8 @@ pub struct Palette {
     scroll: ScrollHandle,
     /// In a split's new pane, not a dialog.
     in_pane: bool,
+    /// Under the tab row's +, here, not in the middle of the window.
+    under: Option<Point<Pixels>>,
     _sub: Subscription,
 }
 
@@ -94,8 +97,23 @@ impl Palette {
             at: 0,
             scroll: ScrollHandle::new(),
             in_pane: false,
+            under: None,
             _sub: sub,
         }
+    }
+
+    /// The tab row's +: a small list under the pointer at `at`. `entries`
+    /// stay in their order until something is typed.
+    pub fn new_tab(
+        entries: Vec<Entry<PaletteTarget>>,
+        at: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut me = Self::new(entries, cx);
+        me.under = Some(at);
+        me.field = cx.new(|cx| TextField::new("", cx).placeholder("Host or user@host\u{2026}"));
+        me._sub = cx.subscribe(&me.field, Self::field_event);
+        me
     }
 
     /// The picker of a split's new pane: `entries` stay in their order
@@ -134,7 +152,7 @@ impl Palette {
             .into_iter()
             .cloned()
             .collect();
-        if text.is_empty() && self.in_pane {
+        if text.is_empty() && (self.in_pane || self.under.is_some()) {
             return v;
         }
         if text.is_empty() {
@@ -202,7 +220,8 @@ impl Render for Palette {
             .flex_col()
             // A steady height: the dialog is centred, so a list that
             // shrank as you typed made it jump.
-            .when(!self.in_pane, |d| d.h(px(420.0)))
+            .when(!self.in_pane && self.under.is_none(), |d| d.h(px(420.0)))
+            .when(self.under.is_some(), |d| d.max_h(px(380.0)))
             .when(self.in_pane, |d| d.flex_1().min_h_0())
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
@@ -303,6 +322,22 @@ impl Render for Palette {
                         .children(nothing)
                         .child(hint("Enter opens it here \u{b7} Esc closes this pane")),
                 )
+                .into_any_element();
+        }
+        if let Some(at) = self.under {
+            let panel = modal_panel(400.0, &theme)
+                .rounded(px(10.0))
+                .occlude()
+                .capture_key_down(keys)
+                .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(Dismissed)))
+                .child(div().p(px(8.0)).child(self.field.clone()))
+                .child(list)
+                .children(nothing);
+            return div()
+                .absolute()
+                .inset_0()
+                .occlude()
+                .child(anchored().position(at).snap_to_window().child(panel))
                 .into_any_element();
         }
         backdrop()
