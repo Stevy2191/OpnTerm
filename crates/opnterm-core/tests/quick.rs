@@ -170,3 +170,31 @@ fn recents_survive_a_file_round_trip() {
     assert!(Recents::load(&dir.join("missing.json")).0.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_address_field_is_split_into_its_parts() {
+    use opnterm_core::quick::parts;
+    let p = parts("root@10.0.0.5:2222").unwrap();
+    assert_eq!(
+        (p.user.as_deref(), p.host.as_str(), p.port, p.protocol),
+        (Some("root"), "10.0.0.5", Some(2222), None)
+    );
+    let p = parts("telnet://switch").unwrap();
+    assert_eq!(
+        (p.host.as_str(), p.protocol),
+        ("switch", Some(Protocol::Telnet))
+    );
+    assert_eq!(parts("[fd00::1]:22").unwrap().host, "fd00::1");
+    // Only an address: nothing to split, and nothing to break.
+    for t in [
+        "10.0.0.5",
+        "nas",
+        "host.example.com",
+        "fd00::1",
+        "",
+        "a b",
+        "10.0.0.5:x",
+    ] {
+        assert_eq!(parts(t), None, "{t}");
+    }
+}

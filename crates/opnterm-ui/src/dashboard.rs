@@ -237,6 +237,7 @@ enum RowAction {
     MetricsOff,
     MetricsOn,
     CopyAddress,
+    Edit,
 }
 
 /// Data revision, limits and the unlocked workspaces (by unlock).
@@ -679,6 +680,7 @@ impl DashboardView {
         };
         match action {
             RowAction::Terminal => cx.emit(SidebarEvent::OpenHost(menu.workspace, menu.host)),
+            RowAction::Edit => cx.emit(SidebarEvent::EditHost(menu.workspace, menu.host)),
             RowAction::Files => cx.emit(SidebarEvent::OpenFiles(menu.workspace, menu.host)),
             RowAction::Metrics => cx.emit(SidebarEvent::OpenMetrics(menu.workspace, menu.host)),
             RowAction::MetricsOff | RowAction::MetricsOn => {
@@ -1256,6 +1258,9 @@ impl DashboardView {
             }
         }
         items.push((RowAction::CopyAddress, "Copy address"));
+        if self.data.read(cx).can_edit(menu.workspace) {
+            items.push((RowAction::Edit, "Edit host\u{2026}"));
+        }
         let mut list = div()
             .id("dash-row-menu")
             .occlude()

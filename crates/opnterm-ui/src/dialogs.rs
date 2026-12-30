@@ -505,8 +505,11 @@ impl EventEmitter<Dismissed> for PromptDialog {}
 
 impl Focusable for PromptDialog {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
+        // The first one to fill in: the password when the username is known.
         self.fields
-            .first()
+            .iter()
+            .find(|f| f.read(cx).text().is_empty())
+            .or(self.fields.first())
             .map_or_else(|| self.focus.clone(), |f| f.focus_handle(cx))
     }
 }

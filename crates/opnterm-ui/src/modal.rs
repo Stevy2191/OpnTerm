@@ -3,8 +3,9 @@
 //! newest on top. A modal closes itself by emitting [`Dismissed`].
 
 use gpui::{
-    AnyView, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable, IntoElement,
-    ParentElement, Render, Styled, Subscription, Window, div,
+    AnyView, App, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Styled, Subscription,
+    Window, div,
 };
 
 use crate::dialogs::Dismissed;
@@ -21,8 +22,13 @@ struct Entry {
     id: EntityId,
     view: AnyView,
     focus: Box<dyn Fn(&App) -> FocusHandle>,
+    /// Around the view: has the keyboard while anything inside does.
+    around: FocusHandle,
     _sub: Subscription,
 }
+
+/// More fields than a window has.
+const MOST_FIELDS: usize = 500;
 
 #[derive(Default)]
 pub struct ModalLayer {
@@ -52,6 +58,7 @@ impl ModalLayer {
                     .map(|v| v.focus_handle(cx))
                     .unwrap_or_else(|| cx.focus_handle())
             }),
+            around: cx.focus_handle(),
             _sub: sub,
         });
         self.needs_focus = true;
@@ -81,6 +88,25 @@ impl ModalLayer {
         }
     }
 
+    /// Tab stays in the top modal: what is under it is still drawn, and
+    /// would take the keyboard and the typing unseen.
+    fn tab(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let m = &e.keystroke.modifiers;
+        if e.keystroke.key != "tab" || m.control || m.alt || m.platform {
+            return;
+        }
+        let Some(top) = self.stack.last() else { return };
+        cx.stop_propagation();
+        // Round once at most: a modal may have nothing to go to.
+        for _ in 0..MOST_FIELDS {
+            crate::text_field::tab(m.shift, window, cx);
+            if top.around.contains_focused(window, cx) {
+                return;
+            }
+        }
+        (top.focus)(cx).focus(window, cx);
+    }
+
     pub fn is_open(&self) -> bool {
         !self.stack.is_empty()
     }
@@ -100,6 +126,13 @@ impl Render for ModalLayer {
         div()
             .absolute()
             .inset_0()
-            .children(self.stack.iter().map(|e| e.view.clone()))
+            .capture_key_down(cx.listener(Self::tab))
+            .children(self.stack.iter().map(|e| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .track_focus(&e.around)
+                    .child(e.view.clone())
+            }))
     }
 }

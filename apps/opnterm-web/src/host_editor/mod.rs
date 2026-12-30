@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The host editor: a modal with a section nav on the left (Basics, then
-//! "More settings"), search over every row, and each row's label and help
+//! The host editor: a modal with a section nav on the left (Basics
+//! first), search over every row, and each row's label and help
 //! beside its control.
 //! The rows, their order and their words come from
 //! `opnterm_core::host_editor`, as on the desktop and the phone.
@@ -40,7 +40,7 @@ use opnterm_web_core::core::model::Protocol;
 use opnterm_web_core::core::order::OrderKey;
 use opnterm_web_core::edit::Change;
 use opnterm_web_core::editing::{Inherited, Layer, check_jump, inherited, next_order_key};
-use opnterm_web_core::host_editor::{MORE_SETTINGS, RowId, Section, Target, sections};
+use opnterm_web_core::host_editor::{RowId, Section, Target, sections};
 use opnterm_web_core::sync::server_text;
 use std::rc::Rc;
 
@@ -261,14 +261,8 @@ pub(crate) fn editor_body(p: Props, section: RwSignal<Section>, strip: bool) -> 
     let shown = sections(target);
     let nav = shown
         .into_iter()
-        .enumerate()
-        .map(|(i, s)| {
-            // Basics stands alone; the rest is for when it is needed.
-            let heading = (i == 1 && !strip).then(
-                || view! { <span class="he-more" role="presentation">{MORE_SETTINGS}</span> },
-            );
+        .map(|s| {
             view! {
-                {heading}
                 <button
                     type="button"
                     role="tab"

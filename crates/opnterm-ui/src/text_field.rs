@@ -41,7 +41,26 @@ struct Shown {
 /// overlapping.
 pub type Colors = Rc<dyn Fn(&str) -> Vec<(std::ops::Range<usize>, gpui::Hsla)>>;
 
+/// The keyboard just moved with Tab: the field it reaches selects its text,
+/// so that typing replaces it.
+#[derive(Default)]
+struct Tabbed(bool);
+
+impl gpui::Global for Tabbed {}
+
+/// Moves the keyboard to the next field (`back`: the one before).
+pub fn tab(back: bool, window: &mut Window, cx: &mut App) {
+    if back {
+        window.focus_prev(cx);
+    } else {
+        window.focus_next(cx);
+    }
+    cx.set_global(Tabbed(true));
+}
+
 pub struct TextField {
+    /// It had the keyboard when it was last drawn.
+    had_focus: bool,
     edit: LineEdit,
     /// Code (#18): colours for the text; tabs are kept.
     colors: Option<Colors>,
@@ -68,6 +87,7 @@ impl Focusable for TextField {
 impl TextField {
     pub fn new(text: &str, cx: &mut Context<Self>) -> Self {
         TextField {
+            had_focus: false,
             edit: LineEdit::new(text),
             colors: None,
             shown: Rc::default(),
@@ -309,13 +329,7 @@ impl TextField {
             }
             "enter" => cx.emit(TextFieldEvent::Submit),
             "escape" => cx.emit(TextFieldEvent::Cancel),
-            "tab" => {
-                if m.shift {
-                    window.focus_prev(cx);
-                } else {
-                    window.focus_next(cx);
-                }
-            }
+            "tab" => tab(shift, window, cx),
             _ => match k.key_char.as_deref() {
                 Some(t) if !t.is_empty() && !t.chars().any(char::is_control) => {
                     // In place of an accent that waited for it, if any.
@@ -440,8 +454,14 @@ impl EntityInputHandler for TextField {
 
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Theme::get(cx);
         let focused = self.focus.is_focused(window);
+        let tabbed =
+            focused && !self.had_focus && std::mem::take(&mut cx.default_global::<Tabbed>().0);
+        if tabbed && !self.multiline {
+            self.edit.select_all();
+        }
+        self.had_focus = focused;
+        let theme = Theme::get(cx);
         let shown_text: String = if self.masked {
             "\u{2022}".repeat(self.edit.len())
         } else if self.colors.is_some() {

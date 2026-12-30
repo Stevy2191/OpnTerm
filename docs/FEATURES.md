@@ -344,7 +344,7 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   or switch to compact rows. Grouped, each group's header counts its hosts online, down
   and needing attention; Collapse all, Expand all and Start collapsed fold the groups
   (the web page groups by folder too). Double-click a host for a terminal; right-click for
-  files, copying the address or turning its metrics off.
+  files, copying the address, editing it or turning its metrics off.
   The same machine in two workspaces (same address, port, user and route) is one
   row in All workspaces, marked "also in ...", counted once, and checked over one
   connection; each workspace on its own still lists its copy.
@@ -922,7 +922,14 @@ Everything OpnTerm does today, and how to use it. Back to the [README](../README
   sorting. Drag its right edge to make it wider (hover a host for its full name), or
   hide it with ⌘B (Ctrl+Shift+B on Linux) or the button in the title bar. Create a folder with the **+** next to the workspace name, by right-clicking
   the sidebar (or a folder, to nest one inside it), or from the Folder list in the host
-  editor
+  editor. A click anywhere on a folder opens or closes it
+- **New host** (desktop): ⌘N, or Ctrl+Shift+H on Linux and Windows. An address typed or
+  pasted as `user@host:port` or `ssh://…` fills in the user and port too, and a host without
+  a name takes its address. **Save and connect** (⌘↩) opens it right away, ⌘S saves, and
+  closing with unsaved changes asks first. A credential made from **Credentials…** in the
+  editor is chosen for the host
+- In the host list, F2 renames and Delete deletes the selected host or folder (it asks
+  first). With several hosts selected, right-click to edit, move or delete them together
 - Saved credentials, and folder defaults that hosts inherit (credential, terminal
   options, legacy SSH). The host editor shows where each value comes from.
 - Import and export of hosts, folders and whole workspaces as `.opnterm` files, and a
@@ -1059,6 +1066,7 @@ side by side. See [Set up a WireGuard network](WIREGUARD.md) for the router side
 | Action | Shortcut |
 |---|---|
 | New local tab / close tab | ⌘T / ⌘W |
+| New host | ⌘N |
 | Previous / next tab | ⇧⌘[ / ⇧⌘] |
 | Split right / split down | ⌘D / ⇧⌘D |
 | Go to the pane on that side | ⌥⌘ + arrows |
