@@ -212,10 +212,9 @@ async fn direct(
     check: KeyCheck,
     tcp_up: Option<oneshot::Sender<()>>,
 ) -> Result<Handshake, ConnectError> {
-    // The same error as `SshClient::connect_tcp` gave before.
     let stream = tokio::net::TcpStream::connect((opts.host.as_str(), opts.port))
         .await
-        .map_err(|e| ConnectError::Ssh(SshError::Io(e.to_string())))?;
+        .map_err(|e| crate::dial_failure(&e, opts.port))?;
     let _ = stream.set_nodelay(true);
     if let Some(up) = tcp_up {
         let _ = up.send(());

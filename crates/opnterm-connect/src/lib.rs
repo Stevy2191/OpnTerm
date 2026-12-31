@@ -266,6 +266,17 @@ fn timed_out() -> ConnectError {
     ConnectError::Io("timed out".into())
 }
 
+/// Why the TCP connection to `port` was not made. A refusal is said in
+/// words; the address is left out (see `ConnectError::Paths`).
+pub(crate) fn dial_failure(e: &std::io::Error, port: u16) -> ConnectError {
+    ConnectError::Io(match e.kind() {
+        std::io::ErrorKind::ConnectionRefused => {
+            format!("Connection refused: nothing is answering on port {port}")
+        }
+        _ => format!("connection error: {e}"),
+    })
+}
+
 /// Opens a session for `target`.
 pub async fn open(
     target: &Target,
@@ -539,7 +550,7 @@ async fn connect_telnet(
         )
         .await
         .map_err(|_| timed_out())?
-        .map_err(|e| ConnectError::Io(e.to_string()))?;
+        .map_err(|e| dial_failure(&e, port))?;
         return Ok((session, None));
     }
     // Through jump hosts: Telnet runs over a channel from the last one,

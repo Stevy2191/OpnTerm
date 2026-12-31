@@ -296,8 +296,9 @@ fun TerminalScreen(state: AppState, open: OpenSession) {
                                 keptTab -> sessionEndedKeepText()
                                 else -> closed.reason
                             }
-                            Text(text, modifier = Modifier.widthIn(max = 220.dp))
-                            Button(onClick = { reconnectNow() }) { Text("Reconnect") }
+                            // The button is measured first; the text takes what is left.
+                            Text(text, modifier = Modifier.weight(1f, fill = false).widthIn(max = 320.dp))
+                            Button(onClick = { reconnectNow() }) { Text("Reconnect", maxLines = 1, softWrap = false) }
                         }
                     }
                 }

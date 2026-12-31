@@ -1878,7 +1878,7 @@ mod retry_tests {
             .unwrap();
         // The first connection failed: a bad first connect is not retried.
         let first = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(!first.contains("Reconnecting"), "{first}");
+        assert_eq!(first, "Connection refused: nothing is answering on port 1");
         assert!(rx.recv_timeout(Duration::from_millis(2500)).is_err());
         session.set_behaviour(Behaviour {
             auto_reconnect: true,
