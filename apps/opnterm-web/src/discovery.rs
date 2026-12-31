@@ -485,6 +485,7 @@ fn begin_scan(ctx: Ctx, req: ScanRequest, all_ports: Option<String>) {
                     .lines
                     .try_set(disc::left_out_text(&started).into_iter().collect());
                 if all_ports.is_none() {
+                    let _ = d.options.try_set(false);
                     let _ = d.items.try_set(Vec::new());
                     let _ = d.selected.try_set(None);
                     let _ = d.kind.try_set(None);
@@ -1181,15 +1182,20 @@ fn ScanBar(status: Status) -> impl IntoView {
                             "Stop"
                         </button>
                     </Show>
-                    <button
-                        type="button"
-                        class="secondary"
-                        id="disc-options"
-                        aria-expanded=move || d.options.get().to_string()
-                        on:click=move |_| d.options.update(|o| *o = !*o)
-                    >
-                        "Options\u{2026}"
-                    </button>
+                    <div class="disc-options-wrap">
+                        <button
+                            type="button"
+                            class="secondary"
+                            id="disc-options"
+                            aria-expanded=move || d.options.get().to_string()
+                            on:click=move |_| d.options.update(|o| *o = !*o)
+                        >
+                            "Options\u{2026}"
+                        </button>
+                        <Show when=move || d.options.get()>
+                            <Options />
+                        </Show>
+                    </div>
                 </div>
             </form>
             {move || progress().map(|(text, bar)| view! {
@@ -1203,18 +1209,17 @@ fn ScanBar(status: Status) -> impl IntoView {
             <span class="spacer"></span>
             <Tools />
             </div>
-            <Show when=move || d.options.get()>
-                <Options />
-            </Show>
             {bridge.then(|| view! { <p class="muted small bridge-note">{BRIDGE_NOTE}</p> })}
-            {move || away().map(|t| view! {
-                <p class="muted small disc-away" id="disc-away">{t}</p>
-            })}
-            <Show when=can_ask>
-                <div class="actions disc-router">
-                    <button type="button" class="secondary" id="disc-ask-router" on:click=move |_| ask_router(ctx)>
-                        "Ask the router (SNMP)"
-                    </button>
+            <Show when=move || away().is_some() || can_ask()>
+                <div class="disc-router">
+                    {move || away().map(|t| view! {
+                        <p class="muted small disc-away" id="disc-away">{t}</p>
+                    })}
+                    <Show when=can_ask>
+                        <button type="button" class="secondary" id="disc-ask-router" on:click=move |_| ask_router(ctx)>
+                            "Ask the router (SNMP)"
+                        </button>
+                    </Show>
                 </div>
             </Show>
             <Show when=move || d.ask_open.get()>
@@ -1254,11 +1259,30 @@ fn ScanBar(status: Status) -> impl IntoView {
     }
 }
 
-/// What to look for, and the SNMP question.
+/// What to look for, and the SNMP question: a panel over the page, so the
+/// table keeps its room. A press outside it, or Escape, closes it.
 #[component]
 fn Options() -> impl IntoView {
     let ctx = expect_context::<Ctx>();
     let d = ctx.disc;
+    let press = window_event_listener(leptos::ev::mousedown, move |ev| {
+        let inside = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
+            .is_some_and(|e| e.closest(".disc-options-wrap").ok().flatten().is_some());
+        if !inside {
+            let _ = d.options.try_set(false);
+        }
+    });
+    let escape = window_event_listener(leptos::ev::keydown, move |ev| {
+        if ev.key() == "Escape" {
+            let _ = d.options.try_set(false);
+        }
+    });
+    on_cleanup(move || {
+        press.remove();
+        escape.remove();
+    });
     view! {
         <div class="card disc-options" id="disc-options-panel">
             <div class="field disc-presets" role="group" aria-label="What to look for on each device">

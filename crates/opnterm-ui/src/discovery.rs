@@ -320,8 +320,10 @@ pub struct DiscoveryView {
     net_open: bool,
     /// The row of the list whose "..." menu is open.
     net_menu: Option<usize>,
-    /// The Options panel is open.
+    /// The Options panel is open, and whether it was when the mouse went
+    /// down on its button (that press closes it before the click arrives).
     options_open: bool,
+    options_pressed_open: bool,
     /// The scan is of a network this computer is not on.
     away: bool,
     /// What the last question to the router found out.
@@ -526,7 +528,7 @@ impl DiscoveryView {
             }),
             cx.subscribe(&custom_ports, |this: &mut Self, f, ev, cx| match ev {
                 TextFieldEvent::Submit => this.start(cx),
-                TextFieldEvent::Cancel => {}
+                TextFieldEvent::Cancel => this.close_options(cx),
                 TextFieldEvent::Changed => {
                     let text = f.read(cx).text().to_string();
                     this.setup_error = None;
@@ -541,7 +543,7 @@ impl DiscoveryView {
             }),
             cx.subscribe(&parallel, |this: &mut Self, f, ev, cx| match ev {
                 TextFieldEvent::Submit => this.start(cx),
-                TextFieldEvent::Cancel => {}
+                TextFieldEvent::Cancel => this.close_options(cx),
                 TextFieldEvent::Changed => {
                     if let Ok(n) = f.read(cx).text().trim().parse::<u32>()
                         && PARALLEL_RANGE.contains(&n)
@@ -550,10 +552,10 @@ impl DiscoveryView {
                     }
                 }
             }),
-            cx.subscribe(&community, |this: &mut Self, _, ev, cx| {
-                if let TextFieldEvent::Submit = ev {
-                    this.start(cx)
-                }
+            cx.subscribe(&community, |this: &mut Self, _, ev, cx| match ev {
+                TextFieldEvent::Submit => this.start(cx),
+                TextFieldEvent::Cancel => this.close_options(cx),
+                TextFieldEvent::Changed => {}
             }),
             cx.subscribe(&filter, |this: &mut Self, f, ev, cx| match ev {
                 TextFieldEvent::Cancel => f.update(cx, |f, cx| f.set_text("", cx)),
@@ -584,6 +586,7 @@ impl DiscoveryView {
             net_open: false,
             net_menu: None,
             options_open: false,
+            options_pressed_open: false,
             away: false,
             router_note: None,
             custom_ports,
@@ -958,6 +961,7 @@ impl DiscoveryView {
         if !self.prefs.keep_results {
             self.clear(cx);
         }
+        self.options_open = false;
         self.probing = opts.ports.clone();
         self.setup_error = None;
         self.notes.clear();
@@ -3731,7 +3735,10 @@ impl Render for DiscoveryView {
                     .font_family(theme.display_font.clone())
                     .child("Discovery"),
             )
-            .child(caption("Find devices on your networks", &theme))
+            .child(match self.render_away(&theme, cx) {
+                Some(away) => away,
+                None => caption("Find devices on your networks", &theme),
+            })
             .child(div().flex_1())
             .children(self.note.clone().map(|(text, error)| {
                 div()
@@ -3825,6 +3832,11 @@ impl Render for DiscoveryView {
             .id("discovery")
             .key_context("Discovery")
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
+                if this.options_open && ev.keystroke.key == "escape" {
+                    this.close_options(cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -3866,10 +3878,6 @@ impl Render for DiscoveryView {
             .child(header)
             .child(self.render_bar(&theme, cx))
             .children(self.render_messages(&theme))
-            .children(self.render_away(&theme, cx))
-            .when(self.options_open, |d| {
-                d.child(self.render_options(&theme, cx))
-            })
             .children(self.render_overview(&theme, cx))
             .child(main)
             .children(menu)

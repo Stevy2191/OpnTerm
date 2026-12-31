@@ -2621,22 +2621,25 @@ table.t td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical
 table th.col-check, table td.col-check { width: 28px; text-align: center; }
 table th.col-add, table td.col-add { width: 96px; text-align: right; white-space: nowrap; }
 .disc-presets .segs { display: flex; gap: 0; }
+.disc-presets .seg.on { background: var(--selected); font-weight: 600; }
 .disc-sub { margin-left: 10px; }
 .library-tabs { margin-bottom: 8px; }
 
 /* The Discovery tab's new top: options, the address squares, the type chips
    and the export menu. Colours are the skin's. */
 .disc-away { margin: 0; }
+.disc-router { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+/* Options opens over the page: the table keeps its room. */
+.disc-options-wrap { position: relative; }
 .disc-options {
-  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 14px;
-  margin: 0;
+  position: absolute; left: 0; top: 100%; z-index: 20; margin: 4px 0 0;
+  width: 400px; box-sizing: border-box; box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+  display: flex; flex-direction: column; align-items: stretch; gap: 14px;
 }
 .disc-options .check { display: flex; align-items: center; gap: 6px; min-height: 32px; }
-.disc-options .disc-ports { min-width: 200px; }
-.disc-options .disc-snmp { min-width: 220px; }
 .disc-router-ask { display: flex; flex-direction: column; gap: 6px; max-width: 360px; }
 .disc-router-ask p { margin: 0; }
-.disc-squares { display: flex; flex-direction: column; gap: 10px; }
+.disc-squares { display: flex; flex-direction: column; gap: 6px; }
 .disc-squares h2 { margin: 0; }
 .disc-blocks { display: flex; flex-direction: column; gap: 9px; overflow-x: auto; }
 /* The network box and its list of networks. */
@@ -2648,11 +2651,11 @@ table th.col-add, table td.col-add { width: 96px; text-align: right; white-space
 }
 .disc-net { display: flex; justify-content: space-between; gap: 12px; padding: 6px 10px; cursor: pointer; color: var(--text); }
 .disc-net:hover, .disc-net.active { background: var(--hover); }
-.disc-blocks.many { max-height: 180px; overflow-y: auto; }
+.disc-blocks.many { max-height: 124px; overflow-y: auto; }
 .disc-block { display: flex; flex-direction: column; gap: 4px; }
-.disc-grid { display: grid; grid-template-columns: repeat(43, minmax(8px, 11px)); gap: 3px; max-width: 100%; }
+.disc-grid { display: grid; grid-template-columns: repeat(64, minmax(6px, 8px)); gap: 2px; max-width: 100%; }
 .sq {
-  display: inline-block; aspect-ratio: 1; border-radius: 2.5px; box-sizing: border-box;
+  display: inline-block; aspect-ratio: 1; border-radius: 2px; box-sizing: border-box;
   background: var(--border);
 }
 .sq.answered { background: var(--ok); }
@@ -2695,8 +2698,12 @@ table th.col-add, table td.col-add { width: 96px; text-align: right; white-space
   .disc-main.open .disc-table .col-ports { display: none; }
 }
 @media (max-width: 720px) {
-  /* The squares and the chips stack above the table, the squares as
-     small as they go. */
-  .disc-grid { grid-template-columns: repeat(43, minmax(8px, 1fr)); }
+  /* The squares and the chips stack above the table, half as many squares
+     to a row so that all fit a phone. Options is as wide as the page. */
+  .disc-grid { grid-template-columns: repeat(32, minmax(6px, 1fr)); }
+  .disc-go, .disc-options-wrap { position: static; }
+  .disc-scan-form { position: relative; }
+  .disc-options { width: 100%; }
+  .disc-overview .disc-chips { flex: none; }
   .disc-inventory { flex-direction: column; align-items: stretch; }
 }

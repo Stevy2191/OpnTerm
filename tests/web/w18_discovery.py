@@ -165,7 +165,14 @@ with Browser(1400, 950) as b:
     # table, which shows without scrolling.
     box = lambda sel: b.js("(() => { const r = document.querySelector(%s).getBoundingClientRect();"
                            " return [r.left, r.top, r.right, r.bottom]; })()" % json.dumps(sel))
+    # The scan closed Options. Open, it lies over the page: nothing moves.
+    # A press elsewhere closes it.
+    assert not b.js("!!document.querySelector('#disc-options-panel')"), "the options stayed open"
+    before = box(".disc-table")
     b.js("document.querySelector('#disc-options').click()")
+    b.wait("!!document.querySelector('#disc-options-panel')", "the options again")
+    assert box(".disc-table") == before, (before, box(".disc-table"))
+    b.js("document.querySelector('h1').dispatchEvent(new MouseEvent('mousedown', {bubbles: true}))")
     b.wait("!document.querySelector('#disc-options-panel')", "the options closed")
     bar = [box(s) for s in ("#disc-targets", "#disc-scan", "#disc-options", "#disc-filter",
                             "#disc-columns", "#disc-export")]

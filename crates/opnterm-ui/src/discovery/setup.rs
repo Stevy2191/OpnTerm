@@ -481,19 +481,7 @@ impl DiscoveryView {
             .gap(px(10.0))
             .child(div().w(px(280.0)).child(self.render_net(theme, cx)))
             .child(scan)
-            .child(
-                button(
-                    "disc-options",
-                    "Options\u{2026}",
-                    ButtonKind::Secondary,
-                    theme,
-                )
-                .when(self.options_open, |b| b.border_color(theme.accent))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.options_open = !this.options_open;
-                    cx.notify();
-                })),
-            )
+            .child(self.render_options_button(theme, cx))
             .child(status)
             .children(
                 super::shown_count(
@@ -799,7 +787,7 @@ impl DiscoveryView {
             .flex()
             .flex_row()
             .flex_wrap()
-            .flex_shrink_0()
+            .min_w_0()
             .items_center()
             .gap(px(12.0))
             .text_size(px(12.5))
@@ -858,9 +846,50 @@ impl DiscoveryView {
         )
     }
 
+    pub(super) fn close_options(&mut self, cx: &mut Context<Self>) {
+        self.options_open = false;
+        cx.notify();
+    }
+
+    /// "Options…" and, when open, its panel over the page: the table keeps
+    /// its room.
+    fn render_options_button(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let open = self.options_open;
+        let button = button(
+            "disc-options",
+            "Options\u{2026}",
+            ButtonKind::Secondary,
+            theme,
+        )
+        .when(open, |b| b.border_color(theme.accent))
+        // The press lands outside the panel and closes it: remember that it
+        // was open, or the click would open it again.
+        .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+            this.options_pressed_open = this.options_open;
+        }))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.options_open = !this.options_pressed_open;
+            cx.notify();
+        }));
+        let wrap = div().relative().flex_shrink_0().child(button);
+        if !open {
+            return wrap;
+        }
+        wrap.child(
+            div().absolute().top(px(38.0)).left_0().child(
+                deferred(
+                    anchored()
+                        .snap_to_window()
+                        .child(self.render_options(theme, cx)),
+                )
+                .with_priority(1),
+            ),
+        )
+    }
+
     /// The Options panel: which ports, SNMP, how many checks at once, and
     /// what to keep.
-    pub(super) fn render_options(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_options(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let running = self.running.is_some();
         let own = self.prefs.ports == opnterm_state::discovery::PortPreset::Custom;
         let mut presets = segments(theme);
@@ -886,30 +915,39 @@ impl DiscoveryView {
         let clear = if running || self.devices.is_empty() {
             disabled(clear)
         } else {
-            clear.on_click(cx.listener(|this, _, _, cx| this.clear(cx)))
+            clear.on_click(cx.listener(|this, _, _, cx| {
+                this.close_options(cx);
+                this.clear(cx);
+            }))
         };
         let forget_all = small("disc-forget-all", "Forget all networks\u{2026}", theme)
             .tooltip(tooltip("Forget every remembered network and its devices"));
         let forget_all = if self.remembered.unwrap_or(0) == 0 {
             disabled(forget_all)
         } else {
-            forget_all.on_click(cx.listener(|this, _, _, cx| this.confirm_forget(None, cx)))
+            forget_all.on_click(cx.listener(|this, _, _, cx| {
+                this.close_options(cx);
+                this.confirm_forget(None, cx);
+            }))
         };
         div()
+            .id("disc-options-panel")
+            .occlude()
             .flex()
-            .flex_row()
-            .flex_wrap()
-            .flex_shrink_0()
-            .items_end()
-            .gap(px(18.0))
+            .flex_col()
+            .gap(px(14.0))
+            .w(px(400.0))
             .p(px(14.0))
-            .rounded(theme.radius)
+            .rounded(px(8.0))
             .border_1()
             .border_color(theme.border)
             .bg(theme.bg_panel)
-            .child(field("What to look for on each device", presets, theme).w(px(290.0)))
+            .shadow_lg()
+            .text_color(theme.text)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_options(cx)))
+            .child(field("What to look for on each device", presets, theme))
             .when(own, |d| {
-                d.child(field("Ports", self.custom_ports.clone(), theme).w(px(180.0)))
+                d.child(field("Ports", self.custom_ports.clone(), theme))
             })
             .child(
                 checkbox(
@@ -919,7 +957,6 @@ impl DiscoveryView {
                     "Ask routers, switches and printers (SNMP)",
                     theme,
                 )
-                .h(px(32.0))
                 .tooltip(tooltip(
                     "SNMP v2c sends the community in clear text to each device found, and to \
                      this computer's gateway for a network behind a router. It gives names, and \
@@ -936,7 +973,6 @@ impl DiscoveryView {
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
-                        .w(px(220.0))
                         .child(field("SNMP community", self.community.clone(), theme))
                         .child(caption(
                             "Sent unencrypted on the network. Kept until OpnTerm locks or quits.",
@@ -944,30 +980,51 @@ impl DiscoveryView {
                         )),
                 )
             })
-            .child(field("Checks at once", self.parallel.clone(), theme).w(px(110.0)))
             .child(
-                checkbox(
-                    "disc-keep",
-                    self.prefs.keep_results,
-                    !running,
-                    "Keep earlier results",
-                    theme,
-                )
-                .h(px(32.0))
-                .tooltip(tooltip(
-                    "On: each scan adds to the devices already listed. Off: each scan starts \
-                     with an empty table.",
-                ))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_prefs(cx, |p| p.keep_results = !p.keep_results);
-                })),
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_end()
+                    .gap(px(18.0))
+                    .child(field("Checks at once", self.parallel.clone(), theme).w(px(110.0)))
+                    .child(
+                        checkbox(
+                            "disc-keep",
+                            self.prefs.keep_results,
+                            !running,
+                            "Keep earlier results",
+                            theme,
+                        )
+                        .h(px(32.0))
+                        .tooltip(tooltip(
+                            "On: each scan adds to the devices already listed. Off: each scan \
+                             starts with an empty table.",
+                        ))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_prefs(cx, |p| p.keep_results = !p.keep_results);
+                        })),
+                    ),
             )
             .child(
-                small("disc-save-list", "Save this list\u{2026}", theme)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_list(cx))),
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(
+                        small("disc-save-list", "Save this list\u{2026}", theme).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.close_options(cx);
+                                this.save_list(cx);
+                            }),
+                        ),
+                    )
+                    .child(clear)
+                    .child(forget_all),
             )
-            .child(clear)
-            .child(forget_all)
     }
 }
 

@@ -15,14 +15,14 @@ use crate::device_icons::device_icon;
 use crate::theme::Theme;
 use crate::widgets::{caption, tooltip_lines};
 
-/// Squares in a row of the map.
-const PER_ROW: usize = 43;
+/// Squares in a row of the map: a /24 takes four rows.
+const PER_ROW: usize = 64;
 /// A square at full size, the least it shrinks to, and the gap.
-const SQUARE_MAX: f32 = 11.0;
-const SQUARE_MIN: f32 = 8.0;
-const SQUARE_GAP: f32 = 3.0;
+const SQUARE_MAX: f32 = 8.0;
+const SQUARE_MIN: f32 = 6.0;
+const SQUARE_GAP: f32 = 2.0;
 /// With more than one block the map scrolls at this height.
-const MAP_MAX_H: f32 = 180.0;
+const MAP_MAX_H: f32 = 124.0;
 
 /// The words of a square, in the key and the tooltip.
 pub(super) fn square_words(s: Square) -> &'static str {
@@ -36,7 +36,7 @@ pub(super) fn square_words(s: Square) -> &'static str {
 }
 
 /// The side of a square when the map has `width` points (0: not measured
-/// yet): 11 px, shrinking with the window but never under 8.
+/// yet): 8 px, shrinking with the window but never under 6.
 pub(super) fn square_size(width: f32) -> f32 {
     if width <= 0.0 {
         return SQUARE_MAX;
@@ -93,7 +93,7 @@ impl DiscoveryView {
                         .id(("disc-sq", (b * 1000 + r) * PER_ROW + c))
                         .size(px(side))
                         .flex_shrink_0()
-                        .rounded(px(2.5))
+                        .rounded(px(2.0))
                         .bg(if dim { color.opacity(0.25) } else { color });
                     let words = square_words(sq);
                     el = match d {
@@ -169,7 +169,7 @@ impl DiscoveryView {
             .w(px(full))
             .min_w(px(least))
             .max_w_full()
-            .gap(px(9.0))
+            .gap(px(6.0))
             .child(measure)
             .child(if many {
                 div()
@@ -303,13 +303,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn squares_shrink_with_the_window_but_not_under_eight() {
-        assert_eq!(square_size(0.0), 11.0);
-        assert_eq!(square_size(2000.0), 11.0);
-        assert_eq!(square_size(599.0), 11.0);
-        assert_eq!(square_size(500.0), 8.0);
-        assert_eq!(square_size(100.0), 8.0);
-        let mid = square_size(540.0);
-        assert!((8.0..=11.0).contains(&mid));
+    fn squares_shrink_with_the_window_but_not_under_six() {
+        assert_eq!(square_size(0.0), 8.0);
+        assert_eq!(square_size(2000.0), 8.0);
+        assert_eq!(square_size(638.0), 8.0);
+        assert_eq!(square_size(510.0), 6.0);
+        assert_eq!(square_size(100.0), 6.0);
+        assert_eq!(square_size(580.0), 7.0);
     }
 }
